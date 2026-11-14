@@ -74,6 +74,8 @@ interface SupervisorOptions {
   // exit except a keep-terminals stop. A crash restart keeps terminals and skips it.
   cleanupTerminals?: (log: SupervisorLifecycleLog) => Promise<void>;
   logFile?: SupervisorLogFileOptions;
+  // How long a worker may ignore a graceful shutdown request before its process tree is killed.
+  workerTerminationGraceMs?: number;
 }
 
 export interface SupervisorController {
@@ -209,6 +211,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   const resolveWorkerSpawnSpec = options.resolveWorkerSpawnSpec;
   const spawnProcess = options.spawn ?? spawn;
   const forkProcess = options.fork ?? fork;
+  const workerTerminationGraceMs = options.workerTerminationGraceMs ?? WORKER_TERMINATION_GRACE_MS;
 
   let child: ChildProcess | null = null;
   let restarting = false;
@@ -317,7 +320,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
           workerPid: currentChild.pid ?? null,
         });
       });
-    }, WORKER_TERMINATION_GRACE_MS);
+    }, workerTerminationGraceMs);
     forceKillTimer.unref();
   };
 
