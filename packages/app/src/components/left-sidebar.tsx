@@ -56,6 +56,7 @@ import { SidebarFooterOverflowMenu } from "@/components/sidebar/sidebar-footer-o
 import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
 import { iconButtonChromeHang, useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
+import { SidebarUpdateButton, SidebarForkUpdateButton } from "@/components/sidebar/fork-updates";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { Shortcut } from "@/components/ui/shortcut";
@@ -730,11 +731,14 @@ function FooterIconButton({
   icon,
   iconSizeAdjustment = 0,
   shortcutKeys,
+  iconColor,
 }: {
   onPress: () => void;
   testID: string;
   label: string;
-  icon: LucideIcon;
+  icon: ComponentType<{ size: number; color: string }>;
+  /** Overrides the muted/hover colors for a glyph that signals state. */
+  iconColor?: "accent" | "destructive";
   /** Only for a glyph that reads larger than the others at the same size. */
   iconSizeAdjustment?: number;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
@@ -761,7 +765,7 @@ function FooterIconButton({
                 icon={icon}
                 size="md"
                 sizeAdjustment={iconSizeAdjustment}
-                color={hovered ? "foreground" : "foregroundMuted"}
+                color={iconColor ?? (hovered ? "foreground" : "foregroundMuted")}
               />
             </>
           )}
@@ -904,6 +908,8 @@ export function SidebarFooter({
             />
           ) : null}
           <View style={styles.footerSpacer} />
+              <SidebarUpdateButton Button={FooterIconButton} />
+              <SidebarForkUpdateButton Button={FooterIconButton} />
           {isInline("help") ? <SidebarHelpMenu /> : null}
           {overflow.length > 0 ? (
             <SidebarFooterOverflowMenu

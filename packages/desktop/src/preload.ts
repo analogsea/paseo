@@ -12,6 +12,14 @@ import type { DesktopWindowChromeMode } from "./window/chrome.js";
 // with PASEO_BROWSER_PROFILE_PARTITION in features/browser-profile.ts; preload-sandbox.test.ts
 // guards both the no-local-import rule and this drift. Type-only imports are fine (erased at emit).
 const PASEO_BROWSER_PROFILE_PARTITION = "persist:paseo-browser";
+// Keep this prefix and accepted values in sync with nix-managed-install.ts.
+const PASEO_INSTALLATION_MODE_ARGUMENT = "--paseo-installation-mode=";
+
+function readInstallationMode(): "electron" | "nix" | "nix-invalid" {
+  const argument = process.argv.find((value) => value.startsWith(PASEO_INSTALLATION_MODE_ARGUMENT));
+  const mode = argument?.slice(PASEO_INSTALLATION_MODE_ARGUMENT.length);
+  return mode === "nix" || mode === "nix-invalid" ? mode : "electron";
+}
 
 type EventHandler = (payload: unknown) => void;
 
@@ -45,6 +53,7 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   windowChromeMode: readWindowChromeMode(),
   browserHostLabel: readArgValue("--paseo-browser-host-label="),
   browserHostInstanceId: readArgValue("--paseo-browser-host-instance-id="),
+  installationMode: readInstallationMode(),
   invoke: (command: string, args?: Record<string, unknown>) =>
     ipcRenderer.invoke("paseo:invoke", command, args),
   getPendingOpenProject: () =>
@@ -188,5 +197,12 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     ) => ipcRenderer.invoke("paseo:browser:capture-element", browserId, rect),
     copyElement: (payload: { text?: string; imageDataUrl?: string }) =>
       ipcRenderer.invoke("paseo:browser:copy-element", payload),
+  },
+  nixUpdates: {
+    check: () => ipcRenderer.invoke("paseo:invoke", "nix_update_check"),
+    status: () => ipcRenderer.invoke("paseo:invoke", "nix_update_status"),
+    stage: () => ipcRenderer.invoke("paseo:invoke", "nix_update_stage"),
+    activate: () => ipcRenderer.invoke("paseo:invoke", "nix_update_activate"),
+    rollback: () => ipcRenderer.invoke("paseo:invoke", "nix_update_rollback"),
   },
 });

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -10,9 +10,10 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { resolveDesktopInstallation } from "../features/nix-managed-install.js";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const requireFromTest = createRequire(import.meta.url);
@@ -107,6 +108,48 @@ describe("desktop packaging", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
 
     expect(config).toContain('minimumSystemVersion: "13.0.0"');
+  });
+
+  it("publishes Electron update feeds from the fork release owner", () => {
+    const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+
+    expect(config).toContain("publish:\n  provider: github\n  owner: iExalt\n  repo: paseo");
+  });
+
+  it("formats the Nix marker as one valid resource file using the packaged values", () => {
+    const nixPackage = readFileSync(
+      join(packageRoot, "..", "..", "nix", "desktop-package.nix"),
+      "utf8",
+    );
+    const format = nixPackage.match(
+      /printf '([^']*)'\s*\\\s*"\$version" \$\{lib\.escapeShellArg buildVersion\} "\$out"/,
+    )?.[1];
+    expect(format).toBeDefined();
+
+    const outputPath = `/nix/store/${"a".repeat(32)}-paseo-desktop-0.11.0`;
+    const markerBytes = Buffer.from(
+      execFileSync("printf", [format!, "0.11.0", "1.2.3.4", outputPath], { encoding: "utf8" }),
+    );
+    const resourcesPath = `${outputPath}/Applications/Paseo.app/Contents/Resources`;
+    const cliPath = `${outputPath}/bin/paseo-nix-update`;
+    const installation = resolveDesktopInstallation(resourcesPath, {
+      readFileSync: () => markerBytes,
+      realpathSync: (filePath) =>
+        filePath === resolve(resourcesPath, "../../../..") ? outputPath : filePath,
+      statSync: (filePath) => ({ isFile: () => filePath === cliPath }),
+    });
+
+    expect(installation).toMatchObject({
+      mode: "nix",
+      outputPath,
+      marker: {
+        schemaVersion: 1,
+        managedBy: "nix",
+        packageVersion: "0.11.0",
+        buildVersion: "1.2.3.4",
+        outputPath,
+      },
+    });
   });
 
   it("unpacks server zsh shell integration files for external shells", () => {
