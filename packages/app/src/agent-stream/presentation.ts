@@ -64,6 +64,10 @@ const NO_COLLAPSED_TURNS: StreamPresentation["turns"] = collapseTurns({
   getGroupedCalls: () => undefined,
   previousSummaryRowsByHostId: new Map(),
 });
+// Shared by every presentation instance. Rows are a function of their source item, and a chat
+// view mounts fresh on Android whenever it leaves the small retained set, so per-instance caches
+// rebuild every user message projection on every such switch.
+const userMessageCache = new WeakMap<UserMessageItem, UserMessageItem>();
 
 function isLatestTurnOpenInStream(
   tail: readonly StreamItem[],
@@ -82,7 +86,6 @@ function isLatestTurnOpenInStream(
 
 /** Source messages reach plugins before display projection. */
 export function createStreamPresentation() {
-  const userMessageCache = new WeakMap<UserMessageItem, UserMessageItem>();
   const legacyNotificationCache = new WeakMap<AgentToolCallItem, AgentToolCallItem>();
 
   function presentUserMessage(item: UserMessageItem): UserMessageItem {
