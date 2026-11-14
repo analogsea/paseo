@@ -8,6 +8,7 @@ const withAndroidOptionalCamera = require("./plugins/with-android-optional-camer
 const withAndroidProfileable = require("./plugins/with-android-profileable");
 const withAndroidSplashWindowBackground = require("./plugins/with-android-splash-window-background");
 const withAndroidTransparentNavigationBar = require("./plugins/with-android-transparent-navigation-bar");
+const withAndroidGradle = require("./plugins/with-android-gradle");
 const withFdroidAutolinking = require("./plugins/with-fdroid-autolinking");
 const withPasteInput = require("./plugins/with-paste-input");
 const withAndroidScroll = require("./modules/paseo-scroll/app.plugin");
@@ -151,6 +152,7 @@ export default {
     },
     plugins: [
       "./modules/paseo-hardware-keyboard/app.plugin",
+      withAndroidGradle,
       "expo-router",
       withPasteInput,
       withAndroidScroll,
@@ -187,14 +189,19 @@ export default {
       [
         "expo-build-properties",
         {
-          ios: { enableSceneSupport: true },
+          ios: {
+            enableSceneSupport: true,
+            deploymentTarget: "16.4",
+          },
           android: {
             minSdkVersion: 29,
-            kotlinVersion: "2.1.20",
+            kotlinVersion: "2.3.20",
             enableMinifyInReleaseBuilds: true,
             enableShrinkResourcesInReleaseBuilds: true,
             // Allow HTTP connections for local network hosts in release builds
             usesCleartextTraffic: true,
+              // Preserve the old default file's optimization policy under AGP 9.
+              "-dontoptimize",
           },
         },
       ],

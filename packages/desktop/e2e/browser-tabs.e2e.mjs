@@ -10,7 +10,7 @@ import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { experimental_createMCPClient } from "ai";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
@@ -425,6 +425,15 @@ async function callBrowserTool(client, name, args = {}) {
   return mcpPayload(await client.callTool({ name, args }), name);
 }
 
+async function connectMcpClient(transport) {
+  const client = new Client({ name: "paseo-browser-e2e", version: "0.1.0" });
+  await client.connect(transport);
+  return {
+    callTool: ({ name, args }) => client.callTool({ name, arguments: args }),
+    close: () => client.close(),
+  };
+}
+
 function readLocalCredentialHeaders(paseoHome) {
   const token = fs.readFileSync(path.join(paseoHome, "local-credential"), "utf8").trim();
   return { headers: { Authorization: `Bearer ${token}` } };
@@ -437,7 +446,7 @@ async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {
     ),
     { requestInit: readLocalCredentialHeaders(paseoHome) },
   );
-  return experimental_createMCPClient({ transport });
+  return connectMcpClient(transport);
 }
 
 async function openBrowserWorkspace(page, workspaceKey) {
@@ -687,7 +696,7 @@ async function createCallerAgent(daemonPort, paseoHome, workspaceId = workspaceI
     new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`),
     { requestInit: readLocalCredentialHeaders(paseoHome) },
   );
-  const client = await experimental_createMCPClient({ transport });
+  const client = await connectMcpClient(transport);
   try {
     const response = await client.callTool({
       name: "create_agent",

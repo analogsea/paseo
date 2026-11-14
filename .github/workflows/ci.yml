@@ -55,7 +55,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
 
       - name: Detect affected CI contracts
         id: filter
@@ -76,7 +76,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - name: Install dependencies
@@ -166,7 +166,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - name: Install dependencies
@@ -188,7 +188,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - name: Install dependencies
@@ -295,7 +295,7 @@ jobs:
       - &server_node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - &server_fetch
@@ -389,7 +389,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - name: Install dependencies
@@ -433,7 +433,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - name: Install dependencies with retry
@@ -535,7 +535,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - name: Install dependencies with retry
@@ -648,7 +648,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - name: Install dependencies with retry
@@ -783,7 +783,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "26.13.0"
           cache: "npm"
 
       - name: Install dependencies

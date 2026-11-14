@@ -126,6 +126,7 @@ interface TerminalEmulatorRuntimeDisposables {
   removeFilePasteListener: () => void;
   removeMiddleClickListeners: () => void;
   removeUserInputListeners: () => void;
+  removeScrollbarStyle: () => void;
   restoreDocumentStyles: () => void;
   restoreViewportStyles: () => void;
   disposeFitAddon: () => void;
@@ -573,9 +574,6 @@ export class TerminalEmulatorRuntime {
       macOptionIsMeta: true,
       minimumContrastRatio: 1,
       rescaleOverlappingGlyphs: true,
-      scrollbar: {
-        width: 8,
-      },
       scrollback: input.scrollback,
       theme: withOverviewRulerBorderHidden(input.theme),
       // The daemon owns DEC 2031 and DSR 996: it tracks the mode and reports each
@@ -583,6 +581,11 @@ export class TerminalEmulatorRuntime {
       // ESC[?997;Nn on every theme change, which no query suppression can catch.
       vtExtensions: { colorSchemeQuery: false },
     });
+    input.root.dataset.paseoTerminalScrollbar = "";
+    const scrollbarStyle = document.createElement("style");
+    scrollbarStyle.textContent =
+      "[data-paseo-terminal-scrollbar] .xterm .xterm-scrollable-element > .scrollbar { width: 8px !important; }";
+    input.root.append(scrollbarStyle);
     const fitAddon = new FitAddon();
     let webglAddon: WebglAddon | null = null;
     let imageAddon: ImageAddon | null = null;
@@ -895,6 +898,10 @@ export class TerminalEmulatorRuntime {
         }
         this.userInputEvent = null;
       },
+      removeScrollbarStyle: () => {
+        scrollbarStyle.remove();
+        delete input.root.dataset.paseoTerminalScrollbar;
+      },
       restoreDocumentStyles,
       restoreViewportStyles,
       disposeFitAddon: () => {
@@ -926,6 +933,7 @@ export class TerminalEmulatorRuntime {
       disposables.removeFilePasteListener();
       disposables.removeMiddleClickListeners();
       disposables.removeUserInputListeners();
+      disposables.removeScrollbarStyle();
       disposables.disposeFitAddon();
       disposables.disposeWebglAddon();
       disposables.disposeTerminal();
