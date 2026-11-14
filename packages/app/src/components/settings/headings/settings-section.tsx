@@ -13,7 +13,7 @@ interface SettingsSectionProps {
   leading?: ReactNode;
   /**
    * What this section is for. Renders as an info tooltip on the header; a
-   * paragraph between the header and the card is wrong (docs/design.md §7).
+   * paragraph between the header and the card is wrong (docs/upstream/design.md §7).
    */
   info?: ReactNode;
   /**

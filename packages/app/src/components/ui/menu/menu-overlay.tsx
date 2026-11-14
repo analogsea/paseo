@@ -248,7 +248,7 @@ export interface AnchoredSurfaceProps {
   /** See `useAnchoredPosition`. Submenus set it so a flyout near the edge opens on the far side. */
   flipHorizontal?: boolean;
   /**
-   * Hover tracking for the surface box, per docs/hover.md: plain View, pointer events, never
+   * Hover tracking for the surface box, per docs/upstream/hover.md: plain View, pointer events, never
    * a Pressable. Web-only by nature, which is all a flyout needs.
    */
   onPointerEnter?: (event: PointerEvent) => void;

@@ -25,7 +25,7 @@ const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMute
  * ("Grouping  Project ›"). Selecting it navigates rather than acting, so it never closes the
  * menu.
  *
- * Hover lives on a plain `View` wrapping the item's `Pressable`, per docs/hover.md — a
+ * Hover lives on a plain `View` wrapping the item's `Pressable`, per docs/upstream/hover.md — a
  * `Pressable` tracking its own hover would fight the one inside it. Hover only fires on web,
  * which is exactly where flyouts exist; every other platform opens the page by pressing. So does
  * a finger on the web, whose taps arrive as pointer events but are not hover.
@@ -46,7 +46,7 @@ export function MenuSubTrigger({
   /** Marks the branch as holding a non-default setting, e.g. an active filter. */
   indicator?: boolean;
   /**
-   * A mark for the leading slot. Root rows go without one — see docs/menus.md — but a trigger
+   * A mark for the leading slot. Root rows go without one — see docs/upstream/menus.md — but a trigger
    * standing in a list of options has to keep their rail, or it reads as a row that slipped out
    * of the column.
    */
