@@ -130,17 +130,27 @@ const TEST_COMMANDS_REPLY: ListCommandsReply = { commands: TEST_COMMANDS, error:
  */
 async function installListCommandsStub(
   page: Page,
-  reply: () => ListCommandsReply | Promise<ListCommandsReply> = () => TEST_COMMANDS_REPLY,
-  options?: {
+  source:
+    | (() => ListCommandsReply | Promise<ListCommandsReply>)
+    | {
+        commands?: () => readonly { name: string; description: string; argumentHint: string }[];
+        onSocket?: (send: (message: string) => void) => void;
+      } = () => TEST_COMMANDS_REPLY,
+  clientOptions?: {
     onClientMessage?: (message: string | Buffer, forward: () => void) => void;
   },
 ): Promise<void> {
+  const options = typeof source === "function" ? undefined : source;
+  const reply =
+    typeof source === "function"
+      ? source
+      : () => ({ commands: source.commands?.() ?? TEST_COMMANDS, error: null });
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
 
     ws.onMessage((message) => {
-      if (options?.onClientMessage) {
-        options.onClientMessage(message, () => server.send(message));
+      if (clientOptions?.onClientMessage) {
+        clientOptions.onClientMessage(message, () => server.send(message));
         return;
       }
       server.send(message);
@@ -176,6 +186,7 @@ async function installListCommandsStub(
 
       ws.send(message);
     });
+    options?.onSocket?.((message) => ws.send(message));
   });
 }
 
@@ -515,6 +526,74 @@ test.describe("Composer autocomplete", () => {
     } finally {
       heldCreate.release();
       await seeded.cleanup();
+    }
+  });
+
+  test("refreshes an open slash menu on skill changes without losing input or focus", async ({
+    page,
+  }, testInfo) => {
+    let catalog = [{ name: "live_before", description: "Original skill", argumentHint: "" }];
+    let send: ((message: string) => void) | undefined;
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "live-skills-",
+      title: "Live skills",
+    });
+    await installListCommandsStub(page, {
+      commands: () => catalog,
+      onSocket: (callback) => {
+        send = callback;
+      },
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await testInfo.attach("browser-environment", {
+        contentType: "application/json",
+        body: JSON.stringify(
+          await page.evaluate(() => ({
+            hover: matchMedia("(hover: hover)").matches,
+            fine: matchMedia("(pointer: fine)").matches,
+            coarse: matchMedia("(pointer: coarse)").matches,
+            touch: navigator.maxTouchPoints,
+            dpr: devicePixelRatio,
+          })),
+        ),
+      });
+      const input = composerLocator(page);
+      await expect(input).toBeEditable();
+      await input.fill("/live_");
+      const menu = page.getByTestId("composer-autocomplete-popover");
+      await expect(menu.getByRole("button", { name: "/live_before", exact: true })).toBeVisible();
+      const changed = () => {
+        expect(send).toBeDefined();
+        send!(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "agent.commands.changed",
+              payload: { agentId: agent.agentId, cwd: "/repo", provider: "mock" },
+            },
+          }),
+        );
+      };
+      catalog = [{ name: "live_after", description: "Updated skill", argumentHint: "" }];
+      changed();
+      await expect(menu.getByRole("button", { name: "/live_after", exact: true })).toBeVisible();
+      await expect(menu.getByRole("button", { name: "/live_before", exact: true })).toHaveCount(0);
+      await expect(input).toHaveValue("/live_");
+      await expect(input).toBeFocused();
+      catalog = [{ name: "live_after", description: "Edited description", argumentHint: "" }];
+      changed();
+      await expect(menu.getByRole("button", { name: "/live_after", exact: true })).toContainText(
+        "Edited description",
+      );
+      await page.screenshot({ path: testInfo.outputPath("live-skills-menu.png") });
+      catalog = [];
+      changed();
+      await expect(menu.getByRole("button", { name: "/live_after", exact: true })).toHaveCount(0);
+      await expect(input).toHaveValue("/live_");
+      await expect(input).toBeFocused();
+    } finally {
+      await agent.cleanup();
     }
   });
 
