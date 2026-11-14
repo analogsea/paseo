@@ -27,6 +27,7 @@ import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
 import { isWeb } from "@/constants/platform";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { MarkdownRenderer } from "@/components/markdown/renderer";
 
 // Horizontal code scrolls through the shared ScrollView, which keeps its swipes from the mobile
 // panels. Vertical section scrolling keeps its own scroller.
@@ -304,6 +305,21 @@ function ScrollablePlainTextSection({ text, ds }: { text: string; ds: DetailStyl
   );
 }
 
+function ScrollableMarkdownSection({ text, ds }: { text: string; ds: DetailStyles }) {
+  return (
+    <View style={styles.section}>
+      <ScrollView
+        style={ds.scrollAreaStyle}
+        contentContainerStyle={styles.scrollContent}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+      >
+        <MarkdownRenderer text={text} />
+      </ScrollView>
+    </View>
+  );
+}
+
 interface SearchDetail {
   query?: string;
   content?: string;
@@ -515,6 +531,9 @@ function buildDetailSections(
   }
   if (detail.type === "plain_text") {
     if (!detail.text) return [];
+    if (detail.markdown) {
+      return [<ScrollableMarkdownSection key="markdown" text={detail.text} ds={ds} />];
+    }
     return [<ScrollablePlainTextSection key="plain-text" text={detail.text} ds={ds} />];
   }
   if (detail.type === "unknown") {
