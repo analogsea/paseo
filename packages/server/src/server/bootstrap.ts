@@ -1404,7 +1404,11 @@ async function assemblePaseoDaemon({
   };
   const createAgent = (input: Parameters<typeof createAgentCommand>[1]) =>
     createAgentCommand(createAgentCommandDependencies, input);
-  const archiveWorkspaceByIdExternal = (workspaceId: string, requestId: string) =>
+  const archiveWorkspaceByIdExternal = (
+    workspaceId: string,
+    requestId: string,
+    onlyIfEmpty = false,
+  ) =>
     archiveByScope(
       {
         lifecycle: pluginRuntime,
@@ -1432,8 +1436,21 @@ async function assemblePaseoDaemon({
         isCheckoutUntrusted: (checkoutPath) => isCheckoutUntrusted(workspaceRegistry, checkoutPath),
         sessionLogger: logger,
       },
-      { scope: { kind: "workspace", workspaceId }, requestId },
+      { scope: { kind: "workspace", workspaceId }, requestId, onlyIfEmpty },
     );
+  agentManager.setWorkspaceLifecycle({
+    assertActive: async (workspaceId) => {
+      const workspace = await workspaceRegistry.get(workspaceId);
+      if (!workspace || workspace.archivedAt) {
+        throw new Error(
+          `Workspace is archived or missing: ${workspaceId}. Restore the workspace before creating or unarchiving agents.`,
+        );
+      }
+    },
+    onAgentRemoved: async (workspaceId) => {
+      await archiveWorkspaceByIdExternal(workspaceId, "last-agent-archived", true);
+    },
+  });
   const hubAgentLifecycle = new CreateAgentLifecycleDispatch({
     lifecycle: pluginRuntime,
     paseoHome: config.paseoHome,
