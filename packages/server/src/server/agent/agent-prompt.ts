@@ -24,7 +24,7 @@ export type AgentRunController = Pick<
   | "hasInFlightRun"
   | "reloadStalePluginSession"
   | "replaceAgentRun"
-  | "steerOrReplaceActiveTurn"
+  | "steerOrDeferBehindActiveTurn"
   | "streamAgent"
 > & {
   reloadAgentSession(agentId: string): Promise<unknown>;
@@ -119,20 +119,16 @@ async function steerOrReplaceActiveRun(
           ...(options.replaceRunning === false ? { allowReplace: false } : {}),
         }
       : undefined;
-  const result = await agentManager.steerOrReplaceActiveTurn(
+  const result = await agentManager.steerOrDeferBehindActiveTurn(
     agentId,
     prompt,
     steerOptions,
-    promptStart,
   );
   if (result.status === "steered") {
     return { disposition: "steered" };
   }
   if (result.status === "busy") {
     throw new AgentTurnBusyError(`Agent ${agentId} is running`);
-  }
-  if (result.status === "replaced") {
-    return { disposition: "turn_started", iterator: result.iterator };
   }
   return null;
 }
