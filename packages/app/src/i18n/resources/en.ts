@@ -3682,6 +3682,13 @@ export const en = {
       },
       pairDevices: {
         rowTitle: "Pair a device",
+        keepAwake: {
+          title: "Keep this Mac awake for the relay",
+          hint: "Prevents sleep on AC power while the relay is on, so remote devices can reach this Mac. Uses more power and runs warmer while plugged in.",
+          activeHint: "Keeps this Mac awake on AC power while the relay is on",
+          waitingHint: "Takes effect when relay is on",
+          updateFailed: "Unable to update keep awake",
+        },
       },
       skills: {
         sectionTitle: "Skills",
