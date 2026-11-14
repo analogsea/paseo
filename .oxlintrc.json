@@ -633,6 +633,7 @@
     {
       "files": ["packages/app/src/**/*.{ts,tsx}"],
       "rules": {
+        "paseo/no-inline-use-ref": "error",
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
         "paseo/no-raw-text-input": "error"
