@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { appendFile, lstat, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, lstat, readdir, stat, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
@@ -98,6 +98,30 @@ export async function writeUploadedImage(input: {
     size: bytes.byteLength,
     path,
   };
+}
+
+// Agents read an upload by path in the turn it was sent; a month covers resumed and re-read turns.
+const UPLOAD_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Deletes upload directories older than the retention window. Run at daemon start. */
+export async function removeExpiredUploads(options: {
+  paseoHome: string;
+  now?: number;
+}): Promise<void> {
+  const root = join(options.paseoHome, "uploads");
+  const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  });
+  const cutoff = (options.now ?? Date.now()) - UPLOAD_RETENTION_MS;
+  await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith("upload_"))
+      .map(async (entry) => {
+        const dir = join(root, entry.name);
+        if ((await stat(dir)).mtimeMs < cutoff) await rm(dir, { recursive: true, force: true });
+      }),
+  );
 }
 
 interface FileUploadStoreOptions {
