@@ -40,6 +40,7 @@ import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/
 import { bySizing } from "@/components/ui/control-geometry";
 import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
 import { WorkspaceNotificationsMenuItem } from "@/workspace-notifications/menu-item";
+import { CopyProviderSessionIdMenuItem } from "@/workspace/copy-provider-session-id/menu-item";
 import {
   workspaceServiceLabelKey,
   type WorkspaceServiceSummary,
@@ -222,6 +223,14 @@ function SidebarWorkspaceMenuItems({
         >
           {t("sidebar.workspace.actions.copyBranchName")}
         </WorkspaceMenuItem>
+      ) : null}
+      {serverId && workspaceId ? (
+        <CopyProviderSessionIdMenuItem
+          serverId={serverId}
+          workspaceId={workspaceId}
+          testID={`sidebar-workspace-menu-copy-provider-session-id-${workspaceKey}`}
+          leading={copyLeadingIcon}
+        />
       ) : null}
       {onRename ? (
         <WorkspaceMenuItem
