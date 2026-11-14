@@ -18,11 +18,11 @@ async function fetchWarm(url) {
 
 /**
  * @param {number} port
- * @param {{ includeLazyChunks?: boolean }} [options]
+ * @param {{ includeLazyChunks?: boolean, baseURL?:string }} [options]
  */
 export async function warmMetro(port, options = {}) {
   const { includeLazyChunks = true } = options;
-  const origin = `http://127.0.0.1:${port}`;
+  const origin = options.baseURL ? new URL(options.baseURL).origin : `http://127.0.0.1:${port}`;
   const documentResponse = await fetch(origin, {
     signal: AbortSignal.timeout(COLD_BUNDLE_TIMEOUT_MS),
   });

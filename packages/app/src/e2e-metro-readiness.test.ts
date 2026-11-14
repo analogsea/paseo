@@ -1,10 +1,12 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
-import { startStaticWebServer, waitForMetro, warmMetro } from "../e2e/support/global-setup";
+import { startStaticWebServer, metroNodeOptions, waitForMetro, warmMetro } from "../e2e/support/global-setup";
+import { getE2EWebBaseURL, getE2EWebOrigin } from "../e2e/support/web-url";
 
 class MetroPort {
   private readonly responses = new Map<string, { status: number; body: string }>();
@@ -87,7 +89,7 @@ test("Metro warmup compiles the document's same-origin scripts before tests star
   endpoint = await MetroPort.listen();
   endpoint.serveWarmableDocument();
 
-  await warmMetro(endpoint.port);
+  await warmMetro(endpoint.port, {baseURL:"http://127.0.0.1:"+endpoint.port+"/override"});
 
   expect(endpoint.requests).toEqual(["/", "/index.bundle", "/lazy.bundle"]);
 });
@@ -130,4 +132,32 @@ test("static web server serves assets, falls back SPA routes to index.html, and 
     await server.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Metro appends IPv4 DNS ordering after inherited Node options", async () => {
+  const options = metroNodeOptions("--dns-result-order=ipv6first --trace-warnings");
+  const child = spawnSync(
+    process.execPath,
+    ["-e", "process.stdout.write(require('node:dns').getDefaultResultOrder())"],
+    { env: { ...process.env, NODE_OPTIONS: options }, encoding: "utf8" },
+  );
+
+  expect(child.status).toBe(0);
+  expect(child.stdout).toBe("ipv4first");
+});
+
+test("E2E web origins use IPv4 loopback and preserve configured base URL overrides", () => {
+  expect(getE2EWebBaseURL(8081, {})).toBe("http://127.0.0.1:8081");
+  expect(getE2EWebBaseURL(8081, { E2E_WEB_BASE_URL: "http://127.0.0.1:9000/custom" })).toBe(
+    "http://127.0.0.1:9000/custom",
+  );
+  expect(
+    getE2EWebBaseURL(8081, {
+      E2E_BASE_URL: "http://127.0.0.1:6767",
+      E2E_WEB_BASE_URL: "http://127.0.0.1:9000",
+    }),
+  ).toBe("http://127.0.0.1:6767");
+  expect(getE2EWebOrigin(8081, { E2E_WEB_BASE_URL: "http://127.0.0.1:9000/custom" })).toBe(
+    "http://127.0.0.1:9000",
+  );
 });
