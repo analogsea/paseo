@@ -35,6 +35,10 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import type { Logger } from "pino";
 import { z } from "zod";
+import {
+  setWorkspaceNotifications,
+  WORKSPACE_NOTIFICATIONS_ENABLED,
+} from "./notification-policy.js";
 
 import {
   createDaemonListeners,
@@ -211,6 +215,7 @@ import {
 import { terminateWithTreeKill } from "../utils/tree-kill.js";
 import { withTimeout } from "../utils/promise-timeout.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
+import { SessionAuthorization } from "./authorization/index.js";
 import {
   createRequireBearerMiddleware,
   resolveAgentMcpCaller,
@@ -1228,7 +1233,7 @@ async function assemblePaseoDaemon({
   const ensureWorkspaceForCreateExternal = async (
     cwd: string,
     firstAgentContext?: FirstAgentContext,
-    context?: { background?: boolean; callerWorkspaceId?: string },
+    context?: { background?: boolean; callerWorkspaceId?: string; notifications?: "on" | "off" },
   ): Promise<string> => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
       cwd,
@@ -1270,7 +1275,7 @@ async function assemblePaseoDaemon({
   const ensureWorkspaceForCreateAndBroadcastExternal = async (
     cwd: string,
     firstAgentContext?: FirstAgentContext,
-    context?: { background?: boolean; callerWorkspaceId?: string },
+    context?: { background?: boolean; callerWorkspaceId?: string; notifications?: "on" | "off" },
   ): Promise<string> => {
     const workspaceId = await ensureWorkspaceForCreateExternal(cwd, firstAgentContext, context);
     await emitWorkspaceUpdatesExternal([workspaceId]);
@@ -1694,6 +1699,7 @@ async function assemblePaseoDaemon({
 
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
+    hostAuthorization?: SessionAuthorization,
   ): PaseoToolHostDependencies => ({
     changeRequestWatches,
     finishSubscriptions: () => finishSubscriptions,
@@ -1723,6 +1729,8 @@ async function assemblePaseoDaemon({
       );
       return pluginRuntime.resolveTargetUsageReports(scopes, { maxWaitMs: 1500 });
     },
+    ...(hostAuthorization ? { hostAuthorization } : {}),
+    replyRuleFilteringEnabled: hostAuthorization !== undefined,
     github,
     workspaceGitService,
     worktreeManagers: pluginRuntime,
@@ -1737,6 +1745,24 @@ async function assemblePaseoDaemon({
     lifecycle: pluginRuntime,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,
+    updateWorkspaceNotifications: async (workspaceId, notifications) => {
+      const workspace = await setWorkspaceNotifications(
+        workspaceRegistry,
+        workspaceId,
+        notifications,
+      );
+      if (workspace) {
+        try {
+          await emitWorkspaceUpdatesExternal([workspaceId]);
+        } catch (error) {
+          logger.warn(
+            { err: error, workspaceId },
+            "Failed to publish workspace descriptor after notification policy update",
+          );
+        }
+      }
+      return workspace;
+    },
     projectRegistry,
     workspaceRuntimeStore,
     getArchivingAt: (workspaceId) => workspaceArchiveOperations.getArchivingAt(workspaceId),
@@ -1772,6 +1798,7 @@ async function assemblePaseoDaemon({
     ensureWorkspaceForCreate: createAgentCommandDependencies.ensureWorkspaceForCreate,
     createPaseoWorktree: createAgentCommandDependencies.createPaseoWorktree,
     toolsConfig: getCurrentToolsConfig(),
+    workspaceNotificationsEnabled: WORKSPACE_NOTIFICATIONS_ENABLED,
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
     browserToolsBroker,
     paseoToolPolicy:

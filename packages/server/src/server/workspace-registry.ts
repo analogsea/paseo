@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 
 import type { Logger } from "pino";
 import { z } from "zod";
+import { WorkspaceNotificationsSchema } from "@getpaseo/protocol/messages";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
 import { applyRecordPatch } from "./record-patch.js";
@@ -111,6 +112,7 @@ const PersistedWorkspaceRecordSchema = z.object({
   untrustedSource: UntrustedWorkspaceSourceSchema.optional(),
   // Public discovery visibility. Contents retain their ordinary lifecycle.
   background: z.boolean().optional().default(false),
+  notifications: WorkspaceNotificationsSchema.optional().default("on"),
 });
 
 export type PersistedProjectRecord = z.infer<typeof PersistedProjectRecordSchema>;
@@ -953,6 +955,7 @@ export function createPersistedWorkspaceRecord(input: {
   metadata?: Record<string, JsonValue>;
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
+  notifications?: "on" | "off";
 }): PersistedWorkspaceRecord {
   const { background, worktreeManagerPluginId, ...rest } = input;
   return PersistedWorkspaceRecordSchema.parse({
@@ -971,6 +974,7 @@ export function createPersistedWorkspaceRecord(input: {
     ...(input.metadata !== undefined
       ? { metadata: applyRecordPatch<JsonValue>({}, input.metadata) }
       : {}),
+    notifications: input.notifications ?? "on",
   });
 }
 

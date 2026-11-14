@@ -9,6 +9,7 @@ export interface WorkspaceRow {
   status: WorkspaceDescriptorPayload["status"];
   cwd: string;
   background: boolean;
+  notifications: "on" | "off";
 }
 
 export const workspaceSchema: OutputSchema<WorkspaceRow> = {
@@ -20,6 +21,7 @@ export const workspaceSchema: OutputSchema<WorkspaceRow> = {
     { header: "ISOLATION", field: "isolation", width: 10 },
     { header: "STATUS", field: "status", width: 10 },
     { header: "CWD", field: "cwd", width: 42 },
+    { header: "NOTIFICATIONS", field: "notifications", width: 13 },
   ],
 };
 
@@ -41,5 +43,6 @@ export function toWorkspaceRow(workspace: WorkspaceDescriptorPayload): Workspace
     status: workspace.status,
     cwd: workspace.workspaceDirectory,
     background: workspace.background === true,
+    notifications: workspace.notifications ?? "on",
   };
 }

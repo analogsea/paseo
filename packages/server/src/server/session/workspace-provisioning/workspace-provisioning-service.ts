@@ -46,6 +46,7 @@ export interface ImportWorkspaceResult<T> {
 }
 
 interface CreateDirectoryWorkspaceContext {
+  notifications?: "on" | "off";
   expectsInitialAgent?: boolean;
   workspaceId?: string;
   metadata?: Record<string, JsonValue>;
@@ -66,6 +67,7 @@ export interface CreateWorktreeWorkspaceInput {
   worktreeManagerPluginId?: string | null;
   title: string | null;
   metadata?: Record<string, JsonValue>;
+  notifications?: "on" | "off";
   expectsInitialAgent?: boolean;
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
@@ -350,6 +352,7 @@ export function createWorkspaceProvisioningService(deps: {
       metadata: input.metadata,
       createdAt: timestamp,
       updatedAt: timestamp,
+      notifications: input.notifications,
       ...(input.untrustedSource ? { untrustedSource: input.untrustedSource } : {}),
       ...(await resolveCreationMetadata(input)),
     });
