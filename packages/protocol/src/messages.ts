@@ -290,8 +290,8 @@ const MutableRelayConfigSchema = z
   })
   .passthrough();
 
-export const ReplyRuleSchema = z.object({ source: z.string(), flags: z.string() }).strict();
-export type ReplyRule = z.infer<typeof ReplyRuleSchema>;
+import { ReplyRuleSchema } from "./reply-rule.js";
+export { ReplyRuleSchema, type ReplyRule } from "./reply-rule.js";
 
 export const MutableDaemonConfigSchema = z
   .object({

@@ -20,6 +20,7 @@ import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protoco
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
+import { ReplyRuleSchema } from "@getpaseo/protocol/reply-rule";
 import { ReplyRuleMatcher } from "./agent/reply-rule-matcher.js";
 
 // config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
