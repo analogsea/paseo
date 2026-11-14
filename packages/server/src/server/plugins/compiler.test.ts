@@ -1,12 +1,14 @@
 import { execFile, fork, type ForkOptions } from "node:child_process";
+import { once } from "node:events";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
+import { Worker } from "node:worker_threads";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
 import {
@@ -144,6 +146,36 @@ async function createRootAlias(directory: string): Promise<string> {
   await symlink(directory, rootAlias, process.platform === "win32" ? "junction" : "dir");
   return rootAlias;
 }
+
+describe("plugin compiler worker", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Terminating the isolate leaves esbuild's service child unreaped (a zombie per batch), so an
+  // idle worker must stop esbuild and exit on its own. Proven against real ps output in the PR;
+  // under vitest, tsx's own esbuild in the worker would mask that signal.
+  it("lets the idle worker exit on its own instead of terminating it", async () => {
+    const terminate = vi.spyOn(Worker.prototype, "terminate");
+    const shutDown: Worker[] = [];
+    const postMessage = Worker.prototype.postMessage;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+      this: Worker,
+      message: unknown,
+      transferList?: readonly Transferable[],
+    ) {
+      if ((message as { kind?: string } | null)?.kind === "shutdown") shutDown.push(this);
+      return postMessage.call(this, message, transferList);
+    });
+
+    await compilePlugin(await createSplitPlugin());
+    await vi.waitFor(() => expect(shutDown).toHaveLength(1), { timeout: 5_000 });
+    const [exitCode] = (await once(shutDown[0]!, "exit")) as [number];
+
+    expect(exitCode).toBe(0);
+    expect(terminate).not.toHaveBeenCalled();
+  }, 20_000);
+});
 
 describe("plugin runtime entries", () => {
   it("builds the same server bundle from unrelated launch directories", async () => {
