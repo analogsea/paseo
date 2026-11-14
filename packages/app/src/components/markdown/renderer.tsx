@@ -54,12 +54,12 @@ const FIND_MD4C_FLAGS = { ...MD4C_FLAGS, highlight: true };
 const JOINED_FIND_MD4C_FLAGS = { ...JOINED_SOFT_BREAKS_MD4C_FLAGS, highlight: true };
 
 const markdownStyle =
-  ({ compact, muted, blockGap }: { compact: boolean; muted: boolean; blockGap: number }) =>
+  ({ compact, muted, blockGap, imageMaxHeight }: { compact: boolean; muted: boolean; blockGap: number; imageMaxHeight?: number }) =>
   (theme: Theme) =>
     createMarkdownStyles(theme, {
       compact,
       muted,
-      blockGap,
+      blockGap, imageMaxHeight,
     });
 const regularCompactLayoutStyle = markdownStyle({
   compact: false,
@@ -92,15 +92,18 @@ const compactMutedWideLayoutStyle = markdownStyle({
   blockGap: MARKDOWN_BLOCK_GAP.wide,
 });
 
-function pickMarkdownStyle({
+const dialogStyle = markdownStyle({compact:true, muted:false, blockGap:MARKDOWN_BLOCK_GAP.compact, imageMaxHeight:240});
+const dialogMutedStyle = markdownStyle({compact:true, muted:true, blockGap:MARKDOWN_BLOCK_GAP.compact, imageMaxHeight:240});
+function pickMarkdownStyle({ dialog,
   compact,
   muted,
   isCompactLayout,
 }: {
   compact: boolean;
   muted: boolean;
-  isCompactLayout: boolean;
+  isCompactLayout: boolean; dialog:boolean;
 }) {
+  if (dialog) return muted ? dialogMutedStyle : dialogStyle;
   if (!compact) return isCompactLayout ? regularCompactLayoutStyle : regularWideLayoutStyle;
   if (muted) {
     return isCompactLayout ? compactMutedCompactLayoutStyle : compactMutedWideLayoutStyle;
@@ -113,6 +116,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   compact?: boolean;
   /** Muted text colour. Compact surfaces only. */
   muted?: boolean;
+  /** Compact text with images capped for a dialog; implies compact. */
+  dialog?: boolean;
   selectable?: boolean;
   streaming?: boolean;
   agentCommands?: boolean;
@@ -268,6 +273,7 @@ const MarkdownPart = memo(function MarkdownPart({
   highlight = false,
   compact = false,
   muted = false,
+  dialog = false,
   selectable = true,
   streaming = false,
   preStabilized = false,
@@ -374,7 +380,7 @@ const MarkdownPart = memo(function MarkdownPart({
               <MarkdownText
                 key={`${segment.kind}:${segment.id}`}
                 markdown={segment.source}
-                uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
+                uniProps={pickMarkdownStyle({ compact, muted, dialog, isCompactLayout })}
                 flavor="github"
                 selectable={selectable}
                 md4cFlags={softBreaks === "join" ? (highlight ? JOINED_FIND_MD4C_FLAGS : JOINED_SOFT_BREAKS_MD4C_FLAGS) : (highlight ? FIND_MD4C_FLAGS : MD4C_FLAGS)}
