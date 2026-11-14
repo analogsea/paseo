@@ -10,6 +10,7 @@ import { deriveWorkspaceTabModel } from "@/screens/workspace/workspace-tab-model
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useAppSettings } from "@/hooks/use-settings";
 import { dispatchComposerAgentMessage } from "@/composer/actions";
+import { resolveImmediateTurnBehavior } from "@/composer/input/state";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { useSessionStore, selectAgentOptimisticSteerContext } from "@/stores/session-store";
 import { FLOATING_ACTION_BUTTON_CLEARANCE } from "@/components/ui/floating-action-button";
@@ -73,7 +74,7 @@ export function useReviewFeedback(input: {
         send: async (recipient, attachment) => {
           const { client: targetClient, sendBehavior } = live.current;
           if (!targetClient) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
-          const activeTurnBehavior = sendBehavior === "steer" ? "steer" : "interrupt";
+          const activeTurnBehavior = resolveImmediateTurnBehavior(sendBehavior);
           await dispatchComposerAgentMessage({
             client: targetClient,
             agentId: recipient.agentId,

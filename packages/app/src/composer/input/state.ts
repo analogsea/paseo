@@ -5,13 +5,21 @@ import type { MessagePayload, TextReplacement } from "@/composer/types";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
+/**
+ * What a send does to a running turn. Only the Interrupt setting interrupts; Queue steers
+ * whatever skips the queue, and Stop is how its users interrupt.
+ */
+export function resolveImmediateTurnBehavior(sendBehavior: SendBehavior): ActiveTurnBehavior {
+  return sendBehavior === "interrupt" ? "interrupt" : "steer";
+}
+
 export function resolveActiveSendBehavior(
   sendBehavior: SendBehavior,
   hasPendingPermission: boolean,
   hostHasMessageQueue: boolean,
 ): SendBehavior {
   if (sendBehavior !== "queue") return sendBehavior;
-  if (hasPendingPermission) return "interrupt";
+  if (hasPendingPermission) return "steer";
   // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
   // Steering keeps the running turn alive on a host that cannot hold the message.
   return hostHasMessageQueue ? "queue" : "steer";
