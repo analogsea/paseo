@@ -1,6 +1,7 @@
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
+import type { UsageSpendSummaryPayload } from "@getpaseo/protocol/messages";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { withProjectOwnership } from "./project-ownership";
@@ -245,6 +246,7 @@ export interface SeedDaemonClient {
   schedulePause(input: { id: string }): Promise<unknown>;
   scheduleResume(input: { id: string }): Promise<unknown>;
   scheduleDelete(input: { id: string }): Promise<unknown>;
+  getSpendSummary(options?: { timeZone?: string }): Promise<UsageSpendSummaryPayload>;
 }
 
 export async function connectSeedClient(options?: {
