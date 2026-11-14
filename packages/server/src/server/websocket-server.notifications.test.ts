@@ -105,6 +105,7 @@ function createServer(
   workspaceRegistry?: WorkspaceRegistry,
   daemonConfigStoreOverrides?: Record<string, unknown>,
   customPushSender?: PushNotificationSender,
+  agentStorageRecord: { title: string } | null = null,
 ) {
   const pushNotifications = new RecordingPushNotificationSender();
   const sender = customPushSender ?? pushNotifications;
@@ -141,7 +142,7 @@ function createServer(
     createStub<pino.Logger>(logger),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    createStub<AgentStorage>({ onRecordChange: () => () => {} }),
+    createStub<AgentStorage>({ onRecordChange: () => () => {}, get: vi.fn(async () => agentStorageRecord) }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
@@ -306,19 +307,25 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     expect(pushNotifications.sent).toHaveLength(1);
   });
 
-  it("uses assistant preview text for push notifications with markdown removed", async () => {
+  it("titles push notifications by thread with markdown-free assistant previews", async () => {
     const getLastAssistantMessage = vi.fn(
       async () => "**Done**. Updated `README.md` and [link](https://example.com).",
     );
-    const { server, pushNotifications } = createServer({
-      getAgent: vi.fn(() => ({
-        config: { title: null },
-        cwd: "/tmp/worktree",
-        workspaceId: WORKSPACE_ID,
-        pendingPermissions: new Map(),
-      })),
-      getLastAssistantMessage,
-    });
+    const { server, pushNotifications } = createServer(
+      {
+        getAgent: vi.fn(() => ({
+          config: { title: null },
+          cwd: "/tmp/worktree",
+          workspaceId: WORKSPACE_ID,
+          pendingPermissions: new Map(),
+        })),
+        getLastAssistantMessage,
+      },
+      undefined,
+      undefined,
+      undefined,
+      { title: "Fix login redirect" },
+    );
 
     await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
       agentId: "agent-1",
@@ -330,7 +337,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
 
     expect(pushNotifications.sent).toEqual([
       {
-        title: "Agent finished",
+        title: "Fix login redirect",
         body: "Done. Updated README.md and link.",
         data: {
           serverId: "srv-test",
@@ -389,6 +396,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       ]),
     );
     const workspaceRegistry = createStub<WorkspaceRegistry>({
+      subscribeToMutations: () => () => {},
       get: vi.fn(async (workspaceId) => workspaces.get(workspaceId) ?? null),
     });
     const { server, pushNotifications } = createServer(
@@ -451,6 +459,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
   it("reads the current rule matcher after asynchronous notification lookups", async () => {
     let resolveWorkspace: (workspace: null) => void = () => undefined;
     const workspaceRegistry = createStub<WorkspaceRegistry>({
+      subscribeToMutations: () => () => {},
       get: vi.fn(
         () =>
           new Promise<null>((resolve) => {
@@ -791,6 +800,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       });
       const workspaces = new Map<string, PersistedWorkspaceRecord>([[WORKSPACE_ID, workspace]]);
       const workspaceRegistry = createStub<WorkspaceRegistry>({
+        subscribeToMutations: () => () => {},
         get: vi.fn(async (workspaceId) => workspaces.get(workspaceId) ?? null),
       });
       const getLastAssistantMessage = vi.fn(() => assistantMessage);

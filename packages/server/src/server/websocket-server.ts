@@ -3904,11 +3904,13 @@ export class VoiceAssistantWebSocketServer {
       params.reason === "finished" && params.finishedTurnId !== undefined
         ? await this.agentManager.getLastAssistantMessage(params.agentId, params.finishedTurnId)
         : null;
+    const storedAgent = await this.agentStorage.get(params.agentId);
     const notification = buildAgentAttentionNotificationPayload({
       reason: params.reason,
       serverId: this.serverId,
       workspaceId,
       agentId: params.agentId,
+      agentTitle: storedAgent?.title,
       assistantMessage,
       permissionRequest: findLatestPermissionRequest(agent.pendingPermissions),
     });
