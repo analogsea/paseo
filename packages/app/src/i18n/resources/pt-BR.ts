@@ -7,6 +7,9 @@ export const ptBR: TranslationResources = {
     empty: "Nenhum resultado",
     failed: "Falha na pesquisa: {{message}}",
   },
+  nativePermissions: en.nativePermissions,
+  nativeBrowser: en.nativeBrowser,
+  nativeNotifications: en.nativeNotifications,
   paneFind: {
     connectionFailure:
       "Não foi possível pesquisar nesta conversa. Verifique a conexão com o host e tente novamente.",
@@ -376,6 +379,8 @@ export const ptBR: TranslationResources = {
       copyQuote: "Copiar citação",
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
+      selectText: "Selecionar texto",
+      selectTextTruncated: "Mostrando os primeiros 50.000 caracteres. Copiar turno copia tudo.",
       copyMessage: "Copiar mensagem",
       forkMenu: "Bifurcar mensagem",
       turnStats: "Estatísticas do turno",
@@ -2819,7 +2824,7 @@ export const ptBR: TranslationResources = {
     editor: {
       title: "Editor",
       vimKeybindings: "Atalhos do Vim",
-      vimHint: "Aplica-se a arquivos-fonte na web e no desktop.",
+      vimHint: "Aplica-se a arquivos-fonte no editor.",
     },
     files: {
       title: "Arquivos",
@@ -3285,7 +3290,6 @@ export const ptBR: TranslationResources = {
     shortcuts: {
       dialogTitle: "Atalhos",
       searchPlaceholder: "Pesquisar atalhos",
-      unavailableOnMobile: "Atalhos de teclado estão disponíveis apenas no desktop",
       capturePrompt: "Pressione o atalho...",
       captureIndexPrompt: "Termine com um número de 1 a 9.",
       captureRefused:

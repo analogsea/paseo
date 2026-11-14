@@ -1,7 +1,6 @@
 import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
-import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
@@ -82,6 +81,7 @@ import { CommunityLinks } from "@/components/community-links";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
+import { NotificationsSection as PlatformNotificationsSection } from "@/screens/settings/notifications/notifications-section";
 import { BrowserDataSection } from "@/desktop/browser/settings/browser-data-section";
 import { ExternalAppLinksRow } from "@/desktop/components/external-app-links-row";
 import { getExternalProtocolApprovalsHandle } from "@/external-protocol";
@@ -163,6 +163,8 @@ import { returnFromSettings, type SettingsView } from "@/navigation/settings-nav
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
+import { isSettingsSectionAvailable } from "@/screens/settings/section-availability";
+import { useKeyboardShortcutsAvailable } from "@/keyboard/availability";
 
 // ---------------------------------------------------------------------------
 // View model
@@ -171,7 +173,7 @@ import { builtinSidebarNavIcon } from "@/sidebar-nav";
 interface SidebarSectionItem {
   id: SettingsSectionSlug;
   labelKey: string;
-  icon: ComponentType<{ size: number; color: string }>;
+  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
   desktopOnly?: boolean;
   webOnly?: boolean;
   hardwareKeyboardOnly?: boolean;
@@ -199,7 +201,6 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
     id: "shortcuts",
     labelKey: "settings.sections.shortcuts",
     icon: Keyboard,
-    hardwareKeyboardOnly: true,
     Content: KeyboardShortcutsSection,
   },
   {
@@ -213,10 +214,10 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
 function isSectionAvailable(
   item: SidebarSectionItem,
   isDesktopApp: boolean,
-  hardwareKeyboardPresent: boolean,
+  keyboardShortcutsAvailable: boolean,
 ): boolean {
-  if (item.hardwareKeyboardOnly && !hardwareKeyboardPresent) return false;
-  return (!item.desktopOnly || isDesktopApp) && (!item.webOnly || isWeb);
+  if (item.id === "shortcuts") return keyboardShortcutsAvailable;
+  return isSettingsSectionAvailable(item.id, { isDesktopApp, isWeb, keyboardShortcutsAvailable });
 }
 
 interface HostSectionItem {
@@ -1155,9 +1156,9 @@ function SettingsSidebar({
   const hasHosts = sortedHosts.length > 0;
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
   const isDesktopApp = isElectronRuntime();
-  const hardwareKeyboardPresent = useHardwareKeyboardPresent();
+  const shortcutsAvailable = useKeyboardShortcutsAvailable();
   const items = SIDEBAR_SECTION_ITEMS.filter((item) =>
-    isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent),
+    isSectionAvailable(item, isDesktopApp, shortcutsAvailable),
   );
   const insets = useSafeAreaInsets();
   const isCompact = useIsCompactFormFactor();
@@ -1443,7 +1444,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const [isPlaybackTestRunning, setIsPlaybackTestRunning] = useState(false);
   const [playbackTestResult, setPlaybackTestResult] = useState<string | null>(null);
   const isDesktopApp = isElectronRuntime();
-  const hardwareKeyboardPresent = useHardwareKeyboardPresent();
+  const shortcutsAvailable = useKeyboardShortcutsAvailable();
   const isNixManagedApp = isNixManagedDesktopInstallation();
   const preferencesTransferMode = preferencesMigrationMode();
   const appVersion = resolveAppVersion();
@@ -1723,7 +1724,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     }
     if (view.kind === "section") {
       const item = SIDEBAR_SECTION_ITEMS.find((candidate) => candidate.id === view.section);
-      if (!item || !isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent)) return null;
+      if (!item || !isSectionAvailable(item, isDesktopApp, shortcutsAvailable)) return null;
       switch (view.section) {
         case "general":
           return (
@@ -1749,13 +1750,14 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
               {isWeb ? <EditorSection /> : null}
               <TerminalSection />
               <FilesSection />
-              {isDesktopApp ? <BrowserDataSection /> : null}
+              {isDesktopApp || !isWeb ? <BrowserDataSection /> : null}
             </>
           );
         case "notifications":
           return (
             <>
               <NotificationsSection />
+              {!isWeb ? <PlatformNotificationsSection /> : null}
               {isDesktopApp ? <DesktopPermissionsSection /> : null}
             </>
           );

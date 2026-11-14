@@ -132,6 +132,8 @@ interface UserMessageProps {
   isLastInGroup?: boolean;
   isPending?: boolean;
   disableOuterSpacing?: boolean;
+  /** The stream item this renders, so native chat find can mark its occurrence. */
+  findItemId?: string;
 }
 
 const MessageOuterSpacingContext = createContext(false);
@@ -473,6 +475,7 @@ export const UserMessage = memo(function UserMessage({
   isLastInGroup = true,
   isPending = false,
   disableOuterSpacing,
+  findItemId,
 }: UserMessageProps) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const { t } = useTranslation();
@@ -484,6 +487,28 @@ export const UserMessage = memo(function UserMessage({
     [lightboxMetadata],
   );
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
+  const findHighlight = useChatFindItemHighlight(findItemId);
+  const findParts = useMemo(
+    () => (findHighlight ? splitTextForMatches(message, searchPattern(findHighlight.query)) : null),
+    [findHighlight, message],
+  );
+  const messageText = useMemo(
+    () =>
+      findParts && findHighlight ? renderMatchParts(findParts, findHighlight.index, Text) : message,
+    [findHighlight, findParts, message],
+  );
+  const findAnchor = useMemo(
+    () =>
+      findParts && findHighlight && findItemId !== undefined
+        ? {
+            itemId: findItemId,
+            index: findHighlight.index,
+            offset: matchPartsOffset(findParts, findHighlight.index),
+          }
+        : null,
+    [findHighlight, findItemId, findParts],
+  );
+  const findAnchorText = useChatFindAnchorText(findAnchor);
   const hasText = message.trim().length > 0;
   const hasImages = images.length > 0;
   const hasAttachments = attachments.length > 0;
@@ -583,11 +608,13 @@ export const UserMessage = memo(function UserMessage({
             ) : null}
             {hasText ? (
               <AppearanceText
+                ref={findAnchorText.textRef}
                 selectable
                 style={userMessageStylesheet.text}
                 dataSet={MESSAGE_TEXT_DATASET}
+                onTextLayout={findAnchor ? findAnchorText.onTextLayout : undefined}
               >
-                {message}
+                {messageText}
               </AppearanceText>
             ) : null}
           </MessagePreview>
@@ -755,6 +782,12 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
           {hasMetrics ? <TurnMetricsButton metrics={metrics} /> : null}
         </View>
       ) : null}
+      {isNative && getContent ? (
+        <TurnSelectTextButton
+          getContent={getContent}
+          containerStyle={assistantTurnFooterStylesheet.copyButton}
+        />
+      ) : null}
       {primaryLabel ? (
         <Pressable
           style={assistantTurnFooterStylesheet.labelButton}
@@ -844,6 +877,8 @@ interface AssistantMessageProps {
   client?: DaemonClient | null;
   spacing?: "default" | "compactTop" | "compactBottom" | "compactBoth";
   phase: MarkdownPhase;
+  /** The stream item this renders, so native chat find can mark its occurrence. */
+  findItemId?: string;
 }
 
 export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
@@ -922,6 +957,43 @@ interface TurnCopyButtonProps {
   accessibilityLabel?: string;
   copiedAccessibilityLabel?: string;
 }
+
+/**
+ * Native only: rendered text selection copies plain text, so this opens the turn's
+ * Markdown source, where any part selected keeps its syntax.
+ */
+const TurnSelectTextButton = memo(function TurnSelectTextButton({
+  getContent,
+  containerStyle,
+}: {
+  getContent: () => string;
+  containerStyle?: StyleProp<ViewStyle>;
+}) {
+  const { t } = useTranslation();
+  const [content, setContent] = useState<string | null>(null);
+  const handleOpen = useCallback(() => setContent(getContent()), [getContent]);
+  const handleClose = useCallback(() => setContent(null), []);
+  const pressableStyle = useMemo(
+    () => [turnCopyButtonStylesheet.container, containerStyle],
+    [containerStyle],
+  );
+  return (
+    <>
+      <Pressable
+        onPress={handleOpen}
+        style={pressableStyle}
+        accessibilityRole="button"
+        accessibilityLabel={t("message.actions.selectText")}
+        testID="turn-select-text"
+      >
+        <TextCursor size={ICON_SIZE.sm} color={turnCopyButtonStylesheet.iconColor.color} />
+      </Pressable>
+      {content === null ? null : (
+        <TurnSourceSheet visible content={content} onClose={handleClose} />
+      )}
+    </>
+  );
+});
 
 export const TurnCopyButton = memo(function TurnCopyButton({
   getContent,
@@ -1110,6 +1182,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   client,
   spacing = "default",
   phase,
+  findItemId,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
   const renderedMessage = useMemo(
