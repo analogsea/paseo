@@ -16,7 +16,7 @@ import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { useChatFindAnchorView } from "@/agent-stream/chat-find/anchor";
-import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import { useAttachmentLightbox } from "@/components/attachment-lightbox-context";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
@@ -292,7 +292,7 @@ const MarkdownPart = memo(function MarkdownPart({
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
-  const { markdown, imageSources, linkRecognition, linkSource } = useMarkdownSource(
+  const { markdown, imageSources, imageAttachments, linkRecognition, linkSource } = useMarkdownSource(
     stabilizedText,
     resolveHostImageContext(destinations, imageContext, environment),
     {
@@ -305,7 +305,7 @@ const MarkdownPart = memo(function MarkdownPart({
   );
   const { t } = useTranslation();
   const toast = useOptionalToast();
-  const [image, setImage] = useState<ImageLightboxSource | null>(null);
+  const { open: openLightbox, localLightbox } = useAttachmentLightbox();
   // What a link is, for pressing it and for its menu alike.
   const readLink = useStableEvent(({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
     if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
@@ -351,9 +351,12 @@ const MarkdownPart = memo(function MarkdownPart({
     return { kind: "path", source: link.source, inspection, workspace };
   });
   const pressImage = useStableEvent(({ url }: { url: string }) => {
-    if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
+    if (url === PENDING_MARKDOWN_IMAGE) return;
+    const attachment = imageAttachments[url];
+    openLightbox(
+      attachment ? { type: "attachment", metadata: attachment } : { type: "uri", uri: url },
+    );
   });
-  const closeImage = useStableEvent(() => setImage(null));
   const isCompactLayout = useIsCompactFormFactor();
   const segments = useMemo(
     () =>
@@ -389,7 +392,7 @@ const MarkdownPart = memo(function MarkdownPart({
           )}
         </MarkdownBlockStack>
       </LinkMenu>
-      {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
+      {localLightbox}
     </MarkdownStreamingContext.Provider>
   );
 });
