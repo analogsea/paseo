@@ -6399,6 +6399,10 @@ class ClaudeAgentSession implements AgentSession {
     return this.historyReady;
   }
 
+  private async loadPersistedHistory(
+    sessionId: string,
+    pendingRewind?: { leafUuid: string | null },
+  ): Promise<void> {
   private async loadPersistedHistory(sessionId: string): Promise<void> {
     let historyPath: string | null = null;
     this.replayingHistory = true;
@@ -6432,7 +6436,7 @@ class ClaudeAgentSession implements AgentSession {
           this.persistedHistory = [...this.persistedHistory, ...timeline];
           this.historyPending = true;
         }
-      });
+      }, { pendingRewind });
     } catch (error) {
       this.resetPersistedHistoryReplayState();
       if (historyPath && isMissingTranscriptError({ error, historyPath })) {

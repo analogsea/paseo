@@ -5,6 +5,7 @@ import {
   type FrameCodec,
 } from "@getpaseo/protocol/frame-transport";
 import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
+import type { FinishSubscriptions } from "./agent/finish-subscriptions/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   createAgentMessageDelivery,
@@ -278,6 +279,8 @@ function resolveSuspendGapDetector(
   if (wsConfig.suspendGapDetector) return wsConfig.suspendGapDetector;
   if (wsConfig.monotonicNow) return new SuspendGapDetector({ now: monotonicNow });
   return sharedSuspendGapDetector;
+  /** Lets CLI sends and creates with notifyOnFinish register finish callbacks. */
+  finishSubscriptions?: () => FinishSubscriptions;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -768,6 +771,7 @@ export class VoiceAssistantWebSocketServer {
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
   readonly agentQueue: AgentQueueBackend;
   private readonly archiveHeads: ArchiveHeads;
+  private readonly finishSubscriptions: (() => FinishSubscriptions) | undefined;
   private readonly creationService: CreationService;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -923,6 +927,7 @@ export class VoiceAssistantWebSocketServer {
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
     this.monotonicNow = wsConfig.monotonicNow ?? (() => performance.now());
     this.suspendGapDetector = resolveSuspendGapDetector(wsConfig, this.monotonicNow);
+    this.finishSubscriptions = wsConfig.finishSubscriptions;
     this.serverId = serverId;
     if (typeof daemonVersion !== "string" || daemonVersion.trim().length === 0) {
       throw new MissingDaemonVersionError();
@@ -2093,6 +2098,7 @@ export class VoiceAssistantWebSocketServer {
       agentMessages: this.agentMessages,
       agentQueue: this.agentQueue,
       archiveHeads: this.archiveHeads,
+      finishSubscriptions: this.finishSubscriptions,
       creationService: this.creationService,
       projectRegistry: this.projectRegistry,
       workspaceRegistry: this.workspaceRegistry,

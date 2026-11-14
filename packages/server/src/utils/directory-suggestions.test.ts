@@ -8,6 +8,8 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import * as fsPromises from "node:fs/promises";
@@ -479,7 +481,10 @@ describe("searchDirectoryEntries", () => {
       }),
     ).resolves.toEqual([]);
 
+    const before = statSync(dynamicRoot);
     mkdirSync(path.join(dynamicRoot, "fresh-project"));
+    // Make cache invalidation deterministic on filesystems with coarse timestamps.
+    utimesSync(dynamicRoot, before.atime, new Date(before.mtimeMs + 2_000));
 
     await expect(
       searchDirectoryEntries({

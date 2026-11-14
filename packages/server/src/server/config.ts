@@ -657,6 +657,7 @@ export type ResolvedDaemonSettings = Pick<
   | "tools"
   | "mcpEnabled"
   | "mcpInjectIntoAgents"
+  | "agentToolsEnabled"
   | "usageEnabled"
   | "browserToolsEnabled"
   | "git"

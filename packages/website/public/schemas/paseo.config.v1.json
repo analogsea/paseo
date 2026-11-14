@@ -105,6 +105,15 @@
             }
           }
         },
+        "agentTools": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": {}
+        },
         "browserTools": {
           "type": "object",
           "properties": {
@@ -243,6 +252,8 @@
               "description": "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               "type": "boolean"
             },
+              "type": "boolean"
+            },
             "endpoint": {
               "type": "string"
             },
@@ -365,6 +376,22 @@
             "additionalProperties": false
           }
         ]
+      }
+    },
+    "replyRules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "flags": {
+            "type": "string"
+          }
+        },
+        "required": ["source", "flags"],
+        "additionalProperties": false
       }
     },
     "worktrees": {

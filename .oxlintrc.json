@@ -463,7 +463,7 @@
         ]
       }
     },
-    // useUnistyles burn-down: 74 files total; the 68 files below still enforce the raw-query ban.
+    // useUnistyles burn-down: 75 files total; the 69 files below still enforce the raw-query ban.
     {
       "files": [
         "packages/app/src/app/_layout.tsx",
@@ -669,6 +669,10 @@
         "packages/app/src/agent-skills/selection-sheet.tsx",
         "packages/app/src/agent-stream/chat-outline/rail.web.tsx",
         "packages/app/src/agent-stream/view.tsx",
+        "packages/app/src/android/preferences-migration/preferences-transfer-row.tsx",
+        "packages/app/src/android/preferences-migration/startup.tsx",
+        "packages/app/src/app/pair-scan.tsx",
+        "packages/app/src/changelog/internal/changelog-sheet.tsx",
         "packages/app/src/command-center/command-center.tsx",
         "packages/app/src/components/add-project-flow.tsx",
         "packages/app/src/components/agent-list.tsx",
@@ -716,6 +720,7 @@
         "packages/app/src/composer/index.tsx",
         "packages/app/src/composer/tracks.tsx",
         "packages/app/src/desktop/browser/pane/index.electron.tsx",
+        "packages/app/src/desktop/browser/pane/index.native.tsx",
         "packages/app/src/git/actions-split-button.tsx",
         "packages/app/src/git/commits-section/commit-row.tsx",
         "packages/app/src/git/commits-section/commits-section.tsx",

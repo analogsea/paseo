@@ -1,3 +1,4 @@
+import { View } from "react-native";
 import { useEffect, memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
@@ -14,6 +15,7 @@ import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useOptionalToast } from "@/contexts/toast-context";
+import { useChatFindAnchorView } from "@/agent-stream/chat-find/anchor";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -45,6 +47,11 @@ export type MarkdownSoftBreaks = "break" | "join";
 const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
 const MD4C_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
 const JOINED_SOFT_BREAKS_MD4C_FLAGS = { ...MD4C_FLAGS, hardSoftBreaks: false };
+import { FindCodeBlock } from "./find";
+import { splitMarkdownForFind, type MarkdownFind } from "./find-split";
+// Only a part carrying chat find's mark parses `==`; elsewhere it stays literal text.
+const FIND_MD4C_FLAGS = { ...MD4C_FLAGS, highlight: true };
+const JOINED_FIND_MD4C_FLAGS = { ...JOINED_SOFT_BREAKS_MD4C_FLAGS, highlight: true };
 
 const markdownStyle =
   ({ compact, muted, blockGap }: { compact: boolean; muted: boolean; blockGap: number }) =>
@@ -121,6 +128,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   softBreaks?: MarkdownSoftBreaks;
   /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
   occurrenceKey?: string;
+  /** Native chat find's selected occurrence; ignored while streaming. */
+  find?: MarkdownFind | null;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -138,6 +147,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
     [imageOccurrence, isEphemeral],
   );
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
+  if (props.find && !props.streaming) return <MarkdownFindParts {...props} imageOccurrence={imageOccurrence} ephemeralOccurrence={isEphemeral} find={props.find} />;
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
   // Without a head, the whole message is the first part.
   const parts =
@@ -183,6 +193,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
 });
 
 interface MarkdownPartProps extends MarkdownRendererProps {
+  highlight?: boolean;
   preStabilized?: boolean;
   /** Identity of the message's image acquisitions, shared by its parts. */
   imageOccurrence: string;
@@ -193,6 +204,28 @@ const CommandMarkdownPart = memo(function CommandMarkdownPart(props: MarkdownPar
   const commandHints = useAgentCommandHints();
   return <MarkdownPart {...props} commandHints={commandHints} />;
 });
+/**
+ * Draws the block holding chat find's occurrence apart from the rest, so reveal can
+ * measure it: Markdown with the occurrence highlighted, or a code block that marks it.
+ */
+function MarkdownFindParts({ find, ...props }: MarkdownPartProps & { find: MarkdownFind }) {
+  const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
+  const split = useMemo(() => splitMarkdownForFind(props.text, find.match), [props.text, find]);
+  // A code block measures the occurrence's own line; natively drawn Markdown cannot.
+  const anchorRef = useChatFindAnchorView(split.code ? null : find.anchor, split.fraction);
+  return (
+    <MarkdownBlockStack>
+      {split.head ? <Part {...props} text={split.head} /> : null}
+      <View ref={anchorRef} collapsable={false}>
+        {split.code ? (
+        ) : (
+          <Part {...props} text={split.block} highlight />
+        )}
+      </View>
+      {split.tail ? <Part {...props} text={split.tail} /> : null}
+    </MarkdownBlockStack>
+  );
+}
 
 type ReadMarkdownLink =
   | { kind: "web"; url: string }
@@ -231,6 +264,7 @@ function resolveHostImageContext(
 
 const MarkdownPart = memo(function MarkdownPart({
   text,
+  highlight = false,
   compact = false,
   muted = false,
   selectable = true,
@@ -241,6 +275,7 @@ const MarkdownPart = memo(function MarkdownPart({
   forgeShorthand = true,
   softBreaks = "break",
   commandHints = null,
+  find: _find,
   occurrenceKey: _occurrenceKey,
   imageOccurrence,
   ephemeralOccurrence,
@@ -338,7 +373,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
                 flavor="github"
                 selectable={selectable}
-                md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
+                md4cFlags={softBreaks === "join" ? (highlight ? JOINED_FIND_MD4C_FLAGS : JOINED_SOFT_BREAKS_MD4C_FLAGS) : (highlight ? FIND_MD4C_FLAGS : MD4C_FLAGS)}
                 linkRecognition={linkRecognition}
                 enableTaskListItemToggle={false}
                 enableLinkPreview={false}
