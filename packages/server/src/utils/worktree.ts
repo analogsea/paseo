@@ -1139,13 +1139,23 @@ export async function isPaseoOwnedWorktreeCwd(
   const relativePath = await getOwnershipRelativePath(worktreesBaseRoot, resolvedCwd);
 
   // Ownership is defined by the path living under <worktrees-root>/<hash>/<slug>[/...].
-  // The <hash>/<slug> prefix is Paseo-private — nothing else writes there — so the
-  // path shape alone is sufficient proof of ownership, even when git has already
-  // forgotten about the worktree.
+  // Under the default root the <hash>/<slug> prefix is Paseo-private — nothing else writes
+  // there — so the path shape alone is sufficient proof of ownership, even when git has
+  // already forgotten about the worktree. A custom `worktrees.root` can be a directory the
+  // user also fills by hand, so there a directory still on disk must sit under this
+  // repository's <hash>. A removed one has nothing left to delete.
   if (relativePath !== null) {
     const parts = relativePath.split(sep).filter((part) => part.length > 0);
-    if (parts.length >= 2) {
-      const worktreesRoot = join(worktreesBaseRoot, parts[0]);
+    const worktreesRoot = join(worktreesBaseRoot, parts[0] ?? "");
+    const ownedByShape =
+      parts.length >= 2 &&
+      (!options?.worktreesRoot ||
+        (repoRoot !== undefined && parts[0] === deriveShortAlphanumericHash(repoRoot)) ||
+        !(await stat(join(worktreesRoot, parts[1])).then(
+          () => true,
+          () => false,
+        )));
+    if (ownedByShape) {
       return {
         allowed: true,
         ...(repoRoot !== undefined ? { repoRoot } : {}),
