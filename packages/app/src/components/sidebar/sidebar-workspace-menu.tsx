@@ -39,6 +39,7 @@ import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu
 import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { bySizing } from "@/components/ui/control-geometry";
 import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
+import { WorkspaceNotificationsMenuItem } from "@/workspace-notifications/menu-item";
 import {
   workspaceServiceLabelKey,
   type WorkspaceServiceSummary,
@@ -251,6 +252,13 @@ function SidebarWorkspaceMenuItems({
         >
           {t("sidebar.workspace.actions.markAsUnread")}
         </WorkspaceMenuItem>
+      ) : null}
+      {serverId && workspaceId ? (
+        <WorkspaceNotificationsMenuItem
+          serverId={serverId}
+          workspaceId={workspaceId}
+          testID={`sidebar-workspace-menu-notifications-${workspaceKey}`}
+        />
       ) : null}
       {onTogglePin ? (
         <WorkspaceMenuItem

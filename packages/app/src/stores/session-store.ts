@@ -140,6 +140,7 @@ export interface WorkspaceDescriptor {
   background?: boolean;
   name: string;
   title?: string | null;
+  notifications?: NonNullable<WorkspaceDescriptorPayload["notifications"]>;
   pinnedAt?: string | null;
   labels?: string[];
   metadata?: Record<string, JsonValue>;
@@ -190,6 +191,7 @@ export function normalizeWorkspaceDescriptor(
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
     name: payload.name,
     title: payload.title ?? null,
+    notifications: payload.notifications ?? "on",
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],

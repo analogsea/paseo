@@ -1533,6 +1533,10 @@ export const ja: TranslationResources = {
         hideFromSidebar: "サイドバーから非表示",
         archiving: "アーカイブ中...",
         hiding: "非表示にしています...",
+        muteNotifications: "通知をミュート",
+        unmuteNotifications: "通知のミュートを解除",
+        updatingNotifications: "通知を更新中...",
+        updateHostForNotifications: "通知を管理するにはホストを更新してください。",
       },
       confirmations: {
         hideTitle: "ワークスペースを非表示にしますか？",
@@ -3495,6 +3499,31 @@ export const ja: TranslationResources = {
           reset: "リセット",
           save: "保存",
           saving: "保存中...",
+        replyRules: {
+          title: "返信通知ルール",
+          scope: "{{host}} のすべてのワークスペースに適用されます。",
+          help: "テキストを正規化せず RE2 検索で照合します。返信全体を対象にするにはアンカーを使います。最大 8 ルール、パターンは各 256 UTF-16 コード単位、対象は 16,384 です。i、m、u フラグは重複不可で、省略時は Unicode が有効です。",
+          source: "パターン",
+          flags: "フラグ",
+          add: "ルールを追加",
+          remove: "ルールを削除",
+          save: "ルールを保存",
+          saving: "保存中...",
+          clear: "すべてのルールを消去",
+          loading: "保存済みルールを読み込み中...",
+          empty: "保存済みの返信ルールはありません。",
+          unsupported: "返信通知ルールを管理するには、このホストを更新してください。",
+          disconnected: "返信通知ルールを管理するには、このホストに接続してください。",
+          readError:
+            "保存済みルールを読み取れません: {{error}}。アクセスエラーの場合は daemon.read 権限を確認してください。",
+          writeError:
+            "ルールを保存できません: {{error}}。アクセスエラーの場合は daemon.manage 権限を確認してください。",
+          conflict:
+            "編集中にこのホストのルールが変更されました。保存済みルールを再読み込みすると下書きは破棄されます。下書きを保持すると、次回の保存時に最新ルールを意図的に上書きできます。",
+          awaitingAuthority: "保存しました。このホストによるルール更新の確認を待っています...",
+          reload: "保存済みルールを再読み込み",
+          keep: "下書きを保持",
+          retry: "再試行",
         },
       },
       agents: {

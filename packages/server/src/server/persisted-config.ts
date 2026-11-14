@@ -20,6 +20,7 @@ import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protoco
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
+import { ReplyRuleMatcher } from "./agent/reply-rule-matcher.js";
 
 // config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
 // protocol are wire schemas there, which ignore unknown keys, so tighten them here.
@@ -392,6 +393,7 @@ export const PersistedConfigSchema = z
     pluginRegistries: PluginRegistriesSchema.optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, ConfigPluginSourceSchema).optional(),
+    replyRules: z.array(ReplyRuleSchema).optional(),
     worktrees: WorktreesConfigSchema.optional(),
     agents: z
       .object({
@@ -758,6 +760,12 @@ function serializePersistedConfig(config: PersistedConfig): string {
     throw new Error(`[Config] Invalid config to save:\n${issues}`);
   }
 
+  try {
+    ReplyRuleMatcher.compile(result.data.replyRules ?? []);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`[Config] Invalid reply rules: ${message}`, { cause: error });
+  }
   return JSON.stringify(result.data, null, 2) + "\n";
 }
 

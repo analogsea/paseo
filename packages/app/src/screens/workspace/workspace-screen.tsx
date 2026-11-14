@@ -522,6 +522,8 @@ function WorkspaceHeaderTitleBar({
           <WorkspaceHeaderMenuDesktop
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
+            serverId={normalizedServerId}
+            workspaceId={normalizedWorkspaceId}
             currentBranchName={currentBranchName}
             showWorkspaceSetup={showWorkspaceSetup}
             importAgentDisabled={importAgentDisabled}
@@ -3174,6 +3176,8 @@ function WorkspaceScreenContent({
           <WorkspaceHeaderMenuMobile
             pane={paneTabs?.actions.pane}
             onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
+            serverId={normalizedServerId}
+            workspaceId={normalizedWorkspaceId}
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
             scripts={compactHeaderScripts}

@@ -10,6 +10,7 @@ export interface WorkspaceCreateOptions extends CommandOptions {
   path?: string;
   project?: string;
   title?: string;
+  notifications?: "on" | "off";
   mode?: string;
   worktreeSlug?: string;
   newBranch?: string;
@@ -155,6 +156,7 @@ export async function runCreateCommand(
       ...(options.title ? { title: options.title } : {}),
       ...(options.background !== undefined ? { background: options.background } : {}),
       ...(callerAgentId ? { callerAgentId } : {}),
+      ...(options.notifications ? { notifications: options.notifications } : {}),
     });
     if (!payload.workspace) {
       throw new Error(payload.error ?? "Workspace creation failed");
