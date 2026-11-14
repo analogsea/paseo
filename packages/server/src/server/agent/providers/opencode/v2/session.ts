@@ -828,6 +828,10 @@ export class OpenCodeV2Session implements AgentSession {
       consumeAbort.dispose();
     }
   }
+  get skillRefreshGroup() {
+    return this.client;
+  }
+
   async canStopRuntime(): Promise<boolean> {
     if (this.closed || this.exited || this.reconnecting || this.turns.id || this.dirty)
       return false;
