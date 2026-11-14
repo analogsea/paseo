@@ -1,3 +1,4 @@
+import { getE2EWebOrigin } from "../web-url";
 import { promisify } from "node:util";
 import { once } from "node:events";
 import {
@@ -236,8 +237,8 @@ export async function startIsolatedHostDaemon(
         PASEO_SERVER_ID: serverId,
         PASEO_LISTEN: `127.0.0.1:${port}`,
         PASEO_CORS_ORIGINS: options.environment?.PASEO_CORS_ORIGINS
-          ? `http://localhost:${metroPort},${options.environment.PASEO_CORS_ORIGINS}`
-          : `http://localhost:${metroPort}`,
+          ? `${getE2EWebOrigin(Number(metroPort))},${options.environment.PASEO_CORS_ORIGINS}`
+          : `${getE2EWebOrigin(Number(metroPort))}`,
         PASEO_RELAY_ENABLED: options.mutableRelay ? undefined : "0",
         PASEO_NODE_ENV: "development",
         NODE_ENV: "development",

@@ -1,4 +1,5 @@
 import { warmMetro } from "./metro-warmup.mjs";
+import { getE2EWebBaseURL } from "./web-url";
 export { warmMetro } from "./metro-warmup.mjs";
 import { startStaticWebServer } from "./static-web-server";
 export { startStaticWebServer } from "./static-web-server";
@@ -127,6 +128,10 @@ export async function waitForMetro(port: number, options: WaitForServerOptions):
   await waitForServer(port, options, probeMetro);
 }
 
+export function metroNodeOptions(existing = process.env.NODE_OPTIONS): string {
+  return [existing, "--dns-result-order=ipv4first"].filter(Boolean).join(" ");
+}
+
 function startMetro(port: number, buffer: ReturnType<typeof createLineBuffer>): ChildProcess {
   const appDir = path.resolve(__dirname, "../..");
   const expoCli = require.resolve("expo/bin/cli");
@@ -139,6 +144,7 @@ function startMetro(port: number, buffer: ReturnType<typeof createLineBuffer>): 
       env: {
         ...process.env,
         BROWSER: "none",
+        NODE_OPTIONS: metroNodeOptions(),
         // Automation never opens native DevTools or installs its desktop shell.
         EXPO_UNSTABLE_HEADLESS: "1",
         ...(process.env.E2E_DESKTOP_RUNTIME === "1" ? { PASEO_WEB_PLATFORM: "electron" } : {}),
@@ -186,7 +192,7 @@ export async function startMetroServer(options?: {
       getRecentOutput: metroOutput.dump,
     });
     if (warm) {
-      await warmMetro(metroPort, { includeLazyChunks });
+      await warmMetro(metroPort, { includeLazyChunks, baseURL:getE2EWebBaseURL(metroPort) });
     }
     return {
       port: metroPort,
