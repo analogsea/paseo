@@ -3,6 +3,10 @@ import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { runArchiveCommand } from "./archive.js";
 import { runCreateCommand } from "./create.js";
+import { runInspectCommand } from "./inspect.js";
+import { createWorkspaceLabelCommand } from "./label.js";
+import { runRefsCommand, runValidateBranchCommand } from "./refs.js";
+import { runRecoverCommand } from "./recover.js";
 import { runLsCommand } from "./ls.js";
 import { runRenameCommand } from "./rename.js";
 import { runSetupCommand } from "./setup.js";
@@ -15,14 +19,22 @@ export function createWorkspaceCommand(): Command {
     workspace
       .command("setup")
       .description("Allow and run setup for a workspace")
-      .argument("<workspace-id>", "Workspace id"),
+      .argument("<workspace-id>", "Workspace id")
+      .option("--status", "Read setup status without running setup"),
   ).action(withOutput(runSetupCommand));
 
   addJsonAndDaemonHostOptions(
     workspace
       .command("create")
       .description("Create a workspace")
-      .requiredOption("--isolation <local|worktree>", "Workspace isolation")
+      .requiredOption(
+        "--isolation <local|worktree>",
+        "Register a local directory or create a managed worktree",
+      )
+      .addHelpText(
+        "after",
+        "\n--isolation local registers --path without creating a worktree. Returned isolation and workspace.kind reflect the directory's actual Git classification: an external linked worktree reports worktree even when registered with local. Classification does not establish Paseo ownership.",
+      )
       .option("--path <path>", "Local directory or source checkout (default: current)")
       .option("--project <id>", "Existing project id")
       .option("--title <title>", "Workspace title")
@@ -48,6 +60,13 @@ export function createWorkspaceCommand(): Command {
 
   addJsonAndDaemonHostOptions(
     workspace
+      .command("inspect")
+      .description("Inspect a workspace descriptor")
+      .argument("<workspace-id>", "Exact workspace id"),
+  ).action(withOutput(runInspectCommand));
+
+  addJsonAndDaemonHostOptions(
+    workspace
       .command("ls")
       .description("List active workspaces")
       .option("--background", "Include background workspaces"),
@@ -57,9 +76,10 @@ export function createWorkspaceCommand(): Command {
     workspace
       .command("rename")
       .description("Set a workspace's user-visible title")
-      .argument("<workspace-id>", "Workspace id")
+      .argument("[workspace-id]", "Workspace id")
       .argument("[title]", "New workspace title")
       .option("--reset", "Clear the title and revert to the branch or directory name")
+      .option("--current", "Rename the current agent's workspace")
       // Commander 12 accepts excess positionals by default, which would rename to
       // the first word of an unquoted multi-word title and silently drop the rest.
       .allowExcessArguments(false),
@@ -71,11 +91,48 @@ export function createWorkspaceCommand(): Command {
       .argument("<workspace-id>", "Workspace id")
       .addOption(
   ).action(withOutput(runUpdateCommand));
+
+  addJsonAndDaemonHostOptions(
+    workspace
       .command("archive")
-      .description("Archive a workspace and keep any worktree with uncommitted changes")
-      .argument("<workspace-id>", "Workspace id")
-      .option("--force", "Remove the worktree even if it has uncommitted changes"),
+      .description("Archive a workspace and everything it owns")
+      .addHelpText(
+        "after",
+        "\nExplicit archive deletes a Paseo-owned worktree, including dirty, untracked, and ignored files. External directories not owned by Paseo are preserved.\n\nArchiving your own workspace can terminate the invoking shell before a result is printed. Send the handoff first; use an external session for cleanup and verification.",
+      )
+      .argument("<workspace-id>", "Workspace id"),
   ).action(withOutput(runArchiveCommand));
 
+  workspace.addCommand(createWorkspaceLabelCommand());
+  addJsonAndDaemonHostOptions(
+    workspace
+      .command("recover")
+      .allowExcessArguments(false)
+      .description("Restore a recoverable workspace")
+      .argument("<workspace-id>")
+      .option("--inspect", "Read recovery availability without restoring"),
+  ).action(withOutput(runRecoverCommand));
+  addJsonAndDaemonHostOptions(
+    workspace
+      .command("refs")
+      .allowExcessArguments(false)
+      .description("Search branches and pull requests; forge is inferred from checkout")
+      .option("--path <cwd>", "Checkout directory on the host (default: current)")
+      .option("--query <query>", "Search query")
+      .addOption(
+        new Option("--kind <kind>", "Search only branches or pull requests").choices([
+          "pr",
+          "branch",
+        ]),
+      ),
+  ).action(withOutput(runRefsCommand));
+  addJsonAndDaemonHostOptions(
+    workspace
+      .command("validate-branch")
+      .allowExcessArguments(false)
+      .description("Validate an existing branch without switching it")
+      .argument("<branch>")
+      .option("--path <cwd>", "Checkout directory on the host (default: current)"),
+  ).action(withOutput(runValidateBranchCommand));
   return workspace;
 }

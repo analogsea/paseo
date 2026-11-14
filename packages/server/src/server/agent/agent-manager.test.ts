@@ -1,5 +1,6 @@
 import type { AttachedAgentTool, PluginSessionsRuntime } from "../plugins/agent-tools.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
+import { resolvePaseoCliExecutablePath } from "../../terminal/paseo-cli-path.js";
 import {
   prepareAgentMessage,
   formatAgentMessage,
@@ -2302,6 +2303,120 @@ test("missing steer operation interrupts once and starts one replacement turn", 
   }
 });
 
+test("steers deferred behind the same turn each get their own turn, in order", async () => {
+  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  session.steerResult = "unavailable";
+  const { manager, agentId, workdir } = await startAndSteerThroughManager(session);
+  try {
+    await startAgentRun(manager, agentId, "second", logger, {
+      replaceRunning: true,
+      activeTurnBehavior: "steer",
+    });
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await vi.waitFor(() => expect(session.startPrompts).toEqual(["initial", "replacement"]));
+    await manager.waitForAgentRunStart(agentId);
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-2" });
+    await vi.waitFor(() =>
+      expect(session.startPrompts).toEqual(["initial", "replacement", "second"]),
+    );
+    expect(session.interruptCount).toBe(0);
+  } finally {
+    await manager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+async function startRunningAgent(session: SteeringTestSession) {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-queue-"));
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const run = manager.streamAgent(agent.id, "initial");
+  void (async () => {
+    for await (const _event of run) {
+    }
+  })();
+  await manager.waitForAgentRunStart(agent.id);
+  return { manager, agentId: agent.id, workdir };
+}
+
+test("queued messages wait for the turn instead of steering into it, then run in order", async () => {
+  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const { manager, agentId, workdir } = await startRunningAgent(session);
+  try {
+    for (const prompt of ["first", "second"]) {
+      await expect(
+        startAgentRun(manager, agentId, prompt, logger, {
+          replaceRunning: true,
+          activeTurnBehavior: "queue",
+        }),
+      ).resolves.toEqual({ disposition: "queued" });
+    }
+    expect(session.steerCount).toBe(0);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await vi.waitFor(() => expect(session.startPrompts).toEqual(["initial", "first"]));
+    await manager.waitForAgentRunStart(agentId);
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-2" });
+    await vi.waitFor(() => expect(session.startPrompts).toEqual(["initial", "first", "second"]));
+    expect(session.steerCount).toBe(0);
+    expect(session.interruptCount).toBe(0);
+  } finally {
+    await manager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a queued message survives Stop and runs once the agent is idle", async () => {
+  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const { manager, agentId, workdir } = await startRunningAgent(session);
+  try {
+    await startAgentRun(manager, agentId, "after stop", logger, {
+      activeTurnBehavior: "queue",
+    });
+    await manager.cancelAgentRun(agentId);
+    await vi.waitFor(() => expect(session.startPrompts).toEqual(["initial", "after stop"]));
+  } finally {
+    await manager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each([1, 2])(
+  "a steer sent %i microtasks after a held message is released still reaches the agent",
+  async (ticks) => {
+    const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+    session.steerResult = "unavailable";
+    const { manager, agentId, workdir } = await startAndSteerThroughManager(session);
+    try {
+      session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+      for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+      await expect(
+        startAgentRun(manager, agentId, "direct", logger, {
+          replaceRunning: true,
+          activeTurnBehavior: "steer",
+        }),
+      ).resolves.toEqual({ disposition: "deferred" });
+      await vi.waitFor(() => expect(session.startPrompts).toEqual(["initial", "replacement"]));
+      await manager.waitForAgentRunStart(agentId);
+      session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-2" });
+      await vi.waitFor(() =>
+        expect(session.startPrompts).toEqual(["initial", "replacement", "direct"]),
+      );
+      expect(session.interruptCount).toBe(0);
+    } finally {
+      await manager.closeAgent(agentId);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("ambiguous steer failure leaves the active turn untouched", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   session.steerResult = new Error("connection lost after delivery");
@@ -2384,29 +2499,6 @@ test("steering records concurrent early echoes as canonical submitted prompts", 
   }
 });
 
-class McpCapableTestAgentClient extends TestAgentClient {
-  override readonly capabilities = {
-    ...TEST_CAPABILITIES,
-    supportsMcpServers: true,
-  };
-
-  override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-    this.createdConfigs.push(config);
-    return new McpCapableTestAgentSession(config);
-  }
-
-  override async resumeSession(
-    _handle: AgentPersistenceHandle,
-    config?: Partial<AgentSessionConfig>,
-  ): Promise<AgentSession> {
-    this.resumeOverrides.push(config);
-    return new McpCapableTestAgentSession({
-      ...config,
-      provider: this.provider,
-      cwd: config?.cwd ?? process.cwd(),
-    });
-  }
-}
 
 class ControlledInterruptSession extends TestAgentSession {
   interruptCalled = false;
@@ -3441,7 +3533,9 @@ test("createAgent injects daemon append system prompt at runtime only", async ()
   const record = await storage.get(snapshot.id);
 
   expect(client.createdConfigs[0]?.systemPrompt).toBe("Agent instructions.");
-  expect(client.createdConfigs[0]?.daemonAppendSystemPrompt).toBe("Daemon instructions.");
+  expect(client.createdConfigs[0]?.daemonAppendSystemPrompt).toMatch(
+    /^Daemon instructions\.\n\nUse the Paseo CLI /,
+  );
   expect(snapshot.config).not.toHaveProperty("daemonAppendSystemPrompt");
   expect(record?.config?.systemPrompt).toBe("Agent instructions.");
   expect(record?.config).not.toHaveProperty("daemonAppendSystemPrompt");
@@ -3475,7 +3569,9 @@ test("daemon append system prompt is injected into Pi configs", async () => {
     { workspaceId: undefined },
   );
 
-  expect(client.createdConfigs[0]?.daemonAppendSystemPrompt).toBe("Daemon instructions.");
+  expect(client.createdConfigs[0]?.daemonAppendSystemPrompt).toMatch(
+    /^Daemon instructions\.\n\nUse the Paseo CLI /,
+  );
 });
 
 test("setAgentMode persists the selected mode across session reload", async () => {
@@ -4254,12 +4350,21 @@ test("createAgent passes daemon launch env through the provider launch context",
     provider: "codex",
     cwd: workdir,
     model: "gpt-5.4",
+    daemonAppendSystemPrompt: expect.stringMatching(/^Use the Paseo CLI /),
   });
+  expect(client.lastConfig?.daemonAppendSystemPrompt).toContain(
+    'Run "$PASEO_CLI" prime for version-matched CLI conventions',
+  );
+  expect(client.lastConfig?.daemonAppendSystemPrompt).toContain(
+    "CLI discovery does not grant authorization; daemon permissions still apply.",
+  );
+  expect(client.lastConfig?.daemonAppendSystemPrompt).not.toContain("Available commands:");
   expect(client.lastLaunchContext).toEqual({
     agentId: snapshot.id,
     env: {
       PASEO_AGENT_ID: snapshot.id,
       PASEO_AGENT_CWD: workdir,
+      PASEO_CLI: resolvePaseoCliExecutablePath(),
     },
   });
 });
@@ -4687,73 +4792,6 @@ test("createAgent persists workspaceId on the stored record and emits it in the 
   }
 });
 
-test("createAgent injects paseo MCP server only into provider launch config", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
-  const storagePath = join(workdir, "agents");
-  const storage = new AgentStorage(storagePath, logger);
-
-  class CaptureClient extends TestAgentClient {
-    lastConfig: AgentSessionConfig | null = null;
-
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      this.lastConfig = config;
-      return new McpCapableTestAgentSession(config);
-    }
-  }
-
-  const client = new CaptureClient();
-  const manager = new AgentManager({
-    clients: {
-      codex: client,
-    },
-    registry: storage,
-    logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
-    idFactory: () => "00000000-0000-4000-8000-000000000103",
-  });
-
-  const snapshot = await manager.createAgent(
-    {
-      provider: "codex",
-      cwd: workdir,
-      mcpServers: {
-        custom: {
-          type: "stdio",
-          command: "custom-mcp",
-        },
-      },
-    },
-    undefined,
-    { workspaceId: undefined },
-  );
-
-  expect(snapshot.config.mcpServers).toEqual({
-    custom: {
-      type: "stdio",
-      command: "custom-mcp",
-    },
-  });
-  expect(client.lastConfig?.mcpServers).toEqual({
-    paseo: {
-      type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
-      headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
-    },
-    custom: {
-      type: "stdio",
-      command: "custom-mcp",
-    },
-  });
-
-  const stored = await storage.get(snapshot.id);
-  expect(stored?.config?.mcpServers).toEqual({
-    custom: {
-      type: "stdio",
-      command: "custom-mcp",
-    },
-  });
-});
-
 test("createAgent closes and rejects a provider session that cannot honor MCP servers", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -4957,7 +4995,6 @@ test("createAgent passes native Paseo tools through launch context without inter
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
     paseoToolCatalogFactory: () => paseoTools,
     idFactory: () => "00000000-0000-4000-8000-000000000106",
   });
@@ -4998,51 +5035,6 @@ test("createAgent passes native Paseo tools through launch context without inter
       command: "custom-mcp",
     },
   });
-});
-
-test("createAgent allows best-effort internal MCP when the provider session reports no support", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
-  const storagePath = join(workdir, "agents");
-  const storage = new AgentStorage(storagePath, logger);
-
-  class CaptureClient extends TestAgentClient {
-    lastConfig: AgentSessionConfig | null = null;
-
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      this.lastConfig = config;
-      return new TestAgentSession(config);
-    }
-  }
-
-  const client = new CaptureClient();
-  const manager = new AgentManager({
-    clients: {
-      codex: client,
-    },
-    registry: storage,
-    logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
-    idFactory: () => "00000000-0000-4000-8000-000000000104",
-  });
-
-  const snapshot = await manager.createAgent(
-    {
-      provider: "codex",
-      cwd: workdir,
-    },
-    undefined,
-    { workspaceId: undefined },
-  );
-
-  const token = manager.getAgentMcpToken(snapshot.id);
-  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-  expect(client.lastConfig?.mcpServers?.paseo).toEqual({
-    type: "http",
-    url: "http://127.0.0.1:6767/mcp/agents",
-    headers: { Authorization: `Bearer ${token!}` },
-  });
-
-  rmSync(workdir, { recursive: true, force: true });
 });
 
 test("uses each provider's current policy for new sessions and snapshots it by agent", async () => {
@@ -5086,7 +5078,6 @@ test("uses each provider's current policy for new sessions and snapshots it by a
     clients: { codex, claude },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
     resolvePaseoToolPolicy: (provider) => policies.get(provider),
     paseoToolCatalogFactory: async (context) => {
       policyInputs.push(context);
@@ -5144,30 +5135,43 @@ test("uses each provider's current policy for new sessions and snapshots it by a
   rmSync(workdir, { recursive: true, force: true });
 });
 
-test("keeps the global Paseo-tools gate outside provider policy and MCP injection", async () => {
+test("applies the global native tools gate before provider policy", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
 
-  class McpClient extends TestAgentClient {
+  class NativeClient extends TestAgentClient {
     override readonly capabilities = {
       ...TEST_CAPABILITIES,
-      supportsMcpServers: true,
+      supportsNativePaseoTools: true,
     };
-    lastConfig: AgentSessionConfig | null = null;
+    lastLaunchContext: AgentLaunchContext | undefined;
+    lastConfig: AgentSessionConfig | undefined;
 
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+    override async createSession(
+      config: AgentSessionConfig,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
       this.lastConfig = config;
+      this.lastLaunchContext = launchContext;
       return new TestAgentSession(config);
     }
   }
 
-  const enabledClient = new McpClient();
+  const paseoTools: PaseoToolCatalog = {
+    tools: new Map(),
+    getTool: () => undefined,
+    executeTool: async () => {
+      throw new Error("No tools registered in test catalog");
+    },
+  };
+  const enabledClient = new NativeClient();
   const enabledManager = new AgentManager({
     clients: { codex: enabledClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    agentToolsEnabled: true,
     resolvePaseoToolPolicy: () => ({ disabledTools: ["list_agents"] }),
+    paseoToolCatalogFactory: () => paseoTools,
   });
   const enabledAgent = await enabledManager.createAgent(
     { provider: "codex", cwd: workdir },
@@ -5175,20 +5179,22 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
     { workspaceId: undefined },
   );
 
-  expect(enabledClient.lastConfig?.mcpServers?.paseo).toEqual({
-    type: "http",
-    url: "http://127.0.0.1:6767/mcp/agents",
-    headers: { Authorization: `Bearer ${enabledManager.getAgentMcpToken(enabledAgent.id)}` },
+  expect(enabledClient.lastLaunchContext?.paseoTools).toBe(paseoTools);
+  expect(enabledClient.lastLaunchContext?.env.PASEO_CLI).toBeTruthy();
+  expect(enabledClient.lastConfig?.daemonAppendSystemPrompt).toContain('"$PASEO_CLI" prime');
+  expect(enabledClient.lastConfig?.daemonAppendSystemPrompt).not.toContain("agent status");
+  expect(enabledClient.lastConfig?.daemonAppendSystemPrompt).not.toContain("agent query");
+  expect(enabledManager.getPaseoToolPolicy(enabledAgent.id)).toEqual({
+    disabledTools: ["list_agents"],
   });
 
-  const disabledClient = new McpClient();
+  const disabledClient = new NativeClient();
   let catalogFactoryCalls = 0;
   const disabledManager = new AgentManager({
     clients: { codex: disabledClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
-    paseoToolsEnabled: false,
+    agentToolsEnabled: false,
     resolvePaseoToolPolicy: () => ({ enabled: true }),
     paseoToolCatalogFactory: () => {
       catalogFactoryCalls += 1;
@@ -5201,395 +5207,13 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
     { workspaceId: undefined },
   );
 
-  expect(disabledClient.lastConfig?.mcpServers).toBeUndefined();
+  expect(disabledClient.lastLaunchContext?.paseoTools).toBeUndefined();
+  expect(disabledClient.lastLaunchContext?.env.PASEO_CLI).toBeUndefined();
+  expect(disabledClient.lastConfig?.daemonAppendSystemPrompt).toBeUndefined();
   expect(catalogFactoryCalls).toBe(0);
   expect(disabledManager.getPaseoToolPolicy(disabledAgent.id)).toEqual({ enabled: false });
 
   rmSync(workdir, { recursive: true, force: true });
-});
-
-test("voice-only delivery injects internal paseo MCP and native voiceOnly catalog even when Paseo tools are disabled", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const voiceActiveAgents = new Set<string>();
-
-  class VoiceMcpSession extends McpCapableTestAgentSession {
-    override readonly provider: AgentProvider;
-
-    constructor(config: AgentSessionConfig) {
-      super(config);
-      this.provider = config.provider;
-    }
-
-    override describePersistence(): AgentPersistenceHandle {
-      return {
-        provider: this.provider,
-        sessionId: this.id,
-        metadata: { cwd: workdir },
-      };
-    }
-  }
-
-  class VoiceMcpClient extends TestAgentClient {
-    override readonly capabilities = {
-      ...TEST_CAPABILITIES,
-      supportsMcpServers: true,
-    };
-    readonly configs: AgentSessionConfig[] = [];
-    readonly launchContexts: Array<AgentLaunchContext | undefined> = [];
-
-    override async createSession(
-      config: AgentSessionConfig,
-      launchContext?: AgentLaunchContext,
-    ): Promise<AgentSession> {
-      this.configs.push(config);
-      this.launchContexts.push(launchContext);
-      return new VoiceMcpSession(config);
-    }
-
-    override async resumeSession(
-      handle: AgentPersistenceHandle,
-      overrides?: Partial<AgentSessionConfig>,
-      launchContext?: AgentLaunchContext,
-    ): Promise<AgentSession> {
-      const config = {
-        provider: handle.provider,
-        cwd: workdir,
-        ...overrides,
-      } as AgentSessionConfig;
-      this.configs.push(config);
-      this.launchContexts.push(launchContext);
-      return new VoiceMcpSession(config);
-    }
-  }
-
-  class VoiceNativeClient extends VoiceMcpClient {
-    override readonly capabilities = {
-      ...TEST_CAPABILITIES,
-      supportsMcpServers: true,
-      supportsNativePaseoTools: true,
-    };
-  }
-
-  const speakCatalog: PaseoToolCatalog = {
-    tools: new Map([
-      [
-        "speak",
-        {
-          name: "speak",
-          description: "Speak text",
-          handler: async () => ({ content: [], structuredContent: { ok: true } }),
-        },
-      ],
-    ]),
-    getTool: (name) => (name === "speak" ? speakCatalog.tools.get("speak") : undefined),
-    executeTool: async () => ({ content: [], structuredContent: { ok: true } }),
-  };
-
-  const mcpClient = new VoiceMcpClient("claude");
-  const nativeClient = new VoiceNativeClient("opencode");
-  const catalogCalls: Array<{
-    callerAgentId?: string;
-    paseoToolPolicy?: unknown;
-    voiceOnly?: boolean;
-  }> = [];
-
-  const manager = new AgentManager({
-    clients: { claude: mcpClient, opencode: nativeClient },
-    registry: storage,
-    logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
-    paseoToolsEnabled: false,
-    hasActiveVoiceTools: (agentId) => voiceActiveAgents.has(agentId),
-    paseoToolCatalogFactory: (context) => {
-      catalogCalls.push(context);
-      return speakCatalog;
-    },
-  });
-
-  try {
-    const claudeAgent = await manager.createAgent(
-      { provider: "claude", cwd: workdir },
-      "00000000-0000-4000-8000-000000000201",
-      { workspaceId: undefined },
-    );
-    const opencodeAgent = await manager.createAgent(
-      { provider: "opencode", cwd: workdir },
-      "00000000-0000-4000-8000-000000000202",
-      { workspaceId: undefined },
-    );
-
-    // Non-voice sessions receive zero Paseo MCP servers and zero native Paseo tools.
-    expect(mcpClient.configs.at(-1)?.mcpServers).toBeUndefined();
-    expect(nativeClient.configs.at(-1)?.mcpServers).toBeUndefined();
-    expect(nativeClient.launchContexts.at(-1)?.paseoTools).toBeUndefined();
-    expect(catalogCalls).toEqual([]);
-
-    // Enabling voice mode on MCP provider injects loopback paseo MCP.
-    voiceActiveAgents.add(claudeAgent.id);
-    await manager.reloadAgentSession(
-      claudeAgent.id,
-      { systemPrompt: "voice prompt" },
-      { requireVoiceSpeak: true },
-    );
-    const voiceToken = manager.getAgentMcpToken(claudeAgent.id);
-    expect(voiceToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(mcpClient.configs.at(-1)?.mcpServers?.paseo).toEqual({
-      type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
-      headers: { Authorization: `Bearer ${voiceToken!}` },
-    });
-
-    // Enabling voice mode on native-tools provider builds a voiceOnly catalog with speak only.
-    voiceActiveAgents.add(opencodeAgent.id);
-    await manager.reloadAgentSession(
-      opencodeAgent.id,
-      { systemPrompt: "voice prompt" },
-      { requireVoiceSpeak: true },
-    );
-    expect(catalogCalls).toEqual([
-      {
-        callerAgentId: opencodeAgent.id,
-        paseoToolPolicy: { enabled: false },
-        voiceOnly: true,
-      },
-    ]);
-    expect(nativeClient.launchContexts.at(-1)?.paseoTools).toBe(speakCatalog);
-    expect(nativeClient.configs.at(-1)?.mcpServers?.paseo).toBeUndefined();
-
-    // Disabling voice mode removes paseo MCP again.
-    voiceActiveAgents.delete(claudeAgent.id);
-    await manager.reloadAgentSession(claudeAgent.id, { systemPrompt: "normal prompt" });
-    expect(mcpClient.configs.at(-1)?.mcpServers).toBeUndefined();
-  } finally {
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
-
-test("reloadAgentSession rejects voice mode when the session cannot mount speak and preserves the live session", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
-  class PiNoMcpSession extends CloseRecordingTestAgentSession {
-    override readonly provider = "pi" as const;
-
-    override describePersistence(): AgentPersistenceHandle {
-      return {
-        provider: "pi",
-        sessionId: this.id,
-        metadata: { cwd: workdir },
-      };
-    }
-  }
-  const original = new PiNoMcpSession({ provider: "pi", cwd: workdir });
-  const reopened = new PiNoMcpSession({ provider: "pi", cwd: workdir });
-  let voiceActive = false;
-
-  class NoMcpPiClient extends TestAgentClient {
-    override readonly capabilities = {
-      ...TEST_CAPABILITIES,
-      supportsMcpServers: false,
-      supportsNativePaseoTools: false,
-    };
-
-    override async createSession(): Promise<AgentSession> {
-      return original;
-    }
-
-    override async resumeSession(): Promise<AgentSession> {
-      return reopened;
-    }
-  }
-
-  class StdioOnlyAcpSession extends CloseRecordingTestAgentSession {
-    override readonly provider = "acp-stdio" as const;
-    override readonly capabilities = {
-      ...TEST_CAPABILITIES,
-      supportsMcpServers: true,
-      supportsHttpMcpServers: false,
-    };
-
-    override describePersistence(): AgentPersistenceHandle {
-      return {
-        provider: "acp-stdio",
-        sessionId: this.id,
-        metadata: { cwd: workdir },
-      };
-    }
-  }
-
-  const acpOriginal = new StdioOnlyAcpSession({ provider: "acp-stdio", cwd: workdir });
-  const acpReopened = new StdioOnlyAcpSession({ provider: "acp-stdio", cwd: workdir });
-
-  class StdioOnlyAcpClient extends TestAgentClient {
-    override readonly capabilities = {
-      ...TEST_CAPABILITIES,
-      supportsMcpServers: true,
-    };
-
-    override async createSession(): Promise<AgentSession> {
-      return acpOriginal;
-    }
-
-    override async resumeSession(): Promise<AgentSession> {
-      return acpReopened;
-    }
-  }
-
-  const manager = new AgentManager({
-    clients: {
-      pi: new NoMcpPiClient("pi"),
-      "acp-stdio": new StdioOnlyAcpClient("acp-stdio"),
-    },
-    registry: storage,
-    logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
-    paseoToolsEnabled: false,
-    hasActiveVoiceTools: () => voiceActive,
-  });
-
-  try {
-    const created = await manager.createAgent(
-      { provider: "pi", cwd: workdir, systemPrompt: "base prompt" },
-      "00000000-0000-4000-8000-000000000203",
-      { workspaceId: undefined },
-    );
-    voiceActive = true;
-
-    await expect(
-      manager.reloadAgentSession(
-        created.id,
-        { systemPrompt: "voice prompt" },
-        { requireVoiceSpeak: true },
-      ),
-    ).rejects.toThrow(/speak/i);
-
-    expect(original.closed).toBe(false);
-    expect(reopened.closed).toBe(false);
-    expect(manager.getAgent(created.id)?.session).toBe(original);
-    expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
-    const stored = await storage.get(created.id);
-    expect(stored?.config?.systemPrompt).toBe("base prompt");
-
-    // ACP with mcpCapabilities.http=false still launches with stdio MCP servers,
-    // while rejecting voice mode cleanly without closing the live session.
-    voiceActive = false;
-    const acpAgent = await manager.createAgent(
-      {
-        provider: "acp-stdio",
-        cwd: workdir,
-        mcpServers: {
-          local: { type: "stdio", command: "node", args: ["mcp.js"] },
-        },
-      },
-      "00000000-0000-4000-8000-000000000204",
-      { workspaceId: undefined },
-    );
-    expect(manager.getAgent(acpAgent.id)?.lifecycle).toBe("idle");
-
-    voiceActive = true;
-    await expect(
-      manager.reloadAgentSession(
-        acpAgent.id,
-        { systemPrompt: "voice prompt" },
-        { requireVoiceSpeak: true },
-      ),
-    ).rejects.toThrow(/speak/i);
-    expect(acpOriginal.closed).toBe(false);
-    expect(acpReopened.closed).toBe(false);
-    expect(manager.getAgent(acpAgent.id)?.session).toBe(acpOriginal);
-    expect(manager.getAgent(acpAgent.id)?.lifecycle).toBe("idle");
-  } finally {
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
-
-test("resumeAgentFromPersistence replaces stored internal paseo MCP with current runtime URL", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
-  const storagePath = join(workdir, "agents");
-  const storage = new AgentStorage(storagePath, logger);
-  const client = new McpCapableTestAgentClient();
-  const manager = new AgentManager({
-    clients: {
-      codex: client,
-    },
-    registry: storage,
-    logger,
-    mcpBaseUrl: "http://127.0.0.1:6768/mcp/agents",
-    idFactory: () => "00000000-0000-4000-8000-000000000105",
-  });
-  const handle: AgentPersistenceHandle = {
-    provider: "codex",
-    sessionId: "session-123",
-    metadata: {
-      cwd: workdir,
-    },
-  };
-
-  const snapshot = await manager.resumeAgentFromPersistence(handle, {
-    cwd: workdir,
-    mcpServers: {
-      paseo: {
-        type: "http",
-        url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=stale-agent",
-      },
-      custom: {
-        type: "stdio",
-        command: "custom-mcp",
-      },
-    },
-  });
-
-  expect(client.resumeOverrides[0]?.mcpServers).toEqual({
-    paseo: {
-      type: "http",
-      url: "http://127.0.0.1:6768/mcp/agents",
-      headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
-    },
-    custom: {
-      type: "stdio",
-      command: "custom-mcp",
-    },
-  });
-  expect(snapshot.config.mcpServers).toEqual({
-    custom: {
-      type: "stdio",
-      command: "custom-mcp",
-    },
-  });
-});
-
-test("resumeAgentFromPersistence drops stored internal paseo MCP when runtime injection is disabled", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
-  const storagePath = join(workdir, "agents");
-  const storage = new AgentStorage(storagePath, logger);
-  const client = new TestAgentClient();
-  const manager = new AgentManager({
-    clients: {
-      codex: client,
-    },
-    registry: storage,
-    logger,
-  });
-  const handle: AgentPersistenceHandle = {
-    provider: "codex",
-    sessionId: "session-123",
-    metadata: {
-      cwd: workdir,
-    },
-  };
-
-  const snapshot = await manager.resumeAgentFromPersistence(handle, {
-    cwd: workdir,
-    mcpServers: {
-      paseo: {
-        type: "http",
-        url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=stale-agent",
-      },
-    },
-  });
-
-  expect(client.resumeOverrides[0]?.mcpServers).toBeUndefined();
-  expect(snapshot.config.mcpServers).toBeUndefined();
 });
 
 test("createAgent preserves a user-provided paseo MCP config", async () => {
@@ -5613,7 +5237,6 @@ test("createAgent preserves a user-provided paseo MCP config", async () => {
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000104",
   });
 
@@ -6415,6 +6038,7 @@ test("resumeAgentFromPersistence keeps metadata config, applies overrides, and p
     env: {
       PASEO_AGENT_ID: resumed.id,
       PASEO_AGENT_CWD: workdir,
+      PASEO_CLI: resolvePaseoCliExecutablePath(),
     },
   });
 });
@@ -6609,6 +6233,7 @@ test("importProviderSession imports the selected session without listing and pub
       PASEO_AGENT_ID: imported.id,
       PASEO_AGENT_CWD: workdir,
       PASEO_WORKSPACE_ID: "ws-imported",
+      PASEO_CLI: resolvePaseoCliExecutablePath(),
     },
   });
   expect(imported.lifecycle).toBe("idle");
@@ -6711,6 +6336,7 @@ test("reloadAgentSession passes daemon launch env through the provider launch co
     env: {
       PASEO_AGENT_ID: snapshot.id,
       PASEO_AGENT_CWD: workdir,
+      PASEO_CLI: resolvePaseoCliExecutablePath(),
     },
   });
 
@@ -6723,6 +6349,7 @@ test("reloadAgentSession passes daemon launch env through the provider launch co
     env: {
       PASEO_AGENT_ID: snapshot.id,
       PASEO_AGENT_CWD: workdir,
+      PASEO_CLI: resolvePaseoCliExecutablePath(),
     },
   });
 });
@@ -13747,6 +13374,12 @@ test("closeAgent persists one final closed snapshot", async () => {
     await manager.flush();
 
     expect(applySnapshotSpy).toHaveBeenCalledTimes(persistCountBeforeClose + 1);
+    const persisted = await storage.get(snapshot.id);
+    expect(persisted).toMatchObject({
+      id: snapshot.id,
+      lastStatus: "closed",
+    });
+    expect(persisted?.archivedAt).toBeFalsy();
   } finally {
     applySnapshotSpy.mockRestore();
     await manager.flush().catch(() => undefined);

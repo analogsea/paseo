@@ -3,12 +3,8 @@ import type { AgentSessionConfig, McpServerConfig } from "./agent-sdk-types.js";
 export const PASEO_MCP_SERVER_NAME = "paseo";
 const PASEO_MCP_PATHNAME = "/mcp/agents";
 
-export function hasInternalPaseoMcpServer(config: AgentSessionConfig): boolean {
-  const paseoServer = config.mcpServers?.[PASEO_MCP_SERVER_NAME];
-  return paseoServer !== undefined && isInternalPaseoMcpServer(paseoServer);
-}
-
-export function stripInternalPaseoMcpServer(config: AgentSessionConfig): AgentSessionConfig {
+/** Removes only the retired Paseo HTTP endpoint from older saved provider configs. */
+export function stripLegacyInternalPaseoMcpServer(config: AgentSessionConfig): AgentSessionConfig {
   const mcpServers = config.mcpServers;
   if (!mcpServers) {
     return config;
@@ -29,35 +25,6 @@ export function stripInternalPaseoMcpServer(config: AgentSessionConfig): AgentSe
     delete next.mcpServers;
   }
   return next;
-}
-
-export function withRuntimePaseoMcpServer(params: {
-  config: AgentSessionConfig;
-  mcpBaseUrl: string | null;
-  /**
-   * Per-agent capability token authenticating the injected connection to the
-   * daemon's `/mcp/agents` endpoint and binding the caller identity server-side.
-   */
-  mcpAuthToken: string | null;
-}): AgentSessionConfig {
-  const storedConfig = stripInternalPaseoMcpServer(params.config);
-  if (!params.mcpBaseUrl || storedConfig.mcpServers?.[PASEO_MCP_SERVER_NAME]) {
-    return storedConfig;
-  }
-
-  return {
-    ...storedConfig,
-    mcpServers: {
-      [PASEO_MCP_SERVER_NAME]: {
-        type: "http",
-        url: params.mcpBaseUrl,
-        ...(params.mcpAuthToken
-          ? { headers: { Authorization: `Bearer ${params.mcpAuthToken}` } }
-          : {}),
-      },
-      ...storedConfig.mcpServers,
-    },
-  };
 }
 
 function isInternalPaseoMcpServer(config: McpServerConfig): boolean {

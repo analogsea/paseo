@@ -1,5 +1,14 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile, stat } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  rm,
+  writeFile,
+  stat,
+  appendFile,
+  rename,
+} from "node:fs/promises";
 import { existsSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -742,3 +751,252 @@ describe.concurrent("daemon lifecycle", () => {
     }
   }, 60_000);
 });
+test("foreground deployment retains environment until its owner ends the launch; endpoint stop reports acknowledgment", async () => {
+  const f = await fixture();
+  const home = f.homes[0]!;
+  const fileEndpoint = `127.0.0.1:${await port()}`,
+    deploymentEndpoint = `127.0.0.1:${await port()}`,
+    changedEndpoint = `127.0.0.1:${await port()}`;
+  let deployment: ReturnType<typeof spawn> | undefined;
+  try {
+    await f.configure(home, fileEndpoint);
+    deployment = spawn(process.execPath, [cli, "daemon", "run", "--home", home], {
+      cwd: f.root,
+      env: { ...f.env, PASEO_LISTEN: deploymentEndpoint, PASEO_RELAY_ENABLED: "false" },
+      stdio: "ignore",
+    });
+    await expect
+      .poll(async () => (await readDaemonInstance(home))?.listen, { timeout: 30_000 })
+      .toBe(deploymentEndpoint);
+    const before = await f.liveStatus(home);
+    expect(before.configuredListen).toBe(fileEndpoint);
+    const alreadyRunning = await f.run(["daemon", "run", "--home", home]);
+    expect(alreadyRunning.code, alreadyRunning.stderr).toBe(0);
+    expect((await f.liveStatus(home)).pid).toBe(before.pid);
+    expect((await f.liveStatus(home)).workerPid).toBe(before.workerPid);
+    const changed = await f.ok([
+      "daemon",
+      "config",
+      "set",
+      "daemon.listen",
+      changedEndpoint,
+      "--home",
+      home,
+    ]);
+    expect(changed.overrideControlledPaths).toContain("daemon.listen");
+    const restarted = await f.ok(["restart", "--home", home], { PASEO_LISTEN: fileEndpoint });
+    expect(restarted.supervisorPid).toBe(before.pid);
+    expect((await f.ok(["status", "--home", home])).listen).toBe(deploymentEndpoint);
+    const exited = new Promise((resolve) => deployment!.once("exit", resolve));
+    const remote = await f.ok(["daemon", "stop", "--host", deploymentEndpoint]);
+    expect(remote.action).toBe("shutdown_requested");
+    await exited;
+    const managed = await f.ok(["start", "--home", home]);
+    expect(managed.listen).toBe(changedEndpoint);
+    expect(managed.pid).not.toBe(before.pid);
+  } finally {
+    if (deployment?.exitCode === null) deployment.kill("SIGTERM");
+    await f.close();
+  }
+}, 90_000);
+
+test("malformed configuration cannot turn a readiness timeout into launch cancellation", async () => {
+  const f = await fixture();
+  const home = f.homes[0]!;
+  let starter: ReturnType<typeof spawn> | undefined;
+  try {
+    await f.configure(home, `127.0.0.1:${await port()}`);
+    const configPath = path.join(home, "config.json");
+    const saved = await readFile(configPath, "utf8");
+    const preload = path.join(f.root, "slow-worker.mjs");
+    await writeFile(
+      preload,
+      'if (process.argv[1]?.endsWith("daemon-worker.js")) await new Promise(resolve => setTimeout(resolve, 30000));',
+    );
+    starter = spawn(process.execPath, [cli, "--json", "start", "--home", home, "--timeout", "2"], {
+      cwd: f.root,
+      env: { ...f.env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let errors = "";
+    starter.stderr!.on("data", (data) => {
+      errors += data;
+    });
+    const exited = new Promise((resolve) => starter!.once("exit", resolve));
+    await expect
+      .poll(async () => (await readDaemonInstance(home))?.pid, { timeout: 10_000 })
+      .toBeTruthy();
+    const captured = (await readDaemonInstance(home))!;
+    await f.ok(["status", "--home", home]);
+    await writeFile(configPath, "{");
+    await exited;
+    expect(errors).toContain("DAEMON_NOT_READY");
+    expect(errors).toContain(path.join(home, "daemon.log"));
+    process.kill(captured.pid, 0);
+    await writeFile(configPath, saved);
+    await f.ok(["status", "--home", home]);
+  } finally {
+    if (starter?.exitCode === null) starter.kill("SIGTERM");
+    await f.close();
+  }
+}, 60_000);
+
+test("a background start that fails before the supervisor logs names the cause in a log that exists", async () => {
+  const f = await fixture();
+  const home = f.homes[0]!;
+  const configPath = path.join(home, "config.json");
+  try {
+    await mkdir(home, { recursive: true });
+    await writeFile(configPath, '{"version":1,');
+    const failed = await f.run(["daemon", "start", "--home", home, "--timeout", "30"]);
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain(`Logs: ${path.join(home, "daemon.log")}`);
+    expect(failed.stderr).toContain(`Invalid JSON in ${configPath}`);
+    expect(await readFile(path.join(home, "daemon.log"), "utf8")).toContain(
+      `Invalid JSON in ${configPath}`,
+    );
+  } finally {
+    await f.close();
+  }
+}, 60_000);
+
+test("onboarding preserves native tool choice unless explicitly disabled", async () => {
+  const f = await fixture();
+  const home = f.homes[0]!;
+  try {
+    await f.configure(home, `127.0.0.1:${await port()}`);
+    await f.ok(["daemon", "config", "set", "daemon.agentTools.enabled", "true", "--home", home]);
+    const preserved = await f.run(["onboard", "--home", home, "--voice", "disable"]);
+    expect(preserved.code, preserved.stderr).toBe(0);
+    expect(
+      (await f.ok(["daemon", "config", "get", "daemon.agentTools.enabled", "--home", home])).value,
+    ).toBe(true);
+
+    const disabled = await f.run([
+      "onboard",
+      "--home",
+      home,
+      "--voice",
+      "disable",
+      "--no-agent-tools",
+    ]);
+    expect(disabled.code, disabled.stderr).toBe(0);
+    expect(
+      (await f.ok(["daemon", "config", "get", "daemon.agentTools.enabled", "--home", home])).value,
+    ).toBe(false);
+  } finally {
+    await f.close();
+  }
+}, 60_000);
+
+test("daemon info exposes capabilities, diagnostics and local log tails", async () => {
+  const f = await fixture();
+  const home = f.homes[0]!;
+  try {
+    await f.configure(home, `127.0.0.1:${await port()}`);
+    await f.ok(["daemon", "start", "--home", home, "--timeout", "30"]);
+    const status = await f.ok(["daemon", "status", "--home", home, "--latency"]);
+    expect(status).toMatchObject({
+      connectedDaemon: "reachable",
+      capabilities: expect.any(Object),
+      features: { daemonDiagnostics: true },
+      latencyMs: expect.any(Number),
+    });
+    const diagnostic = await f.ok(["daemon", "diagnostics", "--home", home]);
+    expect(diagnostic.diagnostic).toEqual(expect.any(String));
+    expect(diagnostic.diagnostic.length).toBeGreaterThan(0);
+    const logs = await f.ok(["daemon", "logs", "--home", home, "--tail", "2"]);
+    expect(logs.file).toBe(path.join(home, "daemon.log"));
+    expect(logs.text.split("\n").length).toBeLessThanOrEqual(2);
+    expect(await f.ok(["daemon", "logs", "--home", home, "--tail", "0"])).toMatchObject({
+      text: "",
+    });
+    const rejected = await f.run(["daemon", "logs", "--host", "127.0.0.1:1"]);
+    expect(rejected.code).not.toBe(0);
+  } finally {
+    await f.close();
+  }
+}, 60_000);
+
+test("daemon logs follow preserves unfinished lines and follows truncation and replacement", async () => {
+  const f = await fixture();
+  const home = f.homes[0]!;
+  await mkdir(home, { recursive: true });
+  const file = path.join(home, "daemon.log");
+  await writeFile(file, "abc");
+  const child = spawn(process.execPath, [cli, "daemon", "logs", "--home", home, "--follow"], {
+    env: f.env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.on("data", (data) => {
+    output += data;
+  });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  try {
+    await expect.poll(() => output).toBe("abc");
+    await appendFile(file, "def\n");
+    await expect.poll(() => output).toBe("abcdef\n");
+    await writeFile(file, "x\n");
+    await expect.poll(() => output).toBe("abcdef\nx\n");
+    await rename(file, file + ".old");
+    await writeFile(file, "replacement\n");
+    await expect.poll(() => output).toBe("abcdef\nx\nreplacement\n");
+  } finally {
+    child.kill("SIGTERM");
+    await closed;
+    await f.close();
+  }
+  expect(output).toBe("abcdef\nx\nreplacement\n");
+}, 15_000);
+
+test("daemon log follow rejects normalized structured formats before reading", async () => {
+  const f = await fixture();
+  try {
+    for (const format of ["JSON", " YaMl "]) {
+      const result = await f.run([
+        "--format",
+        format,
+        "daemon",
+        "logs",
+        "--home",
+        f.homes[0]!,
+        "-f",
+      ]);
+      expect(result.code).not.toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("INVALID_FORMAT");
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test("host discovery command entrypoints return canonical records from an isolated daemon", async () => {
+  const f = await fixture();
+  const home = f.homes[0]!;
+  try {
+    await f.configure(home, `127.0.0.1:${await port()}`);
+    await f.ok(["daemon", "start", "--home", home, "--timeout", "30"]);
+    const skills = await f.ok(["skills", "status", "--home", home]);
+    expect(skills.available).toEqual(expect.any(Array));
+    const models = await f.ok(["speech", "models", "ls", "--home", home]);
+    expect(models.models).toEqual(expect.any(Array));
+    const catalog = await f.ok(["plugin", "catalog", "--home", home]);
+    expect(catalog.plugins).toEqual(expect.any(Array));
+    const recent = await f.ok([
+      "agent",
+      "import",
+      "--list",
+      "--provider",
+      "codex",
+      "--cwd",
+      f.root,
+      "--home",
+      home,
+    ]);
+    expect(recent.entries).toEqual(expect.any(Array));
+  } finally {
+    await f.close();
+  }
+}, 60_000);

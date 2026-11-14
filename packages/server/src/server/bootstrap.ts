@@ -20,7 +20,7 @@ import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js"
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import express from "express";
-import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
+import { createServer as createHTTPServer } from "http";
 import { constants, existsSync, unlinkSync } from "fs";
 import { mkdir, open, rm, stat } from "fs/promises";
 import {
@@ -31,8 +31,6 @@ import {
 import { getHostName } from "./host-name.js";
 import { applyWindowsNoDefaultCurrentDirectoryInExePath } from "./paseo-env.js";
 import path from "node:path";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { toNodeHandler } from "@modelcontextprotocol/node";
 import type { Logger } from "pino";
 import { z } from "zod";
 import {
@@ -129,7 +127,6 @@ import {
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
-import { createAgentMcpServer } from "./agent/mcp-server.js";
 import {
   createPaseoToolCatalog,
   createPaseoAgentToolManifest,
@@ -215,13 +212,8 @@ import {
 import { terminateWithTreeKill } from "../utils/tree-kill.js";
 import { withTimeout } from "../utils/promise-timeout.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
+import { createRequireBearerMiddleware, type DaemonAuthConfig } from "./auth.js";
 import { SessionAuthorization } from "./authorization/index.js";
-import {
-  createRequireBearerMiddleware,
-  resolveAgentMcpCaller,
-  type DaemonAuthConfig,
-} from "./auth.js";
-import { AgentMcpTokenRegistry } from "./agent/mcp-token-registry.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { deleteLocalCredential, writeLocalCredential } from "./local-credential.js";
 import { createWebUiMiddleware } from "./web-ui.js";
@@ -256,10 +248,29 @@ import {
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
 
-const MCP_DEBUG_BATCH_LIMIT = 10;
-const MCP_DEBUG_SECRET = "[redacted]";
 const DOWNLOAD_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
+
+function resolveLocalHttpHost(host: string): string {
+  if (host === "0.0.0.0") {
+    return "127.0.0.1";
+  }
+  if (host === "::" || host === "[::]") {
+    return "::1";
+  }
+  return host;
+}
+
+function createTerminalActivityUrl(listenTarget: ListenTarget | null): string | null {
+  if (!listenTarget || listenTarget.type !== "tcp") {
+    return null;
+  }
+  const host = resolveLocalHttpHost(listenTarget.host);
+  return new URL(
+    "/api/terminal-activity",
+    `http://${formatHostForHttpUrl(host)}:${listenTarget.port}`,
+  ).toString();
+}
 
 const TerminalActivityReportSchema = z.object({
   terminalId: z.string().min(1),
@@ -313,31 +324,6 @@ export function createTerminalActivityRouteHandler(
   };
 }
 
-function describeMcpRequest(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { shape: value === null ? "null" : typeof value };
-  }
-  const request = value as Record<string, unknown>;
-  return {
-    shape: "request",
-    ...(typeof request.jsonrpc === "string" ? { jsonrpc: request.jsonrpc } : {}),
-    ...(typeof request.method === "string" ? { method: request.method } : {}),
-    hasId: "id" in request,
-    hasParams: "params" in request,
-  };
-}
-
-function describeMcpDebugPayload(value: unknown): Record<string, unknown> {
-  if (!Array.isArray(value)) return describeMcpRequest(value);
-  const sampled = value.slice(0, MCP_DEBUG_BATCH_LIMIT).map(describeMcpRequest);
-  return {
-    shape: "batch",
-    count: value.length,
-    sampled,
-    ...(sampled.length < value.length ? { skipped: value.length - sampled.length } : {}),
-  };
-}
-
 export type PaseoOpenAIConfig = OpenAiSpeechProviderConfig;
 export type PaseoLocalSpeechConfig = LocalSpeechProviderConfig;
 
@@ -385,9 +371,7 @@ export interface PaseoDaemonConfig {
   allowedHosts?: HostnamesConfig;
   hostnames?: HostnamesConfig;
   trustedProxies?: true | string[];
-  tools?: ResolvedDaemonToolsConfig;
-  mcpEnabled?: boolean;
-  mcpInjectIntoAgents?: boolean;
+  agentToolsEnabled?: boolean;
   usageEnabled?: boolean;
   browserToolsEnabled?: boolean;
   git?: {
@@ -404,7 +388,7 @@ export interface PaseoDaemonConfig {
   plugins?: Record<string, PluginSource>;
   pluginRegistries?: PluginRegistries;
   pluginRegistryUrl?: string;
-  mcpDebug: boolean;
+  staticDir: string;
   isDev?: boolean;
   agentClients: Partial<Record<AgentProvider, AgentClient>>;
   agentStoragePath: string;
@@ -559,24 +543,9 @@ function isListenOverridden(config: PaseoDaemonConfig): boolean {
 
 function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): MutableDaemonConfig {
   const providers = config.providerOverrides ?? {};
-  const tools = resolveDaemonToolsFromConfigOptions({
-    tools: config.tools,
-    mcpEnabled: config.mcpEnabled,
-    mcpInjectIntoAgents: config.mcpInjectIntoAgents,
-    browserToolsEnabled: config.browserToolsEnabled,
-  });
-
   const initialConfig: MutableDaemonConfig = {
     relay: createInitialRelayConfig(config),
-    tools: {
-      enabled: tools.enabled,
-      groups: { ...tools.groups },
-    },
-    // COMPAT(legacyToolsConfig): added in v0.18.2, keep legacy fields synced for older clients.
-    mcp: {
-      enabled: config.mcpEnabled ?? true,
-      injectIntoAgents: tools.enabled,
-    },
+    agentTools: { enabled: config.agentToolsEnabled ?? false },
     ...(config.hostnames !== undefined ? { hostnames: config.hostnames } : {}),
     cors: { allowedOrigins: config.corsAllowedOrigins },
     trustedProxies: config.trustedProxies ?? ["loopback"],
@@ -771,11 +740,6 @@ async function assemblePaseoDaemon({
   const downloadTokenStore = new DownloadTokenStore({
     ttlMs: downloadTokenTtlMs,
   });
-
-  // Per-agent capability tokens authenticating local agent processes to the
-  // Agent MCP endpoint (/mcp/agents). Random 256-bit tokens kept strictly in
-  // memory and revoked on close, archive, delete, or daemon shutdown.
-  const agentMcpTokens = new AgentMcpTokenRegistry();
 
   const listenTarget = parseListenString(splitListen(config.listen)[0]);
 
@@ -1107,11 +1071,11 @@ async function assemblePaseoDaemon({
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
     timeline,
+    paseoHome: config.paseoHome,
     appendSystemPrompt: config.appendSystemPrompt,
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
-    mcpTokenRegistry: agentMcpTokens,
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
@@ -1627,7 +1591,7 @@ async function assemblePaseoDaemon({
   logger.info(
     "Voice mode configured for agent-scoped resume flow (no dedicated voice assistant provider)",
   );
-  logger.info({ elapsed: elapsed() }, "Preparing voice and MCP runtime");
+  logger.info({ elapsed: elapsed() }, "Preparing voice and native tool runtime");
 
   const finishSubscriptions = createFinishSubscriptions({
     store: createJsonFinishSubscriptionStore(config.paseoHome),
@@ -1816,173 +1780,18 @@ async function assemblePaseoDaemon({
   const createAgentToolCatalog = (runtime: PaseoToolRuntimeContext) =>
     createPaseoToolCatalog(createAgentToolHostDependencies(runtime));
   const getCurrentToolsConfig = () => resolveDaemonToolsFromMutableConfig(daemonConfigStore.get());
-  let mcpEnabled = config.mcpEnabled ?? true;
   const setAgentProviderToolsEnabled = (enabled: boolean) => {
     agentProviderRuntime.setPaseoToolCatalogFactory(
       enabled ? () => createPaseoAgentToolManifest(createAgentToolHostDependencies({})) : null,
     );
   };
   agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog);
-  const initialTools = getCurrentToolsConfig();
-  const initialInject = mcpEnabled && initialTools.enabled;
-  agentManager.setPaseoToolsEnabled(initialInject);
-  setAgentProviderToolsEnabled(initialInject);
-
-  {
-    const agentMcpRoute = "/mcp/agents";
-
-    // Stateless serving: createMcpHandler builds a fresh server per request and
-    // serves both protocol eras — modern 2026-07-28 (per-request envelope) and
-    // 2025-era clients through its stateless legacy fallback. No per-session
-    // state is retained between requests, matching the previous
-    // `sessionIdGenerator: undefined` transport.
-    const createAgentMcpSession = async (
-      callerAgentId?: string,
-      options?: { voiceOnly?: boolean },
-    ) => {
-      if (callerAgentId && !options?.voiceOnly) {
-        await agentManager.refreshPluginTools(callerAgentId);
-      }
-      const agentMcpServer = await createAgentMcpServer(
-        createAgentToolHostDependencies({
-          callerAgentId,
-          paseoToolPolicy: callerAgentId
-            ? agentManager.getPaseoToolPolicy(callerAgentId)
-            : undefined,
-          voiceOnly: options?.voiceOnly,
-        }),
-      );
-
-      const handler = createMcpHandler(() => agentMcpServer, {
-        legacy: "stateless",
-        onerror: (err: Error) => {
-          logger.error({ err }, "Agent MCP transport error");
-        },
-      });
-      return { handler };
-    };
-
-    const parseQueryCallerAgentId = (raw: unknown): string | undefined => {
-      if (typeof raw === "string") return raw;
-      if (Array.isArray(raw)) {
-        const strings = raw.filter((value): value is string => typeof value === "string");
-        if (strings.length === 0) return undefined;
-        return new Set(strings).size === 1 ? strings[0] : strings.join(",");
-      }
-      return undefined;
-    };
-
-    const runAgentMcpRequest = async (
-      req: express.Request,
-      res: express.Response,
-    ): Promise<void> => {
-      // Authenticate before inspecting endpoint enablement or voice state so
-      // unauthenticated requests cannot probe daemon state or drop credentials
-      // to become owner callers.
-      const caller = await resolveAgentMcpCaller({
-        authorizationHeader: req.header("authorization"),
-        queryCallerAgentId: parseQueryCallerAgentId(req.query.callerAgentId),
-        resolveAgentToken: (token) => agentMcpTokens.resolve(token),
-        localCredential,
-        passwordHash: passwordStore.getPasswordHash(),
-        verifyPassword: (token) => passwordStore.verify(token),
-      });
-      if (caller.kind === "unauthorized") {
-        res.status(401).json({ error: "Unauthorized" });
-        return;
-      }
-      if (caller.kind === "forbidden") {
-        res.status(403).json({ error: caller.reason });
-        return;
-      }
-      if (caller.kind === "throttled") {
-        res.status(429).json({ error: "Too many authentication attempts" });
-        return;
-      }
-      if (caller.kind === "agent" && !agentManager.isAgentMcpCallerActive(caller.agentId)) {
-        res.status(401).json({ error: "Unauthorized" });
-        return;
-      }
-
-      const callerAgentId = caller.kind === "agent" ? caller.agentId : caller.callerAgentId;
-      const voiceActive = Boolean(callerAgentId && hasActiveVoiceTools(callerAgentId));
-      const isActiveLoopbackVoiceRequest =
-        voiceActive && isLoopbackRemoteAddress(req.socket.remoteAddress);
-      if (!mcpEnabled && !isActiveLoopbackVoiceRequest) {
-        res.status(404).json({ error: "Agent MCP endpoint disabled" });
-        return;
-      }
-      if (config.mcpDebug) {
-        logger.debug(
-          {
-            method: req.method,
-            url: req.originalUrl,
-            sessionId: req.header("mcp-session-id"),
-            authorization: req.header("authorization") ? MCP_DEBUG_SECRET : undefined,
-            body: describeMcpDebugPayload(req.body),
-          },
-          "Agent MCP request",
-        );
-      }
-      try {
-        // Stateless: GET (standalone SSE) and DELETE (session termination) have no
-        // meaning without sessions. The MCP client tolerates 405 on the GET stream
-        // and never issues a DELETE because it is never handed a session id.
-        if (req.method !== "POST") {
-          res.status(405).json({
-            jsonrpc: "2.0",
-            error: {
-              code: -32000,
-              message: "Method not allowed",
-            },
-            id: null,
-          });
-          return;
-        }
-        const policy = callerAgentId ? agentManager.getPaseoToolPolicy(callerAgentId) : undefined;
-        const generalPaseoToolsEnabled =
-          mcpEnabled && agentManager.isPaseoToolsEnabled() && isPaseoToolPolicyEnabled(policy);
-        const voiceOnly = voiceActive && !generalPaseoToolsEnabled;
-        const { handler } = await createAgentMcpSession(callerAgentId, { voiceOnly });
-        try {
-          // express.json() already consumed the stream, so hand the parsed body over.
-          await toNodeHandler(handler)(
-            req as unknown as IncomingMessage,
-            res as unknown as ServerResponse,
-            req.body,
-          );
-        } finally {
-          await handler.close();
-        }
-      } catch (err) {
-        logger.error({ err }, "Failed to handle Agent MCP request");
-        if (!res.headersSent) {
-          res.status(500).json({
-            jsonrpc: "2.0",
-            error: {
-              code: -32603,
-              message: "Internal MCP server error",
-            },
-            id: null,
-          });
-        }
-      }
-    };
-
-    const handleAgentMcpRequest: express.RequestHandler = (req, res) => {
-      void runAgentMcpRequest(req, res);
-    };
-
-    app.post(agentMcpRoute, handleAgentMcpRequest);
-    app.get(agentMcpRoute, handleAgentMcpRequest);
-    app.delete(agentMcpRoute, handleAgentMcpRequest);
-    logger.info({ route: agentMcpRoute, enabled: mcpEnabled }, "Agent MCP route mounted");
-
-    loopbackAgentEndpoint = createLoopbackAgentEndpoint({
-      handleAgentMcpRequest,
-      handleTerminalActivityRequest,
-    });
-  }
+  agentManager.setAgentToolsEnabled(config.agentToolsEnabled !== false);
+  setAgentProviderToolsEnabled(config.agentToolsEnabled !== false);
+  loopbackAgentEndpoint = createLoopbackAgentEndpoint({
+    handleAgentMcpRequest: (_req, res) => { res.sendStatus(404); },
+    handleTerminalActivityRequest,
+  });
 
   logger.info({ elapsed: elapsed() }, "Bootstrap complete, ready to start listening");
 
@@ -2029,28 +1838,10 @@ async function assemblePaseoDaemon({
                 `Internal loopback agent endpoint listening on http://${startedAgentEndpoint.target.host}:${startedAgentEndpoint.target.port}`,
               );
             }
-            const mcpBaseUrl = loopbackAgentEndpoint.getMcpBaseUrl();
-            agentManager.setMcpBaseUrl(mcpBaseUrl);
-            const syncAgentToolsState = () => {
-              const currentTools = getCurrentToolsConfig();
-              const inject = mcpEnabled && currentTools.enabled;
-              agentManager.setPaseoToolsEnabled(inject);
-              setAgentProviderToolsEnabled(inject);
-            };
-            syncAgentToolsState();
-            daemonConfigStore.onFieldChange("mcp.enabled", (value) => {
-              mcpEnabled = value !== false;
-              syncAgentToolsState();
-            });
-            daemonConfigStore.onFieldChange("tools", () => {
-              syncAgentToolsState();
-            });
-            // COMPAT(legacyToolsConfig): added in v0.18.2, keep older config watchers in sync.
-            daemonConfigStore.onFieldChange("mcp.injectIntoAgents", () => {
-              syncAgentToolsState();
-            });
-            daemonConfigStore.onFieldChange("browserTools.enabled", () => {
-              syncAgentToolsState();
+            daemonConfigStore.onFieldChange("agentTools.enabled", (value) => {
+              const enabled = value !== false;
+              agentManager.setAgentToolsEnabled(enabled);
+              setAgentProviderToolsEnabled(enabled);
             });
             daemonConfigStore.onFieldChange("appendSystemPrompt", (value) => {
               agentManager.setAppendSystemPrompt(typeof value === "string" ? value : "");
@@ -2093,7 +1884,6 @@ async function assemblePaseoDaemon({
               downloadTokenStore,
               config.paseoHome,
               daemonConfigStore,
-              mcpBaseUrl,
               {
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
@@ -2241,7 +2031,6 @@ async function assemblePaseoDaemon({
       scriptHealthMonitor.start();
     } catch (error) {
       await scheduleService.stop().catch(() => undefined);
-      agentMcpTokens.clear();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
       unsubscribePluginProviders();
@@ -2267,7 +2056,6 @@ async function assemblePaseoDaemon({
     try {
       const keepTerminals = options?.keepTerminals === true;
       let terminalShutdownError: unknown = null;
-      agentMcpTokens.clear();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
       // Stop tracking plugin provider registrations before anything tears plugins

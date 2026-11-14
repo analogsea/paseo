@@ -145,7 +145,7 @@ class FakeDaemonClient {
     this.sentAgentMessages.push(args);
     const failure = this.sendAgentMessageFailures.shift();
     if (failure) throw failure;
-    return {};
+    return { agentId: args[0] };
   }
 
   ensureConnected(options?: { verify?: boolean }): void {
