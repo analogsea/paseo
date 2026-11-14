@@ -410,7 +410,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             />
           </SidebarListTopScrimProvider>
 
-          {!isCompactLayout ? <SidebarCalloutSlot /> : null}
+          <SidebarCalloutSlot />
 
           {!isCompactLayout ? (
             <SidebarFooter

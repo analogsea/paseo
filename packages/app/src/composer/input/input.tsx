@@ -87,7 +87,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
+import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useHardwareKeyboardSubmit } from "@/hooks/use-hardware-keyboard-submit";
+import { claimNativeTypingScope } from "@/keyboard/native-typing-scope";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
@@ -1992,7 +1994,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         defaultSendBehavior,
         isAgentRunning,
       });
-    useIosHardwareKeyboardSubmit({
+    useHardwareKeyboardSubmit({
       isEnabled: isInputFocused && !isSendButtonDisabled,
       onSubmit: handleDefaultSendAction,
     });
@@ -2039,10 +2041,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [onChangeText, updateComposerHeightForText, updateLiveTextPresence],
     );
 
+    const releaseNativeTypingScopeRef = useRef<(() => void) | null>(null);
     const handleInputFocus = useCallback(() => {
       focusIntentRef.current = true;
       isInputFocusedRef.current = true;
       setIsInputFocused(true);
+      releaseNativeTypingScopeRef.current?.();
+      releaseNativeTypingScopeRef.current = claimNativeTypingScope("message-input");
       onFocusChange?.(true);
     }, [onFocusChange]);
 
@@ -2051,8 +2056,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       if (paneFocusedRef.current) focusIntentRef.current = false;
       isInputFocusedRef.current = false;
       setIsInputFocused(false);
+      releaseNativeTypingScopeRef.current?.();
+      releaseNativeTypingScopeRef.current = null;
       onFocusChange?.(false);
     }, [onFocusChange]);
+
+    useEffect(() => () => releaseNativeTypingScopeRef.current?.(), []);
 
     const handlePasteError = useCallback(
       (message: string) => {

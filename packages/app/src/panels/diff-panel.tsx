@@ -1,5 +1,6 @@
 import { resolveChangesPresentation } from "./changes/presentation";
 import { useCallback, useMemo, type ReactNode } from "react";
+import { canUseSplitDiffLayout } from "@/git/split-diff-layout";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import FileDiff from "lucide-react-native/icons/file-diff";
@@ -32,7 +33,7 @@ function useDiffPanelPreferences() {
   const { settings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
   const isCompact = useIsCompactFormFactor();
-  const canUseSplitLayout = isWeb && !isCompact;
+  const canUseSplitLayout = canUseSplitDiffLayout({ isCompact: isCompact });
   const effectiveLayout = resolveDiffLayout(preferences.layout, canUseSplitLayout);
   const displayPreferences = useMemo(
     () => ({

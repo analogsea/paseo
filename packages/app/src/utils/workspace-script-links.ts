@@ -43,6 +43,7 @@ function buildLocalServiceUrl(
 export function resolveWorkspaceScriptLink(input: {
   script: WorkspaceScriptPayload;
   activeConnection: ActiveConnection | null;
+  reachesHostLoopback?: boolean;
 }): WorkspaceScriptLinkTarget | null {
   const { script, activeConnection } = input;
   if (script.type !== "service" || script.lifecycle !== "running") {
@@ -51,5 +52,9 @@ export function resolveWorkspaceScriptLink(input: {
 
   const url = buildLocalServiceUrl(activeConnection, script.port);
   if (!url) return null;
+  if (input.reachesHostLoopback === false) {
+    const hostname = new URL(url).hostname;
+    if (isLoopbackHost(hostname) || hostname === "[::1]" || hostname.endsWith(".localhost")) return null;
+  }
   return { label: stripUrlProtocol(url), url };
 }

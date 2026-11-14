@@ -13,6 +13,7 @@ export interface DesktopPermissionRowProps {
     granted: string;
     request: string;
     requesting: string;
+    openSettings: string;
   };
   onRequest: () => void;
 }
@@ -31,6 +32,8 @@ export function DesktopPermissionRow({
 }: DesktopPermissionRowProps) {
   const state = status?.state ?? "unknown";
   const isGranted = state === "granted";
+  const action = status?.action ?? (isGranted ? "none" : "request");
+  const actionLabel = action === "open-settings" ? labels.openSettings : labels.request;
   const shouldShowDetail =
     status !== null &&
     status.detail.trim().length > 0 &&
@@ -45,11 +48,11 @@ export function DesktopPermissionRow({
           <ThemedCheck />
           <Text style={styles.permissionStatusText}>{labels.granted}</Text>
         </View>
-      ) : (
+      ) : action !== "none" ? (
         <Button variant="outline" onPress={onRequest} disabled={isRequesting}>
-          {isRequesting ? labels.requesting : labels.request}
+          {isRequesting ? labels.requesting : actionLabel}
         </Button>
-      )}
+      ) : null}
     </SettingsRow>
   );
 }

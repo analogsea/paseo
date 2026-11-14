@@ -1,3 +1,4 @@
+import { isNative } from "@/constants/platform";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View, Text, type PressableStateCallbackType } from "react-native";
@@ -349,7 +350,7 @@ function ShortcutRow({
               <Text style={styles.capturingText}>{t("settings.shortcuts.captureIndexPrompt")}</Text>
             )}
           </View>
-          {isCapturing ? (
+          {isNative ? null : isCapturing ? (
             <>
               {showDone && (
                 <Button variant="ghost" disabled={!captureComplete || !canSave} onPress={onDone}>

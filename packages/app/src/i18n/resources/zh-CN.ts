@@ -7,6 +7,9 @@ export const zhCN: TranslationResources = {
     empty: "无结果",
     failed: "搜索失败：{{message}}",
   },
+  nativePermissions: en.nativePermissions,
+  nativeBrowser: en.nativeBrowser,
+  nativeNotifications: en.nativeNotifications,
   paneFind: {
     connectionFailure: "无法搜索此聊天。请检查主机连接后重试。",
     historyChangedFailure: "搜索期间聊天已更改。请重新搜索。",
@@ -372,6 +375,8 @@ export const zhCN: TranslationResources = {
       copyQuote: "复制引用",
       copyCode: "复制代码",
       copyTurn: "复制回合",
+      selectText: "选择文本",
+      selectTextTruncated: "显示前 50,000 个字符。复制回合会复制全部内容。",
       copyMessage: "复制消息",
       forkMenu: "分叉消息",
       turnStats: "回合统计",
@@ -2749,7 +2754,7 @@ export const zhCN: TranslationResources = {
     editor: {
       title: "编辑器",
       vimKeybindings: "Vim 键位",
-      vimHint: "适用于网页和桌面端的源文件。",
+      vimHint: "适用于编辑器中的源文件。",
     },
     files: {
       title: "文件",
@@ -3197,7 +3202,6 @@ export const zhCN: TranslationResources = {
     shortcuts: {
       dialogTitle: "快捷键",
       searchPlaceholder: "搜索快捷键",
-      unavailableOnMobile: "键盘快捷键仅在桌面端可用",
       capturePrompt: "按下快捷键...",
       captureIndexPrompt: "请以 1 到 9 的数字结尾。",
       captureRefused: "此快捷键在输入时生效，因此需要配合 Ctrl、Cmd 或 Alt。",

@@ -92,6 +92,10 @@ describe("resolveWorkspaceScriptLink", () => {
     expect(resolveLink(null, { ...runningService, port: null })).toBeNull();
   });
 
+  it("omits loopback on devices that cannot reach the host locally", () => {
+    expect(resolveWorkspaceScriptLink({ script: runningService, activeConnection: null, reachesHostLoopback: false })).toBeNull();
+  });
+
   it("strips http and https protocols for display labels", () => {
     expect(stripUrlProtocol("http://localhost:3000")).toBe("localhost:3000");
     expect(stripUrlProtocol("https://demo.trycloudflare.com")).toBe("demo.trycloudflare.com");
