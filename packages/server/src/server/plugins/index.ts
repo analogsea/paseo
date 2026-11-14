@@ -87,6 +87,7 @@ interface PluginRuntimePort {
 }
 
 interface PluginServiceDependencies {
+  compatibilityVersion?: string;
   usageAgents?: AgentUsageLookup;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
@@ -160,6 +161,7 @@ export class PluginService {
     this.runtime =
       dependencies.runtime ??
       new PluginRuntime(logger, daemonVersion, {
+        compatibilityVersion: dependencies.compatibilityVersion,
         settingsDirectory: dependencies.settingsDirectory,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
@@ -466,7 +468,11 @@ export class PluginService {
     return this.enqueue(async () => {
       const directory = path.resolve(input.path);
       const manifest = await readPluginManifest(directory);
-      assertPluginCompatibility({ ...manifest, version: this.daemonVersion, runtime: "daemon" });
+      assertPluginCompatibility({
+        ...manifest,
+        version: this.dependencies.compatibilityVersion ?? this.daemonVersion,
+        runtime: "daemon",
+      });
       const pluginId = PluginIdSchema.parse(input.id ?? manifest.id);
       this.assertPluginIdNotReserved(pluginId);
       if (this.configStore.get().plugins?.[pluginId]) {
@@ -1192,7 +1198,11 @@ export class PluginService {
 
   private async checkRequirements(directory: string): Promise<void> {
     const manifest = await readPluginManifest(directory);
-    assertPluginCompatibility({ ...manifest, version: this.daemonVersion, runtime: "daemon" });
+    assertPluginCompatibility({
+      ...manifest,
+      version: this.dependencies.compatibilityVersion ?? this.daemonVersion,
+      runtime: "daemon",
+    });
   }
 
   private async updateSource(proposal: PluginUpdateProposal): Promise<PluginUpdateResult> {

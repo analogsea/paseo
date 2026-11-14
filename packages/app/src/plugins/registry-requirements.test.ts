@@ -8,7 +8,7 @@ const audio = { play: async () => 0 };
 
 const client = new DaemonClient({ url: "ws://unused.test", clientId: "plugin-requirements-test" });
 const registries: PluginRegistry[] = [];
-function registry(version: string) {
+function registry(version?: string) {
   let starts = 0;
   let cleanups = 0;
   const result = new PluginRegistry({
@@ -60,6 +60,29 @@ afterEach(() => {
   for (const value of registries.splice(0)) value.removeHost("host");
 });
 
+it("production fork registry retains upstream plugin API requirements", () => {
+  const { result: pluginRegistry } = registry();
+  const host = "fork-api-contract";
+  try {
+    pluginRegistry.installCatalog(
+      host,
+      [
+        {
+          id: "supported",
+          clientBundle,
+        },
+        { id: "legacy", clientBundle },
+      ],
+      { client, audio },
+    );
+    expect(pluginRegistry.getEvaluationError(host, "supported")).toBeUndefined();
+    expect(pluginRegistry.getSnapshot().map(({ id }) => id)).toEqual(["supported"]);
+    expect(pluginRegistry.getEvaluationError(host, "legacy")).toContain("targets Paseo before 0.8");
+  } finally {
+    pluginRegistry.removeHost(host);
+  }
+});
+
 it("checks the app version before creating a runtime or evaluating plugin code", () => {
   const { result, starts } = registry("0.8.0");
   result.installCatalog(
@@ -76,7 +99,7 @@ it("checks the app version before creating a runtime or evaluating plugin code",
   expect(starts()).toBe(0);
   expect(result.getSnapshot()).toEqual([]);
   expect(result.getEvaluationError("host", "example")).toBe(
-    'Plugin "example" requires Paseo >=0.9.0. Your app is 0.8.0. Use a compatible plugin version or update the app.',
+    'Plugin "example" requires Paseo >=0.9.0. Your app plugin API is 0.8.0. Use a compatible plugin version or update the app.',
   );
 });
 
