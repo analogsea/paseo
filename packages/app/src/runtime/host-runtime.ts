@@ -99,7 +99,7 @@ import {
   applyFailedStartupSettings,
   discardFailedStartupSettings,
 } from "@/composer/provider-switch";
-import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
+import { DirectorySync, type AgentDirectoryRefresh, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { createReplicaRowStore } from "@/runtime/replica-cache/row-store-factory";
@@ -173,6 +173,8 @@ export interface HostRuntimeSnapshot {
   hasEverLoadedAgentDirectory: boolean;
   /** The first connection attempt ended, online or not; later reconnect attempts are retries. */
   hasEverSettledConnection: boolean;
+  /** Last whole-directory agent refresh; current only while its source matches this snapshot. */
+  agentDirectoryRefresh: AgentDirectoryRefresh | null;
   probeByConnectionId: Map<string, ConnectionProbeState>;
   clientGeneration: number;
   connectionEpoch: number;
@@ -836,6 +838,7 @@ export class HostRuntimeController {
       agentDirectoryError: null,
       hasEverLoadedAgentDirectory: false,
       hasEverSettledConnection: false,
+      agentDirectoryRefresh: null,
       probeByConnectionId: new Map(),
       clientGeneration: 0,
     };
@@ -1010,11 +1013,12 @@ export class HostRuntimeController {
     });
   }
 
-  markAgentDirectorySyncReady(): void {
+  markAgentDirectorySyncReady(refresh?: AgentDirectoryRefresh): void {
     this.updateSnapshot({
       agentDirectoryStatus: "ready",
       agentDirectoryError: null,
       hasEverLoadedAgentDirectory: true,
+      ...(refresh ? { agentDirectoryRefresh: refresh } : {}),
     });
   }
 
@@ -2316,7 +2320,7 @@ export class HostRuntimeStore {
       serverId,
       {
         markAgentLoading: () => controller.markAgentDirectorySyncLoading(),
-        markAgentReady: () => controller.markAgentDirectorySyncReady(),
+        markAgentReady: (refresh) => controller.markAgentDirectorySyncReady(refresh),
         markAgentError: (error) => controller.markAgentDirectorySyncError(error),
       },
       this.replicaCache,
