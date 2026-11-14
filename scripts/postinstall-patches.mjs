@@ -132,6 +132,7 @@ const patchedPackages = [
   // The native pixel regression is included in the patch; preserve the separate transform hunks.
   // Android lengths: retain until upstream ignores invalid lengths such as `-inf` instead of throwing.
   // Android paths: retain until upstream stops at malformed path data instead of throwing.
+  // npm nests or hoists this package depending on the rest of the tree; patch either.
   {
     nodeModulesPath: "packages/app/node_modules/react-native-svg",
     patchPrefix: "react-native-svg+",
@@ -156,6 +157,10 @@ const patchedPackages = [
   },
   // Keep Android PasteTextInput aligned with RN AndroidTextInput (omit iOS-only
   // onSelectionChangeShouldSetResponder), plus ref/eventCount/trailing-newline fixes.
+  {
+    nodeModulesPath: "node_modules/react-native-svg",
+    patchPrefix: "react-native-svg+",
+  },
   {
     nodeModulesPath: "node_modules/@mattermost/react-native-paste-input",
     patchPrefix: "@mattermost+react-native-paste-input+",

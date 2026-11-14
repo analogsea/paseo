@@ -1060,6 +1060,7 @@ export class Session {
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
+  private readonly finishSubscriptions: (() => FinishSubscriptions) | undefined;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -1162,6 +1163,7 @@ export class Session {
         onError: (error, resource) =>
           this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
       });
+    this.finishSubscriptions = options.finishSubscriptions;
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
     this.daemonState = new DaemonStateGuard({
@@ -3096,6 +3098,12 @@ export class Session {
       this.dispatchAgentRewindMessage(msg, source) ??
       this.dispatchAgentRelationshipMessage(msg) ??
       this.dispatchAgentTimelineMessage(msg, source)
+    );
+  }
+
+    source?: object,
+  ): Promise<void> | undefined {
+    return (
     );
   }
 
@@ -5552,6 +5560,9 @@ export class Session {
           paseoHome: this.paseoHome,
           worktreesRoot: this.worktreesRoot,
           providerSnapshotManager: this.providerSnapshotManager,
+          ...(msg.notifyOnFinish && msg.callerAgentId
+            ? { finishSubscriptions: this.requireFinishSubscriptions() }
+            : {}),
         },
         {
           kind: "session",

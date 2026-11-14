@@ -8,6 +8,7 @@ import { useFetchQuery } from "@/data/query";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-api-context";
+import { isNative } from "@/constants/platform";
 import {
   resolveWorkspaceScriptLink,
   type WorkspaceScriptLinkTarget,
