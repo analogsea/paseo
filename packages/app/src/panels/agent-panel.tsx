@@ -1,5 +1,6 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
+import { NotificationPreviewFallback } from "@/notification-open/preview-view";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
@@ -552,6 +553,7 @@ export function AgentPanelContent({
 
   if (target.kind === "agent" && (!resolvedServerId || (!runtimeClient && !hasCachedAgent))) {
     return (
+      <NotificationPreviewFallback serverId={resolvedServerId ?? ""} agentId={resolvedAgentId}>
       <AgentSessionUnavailableState
         serverId={resolvedServerId ?? null}
         serverLabel={serverLabel}
@@ -561,6 +563,7 @@ export function AgentPanelContent({
         isUnknownDaemon={isUnknownDaemon}
         t={t}
       />
+      </NotificationPreviewFallback>
     );
   }
 
@@ -718,7 +721,7 @@ function AgentPanelBody({
       : null;
 
   if (target.kind === "agent" && !agent) {
-    return <AgentLoadingView serverId={serverId} agentId={target.agentId} />;
+    return (<NotificationPreviewFallback serverId={serverId} agentId={target.agentId}><AgentLoadingView serverId={serverId} agentId={target.agentId} /></NotificationPreviewFallback>);
   }
 
   return (
@@ -1124,7 +1127,14 @@ function ChatAgentContent({
     t,
     onRetryLoad: retryAgentLoad,
   });
-  if (nonReadyView) return nonReadyView;
+  if (nonReadyView)
+    return viewState.tag === "boot" ? (
+      <NotificationPreviewFallback serverId={serverId} agentId={agentId}>
+        {nonReadyView}
+      </NotificationPreviewFallback>
+    ) : (
+      nonReadyView
+    );
   const showHistorySyncOverlay =
     viewState.tag === "ready" &&
     viewState.sync.status === "catching_up" &&

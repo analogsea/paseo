@@ -2321,6 +2321,22 @@ export class AgentManager {
     return await this.timeline.fetch({ agentId: id }, options);
   }
 
+  async getNotificationPreview(id: string) {
+    const page = await this.timeline.fetch({agentId:id},{ direction:"tail",limit:40 });
+    const row = page.rows.findLast((entry) => entry.item.type === "assistant_message");
+    if (!row || row.item.type !== "assistant_message" || !row.item.text) return undefined;
+    return {
+      v: 1 as const,
+      kind: "assistant" as const,
+      epoch: page.epoch,
+      seqStart: row.seqStart,
+      seqEnd: row.seqEnd,
+      timestamp: row.timestamp,
+      text: row.item.text,
+      truncated: false,
+    };
+  }
+
   async listProviderSubagents(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
     this.requirePublicParent(parentAgentId);
     return await this.providerSubagents.list(parentAgentId);

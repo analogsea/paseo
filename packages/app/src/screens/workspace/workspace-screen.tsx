@@ -176,6 +176,7 @@ import {
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useArchivedWorkspace, type ArchivedWorkspaceLookup } from "@/archived-workspaces";
+import { NotificationWorkspaceFallback } from "@/notification-open/preview-view";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
 import {
@@ -3632,11 +3633,24 @@ function WorkspaceScreenContent({
     </RenderProfile>
   );
 
+  const notificationAwareGate = useMemo(
+    () =>
+      gatedWorkspaceScreen ? (
+        <NotificationWorkspaceFallback
+          serverId={normalizedServerId}
+          workspaceId={normalizedWorkspaceId}
+        >
+          {gatedWorkspaceScreen}
+        </NotificationWorkspaceFallback>
+      ) : null,
+    [gatedWorkspaceScreen, normalizedServerId, normalizedWorkspaceId],
+  );
+
   return (
     <PostUnarchiveOverlayShell
       isHoldingHandoff={isHoldingHandoff}
       revealHolds={revealHolds}
-      overlay={gatedWorkspaceScreen}
+      overlay={notificationAwareGate}
       workspaceKey={persistenceKey}
       sheetPaneHost={sheetPaneHost}
       active={isRouteFocused}
@@ -3664,6 +3678,7 @@ function PostUnarchiveOverlayShell({
   overlay,
   workspaceKey,
   sheetPaneHost,
+  active,
   children,
 }: {
   isHoldingHandoff: boolean;
@@ -3671,6 +3686,7 @@ function PostUnarchiveOverlayShell({
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
+  active: boolean;
   children: ReactNode;
 }) {
   const showContent = !overlay || isHoldingHandoff;
@@ -3691,7 +3707,7 @@ function PostUnarchiveOverlayShell({
             <WorkspaceContentProviders
               key={workspaceKey}
               workspaceKey={workspaceKey}
-              sheetPaneHost={sheetPaneHost}
+              sheetPaneHost={sheetPaneHost} active={active}
             >
               {children}
             </WorkspaceContentProviders>
