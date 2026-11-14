@@ -127,6 +127,7 @@ import {
 } from "./agent/timeline/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { AgentStorage } from "./agent/agent-storage.js";
+import { SpendLedger } from "./agent/spend-ledger.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import {
   createPaseoToolCatalog,
@@ -1066,6 +1067,23 @@ async function assemblePaseoDaemon({
   const hasActiveVoiceTools = (agentId: string): boolean =>
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
+  const spendLedger = new SpendLedger({
+    paseoHome: config.paseoHome,
+    logger,
+    seed: async () =>
+      (await agentStorage.list()).flatMap((record) =>
+        record.totalCostUsd
+          ? [
+              {
+                agentId: record.id,
+                provider: record.provider,
+                usd: record.totalCostUsd,
+                at: record.updatedAt,
+              },
+            ]
+          : [],
+      ),
+  });
   const agentManager = new AgentManager({
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,
@@ -1073,6 +1091,7 @@ async function assemblePaseoDaemon({
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
     timeline,
+    spendLedger,
     paseoHome: config.paseoHome,
     appendSystemPrompt: config.appendSystemPrompt,
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
@@ -1133,6 +1152,9 @@ async function assemblePaseoDaemon({
     report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
   });
   await restartRecovery.prepareStartup();
+  await spendLedger.initialize().catch((err: unknown) => {
+    logger.warn({ err }, "Failed to load spend ledger");
+  });
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapWorkspaceRegistries({
     serverId,
