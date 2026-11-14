@@ -18,11 +18,15 @@ import {
 } from "./acquisition-cache";
 import { computeSampledByteFingerprint, parseRasterImageDimensions } from "./raster-dimensions";
 
+// A preview never needs more; the daemon refuses a larger file instead of streaming all of it.
+// The daemon also picks "image" by extension alone, so ![x](big.log) would otherwise be read whole.
+export const ASSISTANT_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+
 export interface AssistantImageFileAcquisitionPort {
   readFileConditional(
     cwd: string,
     path: string,
-    options?: { ifRevision?: string },
+    options?: { ifRevision?: string; maxBytes?:number },
   ): Promise<ConditionalFileReadResult>;
   findAttachment?(input: FindAttachmentInput): Promise<AttachmentMetadata | null>;
   persist(input: {
@@ -300,7 +304,7 @@ async function readAssistantImageFile(input: {
   const conditional = await port.readFileConditional(
     cwd,
     path,
-    cached && verifiedAttachment ? { ifRevision: cached.revision } : undefined,
+    {maxBytes:ASSISTANT_IMAGE_MAX_BYTES,...(cached && verifiedAttachment ? { ifRevision:cached.revision } : {})},
   );
   if (conditional.status === "not_modified") {
     const stillExists =
@@ -318,7 +322,7 @@ async function readAssistantImageFile(input: {
       };
     }
     await fileCache.delete(target);
-    const fullConditional = await port.readFileConditional(cwd, path);
+    const fullConditional = await port.readFileConditional(cwd, path,{maxBytes:ASSISTANT_IMAGE_MAX_BYTES});
     if (fullConditional.status !== "modified") {
       throw new Error(unavailableMessage);
     }
