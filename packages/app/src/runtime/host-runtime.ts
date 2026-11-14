@@ -117,6 +117,10 @@ import { createAppFrameCodecs } from "./frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
 import { agentLog, describeError } from "@/utils/agent-log";
 import { recordNotificationOpenStage } from "@/notification-open/trace";
+import {
+  TimelineRequestSupersededError,
+  type TimelineResponseGuard,
+} from "@/timeline/timeline-request";
 import { confirmNotificationReceipt, useNotificationReceipt } from "@/notification-open/preview";
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
@@ -3343,6 +3347,7 @@ export class HostRuntimeStore {
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    isRequestCurrent: () => boolean = () => true,
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
@@ -3351,10 +3356,22 @@ export class HostRuntimeStore {
     // A page served before a rewind this client applied is asked for again. Seqs only grow within
     // an epoch, so the next page includes the rewind unless another one landed meanwhile.
     for (let attempt = 1; ; attempt += 1) {
-      const page = await directory.fetchTimeline(agentId, request);
-      if (!owner || useSessionStore.getState().sessions[serverId]?.viewedTimelineSync !== owner) {
-        return page;
+    owner?.flushStreamAgent(agentId);
+    const ownsTimeline = owner?.captureTimelineRequest(agentId, request) ?? (() => true);
+    const isCurrent: TimelineResponseGuard = (page) => {
+      if (useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner) {
+        owner?.flushStreamAgent(agentId);
       }
+      return (
+        this.directorySyncByServer.get(serverId) === directory &&
+        useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner &&
+        isRequestCurrent() &&
+        ownsTimeline(page)
+      );
+    };
+    const page = await directory.fetchTimeline(agentId, request, isCurrent);
+    if (!isCurrent(page)) throw new TimelineRequestSupersededError();
+    if (!owner) return page;
       owner.flushStreamAgent(agentId);
       if (owner.applyTimelineResponse(page) !== "stale") {
       if (
