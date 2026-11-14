@@ -1388,6 +1388,9 @@ export class AgentManager {
     string,
     { displayText: string; providerPromptText: string }
   >();
+  // Agents an archive is stopping: a send that arrives meanwhile fails instead of starting a
+  // turn the archive then kills.
+  private readonly archivingAgentIds = new Set<string>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private readonly launchingAgents = new Set<string>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
@@ -3845,13 +3848,13 @@ export class AgentManager {
   }
 
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, undefined, async () => {
+    return this.runAgentArchive(agentId, undefined, () => this.whileArchiving(agentId,async () => {
       if (this.getAgent(agentId)) {
         if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
         await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
       }
       return this.archiveAgentUnlocked(agentId);
-    });
+    }));
   }
 
   private async runAgentArchive(
@@ -4507,6 +4510,22 @@ export class AgentManager {
     }
     this.touchUpdatedAt(agent);
     this.emitState(agent);
+  }
+
+  private assertNotArchiving(agentId: string): void {
+    if (this.archivingAgentIds.has(agentId)) {
+      throw new Error(`Agent ${agentId} is being archived`);
+    }
+  }
+
+  /** Rejects new turns and steers for `agentId` until `work` settles. */
+  async whileArchiving<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    this.archivingAgentIds.add(agentId);
+    try {
+      return await work();
+    } finally {
+      this.archivingAgentIds.delete(agentId);
+    }
   }
 
   async clearAgentAttention(agentId: string): Promise<void> {
@@ -5231,6 +5250,7 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     promptStart?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
+    this.assertNotArchiving(agentId);
     if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
       return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
     const existingAgent = this.requireSessionAgent(agentId);
@@ -5522,7 +5542,7 @@ export class AgentManager {
   }
 
   /** Returns true when a ready queued follow-up should be woken after `turn_completed` broadcasts. */
-  private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string, completionSubject?: CompletionSubject): boolean {
+  private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string, completionSubject?: CompletionSubject, options?: {turnCanceled?:boolean}): boolean {
     const mutableAgent = agent;
     if (turnId) {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
@@ -5579,7 +5599,7 @@ export class AgentManager {
     );
     if (!mutableAgent.pendingTurnClaim) {
       this.touchUpdatedAt(mutableAgent);
-      this.emitState(mutableAgent, { finishedTurnId: turnId, completionSubject });
+      this.emitState(mutableAgent, { finishedTurnId: turnId, completionSubject,turnCanceled:options?.turnCanceled });
       return false;
     }
     return hasQueuedFollowUpClaim;
@@ -5683,6 +5703,7 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentPromptSteerOptions,
   ): Promise<SteerResult> {
+    this.assertNotArchiving(agentId);
     const agent = this.requireSessionAgent(agentId);
     const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
     if (!expectedTurnId || !agent.session.steerActiveTurn) {
@@ -5726,6 +5747,7 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentPromptSteerOptions,
   ): Promise<ActiveTurnSteerDispatchResult> {
+    this.assertNotArchiving(agentId);
     // A turn that is still starting has no id to steer yet. Replacing it would drop its
     // prompt, so wait until it is accepted (or fails) and steer the turn it became.
     await this.runs.waitForForegroundStart(agentId);
@@ -6260,7 +6282,7 @@ export class AgentManager {
       if (agent.pendingTurnClaim !== "replacement") {
         agent.lifecycle = "idle";
         this.touchUpdatedAt(agent);
-        this.emitState(agent);
+        this.emitState(agent,{turnCanceled:true});
       }
       return;
     }
@@ -7860,11 +7882,11 @@ export class AgentManager {
     if (options?.fromHistory) return false;
     this.runs.settleTerminalRun(agent.id, eventTurnId);
     if (isForegroundEvent) {
-      return this.finalizeForegroundTurn(agent, eventTurnId, completionSubject);
+      return this.finalizeForegroundTurn(agent, eventTurnId, completionSubject,{turnCanceled:event.type==="turn_canceled"});
     }
     if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
       // Publish autonomous readiness only after the tracked run has settled.
-      this.emitState(agent, { finishedTurnId: eventTurnId, completionSubject });
+      this.emitState(agent, { finishedTurnId: eventTurnId, completionSubject,turnCanceled:event.type==="turn_canceled" });
     }
     return false;
   }
@@ -8716,10 +8738,16 @@ export class AgentManager {
 
   private emitState(
     agent: ManagedAgent,
-    options?: { persist?: boolean; finishedTurnId?: string; completionSubject?: CompletionSubject },
+    options?: {
+      persist?: boolean; finishedTurnId?:string;
+      completionSubject?: CompletionSubject;
+      turnCanceled?: boolean;
+    },
   ): void {
     // Keep attention as an edge-triggered unread signal, not a level signal.
-    this.checkAndSetAttention(agent, options?.finishedTurnId, options?.completionSubject);
+    this.checkAndSetAttention(agent, options?.finishedTurnId, options?.completionSubject, {
+      turnCanceled: options?.turnCanceled,
+    });
     if (options?.persist !== false) {
       this.enqueueBackgroundPersist(agent);
     }
@@ -8752,7 +8780,11 @@ export class AgentManager {
     }
   }
 
-  private checkAndSetAttention(agent: ManagedAgent, finishedTurnId?: string, completionSubject?: CompletionSubject): void {
+  private checkAndSetAttention(
+    agent: ManagedAgent, finishedTurnId?:string,
+    completionSubject?: CompletionSubject,
+    options?: { turnCanceled?: boolean },
+  ): void {
     const previousStatus = this.previousStatuses.get(agent.id);
     const currentStatus = agent.lifecycle;
 
@@ -8768,21 +8800,21 @@ export class AgentManager {
       return;
     }
 
-    const finished = previousStatus === "running" && currentStatus === "idle";
-    if (agent.attention.requiresAttention) {
-      // The unread finish stays the same; the notifier knows whether the user was told about it.
-      if (finished && agent.attention.attentionReason === "finished") {
-        this.broadcastAgentAttention(agent, "finished", finishedTurnId, completionSubject);
-      }
-      return;
-    }
+    // Error and permission attention keep their priority until acknowledged.
+    const alreadyUnread = agent.attention.requiresAttention;
+    if (alreadyUnread && agent.attention.attentionReason !== "finished") return;
 
-    if (finished) {
-      agent.attention = {
-        requiresAttention: true,
-        attentionReason: "finished",
-        attentionTimestamp: new Date(),
-      };
+    // A turn the user stopped (stop, archive, close) didn't finish on its own.
+    if (previousStatus === "running" && currentStatus === "idle" && !options?.turnCanceled) {
+      if (!alreadyUnread) {
+        agent.attention = {
+          requiresAttention: true,
+          attentionReason: "finished",
+          attentionTimestamp: new Date(),
+        };
+      }
+      // Repeated finishes are the same unread episode. The notifier can retry an unseen
+      // episode without sending a duplicate notification to a client that received it.
       this.broadcastAgentAttention(agent, "finished", finishedTurnId, completionSubject);
     }
   }
