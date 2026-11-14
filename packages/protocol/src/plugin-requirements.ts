@@ -4,7 +4,9 @@ import validRange from "semver/ranges/valid.js";
 import satisfies from "semver/functions/satisfies.js";
 
 // Plugin requirements describe the retained upstream API, not fork release
+// ordering. Baseline: upstream a4f696620b5d248598a882b1a78d82ec5038c74b (0.14.0).
 // Change deliberately when the supported API changes, never on a release bump.
+export const PASEO_PLUGIN_API_VERSION = "0.14.0";
 
 export function validatePluginRequirements(requirements: PluginRequirements | undefined): void {
   for (const key of ["paseo", "app"] as const) {
