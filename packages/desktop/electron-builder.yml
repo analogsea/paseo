@@ -82,9 +82,14 @@ deb:
 rpm:
   compression: gzip
   afterInstall: scripts/linux-sandbox/after-install.tpl
+  afterRemove: scripts/linux-sandbox/rpm-after-remove.tpl
   # Electron apps can bundle the same binaries under different install paths.
   fpm:
     - "--rpm-rpmbuild-define=_build_id_links none"
+    - "--rpm-posttrans"
+    - "scripts/linux-sandbox/rpm-posttrans.sh"
+    - "--directories"
+    - "/opt/Paseo"
 appImage:
   # Replace the desktop entry's --no-sandbox default. AppRun still probes user
   # namespaces and may select its own --no-sandbox fallback at launch.
