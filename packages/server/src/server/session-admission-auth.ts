@@ -1,5 +1,5 @@
-import { compare } from "bcryptjs";
 import type { WSHelloMessage } from "@getpaseo/protocol/messages";
+import { verifyDaemonPassword } from "./auth.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { matchesLocalCredential } from "./local-credential.js";
 import type { SessionAdmission } from "./websocket-server.js";
@@ -61,7 +61,7 @@ export async function resolveSessionAdmission(input: {
         }
       : { rejection: "incorrect_password" };
   }
-  const ok = await compare(credential.password, passwordHash);
+  const ok = await verifyDaemonPassword(credential.password, passwordHash);
   return ok
     ? {
         admission: {
