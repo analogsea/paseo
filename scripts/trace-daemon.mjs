@@ -214,6 +214,7 @@ async function main() {
     "packages/server/dist/server/server/agent/providers/opencode/**/bridge-plugin.bundle.mjs",
     // Server runtime config files (read by path, not require)
     "packages/server/.env.example",
+    requireFrom(repoRoot, "packages/server/dist/server/server/agent/reply-rule-matcher.js").resolve("re2-wasm/build/wasm/re2.wasm"),
     ...ptyNativeFiles,
     // Resolve native speech packages from the same modules as the runtime.
     resolvedPackageFiles(repoRoot, sherpaModule, "sherpa-onnx-node"),
