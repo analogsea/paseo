@@ -2620,6 +2620,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(discoveryQuery): added in v0.20.x, remove gate after 2027-06-06.
         discoveryQuery: true,
         terminalCollection: true,
+        ...(this.workspaceLabelService ? { workspaceSettingsUpdate: true } : {}),
         ...(WORKSPACE_NOTIFICATIONS_ENABLED ? { workspaceNotifications: true } : {}),
         // COMPAT(workspaceSetupRun): added in v0.7.3, remove gate after 2027-09-02.
         workspaceSetupRun: true,
