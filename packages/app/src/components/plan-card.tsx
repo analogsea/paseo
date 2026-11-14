@@ -100,7 +100,7 @@ function PlanCardContent({
       </Pressable>
       {expanded ? (
         <View style={styles.body}>
-          {description ? <Text style={styles.description}>{description}</Text> : null}
+          {description ? <Text selectable style={styles.description}>{description}</Text> : null}
           <MarkdownOccurrenceContext.Provider value={occurrenceValue}>
             <MarkdownRenderer text={text} />
           </MarkdownOccurrenceContext.Provider>
