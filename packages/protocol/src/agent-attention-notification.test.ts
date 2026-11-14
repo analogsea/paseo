@@ -55,6 +55,16 @@ describe("buildAgentAttentionNotificationPayload", () => {
         assistantMessage,
       }).body;
 
+    expect(body("Pick one:\n\n![Blue theme](mockups/blue.png)\n\n![](mockups/green.png)")).toBe(
+      "Pick one: [image: Blue theme] [image]",
+    );
+    expect(body("[![CI](https://x/badge.svg)](https://x/actions) is green")).toBe(
+      "[image: CI] is green",
+    );
+    expect(body("![chart](c.png)(see note)")).toBe("[image: chart](see note)");
+    expect(body("![a b](<my img.png>) and ![snake_case](s.png)")).toBe(
+      "[image: a b] and [image: snake_case]",
+    );
     expect(body("SECOND_REPLY_TOKEN")).toBe("SECOND_REPLY_TOKEN");
     expect(body("Updated agent_manager.ts.")).toBe("Updated agent_manager.ts.");
     expect(body("snake_case_name and other_identifiers")).toBe(
