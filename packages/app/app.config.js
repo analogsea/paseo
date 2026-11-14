@@ -16,7 +16,10 @@ const withAndroidDisplayMetrics = require("./modules/paseo-display-metrics/app.p
 const withAndroidSavedState = require("./modules/paseo-saved-state/app.plugin");
 const withAndroidHardwareKeyboard = require("./modules/paseo-hardware-keyboard/app.plugin");
 const { getNativeReleaseVersion } = require("./native-release-version");
+const { resolveAppVariant, resolvePreferencesMigrationBridge } = require("./app-variant");
+const { withForkBuild, assertForkBuildPlatform } = require("./plugins/with-fork-build");
 const appVariant = process.env.APP_VARIANT ?? "production";
+assertForkBuildPlatform(appVariant, process.env.EAS_BUILD_PLATFORM);
 const isFdroidBuild = process.env.PASEO_FDROID_BUILD === "1";
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
 const isProfileBuild = process.env.PASEO_PROFILE_BUILD === "1";
@@ -111,6 +114,7 @@ const variantIdentity = resolveAppVariant(
 );
 const variant =
   appVariant === "fork"
+    ? { googleServicesFile: process.env.GOOGLE_SERVICES_FILE_FORK?.trim() }
     : (firebaseVariants[appVariant] ?? firebaseVariants.production);
 
 export default {
@@ -123,6 +127,7 @@ export default {
     scheme: "paseo",
     userInterfaceStyle: "automatic",
     newArchEnabled: true,
+    ...(appVariant === "fork" ? { platforms: ["android"] } : {}),
     ios: {
       icon: "./assets/images/Paseo.icon",
       supportsTablet: true,
@@ -167,6 +172,7 @@ export default {
     },
     plugins: [
       "./modules/paseo-hardware-keyboard/app.plugin",
+      ...(appVariant === "fork" ? [withForkBuild] : []),
       withAndroidGradle,
       "expo-router",
       withPasteInput,
