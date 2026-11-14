@@ -16,17 +16,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { DaemonConfigStore } from "../daemon-config-store.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PluginService } from "./index.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { ManagedPluginSources } from "./managed-source.js";
+import { readPluginManifest } from "./manifest.js";
+import { bindTestSessionHost, createStore } from "./test-utils/plugin-service.js";
 import type { PluginProviderMetadata } from "./plugin-process-protocol.js";
-import {
-  startNpmRegistry,
-  npmPluginPackages,
-} from "../../../../../scripts/test-support/npm-registry.mjs";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
 const roots: string[] = [];
@@ -52,23 +49,6 @@ async function createPlugin(id: string, source: string): Promise<string> {
   return directory;
 }
 
-function createStore(
-  home: string,
-  plugins: Record<string, { source: "directory"; path: string; enabled?: boolean }> = {},
-): DaemonConfigStore {
-  return new DaemonConfigStore(home, {
-    mcp: { injectIntoAgents: true },
-    browserTools: { enabled: false },
-    providers: {},
-    metadataGeneration: { providers: [] },
-    autoArchiveAfterMerge: false,
-    enableTerminalAgentHooks: false,
-    appendSystemPrompt: "",
-    pluginsEnabled: true,
-    plugins,
-  });
-}
-
 function createService(
   home: string,
   plugins: Record<string, { source: "directory"; path: string; enabled?: boolean }> = {},
@@ -77,37 +57,6 @@ function createService(
   return bindTestSessionHost(
     new PluginService(pino({ level: "silent" }), createStore(home, plugins), "0.4.0", dependencies),
   );
-}
-
-function bindTestSessionHost(service: PluginService): PluginService {
-  service.bindPaseoSessionHost({
-    sendPluginNotification: () => ({ status: "delivered" }),
-    async attachPluginSocket(_pluginId, socket) {
-      const closed = new Promise<void>((resolve) => socket.once("close", resolve));
-      socket.on("message", (data) => {
-        if (typeof data !== "string") return;
-        const message = JSON.parse(data);
-        if (message.type !== "hello") return;
-        socket.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "status",
-              payload: {
-                status: "server_info",
-                serverId: "plugin-service-test",
-                hostname: "plugin-service-test",
-                version: "0.4.0",
-                features: {},
-              },
-            },
-          }),
-        );
-      });
-      return { closed };
-    },
-  });
-  return service;
 }
 
 function catalogIds(service: PluginService): string[] {
@@ -151,6 +100,41 @@ function createPausedRuntime() {
     bindPaseoSessionHost: () => undefined,
   };
   return { runtime, started, releaseStart };
+}
+
+function createPolicyRuntime(failures: Record<string, Error> = {}) {
+  const attempts: string[] = [];
+  const starts: string[] = [];
+  const stops: string[] = [];
+  const running = new Set<string>();
+  const runtime: TestPluginRuntime = {
+    ...emptyUsageRuntime,
+    catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+    invoke: async (pluginId) => {
+      if (!running.has(pluginId)) throw new Error(`Plugin is not available: ${pluginId}`);
+      return undefined;
+    },
+    getLogs: () => [],
+    clearLogs: () => undefined,
+    startPlugin: async (pluginId, directory, canPublish) => {
+      attempts.push(pluginId);
+      await readPluginManifest(directory);
+      if (failures[pluginId]) throw failures[pluginId];
+      if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+      starts.push(pluginId);
+      running.add(pluginId);
+    },
+    stopPluginById: async (pluginId) => {
+      stops.push(pluginId);
+      return running.delete(pluginId);
+    },
+    stopAll: async () => {
+      running.clear();
+    },
+    subscribe: () => () => undefined,
+    bindPaseoSessionHost: () => undefined,
+  };
+  return { runtime, attempts, starts, stops };
 }
 
 function createPluginSelectivePausedRuntime(pausedPluginId: string) {
@@ -541,21 +525,24 @@ describe("PluginService", () => {
     const iconSvg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
     await writeFile(path.join(directory, "icon.svg"), iconSvg);
     const service = createService(home);
+    try {
+      await service.start();
+      await service.installDirectory({ path: directory });
 
-    await service.start();
-    await service.installDirectory({ path: directory });
-
-    expect(service.getProviderRegistrations()).toMatchObject([
-      { id: "plugin-agent", icon: iconSvg, getCatalogCacheKey: expect.any(Function) },
-    ]);
-    const provider = service.getProviderRegistrations()[0]!;
-    expect(await provider.getCatalogCacheKey!({ scope: "workspace", cwd: "/project-a" })).toBe(
-      "runtime:/project-a",
-    );
-    expect(
-      await provider.getCatalogCacheKey!({ scope: "workspace", cwd: "/project-b", force: true }),
-    ).toBe("runtime:/project-b");
-    expect(await provider.getCatalogCacheKey!({ scope: "global" })).toBeUndefined();
+      expect(service.getProviderRegistrations()).toMatchObject([
+        { id: "plugin-agent", icon: iconSvg, getCatalogCacheKey: expect.any(Function) },
+      ]);
+      const provider = service.getProviderRegistrations()[0]!;
+      expect(await provider.getCatalogCacheKey!({ scope: "workspace", cwd: "/project-a" })).toBe(
+        "runtime:/project-a",
+      );
+      expect(
+        await provider.getCatalogCacheKey!({ scope: "workspace", cwd: "/project-b", force: true }),
+      ).toBe("runtime:/project-b");
+      expect(await provider.getCatalogCacheKey!({ scope: "global" })).toBeUndefined();
+    } finally {
+      await service.stopAllPlugins();
+    }
   });
 
   it("fails a plugin whose provider docs link is not an http(s) page", async () => {
@@ -951,13 +938,20 @@ export default function contribute(server) {
       JSON.stringify({ id: "disabled", description: "Waits until enabled" }),
     );
     await writeFile(path.join(malformed, "paseo-plugin.json"), "{");
-    const service = createService(home, {
-      running: { source: "directory", path: running },
-      disabled: { source: "directory", path: disabled, enabled: false },
-      malformed: { source: "directory", path: malformed },
-    });
+    const controlled = createPolicyRuntime();
+    const service = createService(
+      home,
+      {
+        running: { source: "directory", path: running },
+        disabled: { source: "directory", path: disabled, enabled: false },
+        malformed: { source: "directory", path: malformed },
+      },
+      { runtime: controlled.runtime },
+    );
 
     await service.start();
+    expect(controlled.attempts).toEqual(["running", "malformed"]);
+    expect(controlled.starts).toEqual(["running"]);
 
     expect(
       (await service.listPlugins()).map(({ id, description, name, icon, media }) => ({
@@ -1560,6 +1554,8 @@ export default function contribute(plugin: unknown) {
     const cleanup = new Promise<void>((resolve) => {
       finishCleanup = resolve;
     });
+    const starts: string[] = [];
+    const stops: string[] = [];
     const running = new Set<string>();
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
@@ -1572,9 +1568,11 @@ export default function contribute(plugin: unknown) {
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
         if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        starts.push(pluginId);
         running.add(pluginId);
       },
       stopPluginById: async (pluginId) => {
+        stops.push(pluginId);
         const existed = running.delete(pluginId);
         await cleanup;
         return existed;
@@ -1591,10 +1589,11 @@ export default function contribute(plugin: unknown) {
       await service.start();
       await service.installDirectory({ path: first });
       await service.installDirectory({ path: second });
-      expect(catalogIds(service)).toEqual(["first", "second"]);
+      expect(starts).toEqual(["first", "second"]);
       await store.patch({ pluginsEnabled: false });
 
       expect(service.catalog()).toEqual([]);
+      expect(stops).toEqual(["first", "second"]);
       await expect(service.invokePluginRpc("second", "anything", {})).rejects.toThrow(
         "Plugin is not available",
       );
@@ -1609,6 +1608,7 @@ export default function contribute(plugin: unknown) {
           { id: "first", status: "running" },
           { id: "second", status: "running" },
         ]);
+      expect(starts).toEqual(["first", "second", "first", "second"]);
     } finally {
       finishCleanup();
       await service.stopAllPlugins();
@@ -1750,7 +1750,9 @@ export default function contribute(plugin: unknown) {
       "failed-install",
       `export default function contribute(plugin: unknown) { void plugin; throw new Error("startup exploded"); }`,
     );
-    const service = createService(home);
+    const failure = new Error("startup exploded");
+    const controlled = createPolicyRuntime({ "failed-install": failure });
+    const service = createService(home, {}, { runtime: controlled.runtime });
     const events: string[] = [];
     service.subscribe((pluginId) => events.push(pluginId));
     await service.start();
@@ -1759,8 +1761,11 @@ export default function contribute(plugin: unknown) {
     expect(events).toEqual(["successful-install"]);
 
     events.length = 0;
-    await expect(service.installDirectory({ path: failed })).rejects.toThrow("startup exploded");
+    await expect(service.installDirectory({ path: failed })).rejects.toThrow(failure.message);
     expect(events).toEqual(["failed-install"]);
+    expect(controlled.attempts).toEqual(["successful-install", "failed-install"]);
+    expect(controlled.starts).toEqual(["successful-install"]);
+    expect(catalogIds(service)).toEqual(["successful-install"]);
     await service.stopAllPlugins();
   });
 
@@ -1938,305 +1943,6 @@ describe("PluginService registry source resolution", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 30_000);
-});
-
-describe("npm plugin installation", () => {
-  let registry: Awaited<ReturnType<typeof startNpmRegistry>>;
-
-  // Give real npm fixture construction its own setup budget so it does not consume
-  // the installation journey on Windows.
-  beforeAll(async () => {
-    const packages = npmPluginPackages();
-    const fixture = packages[1];
-    packages.push({ ...fixture, version: "2.0.0", tags: ["future"] });
-    const failures: Array<[string, Record<string, string>]> = [
-      ["bad-manifest", { "paseo-plugin.json": "{}" }],
-      [
-        "bad-build",
-        {
-          "paseo-plugin.json": JSON.stringify({
-            id: "bad-build",
-            requirements: { paseo: ">=0.4.0" },
-            build: [[process.execPath, "-e", "throw new Error('preparation failed')"]],
-          }),
-        },
-      ],
-      [
-        "bad-requirements",
-        {
-          "paseo-plugin.json": JSON.stringify({
-            id: "bad-requirements",
-            requirements: { paseo: ">=999.0.0" },
-          }),
-        },
-      ],
-      ["bad-code", { "index.server.ts": "invalid syntax !!!" }],
-      [
-        "bad-activation",
-        { "index.server.ts": "export default () => { throw new Error('activation failed'); };" },
-      ],
-    ];
-    const failedPackages = [];
-    for (const [name, overrides] of failures) {
-      failedPackages.push({ ...fixture, name, files: { ...fixture.files, ...overrides } });
-    }
-    registry = await startNpmRegistry([
-      ...packages,
-      {
-        name: "paseo-prepared-plugin",
-        version: "1.0.0",
-        dependencies: { "paseo-fixture-dependency": "1.0.0" },
-        scripts: { postinstall: "node -e \"throw new Error('npm lifecycle must not run')\"" },
-        files: {
-          "nested/paseo-plugin.json": JSON.stringify({
-            id: "prepared",
-            requirements: { paseo: ">=0.4.0" },
-            build: [
-              [
-                process.execPath,
-                "-e",
-                "require('node:fs').mkdirSync('server'); require('node:fs').writeFileSync('server/generated.js', 'export default 42;');",
-              ],
-            ],
-          }),
-          "nested/index.server.ts": `import generated from "./server/generated.js";
-import dependency from "paseo-fixture-dependency";
-import { z } from "zod";
-export default function contribute() {
-  if (generated !== 42 || z.string().parse(dependency) !== "dependency loaded") throw new Error("Preparation failed");
-  return () => {};
-}`,
-        },
-      },
-      ...failedPackages,
-    ]);
-  }, 120_000);
-
-  let home: string;
-  let service: PluginService;
-  let openService: () => PluginService;
-  let previousConfig: string | undefined;
-  let previousPath: string | undefined;
-
-  beforeEach(async () => {
-    home = await mkdtemp(path.join(tmpdir(), "paseo-npm-service-"));
-    previousConfig = process.env.npm_config_userconfig;
-    previousPath = process.env.PATH;
-    process.env.npm_config_userconfig = registry.userconfig;
-    const store = createStore(home);
-    openService = () =>
-      bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.8.0", {
-          managedSources: new ManagedPluginSources(home),
-        }),
-      );
-    service = openService();
-    await service.start();
-  });
-
-  afterEach(async () => {
-    if (previousPath === undefined) delete process.env.PATH;
-    else process.env.PATH = previousPath;
-    if (previousConfig === undefined) delete process.env.npm_config_userconfig;
-    else process.env.npm_config_userconfig = previousConfig;
-    registry.setTag("paseo-fixture-plugin", "latest", "1.1.0");
-    await service.stopAllPlugins();
-    await rm(home, { recursive: true, force: true });
-  });
-
-  afterAll(async () => {
-    await registry?.close();
-  });
-
-  it("preserves dependencies and metadata, and reloads without npm", async () => {
-    const installed = await service.installSource({ source: "npm:paseo-fixture-plugin@^1.0.0" });
-    expect(installed).toMatchObject({
-      id: "npm-review",
-      status: "running",
-      installation: {
-        identity: { kind: "npm", packageName: "paseo-fixture-plugin", pluginPath: "." },
-        currentRevision: "1.1.0",
-      },
-    });
-    expect(installed.commit).toBeUndefined();
-    expect(installed.remote).toBeUndefined();
-    expect(
-      service
-        .getLogs("npm-review")
-        .map((entry) => entry.message)
-        .join("\n"),
-    ).toContain("dependency loaded");
-    const installRoot = path.dirname(path.dirname(installed.path));
-    expect(
-      JSON.parse(await readFile(path.join(home, "plugins", "sources.json"), "utf8"))["npm-review"],
-    ).toEqual({ kind: "npm" });
-    expect(
-      JSON.parse(await readFile(path.join(installRoot, "package-lock.json"), "utf8")).packages[
-        "node_modules/paseo-fixture-dependency"
-      ].version,
-    ).toBe("1.0.0");
-    expect(
-      await service.installSource({ source: "npm:@paseo-fixture/review", id: "scoped" }),
-    ).toMatchObject({
-      id: "scoped",
-      status: "running",
-      installation: { currentRevision: "2.0.0" },
-    });
-    expect(registry.requests).not.toContain("/@getpaseo/plugin");
-    await expect(service.installSource({ source: "npm:paseo-fixture-plugin" })).rejects.toThrow(
-      "already configured",
-    );
-    expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-    await service.disablePlugin("scoped");
-    await service.stopAllPlugins();
-    const recordsPath = path.join(home, "plugins", "sources.json");
-    const oldRecords = JSON.parse(await readFile(recordsPath, "utf8"));
-    Object.assign(oldRecords["npm-review"], {
-      requestedSpec: "0.0.1",
-      version: "0.0.1",
-      packageName: "obsolete",
-      installRoot: "/obsolete",
-      integrity: "obsolete",
-    });
-    await writeFile(recordsPath, JSON.stringify(oldRecords));
-    process.env.PATH = path.join(home, "no-executables");
-    service = openService();
-    await service.start();
-    expect(await service.listPlugins()).toMatchObject(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "npm-review",
-          status: "running",
-          installation: installed.installation,
-        }),
-        expect.objectContaining({ id: "scoped", enabled: false, status: "disabled" }),
-      ]),
-    );
-    expect(await service.reloadPlugin("npm-review")).toMatchObject({
-      status: "running",
-      installation: installed.installation,
-    });
-    await expect(
-      service.installSource({ source: "npm:paseo-fixture-plugin", id: "missing-npm" }),
-    ).rejects.toThrow("npm is required on the daemon host");
-    expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-    const packagePath = path.join(installed.path, "package.json");
-    const packageJson = await readFile(packagePath, "utf8");
-    await writeFile(packagePath, JSON.stringify({ ...JSON.parse(packageJson), version: "99.0.0" }));
-    const corrupt = (await service.listPlugins()).find((plugin) => plugin.id === "npm-review")!;
-    expect(corrupt.status).toBe("running");
-    expect(corrupt.installation).toEqual({ identity: installed.installation!.identity });
-    expect((await service.previewUpdates({ pluginId: "npm-review" }))[0]).toMatchObject({
-      outcome: "error",
-      error: expect.stringContaining("Installed revision is unavailable"),
-    });
-    expect(await service.reloadPlugin("npm-review")).toMatchObject({ status: "running" });
-    await writeFile(packagePath, packageJson);
-    await service.removePlugin("npm-review");
-    await expect(stat(installRoot)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(
-      JSON.parse(await readFile(path.join(home, "plugins", "sources.json"), "utf8"))["npm-review"],
-    ).toBeUndefined();
-  }, 120_000);
-
-  it("applies reviewed npm updates and downgrades", async () => {
-    expect(
-      await service.installSource({ source: "npm:paseo-fixture-plugin@1.0.0", id: "exact" }),
-    ).toMatchObject({
-      id: "exact",
-      status: "running",
-      installation: { currentRevision: "1.0.0" },
-    });
-    const [preview] = await service.previewUpdates({ pluginId: "exact" });
-    expect(preview).toMatchObject({
-      outcome: "update",
-      current: { currentRevision: "1.0.0" },
-      target: { version: "1.1.0" },
-    });
-    const before = (await service.listPlugins()).find((item) => item.id === "exact")!;
-    await service.disablePlugin("exact");
-    registry.setTag("paseo-fixture-plugin", "latest", "2.0.0");
-    const results = await service.applyUpdates([
-      { ...preview!.proposal!, id: "missing-plugin" },
-      preview!.proposal!,
-    ]);
-    expect(results).toMatchObject([
-      { outcome: "error" },
-      {
-        outcome: "updated",
-        plugin: { enabled: false, installation: { currentRevision: "1.1.0" } },
-      },
-    ]);
-    expect(results[1]?.plugin?.installation?.identity).toEqual(before.installation?.identity);
-    registry.setTag("paseo-fixture-plugin", "latest", "1.1.0");
-    expect(await service.applyUpdates([preview!.proposal!])).toMatchObject([
-      { outcome: "error", error: expect.stringContaining("changed since review") },
-    ]);
-    await service.enablePlugin("exact");
-    const [future] = await service.previewUpdates({
-      pluginId: "exact",
-      target: { kind: "npm", version: "future" },
-    });
-    expect(await service.applyUpdates([future!.proposal!])).toMatchObject([
-      { outcome: "updated", plugin: { installation: { currentRevision: "2.0.0" } } },
-    ]);
-    const [newer] = await service.previewUpdates({ pluginId: "exact" });
-    expect(newer).toMatchObject({
-      outcome: "installed-newer",
-      current: { currentRevision: "2.0.0" },
-      target: { version: "1.1.0" },
-    });
-    expect(newer?.proposal).toBeUndefined();
-    const [downgrade] = await service.previewUpdates({
-      pluginId: "exact",
-      target: { kind: "npm", version: "1.0.0" },
-    });
-    const wrongArtifact = {
-      ...downgrade!.proposal!,
-      target: { ...downgrade!.proposal!.target, integrity: "sha512-invalid" },
-    };
-    expect(await service.applyUpdates([wrongArtifact])).toMatchObject([{ outcome: "error" }]);
-    expect(await service.applyUpdates([downgrade!.proposal!])).toMatchObject([
-      { outcome: "updated", plugin: { installation: { currentRevision: "1.0.0" } } },
-    ]);
-    expect((await service.previewUpdates({ pluginId: "exact" }))[0]?.outcome).toBe("update");
-    await expect(service.updateSources("exact")).rejects.toThrow("Update the client");
-  }, 120_000);
-
-  it("prepares npm plugins and cleans up rejected installations", async () => {
-    expect(
-      await service.installSource({ source: "paseo-fixture-plugin@stable", id: "tag" }),
-    ).toMatchObject({
-      id: "tag",
-      status: "running",
-      installation: { currentRevision: "1.0.0" },
-    });
-    const prepared = await service.installSource({
-      source: "npm:paseo-prepared-plugin@1.0.0:nested",
-    });
-    expect(prepared).toMatchObject({ id: "prepared", status: "running" });
-    expect(await readFile(path.join(prepared.path, "server/generated.js"), "utf8")).toBe(
-      "export default 42;",
-    );
-    expect(prepared.installation).toMatchObject({ identity: { pluginPath: "nested" } });
-    await service.removePlugin("prepared");
-    await expect(service.installSource({ source: "npm:missing-plugin" })).rejects.toThrow();
-    await expect(
-      service.installSource({ source: "npm:paseo-fixture-plugin", ref: "main" }),
-    ).rejects.toThrow("--ref is only valid for Git");
-    expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-    for (const name of [
-      "bad-manifest",
-      "bad-build",
-      "bad-requirements",
-      "bad-code",
-      "bad-activation",
-    ]) {
-      await expect(service.installSource({ source: `npm:${name}`, id: name })).rejects.toThrow();
-      expect((await service.listPlugins()).map((plugin) => plugin.id)).toEqual(["tag"]);
-      expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-    }
-  }, 120_000);
 });
 
 describe("PluginService required plugin concurrency", () => {

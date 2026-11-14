@@ -1531,6 +1531,8 @@ export class HubRelationshipHarness {
         done();
       },
     });
+    // Built-in plugins (about 800 ms) and an eager terminal worker (about 500 ms) slow every
+    // start; Hub tests use neither, and a terminal request still launches the worker.
     this.daemon = await createPaseoDaemon(this.config, pino({ level: "trace" }, destination), {
       builtinPlugins: new BuiltinPluginLoader(undefined, []),
       lazyTerminalWorker: true,
