@@ -326,6 +326,8 @@ export interface CreateWorktreeOptions {
   paseoHome?: string;
   worktreesRoot?: string;
   worktreePath?: string;
+  /** Overrides how long a branch-off waits on the remote before using the cached base ref. */
+  remoteBaseRefreshTimeoutMs?: number;
 }
 
 export class BranchAlreadyCheckedOutError extends Error {
@@ -1920,6 +1922,7 @@ async function createWorktreeAtRepositoryRoot({
   paseoHome,
   worktreesRoot,
   worktreePath: explicitWorktreePath,
+  remoteBaseRefreshTimeoutMs,
 }: CreateWorktreeOptions): Promise<
   Omit<CreatedWorktree, "branchName"> & { branchName: string | null }
 > {
@@ -1934,6 +1937,7 @@ async function createWorktreeAtRepositoryRoot({
     source,
     desiredSlug: worktreeSlug,
     preparedBranchOff,
+    remoteBaseRefreshTimeoutMs,
   });
   const fetchedBranch = planCreatedLocalBranch(source, sourcePlan);
   const fetchedTip =
@@ -2524,6 +2528,7 @@ interface ResolveWorktreeSourcePlanOptions {
   source: WorktreeSource;
   desiredSlug: string;
   preparedBranchOff?: PreparedWorktreeBranchOff;
+  remoteBaseRefreshTimeoutMs?: number;
 }
 
 interface WorktreeSourcePlan {
@@ -2609,9 +2614,10 @@ export function prepareWorktreeBranchOff(
   cwd: string,
   source: Extract<WorktreeSource, { kind: "branch-off" }>,
   previous?: PreparedWorktreeBranchOff,
+  remoteBaseRefreshTimeoutMs?: number,
 ): Promise<PreparedWorktreeBranchOff> {
   return runWithRepositoryRoot(cwd, () =>
-    prepareWorktreeBranchOffAtRepositoryRoot(cwd, source, previous),
+    prepareWorktreeBranchOffAtRepositoryRoot(cwd, source, previous, remoteBaseRefreshTimeoutMs),
   );
 }
 
@@ -2619,13 +2625,14 @@ async function prepareWorktreeBranchOffAtRepositoryRoot(
   cwd: string,
   source: Extract<WorktreeSource, { kind: "branch-off" }>,
   previous?: PreparedWorktreeBranchOff,
+  remoteBaseRefreshTimeoutMs?: number,
 ): Promise<PreparedWorktreeBranchOff> {
   const baseRef = previous?.baseRef ?? (await resolveBaseRefInput(cwd, source.baseBranch));
   const branchExists = await localBranchExists(cwd, source.branchName);
   const checkoutRef = branchExists ? source.branchName : (source.startPoint ?? baseRef);
   if (!previous) {
-    await refreshRemoteBaseRef(cwd, baseRef);
-    if (checkoutRef !== baseRef) await refreshRemoteBaseRef(cwd, checkoutRef);
+    await refreshRemoteBaseRef(cwd, baseRef, remoteBaseRefreshTimeoutMs);
+    if (checkoutRef !== baseRef) await refreshRemoteBaseRef(cwd, checkoutRef, remoteBaseRefreshTimeoutMs);
   }
   return { baseRef, branchExists, checkoutRef };
 }
@@ -2635,6 +2642,7 @@ async function resolveBranchOffWorktreeSourcePlan(
   source: Extract<WorktreeSource, { kind: "branch-off" }>,
   desiredSlug: string,
   preparedBranchOff?: PreparedWorktreeBranchOff,
+  remoteBaseRefreshTimeoutMs?: number,
 ): Promise<WorktreeSourcePlan> {
   const branchName = source.branchName;
   await validateGitBranchName(cwd, branchName);
@@ -2642,6 +2650,7 @@ async function resolveBranchOffWorktreeSourcePlan(
     cwd,
     source,
     preparedBranchOff,
+    remoteBaseRefreshTimeoutMs,
   );
   const candidateBranch = branchExists ? desiredSlug : branchName;
   const newBranchName = await resolveUniqueLocalBranchName(cwd, candidateBranch);
@@ -2664,10 +2673,17 @@ async function resolveWorktreeSourcePlan({
   source,
   desiredSlug,
   preparedBranchOff,
+  remoteBaseRefreshTimeoutMs,
 }: ResolveWorktreeSourcePlanOptions): Promise<WorktreeSourcePlan> {
   switch (source.kind) {
     case "branch-off":
-      return resolveBranchOffWorktreeSourcePlan(cwd, source, desiredSlug, preparedBranchOff);
+      return resolveBranchOffWorktreeSourcePlan(
+        cwd,
+        source,
+        desiredSlug,
+        preparedBranchOff,
+        remoteBaseRefreshTimeoutMs,
+      );
     case "restore":
       return resolveRestoredWorktreeSourcePlan(cwd, source);
     case "restore-commit":
