@@ -138,99 +138,135 @@ async function createAgentInBranchOffWorktree(options?: {
   return { repoDir, agentId: created.id, worktreePath: created.cwd };
 }
 
-  const repoDir = createGitRepo();
-  const worktree: CreateAgentWorktreeTarget = {
-    mode: "branch-off",
-    newBranch: "agent-lifecycle-dispatch-test",
-    base: "main",
-  };
-  const request: CreateAgentOptions & {
-    worktree: CreateAgentWorktreeTarget;
-    autoArchive: true;
-  } = {
-    config: {
-      ...getFullAccessConfig("codex"),
-      cwd: repoDir,
-    },
-    worktree,
-    autoArchive: true,
-    initialPrompt: "Say done.",
-  };
-
-  const created = await ctx.client.createAgent(request);
-
-  expect(created.cwd).not.toBe(repoDir);
-  const listedWithWorktree = await ctx.client.getPaseoWorktreeList({ cwd: repoDir });
-  expect(listedWithWorktree.worktrees).toHaveLength(1);
-  const listedWorktree = listedWithWorktree.worktrees[0];
-  expect(listedWorktree?.branchName).toBe("agent-lifecycle-dispatch-test");
-  expect(createRealpathAwarePathMatcher(created.cwd)(listedWorktree?.worktreePath ?? "")).toBe(
-    true,
-  );
-
-  await ctx.client.waitForFinish(created.id, 10000);
-
-  await expectAgentAbsentFromActiveList(created.id);
-  const staleTimelineReads = await Promise.allSettled(
-    Array.from({ length: 10 }, () => ctx.client.fetchAgentTimeline(created.id, { limit: 20 })),
-  );
-  expect(staleTimelineReads.every((result) => result.status === "fulfilled")).toBe(true);
-  expect((await ctx.client.fetchWorkspaces()).entries).toHaveLength(0);
-  const subsequent = await ctx.client.createAgent({
-    config: { ...getFullAccessConfig("codex"), cwd: repoDir },
-    initialPrompt: "Say done.",
+async function holdTurnCompletion(): Promise<() => void> {
+  await ctx.cleanup();
+  let finishTurn!: () => void;
+  const completion = new Promise<void>((resolve) => {
+    finishTurn = resolve;
   });
-  await ctx.client.waitForFinish(subsequent.id, 10_000);
-  await expectAgentPresentInActiveList(subsequent.id);
+  ctx = await createDaemonTestContext({
+    agentClients: createTestAgentClients({
+      beforeTurnComplete: async (prompt) => {
+        if (prompt === "Hold for archive inspection") await completion;
+      },
+    }),
+  });
+  return finishTurn;
+}
+
+test("create_agent_request creates a worktree and auto-archives both after the first turn and removes unpublished work", async () => {
+  const finishTurn = await holdTurnCompletion();
+  try {
+    const repoDir = createGitRepo();
+    const worktree: CreateAgentWorktreeTarget = {
+      mode: "branch-off",
+      newBranch: "agent-lifecycle-dispatch-test",
+      base: "main",
+    };
+    const request: CreateAgentOptions & {
+      worktree: CreateAgentWorktreeTarget;
+      autoArchive: true;
+    } = {
+      config: {
+        ...getFullAccessConfig("codex"),
+        cwd: repoDir,
+      },
+      worktree,
+      autoArchive: true,
+      initialPrompt: "Hold for archive inspection",
+    };
+
+    const created = await ctx.client.createAgent(request);
+
+    expect(created.cwd).not.toBe(repoDir);
+    const listedWithWorktree = await ctx.client.getPaseoWorktreeList({ cwd: repoDir });
+    expect(listedWithWorktree.worktrees).toHaveLength(1);
+    const listedWorktree = listedWithWorktree.worktrees[0];
+    expect(listedWorktree?.branchName).toBe("agent-lifecycle-dispatch-test");
+    expect(createRealpathAwarePathMatcher(created.cwd)(listedWorktree?.worktreePath ?? "")).toBe(
+      true,
+    );
+
+    finishTurn();
+    await ctx.client.waitForFinish(created.id, 10000);
+
+    await expectAgentAbsentFromActiveList(created.id);
+    await expectWorkspaceAbsentFromActiveList(created.workspaceId);
+    await expect.poll(() => existsSync(created.cwd), { timeout: 10000, interval: 100 }).toBe(false);
+    // History reads must leave the workspace archived and the next lifecycle usable.
+    const staleTimelineReads = await Promise.allSettled(
+      Array.from({ length: 10 }, () => ctx.client.fetchAgentTimeline(created.id, { limit: 20 })),
+    );
+    expect(staleTimelineReads.every((result) => result.status === "fulfilled")).toBe(true);
+    expect(existsSync(created.cwd)).toBe(false);
+    expect((await ctx.client.fetchWorkspaces()).entries).toHaveLength(0);
+    const subsequent = await ctx.client.createAgent({
+      config: { ...getFullAccessConfig("codex"), cwd: repoDir },
+      initialPrompt: "Say done.",
+    });
+    await ctx.client.waitForFinish(subsequent.id, 10_000);
+    await expectAgentPresentInActiveList(subsequent.id);
+  } finally {
+    finishTurn();
+  }
 }, 30000);
 
 test("create_agent_request auto-archives a nested workspace from an existing Paseo worktree", async () => {
-  const repoDir = createGitRepoWithNestedDirectory();
-  const source = await createAgentInBranchOffWorktree({ branchName: "nested-source", repoDir });
-  await ctx.client.waitForFinish(source.agentId, 10000);
-  const nestedCwd = path.join(source.worktreePath, "packages", "app");
+  const finishTurn = await holdTurnCompletion();
+  try {
+    const repoDir = createGitRepoWithNestedDirectory();
+    const source = await createAgentInBranchOffWorktree({ branchName: "nested-source", repoDir });
+    expect((await ctx.client.waitForFinish(source.agentId, 10000)).status).toBe("idle");
+    const nestedCwd = path.join(source.worktreePath, "packages", "app");
 
-  const created = await ctx.client.createAgent({
-    config: {
-      ...getFullAccessConfig("codex"),
-      cwd: nestedCwd,
-    },
-    worktree: {
-      mode: "branch-off",
-      newBranch: "nested-auto-archive",
-      base: "main",
-    },
-    autoArchive: true,
-    initialPrompt: "Say done.",
-  });
-
-  const createdWorktreeRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-    cwd: created.cwd,
-    stdio: "pipe",
-  })
-    .toString()
-    .trim();
-  expect(
-    createRealpathAwarePathMatcher(path.join(createdWorktreeRoot, "packages", "app"))(created.cwd),
-  ).toBe(true);
-  await ctx.client.waitForFinish(created.id, 10000);
-
-  await expectAgentAbsentFromActiveList(created.id);
-  await expect
-    .poll(
-      async () => {
-        const workspaces = await ctx.client.fetchWorkspaces();
-        const matchesCreatedWorkspace = createRealpathAwarePathMatcher(created.cwd);
-        return workspaces.entries.some((workspace) =>
-          matchesCreatedWorkspace(workspace.workspaceDirectory),
-        );
+    const created = await ctx.client.createAgent({
+      config: {
+        ...getFullAccessConfig("codex"),
+        cwd: nestedCwd,
       },
-      { timeout: 10000, interval: 100 },
-    )
-    .toBe(false);
-  expect(existsSync(source.worktreePath)).toBe(true);
+      worktree: {
+        mode: "branch-off",
+        newBranch: "nested-auto-archive",
+        base: "main",
+      },
+      autoArchive: true,
+      initialPrompt: "Hold for archive inspection",
+    });
 
-  await ctx.client.archivePaseoWorktree({ worktreePath: source.worktreePath });
+    const createdWorktreeRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: created.cwd,
+      stdio: "pipe",
+    })
+      .toString()
+      .trim();
+    expect(
+      createRealpathAwarePathMatcher(path.join(createdWorktreeRoot, "packages", "app"))(
+        created.cwd,
+      ),
+    ).toBe(true);
+    finishTurn();
+    await ctx.client.waitForFinish(created.id, 10000);
+
+    await expectAgentAbsentFromActiveList(created.id);
+    await expect
+      .poll(
+        async () => {
+          const workspaces = await ctx.client.fetchWorkspaces();
+          const matchesCreatedWorkspace = createRealpathAwarePathMatcher(created.cwd);
+          return workspaces.entries.some((workspace) =>
+            matchesCreatedWorkspace(workspace.workspaceDirectory),
+          );
+        },
+        { timeout: 10000, interval: 100 },
+      )
+      .toBe(false);
+    await expect.poll(() => existsSync(created.cwd), { timeout: 10000, interval: 100 }).toBe(false);
+    expect(existsSync(source.worktreePath)).toBe(true);
+
+    await ctx.client.archivePaseoWorktree({ worktreePath: source.worktreePath });
+  } finally {
+    finishTurn();
+  }
 }, 30000);
 
 test("failed nested worktree creation cleans up the created workspace and backing directory", async () => {
