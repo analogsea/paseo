@@ -24,7 +24,7 @@ import { useImportSession } from "@/hooks/use-import-session";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { usePanelStore } from "@/stores/panel-store";
+import { useSidebarMenuPress } from "@/components/headers/sidebar-menu-toggle";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
@@ -132,9 +132,7 @@ export function CommandCenterRootActions() {
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
   const isCompact = useIsCompactFormFactor();
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
-  const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
-  const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
+  const toggleAgentList = useSidebarMenuPress(isCompact);
   const themeOptions = useThemeOptions();
   const actions = useMemo<CommandCenterContribution[]>(() => {
     const platform = getDisplayPlatform();
