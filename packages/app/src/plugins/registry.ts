@@ -4,8 +4,10 @@ import type { AudioEngine } from "@/audio";
 import { useMemo, useSyncExternalStore } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
-import { resolveAppVersion } from "@/utils/app-version";
+import {
+  assertPluginCompatibility,
+  PASEO_PLUGIN_API_VERSION,
+} from "@getpaseo/protocol/plugin-requirements";
 import { createPluginClientRuntime } from "./client-runtime";
 import {
   createMutableServerChannel,
@@ -36,7 +38,7 @@ export class PluginRegistry {
   constructor(
     private readonly dependencies: {
       localeSource: import("@getpaseo/plugin/client/host").PluginLocaleSource;
-      version: string | null;
+      version?: string | null;
       createRuntime: typeof createPluginClientRuntime;
       /**
        * Checks whether `(serverId, pluginId)` is approved to evaluate client code.
@@ -49,7 +51,7 @@ export class PluginRegistry {
 
   isCompatible(entry: Pick<CatalogPlugin, "id" | "requirements">): boolean {
     try {
-      assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
+      assertPluginCompatibility({ ...entry, version: this.dependencies.version === undefined ? PASEO_PLUGIN_API_VERSION : this.dependencies.version, runtime: "app" });
       return true;
     } catch {
       return false;
@@ -229,7 +231,7 @@ export class PluginRegistry {
     let installation: InstalledPlugin | undefined;
     try {
       if (!entry.clientBundle) return [];
-      assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
+      assertPluginCompatibility({ ...entry, version: this.dependencies.version === undefined ? PASEO_PLUGIN_API_VERSION : this.dependencies.version, runtime: "app" });
       if (!this.isAllowed(serverId, entry.id)) {
         this.evaluationErrors.delete(key);
         return [];
@@ -366,7 +368,6 @@ export const pluginRegistry = new PluginRegistry({
       };
     },
   },
-  version: resolveAppVersion(),
   createRuntime: createPluginClientRuntime,
   isExecutionApproved: (serverId, pluginId) =>
     pluginExecutionApprovals.isApproved(serverId, pluginId),

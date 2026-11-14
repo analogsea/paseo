@@ -3,6 +3,9 @@ import parse from "semver/functions/parse.js";
 import validRange from "semver/ranges/valid.js";
 import satisfies from "semver/functions/satisfies.js";
 
+// Plugin requirements describe the retained upstream API, not fork release
+// Change deliberately when the supported API changes, never on a release bump.
+
 export function validatePluginRequirements(requirements: PluginRequirements | undefined): void {
   for (const key of ["paseo", "app"] as const) {
     const range = requirements?.[key];
@@ -41,6 +44,6 @@ export function assertPluginCompatibility(input: PluginCompatibilityInput): void
       : `Use a compatible plugin version or update the ${input.runtime}.`;
   const subject = appRange === undefined ? "Paseo" : "Paseo app";
   throw new Error(
-    `Plugin "${input.id}" requires ${subject} ${range}. Your ${input.runtime} is ${input.version}. ${action}`,
+    `Plugin "${input.id}" requires ${subject} ${range}. Your ${input.runtime} plugin API is ${input.version}. ${action}`,
   );
 }

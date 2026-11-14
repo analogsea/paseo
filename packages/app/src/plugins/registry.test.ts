@@ -1,4 +1,4 @@
-import appPackage from "../../package.json";
+import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { pluginExecutionApprovals } from "./execution-approval";
@@ -35,7 +35,10 @@ const pluginRegistry = {
     }
     return registry.installCatalog(
       serverId,
-      catalog.map((entry) => ({ ...entry, requirements: { paseo: `>=${appPackage.version}` } })),
+      catalog.map((entry) => ({
+        ...entry,
+        requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` },
+      })),
       { client: daemonClient, ...options, audio },
     );
   },
