@@ -1,4 +1,5 @@
 import { SIDEBAR_SORTS, type SidebarSort } from "@/components/sidebar/sidebar-sort";
+import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
 import { persist, type StateStorage } from "zustand/middleware";
@@ -11,7 +12,7 @@ export type SidebarGroupMode = "project" | "status" | "none";
 
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
-const SIDEBAR_VIEW_STORE_VERSION = 8;
+const SIDEBAR_VIEW_STORE_VERSION = 9;
 
 /**
  * The key standing for "this workspace carries no labels at all".
@@ -95,7 +96,7 @@ const SidebarLabelFilterSchema = z.object({
 // Not strict: a newer build saves fields this one does not know, and a strict schema would
 // reset the whole arrangement when someone goes back a version.
 const SidebarViewPersistedStateSchema = z.object({
-  workspaceSort: z.enum(SIDEBAR_SORTS).optional(),
+  workspaceSort: z.enum([...SIDEBAR_SORTS,"alphabetical"]).optional(),
   showBackground: z.boolean().optional(),
   groupMode: PersistedSidebarGroupModeSchema.optional(),
   hostFilters: z.array(z.string()).optional(),
@@ -165,7 +166,8 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
   return {
     showBackground: state.showBackground ?? false,
     groupMode: readGroupMode(state.groupMode),
-    workspaceSort: state.workspaceSort ?? "created",
+    workspaceSort:
+      state.workspaceSort === "alphabetical" ? "created" : (state.workspaceSort ?? "created"),
     hostFilters: readHostFilters(state),
     projectFilters: state.projectFilters ?? [],
     labelFilter: state.labelFilter
@@ -209,7 +211,11 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
-      setGroupMode: (mode) => set({ groupMode: mode }),
+      setGroupMode: (mode) => {
+        // Clearing the drag override restores the structure's alphabetical project order.
+        if (mode === "project") useSidebarOrderStore.getState().setProjectOrder([]);
+        set({ groupMode: mode });
+      },
       setWorkspaceSort: (workspaceSort) => set({ workspaceSort }),
       toggleHostFilter: (serverId) =>
         set((state) => ({ hostFilters: toggleFilterEntry(state.hostFilters, serverId) })),
