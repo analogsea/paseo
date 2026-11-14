@@ -14,6 +14,7 @@ import { getHostRuntimeStore, useHostRuntimeSnapshot, useHosts } from "@/runtime
 import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
 import { toErrorMessage } from "@/utils/error-messages";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { NotificationPreviewFallback } from "@/notification-open/preview-view";
 
 export default function HostAgentReadyRoute() {
   return (
@@ -147,6 +148,7 @@ function HostAgentReadyRouteContent() {
     // Agent URLs intentionally omit workspaceId. Keep this route mounted while the target host
     // reconnects, then resolve the workspace from the authoritative agent record.
     return (
+      <NotificationPreviewFallback serverId={serverId} agentId={agentId}>
       <AgentRouteResolutionView
         serverId={serverId}
         resolution={resolution}
@@ -157,10 +159,15 @@ function HostAgentReadyRouteContent() {
         onManageHost={handleManageHost}
         onBack={handleBack}
       />
+      </NotificationPreviewFallback>
     );
   }
 
-  return null;
+  return (
+    <NotificationPreviewFallback serverId={serverId} agentId={agentId}>
+      {null}
+    </NotificationPreviewFallback>
+  );
 }
 
 function readStringParam(value: string | undefined): string {

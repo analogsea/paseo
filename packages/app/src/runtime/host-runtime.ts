@@ -116,6 +116,8 @@ import { revokePushNotifications } from "@/push-notifications";
 import { createAppFrameCodecs } from "./frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
 import { agentLog, describeError } from "@/utils/agent-log";
+import { recordNotificationOpenStage } from "@/notification-open/trace";
+import { confirmNotificationReceipt, useNotificationReceipt } from "@/notification-open/preview";
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
@@ -3274,6 +3276,61 @@ export class HostRuntimeStore {
     await replica.prepare(agentId);
   }
 
+  prepareAgentOpen(serverId: string, agentId: string): () => void {
+    let cancelled = false;
+    let stopObserving: (() => void) | undefined;
+    let releaseDemand: (() => void) | undefined;
+    let owner: ViewedTimelineOwner | null = null;
+    const release = () => {
+      if (cancelled) return;
+      cancelled = true;
+      clearTimeout(deadline);
+      stopObserving?.();
+      releaseDemand?.();
+    };
+    const deadline = setTimeout(release, 15_000);
+    void this.boot().catch((error) => {
+      console.warn("[NotificationOpen] startup failed", { serverId, error });
+    });
+    // Registry readiness does not depend on the optional localhost bootstrap probe.
+    void this.loadRegistry()
+      .then(() => {
+        if (cancelled || !this.getSnapshot(serverId)) return;
+        recordNotificationOpenStage(serverId, agentId, "runtime");
+        this.getSnapshot(serverId)?.client?.ensureConnected({ verify: true });
+        void this.prepareAgentTimeline(serverId, agentId)
+          .then(() => {
+            if (!cancelled) recordNotificationOpenStage(serverId, agentId, "cache");
+            return undefined;
+          })
+          .catch((error) => {
+            console.warn("[NotificationOpen] cache preparation failed", {
+              serverId,
+              agentId,
+              error,
+            });
+          });
+        const attach = (nextOwner: ViewedTimelineOwner | null) => {
+          if (cancelled || nextOwner === owner) return;
+          releaseDemand?.();
+          owner = nextOwner;
+          releaseDemand = owner?.prepareAgentOpen(agentId);
+          if (owner) recordNotificationOpenStage(serverId, agentId, "observation-requested");
+        };
+        stopObserving = useSessionStore.subscribe(
+          (state) => state.sessions[serverId]?.viewedTimelineSync ?? null,
+          attach,
+        );
+        attach(useSessionStore.getState().sessions[serverId]?.viewedTimelineSync ?? null);
+        return undefined;
+      })
+      .catch((error) => {
+        release();
+        console.warn("[NotificationOpen] preparation failed", { serverId, agentId, error });
+      });
+    return release;
+  }
+
   async fetchAgentTimeline(
     serverId: string,
     agentId: string,
@@ -3282,6 +3339,7 @@ export class HostRuntimeStore {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
     const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    const receipt = useNotificationReceipt.getState().receipt;
     // A page served before a rewind this client applied is asked for again. Seqs only grow within
     // an epoch, so the next page includes the rewind unless another one landed meanwhile.
     for (let attempt = 1; ; attempt += 1) {
@@ -3290,7 +3348,18 @@ export class HostRuntimeStore {
         return page;
       }
       owner.flushStreamAgent(agentId);
-      if (owner.applyTimelineResponse(page) !== "stale") return page;
+      if (owner.applyTimelineResponse(page) !== "stale") {
+      if (
+        receipt?.serverId === serverId &&
+        receipt.agentId === agentId &&
+        !page.error &&
+        !page.hasNewer &&
+        page.direction !== "before"
+      ) {
+        confirmNotificationReceipt(receipt);
+      }
+        return page;
+      }
       if (attempt === MAX_STALE_TIMELINE_PAGE_ATTEMPTS) {
         throw new Error(`Timeline page for ${agentId} stayed behind a rewind`);
       }
