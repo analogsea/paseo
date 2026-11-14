@@ -4712,6 +4712,9 @@ export const ServerInfoStatusPayloadSchema = z
         speechSettings: z.boolean().optional(),
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         relayConfig: z.boolean().optional(),
+        // Platform capability, not a version gate: only macOS daemons that can hold
+        // relay.keepAwake's sleep assertion advertise it. Added in v0.16.0; keep it.
+        relayKeepAwake: z.boolean().optional(),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: z.boolean().optional(),
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.

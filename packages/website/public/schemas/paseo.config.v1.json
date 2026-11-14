@@ -252,6 +252,8 @@
               "description": "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               "type": "boolean"
             },
+            "keepAwake": {
+              "description": "On macOS, keep the Mac awake on AC power while the relay is enabled, so remote clients can reach it with the lid closed. Defaults to false.",
               "type": "boolean"
             },
             "endpoint": {
