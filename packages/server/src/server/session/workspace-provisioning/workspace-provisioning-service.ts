@@ -4,6 +4,7 @@ import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
 import { stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
+import { withWorkspaceLifecycleLock } from "../../workspace-lifecycle-lock.js";
 import { withWorktreePathLock } from "../../../utils/worktree-path-lock.js";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
@@ -453,11 +454,18 @@ export function createWorkspaceProvisioningService(deps: {
   async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     const existing = await findWorkspaceForDirectory(normalizedCwd);
-    if (!existing) return createWorkspaceForDirectory(normalizedCwd);
-    // Opening a directory explicitly recovers an archived workspace at that path.
-    return existing.archivedAt
-      ? ensureWorkspaceRecordUnarchived(existing)
-      : refreshWorkspaceRecord(existing);
+    if (existing) {
+      return withWorkspaceLifecycleLock([existing.workspaceId], async () => {
+        const current = await workspaceRegistry.get(existing.workspaceId);
+        if (current && !current.archivedAt) return refreshWorkspaceRecord(current);
+        if (current) {
+          const project = await projectRegistry.get(current.projectId);
+          if (project && !project.archivedAt) return ensureWorkspaceRecordUnarchived(current);
+        }
+        return createWorkspaceForDirectory(normalizedCwd);
+      });
+    }
+    return createWorkspaceForDirectory(normalizedCwd);
   }
 
   /** A fresh workspace at `cwd`, in the project of the workspace already there when one exists. */
@@ -586,6 +594,10 @@ export function createWorkspaceProvisioningService(deps: {
     workspace: PersistedWorkspaceRecord,
     archivedAt = workspace.archivedAt,
   ): Promise<PersistedWorkspaceRecord> {
+    // Recovery and path discovery hold this workspace's lifecycle lock.
+    const current = await workspaceRegistry.get(workspace.workspaceId);
+    if (!current) throw new Error(`Unknown workspace: ${workspace.workspaceId}`);
+    workspace = current;
     const project = await projectRegistry.get(workspace.projectId);
     if (!project) throw new Error(`Unknown project: ${workspace.projectId}`);
     const timestamp = new Date().toISOString();
