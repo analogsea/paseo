@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPluginCommand } from "./index.js";
+import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 import { scaffoldPluginDirectory } from "./scaffold.js";
 
 const directories: string[] = [];
@@ -126,7 +127,7 @@ export async function hashFile(filePath: string) {
         id: "hello-plugin",
         $comment: expect.stringContaining('"icon": "assets/icon.png"'),
         media: [],
-        requirements: { paseo: `>=${cliPackageJson.version}` },
+        requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` },
       });
       expect(manifest.$comment).toContain("Settings -> Language -> English");
       expect(manifest.$comment).toContain("translations.<locale>.media");
