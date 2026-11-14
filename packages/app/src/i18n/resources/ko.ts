@@ -845,6 +845,8 @@ export const ko: TranslationResources = {
         undoArchive: "실행 취소",
       },
       confirmations: {
+        closeTabsAboveTitle: "위쪽 탭을 닫을까요?",
+        closeTabsBelowTitle: "아래쪽 탭을 닫을까요?",
         close: "닫기",
         cancel: "취소",
         archive: "보관",

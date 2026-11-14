@@ -843,6 +843,8 @@ export const ar: TranslationResources = {
         undoArchive: "تراجع",
       },
       confirmations: {
+        closeTabsAboveTitle: "هل تريد إغلاق علامات التبويب أعلاه؟",
+        closeTabsBelowTitle: "هل تريد إغلاق علامات التبويب أدناه؟",
         unsavedTitle: "تغييرات غير محفوظة",
         unsavedMessage:
           "تحتوي علامة التبويب هذه على تغييرات غير محفوظة. سيؤدي إغلاقها إلى تجاهل المسودة.",

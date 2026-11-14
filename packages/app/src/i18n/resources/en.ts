@@ -884,6 +884,8 @@ export const en = {
         undoArchive: "Undo",
       },
       confirmations: {
+        closeTabsAboveTitle: "Close tabs above?",
+        closeTabsBelowTitle: "Close tabs below?",
         close: "Close",
         cancel: "Cancel",
         archive: "Archive",

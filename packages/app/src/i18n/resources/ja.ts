@@ -850,6 +850,8 @@ export const ja: TranslationResources = {
         undoArchive: "元に戻す",
       },
       confirmations: {
+        closeTabsAboveTitle: "上のタブを閉じますか？",
+        closeTabsBelowTitle: "下のタブを閉じますか？",
         unsavedTitle: "未保存の変更",
         unsavedMessage: "このタブには未保存の変更があります。閉じると下書きが破棄されます。",
         closeWithoutSaving: "保存せずに閉じる",
