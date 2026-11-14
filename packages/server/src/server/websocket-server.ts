@@ -160,6 +160,7 @@ import {
   type NotificationPolicySources,
 } from "./notification-policy.js";
 import {
+  DaemonPasswordCheckBusyError,
   extractHttpBearerToken,
   extractWsBearerProtocol,
   extractWsBearerToken,
@@ -638,6 +639,8 @@ const WS_CLOSE_HELLO_TIMEOUT = 4001;
 const WS_CLOSE_INVALID_HELLO = 4002;
 const WS_CLOSE_INCOMPATIBLE_PROTOCOL = 4003;
 const WS_CLOSE_SERVER_SHUTDOWN = 1001;
+const WS_CLOSE_TRY_AGAIN_LATER = 1013;
+const TRY_AGAIN_LATER_REASON = "Try again later";
 const WS_PROTOCOL_VERSION = 1;
 const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
 const OWNER_SESSION_ADMISSION: SessionAdmission = {
@@ -2431,6 +2434,14 @@ export class VoiceAssistantWebSocketServer {
       pending.admission = resolved.admission;
       return true;
     } catch (error) {
+      if (error instanceof DaemonPasswordCheckBusyError) {
+        // Not an auth failure: a rejected hello would make clients stop and ask for a password.
+        if (this.pendingConnections.get(ws) === pending) {
+          this.clearPendingConnection(ws);
+          ws.close(WS_CLOSE_TRY_AGAIN_LATER, TRY_AGAIN_LATER_REASON);
+        }
+        return false;
+      }
       pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
       if (this.pendingConnections.get(ws) === pending) {
         this.clearPendingConnection(ws);
