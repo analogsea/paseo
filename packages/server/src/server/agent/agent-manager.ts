@@ -7,7 +7,12 @@ import type {
 import { LaunchWrapUnsupportedError, ProviderOptionsValidationError } from "./provider-options.js";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
-import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
+import {
+  AgentNotFoundError,
+  ensureAgentLoaded,
+  ensureUnarchivedAgentLoaded,
+} from "./agent-loading.js";
+import { persistedAsyncQuestions } from "./providers/codex/async-questions.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
@@ -3799,13 +3804,14 @@ export class AgentManager {
 
   /** No turn, permission, mutation or running subagent a daemon stop would cut off. */
   private agentHasNoPendingWork(agent: ManagedAgent): boolean {
+    const durableQuestions = new Set(persistedAsyncQuestions(agent.persistence).map((q) => q.id));
     return (
       (agent.lifecycle === "idle" || agent.lifecycle === "error" || agent.lifecycle === "closed") &&
       agent.activeForegroundTurnId === null &&
       !this.runs.hasRun(agent.id) &&
       !this.providerSwitchReservations.has(agent.id) &&
       !agent.pendingTurnClaim &&
-      agent.pendingPermissions.size === 0 &&
+      [...agent.pendingPermissions.keys()].every((id) => durableQuestions.has(id)) &&
       agent.inFlightPermissionResponses.size === 0 &&
       (this.collectingRuntimes.has(agent.id) || !this.lifecycleMutationTails.has(agent.id)) &&
       !this.foregroundMutationTails.has(agent.id) &&
@@ -6147,6 +6153,15 @@ export class AgentManager {
     requestId: string,
     response: AgentPermissionResponse,
   ): Promise<AgentPermissionResult | void> {
+    this.assertAdmittingTurns();
+    if (!this.agents.has(agentId) || this.collectingRuntimes.has(agentId)) {
+      await ensureUnarchivedAgentLoaded(agentId, {
+        agentManager: this,
+        agentStorage: this.requireRegistry(),
+        logger: this.logger,
+      });
+    }
+    this.assertAdmittingTurns();
     const agent = this.requireAgent(agentId);
     if (agent.inFlightPermissionResponses.has(requestId)) {
       throw new Error("A response to this permission request is already being submitted");
@@ -6155,6 +6170,25 @@ export class AgentManager {
 
     try {
       const result = await agent.session.respondToPermission(requestId, response);
+      if (result?.complete && result.followUpPrompt) {
+        const durableIds = new Set(persistedAsyncQuestions(agent.persistence).map((q) => q.id));
+        if ([...agent.pendingPermissions.keys()].some((id) => !durableIds.has(id))) {
+          throw new Error(
+            "Resolve the live permission request before answering this saved question",
+          );
+        }
+        const stream = this.streamAgent(agentId, result.followUpPrompt);
+        // The first yield follows the provider's successful start, not merely dispatch.
+        await stream.next();
+        void (async () => {
+          for await (const _ of stream) {
+            /* Events are published by the manager. */
+          }
+        })().catch((err: unknown) =>
+          this.logger.error({ err, agentId }, "Question follow-up failed"),
+        );
+        result.complete();
+      }
       agent.pendingPermissions.delete(requestId);
 
       try {
@@ -6174,7 +6208,7 @@ export class AgentManager {
         this.dispatchStream(agent.id, bufferedResolution, { timestamp: new Date().toISOString() });
       }
 
-      return result;
+      return result?.complete ? undefined : result;
     } finally {
       agent.inFlightPermissionResponses.delete(requestId);
       agent.bufferedPermissionResolutions.delete(requestId);
@@ -8285,7 +8319,7 @@ export class AgentManager {
       agent.lifecycle = "error";
     }
     agent.lastError = event.error;
-    this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Turn failed");
+    this.resolvePendingPermissionsForAgent(agent, event.provider, {...options,preserveDurableQuestions:true}, "Turn failed");
     await this.appendSystemErrorTimelineMessage(
       agent,
       event.provider,
@@ -8504,10 +8538,16 @@ export class AgentManager {
   private resolvePendingPermissionsForAgent(
     agent: ActiveManagedAgent,
     provider: AgentProvider,
-    options: { fromHistory?: boolean } | undefined,
+    options: { fromHistory?: boolean; preserveDurableQuestions?: boolean } | undefined,
     message: string,
   ): void {
+    const retained = new Set(
+      options?.preserveDurableQuestions
+        ? persistedAsyncQuestions(agent.session.describePersistence()).map((q) => q.id)
+        : [],
+    );
     for (const [requestId] of agent.pendingPermissions) {
+      if (retained.has(requestId)) continue;
       agent.pendingPermissions.delete(requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(agent.id, {
