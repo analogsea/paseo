@@ -8,6 +8,7 @@ import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ForgeService } from "../services/forge-service.js";
+import { withWorktreePathLock } from "../utils/worktree-path-lock.js";
 import {
   deletePaseoWorktree,
   readWorktreeHeadReference,
@@ -587,7 +588,7 @@ async function maybeRemoveDirectory(
     teardownTargets,
     target.checkoutWorkspaceIds,
   );
-  let untrustedBacking =
+  const untrustedBacking =
     teardownPlan.untrustedBacking || Boolean(await dependencies.isCheckoutUntrusted(backing.path));
   try {
     for (const teardownTarget of uniqueTeardownTargets(teardownPlan.allowedTargets)) {
@@ -614,17 +615,20 @@ async function maybeRemoveDirectory(
     throw error;
   }
 
-  const remainingActive = await dependencies.listActiveWorkspaces();
-  if (
-    !(await isDirectoryUnreferenced(
-      remainingActive,
-      backing,
-      new Set(archivedWorkspaceIds),
-      dependencies,
-    ))
-  ) {
-    return { removedDirectory: false };
-  }
+  // Hold the path from the final reference check through deletion, excluding concurrent
+  // workspace registration for this checkout and its subdirectories.
+  return withWorktreePathLock(backing.path, async () => {
+    const remainingActive = await dependencies.listActiveWorkspaces();
+    if (
+      !(await isDirectoryUnreferenced(
+        remainingActive,
+        backing,
+        new Set(archivedWorkspaceIds),
+        dependencies,
+      ))
+    ) {
+      return { removedDirectory: false };
+    }
 
   // Last chance to keep the directory. Teardown commands already ran, so a cancel here restores
   // a workspace whose teardown hooks fired; that beats deleting what the user asked to keep.
@@ -660,6 +664,7 @@ async function maybeRemoveDirectory(
       },
     };
   }
+  });
 }
 
 async function resolveCheckoutTeardownPlan(
