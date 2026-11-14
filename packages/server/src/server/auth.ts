@@ -154,7 +154,7 @@ export function createRequireBearerMiddleware(
   };
 }
 
-const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/mcp/agents"]);
+const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download"]);
 
 function isBearerFreeRoute(path: string): boolean {
   return path === "/api/health" || SELF_AUTHENTICATING_ROUTES.has(path);
@@ -165,71 +165,4 @@ export function shouldBypassBearerAuth(method: string, path: string): boolean {
     return true;
   }
   return isBearerFreeRoute(path);
-}
-
-export type AgentMcpCaller =
-  | { kind: "agent"; agentId: string }
-  | { kind: "owner"; callerAgentId: string | undefined }
-  | { kind: "forbidden"; reason: string }
-  | { kind: "throttled" }
-  | { kind: "unauthorized" };
-
-export interface ResolveAgentMcpCallerInput {
-  authorizationHeader: string | undefined;
-  queryCallerAgentId: string | undefined;
-  resolveAgentToken: (token: string) => string | null;
-  localCredential: string | null;
-  passwordHash: string | undefined;
-  verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
-}
-
-/**
- * Resolves the authenticated caller for `/mcp/agents`, which is exempt from the
- * global daemon-password middleware and enforces its own auth boundary. Fails
- * closed even when no daemon password is configured so callers cannot drop
- * credentials to become an unrestricted owner.
- *
- * Resolution order:
- * 1. Per-agent capability token -> agent caller strictly bound to its agentId
- *    (rejects mismatched `?callerAgentId=` with `forbidden`).
- * 2. Daemon `localCredential` (`$PASEO_HOME/local-credential`) -> owner caller.
- * 3. Configured daemon password -> owner caller (or `throttled` under rate limit).
- * 4. Anything else -> `unauthorized`.
- */
-export async function resolveAgentMcpCaller(
-  input: ResolveAgentMcpCallerInput,
-): Promise<AgentMcpCaller> {
-  const token = extractHttpBearerToken(input.authorizationHeader);
-  if (token === null) {
-    return { kind: "unauthorized" };
-  }
-
-  const boundAgentId = input.resolveAgentToken(token);
-  if (boundAgentId !== null) {
-    if (input.queryCallerAgentId !== undefined && input.queryCallerAgentId !== boundAgentId) {
-      return {
-        kind: "forbidden",
-        reason: "callerAgentId does not match token",
-      };
-    }
-    return { kind: "agent", agentId: boundAgentId };
-  }
-
-  if (input.localCredential !== null && matchesLocalCredential(input.localCredential, token)) {
-    return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
-  }
-
-  if (input.passwordHash) {
-    const verification = input.verifyPassword
-      ? await input.verifyPassword(token)
-      : { ok: await compare(token, input.passwordHash), throttled: false };
-    if (verification.ok) {
-      return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
-    }
-    if (verification.throttled) {
-      return { kind: "throttled" };
-    }
-  }
-
-  return { kind: "unauthorized" };
 }

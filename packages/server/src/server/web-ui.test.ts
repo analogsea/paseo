@@ -80,7 +80,10 @@ function createApp(options: { enabled: boolean; distDir: string | null }): expre
     }),
   );
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
-  app.get("/mcp/agents", (_req, res) => res.json({ mcp: true }));
+  app.get("/api/files/download", (_req, res) => res.json({ download: true }));
+  if (options.publicDir) {
+    app.use("/public", express.static(options.publicDir));
+  }
   return app;
 }
 
@@ -257,13 +260,13 @@ describe("daemon web UI route module", () => {
     expect(res.body).toBe('{"ok":true}');
   });
 
-  test("does not catch /mcp/* paths", async () => {
-    const app = createApp({ enabled: true, distDir });
+  test("does not catch single-use download paths", async () => {
+    const app = createApp({ enabled: true, distDir, publicDir });
 
-    const res = await request(app, "GET", "/mcp/agents");
+    const res = await request(app, "GET", "/api/files/download");
 
     expect(res.status).toBe(200);
-    expect(res.body).toBe('{"mcp":true}');
+    expect(res.body).toBe('{"download":true}');
   });
 
   test("returns 404 for /public/* paths", async () => {

@@ -91,8 +91,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         "List open Paseo browser tabs for this agent's workspace across connected browser automation hosts. Use returned browserId values with tab-scoped tools.",
       inputSchema: {},
     },
-    async () =>
+    async (_input, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         command: {
           command: "list_tabs",
           args: {},
@@ -118,8 +119,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
           .describe("Destination ID from browser_list_hosts."),
       },
     },
-    async ({ url, browserHostId }) =>
+    async ({ url, browserHostId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         ...(browserHostId ? { browserHostId } : {}),
         command: {
           command: "new_tab",
@@ -138,8 +140,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ browserId }) =>
+    async ({ browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "snapshot",
@@ -164,8 +167,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         modifiers: z.array(BrowserClickModifierInputSchema).optional(),
       },
     },
-    async ({ ref, browserId, button, doubleClick, modifiers }) =>
+    async ({ ref, browserId, button, doubleClick, modifiers }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "click",
@@ -192,8 +196,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ ref, value, browserId }) =>
+    async ({ ref, value, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "fill",
@@ -214,8 +219,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         "Wait until a Paseo browser tab contains text or reaches a URL fragment. Use browserId from browser_new_tab or browser_list_tabs; waits up to 5s by default on the browser host.",
       inputSchema: BrowserWaitInputSchema,
     },
-    async ({ text, url, timeoutMs, browserId }) =>
+    async ({ text, url, timeoutMs, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         ...(timeoutMs ? { timeoutMs: timeoutMs + 1_000 } : {}),
         command: {
@@ -242,8 +248,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ text, ref, browserId }) =>
+    async ({ text, ref, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "type",
@@ -268,8 +275,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ key, ref, browserId }) =>
+    async ({ key, ref, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "keypress",
@@ -290,8 +298,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         "Navigate a Paseo browser tab to a URL. Use browserId from browser_new_tab or browser_list_tabs; pass an http(s) URL or a scheme-less host URL, which is treated as http.",
       inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserAutomationBrowserIdSchema },
     },
-    async ({ url, browserId }) =>
+    async ({ url, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "navigate",
@@ -333,8 +342,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         description: toolConfig.description,
         inputSchema: { browserId: BrowserAutomationBrowserIdSchema },
       },
-      async ({ browserId }) =>
+      async ({ browserId }, execution) =>
         executeWorkspaceBrowserTool(options, {
+          signal: execution.signal,
           browserId,
           command: {
             command: toolConfig.command,
@@ -357,8 +367,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         fullPage: z.boolean().default(false),
       },
     },
-    async ({ browserId, fullPage }) =>
+    async ({ browserId, fullPage }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "screenshot",
@@ -382,8 +393,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ ref, filePaths, browserId }) =>
+    async ({ ref, filePaths, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "upload",
@@ -412,8 +424,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         description: toolConfig.description,
         inputSchema: { ref: BrowserRefInputSchema, browserId: BrowserAutomationBrowserIdSchema },
       },
-      async ({ ref, browserId }) =>
+      async ({ ref, browserId }, execution) =>
         executeWorkspaceBrowserTool(options, {
+          signal: execution.signal,
           browserId,
           command: {
             command: toolConfig.command,
@@ -438,8 +451,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ ref, value, browserId }) =>
+    async ({ ref, value, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "select",
@@ -464,8 +478,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ sourceRef, targetRef, browserId }) =>
+    async ({ sourceRef, targetRef, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "drag",
@@ -489,8 +504,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ maxEntries, browserId }) =>
+    async ({ maxEntries, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "logs",
@@ -514,8 +530,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ function: functionSource, ref, browserId }) =>
+    async ({ function: functionSource, ref, browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "evaluate",
@@ -541,8 +558,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         deltaY: z.number(),
       },
     },
-    async ({ browserId, ref, deltaX, deltaY }) =>
+    async ({ browserId, ref, deltaX, deltaY }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "scroll",
@@ -568,8 +586,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         height: z.number().int().positive(),
       },
     },
-    async ({ browserId, width, height }) =>
+    async ({ browserId, width, height }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "resize",
@@ -592,8 +611,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
       },
     },
-    async ({ browserId }) =>
+    async ({ browserId }, execution) =>
       executeWorkspaceBrowserTool(options, {
+        signal: execution.signal,
         browserId,
         command: {
           command: "close_tab",
@@ -611,6 +631,7 @@ async function executeWorkspaceBrowserTool(
     browserId?: string;
     browserHostId?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
     command: BrowserToolsExecuteInput["command"];
   },
 ): Promise<PaseoToolResult> {
@@ -625,6 +646,7 @@ async function executeWorkspaceBrowserTool(
     workspaceId: context.workspaceId,
     ...(input.browserHostId ? { browserHostId: input.browserHostId } : {}),
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
     command: input.command,
   });
   return browserToolResult({

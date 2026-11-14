@@ -1511,8 +1511,8 @@ export class HubRelationshipHarness {
       paseoHome: this.paseoHome,
       corsAllowedOrigins: [],
       hostnames: true,
-      mcpEnabled: this.mcpEnabled,
-      mcpDebug: false,
+      agentToolsEnabled: this.mcpEnabled,
+      staticDir,
       agentClients: this.agentClients ?? {
         ...createTestAgentClients(),
         codex: this.codex,

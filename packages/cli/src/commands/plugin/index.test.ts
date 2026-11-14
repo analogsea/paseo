@@ -1,6 +1,8 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Command } from "commander";
+import { runPluginCatalogCommand } from "./catalog.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readPersistedConfig } from "@getpaseo/server/configuration";
 
@@ -508,4 +510,43 @@ describe("plugin require and unrequire commands", () => {
       runPluginSetRequiredCommand("guard", false, { daemonTarget, offline: true }),
     ).rejects.toThrow("Offline plugin configuration requires a local daemon (--home), not --host");
   });
+  });
+
+it("catalog preserves the host result and gates older hosts", async () => {
+  const calls: string[] = [];
+  const result = await runPluginCatalogCommand(
+    { daemonTarget },
+    new Command(),
+    async (connectionOptions) => {
+      expect(connectionOptions.target).toEqual(daemonTarget);
+      return {
+        getLastServerInfoMessage: () => ({
+          status: "server_info",
+          serverId: "host",
+          features: { plugins: true },
+        }),
+        getPluginCatalog: async () => {
+          calls.push("catalog");
+          return [];
+        },
+        close: async () => {
+          calls.push("close");
+        },
+      };
+    },
+  );
+  expect(result.data).toEqual({ plugins: [] });
+  expect(calls).toEqual(["catalog", "close"]);
+  await expect(
+    runPluginCatalogCommand({ daemonTarget }, new Command(), async () => ({
+      getLastServerInfoMessage: () => null,
+      getPluginCatalog: async () => {
+        throw new Error("must not request");
+      },
+      close: async () => {
+        calls.push("closed unsupported");
+      },
+    })),
+  ).rejects.toMatchObject({ code: "UNSUPPORTED_HOST" });
+  expect(calls.at(-1)).toBe("closed unsupported");
 });

@@ -1,11 +1,15 @@
+import { z } from "zod";
+import { TerminalActivitySchema } from "@getpaseo/protocol/terminal-activity";
 import type { DaemonClientCore } from "../daemon-client-core.js";
 
-export interface PaseoTerminal {
-  id: string;
-  workspaceId: string;
-  cwd: string;
-  name: string;
-}
+const TerminalSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  cwd: z.string(),
+  name: z.string(),
+  title: z.string().optional(),
+  activity: TerminalActivitySchema.nullable().optional(),
+});
 
 function parseTerminal(value: unknown): PaseoTerminal {
   if (!value || typeof value !== "object" || Array.isArray(value)) {

@@ -101,6 +101,7 @@ export function withOutput<T, Args extends unknown[]>(
       if (output) {
         process.stdout.write(output + "\n");
       }
+      if (result.type === "list" && result.exitCode) process.exitCode = result.exitCode;
     } catch (error) {
       const commandError = toCommandError(error);
       const errorOutput = await renderErrorAsync(commandError, outputOptions);

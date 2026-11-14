@@ -33,10 +33,17 @@ export function createScheduleCommand(): Command {
         "Provider-specific mode (e.g. claude bypassPermissions, opencode build)",
       )
       .option("--thinking <id>", "Thinking option ID for new-agent runs")
+      .addOption(
+        new Option("--isolation <mode>", "Run locally or in a worktree").choices([
+          "local",
+          "worktree",
+        ]),
+      )
       .option("--cwd <path>", "Working directory (default: current; required with --host)")
-      .option("--run-now", "Fire one immediate run on creation")
       .option("--archive-on-finish", "Archive each run's workspace when the run ends (default)")
       .option("--no-archive-on-finish", "Keep each run's workspace and agent active")
+      .option("--run-now", "Fire one immediate run on creation")
+      .option("--replace", "Replace an existing named schedule with the same target")
       .option("--max-runs <n>", "Maximum number of runs")
       .option("--expires-in <duration>", "Time to live for the schedule"),
   ).action(withOutput(runCreateCommand));
@@ -44,8 +51,13 @@ export function createScheduleCommand(): Command {
   addJsonAndDaemonHostOptions(
     schedule
       .command("ls")
-      .description("List new-agent schedules")
-      .option("--all", "Include schedules targeting existing agents"),
+      .description("List schedules")
+      .addOption(
+        new Option(
+          "--status <status>",
+          "Active includes paused schedules; ended includes expired schedules",
+        ).choices(["active", "ended", "all"]),
+      ),
   ).action(withOutput(runLsCommand));
 
   addJsonAndDaemonHostOptions(
@@ -96,7 +108,19 @@ export function createScheduleCommand(): Command {
         "New agent provider, or provider/model (only for new-agent target)",
       )
       .option("--model <model>", "New agent model (only for new-agent target)")
+      .option("--clear-model", "Clear the new agent model")
       .option("--mode <mode>", "New agent provider mode (only for new-agent target)")
+      .option("--clear-mode", "Clear the new agent provider mode")
+      .addOption(
+        new Option("--thinking <id>", "New agent thinking option").conflicts("clearThinking"),
+      )
+      .addOption(new Option("--clear-thinking", "Clear thinking option").conflicts("thinking"))
+      .addOption(
+        new Option("--isolation <mode>", "Run locally or in a worktree").choices([
+          "local",
+          "worktree",
+        ]),
+      )
       .option("--cwd <path>", "New working directory (only for new-agent target)")
       .option("--archive-on-finish", "Archive later runs' workspaces when each run ends")
       .option("--no-archive-on-finish", "Keep later runs' workspaces and agents active")

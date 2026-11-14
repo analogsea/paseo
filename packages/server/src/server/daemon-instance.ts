@@ -41,7 +41,7 @@ export {
   waitForDaemonReady,
   type DaemonInstance,
 } from "./daemon-files.js";
-export { daemonLaunchEnvironment } from "./config-environment.js";
+export { daemonLaunchEnvironment, droppedManagedEnvOverrides } from "./config-environment.js";
 export {
   TerminalCleanupNotConfirmedError,
   retryUnconfirmedTerminalCleanup,

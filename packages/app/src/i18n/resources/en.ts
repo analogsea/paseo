@@ -3705,10 +3705,10 @@ export const en = {
         title: "Orchestration",
         unavailable: "Connect to this host to manage orchestration",
         enableTools: {
-          title: "Enable tools",
-          hint: "Let Paseo and plugins give tools to agents.",
-          accessibilityLabel: "Enable tools",
-          updateFailed: "Unable to update tools.",
+          title: "Enable native Paseo tools",
+          hint: "Agents will be able to manage worktrees, agents and schedules",
+          accessibilityLabel: "Enable native Paseo tools",
+          updateFailed: "Unable to update Paseo tools.",
         },
         systemPrompt: {
           title: "System prompt",

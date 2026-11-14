@@ -1,9 +1,10 @@
 import type { Command } from "commander";
-import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
+import { connectToDaemon } from "../../utils/client.js";
 import { resolveCallerAgentId } from "../../utils/caller-agent.js";
 import { resolveCallerPath } from "../../utils/paths.js";
 import type { CommandError, CommandOptions, SingleResult } from "../../output/index.js";
 import { toWorkspaceRow, workspaceSchema, type WorkspaceRow } from "./shared.js";
+import { warnAboutAliasedProject } from "./alias-warning.js";
 
 export interface WorkspaceCreateOptions extends CommandOptions {
   isolation?: string;
@@ -140,14 +141,7 @@ export async function runCreateCommand(
   options: WorkspaceCreateOptions,
   _command: Command,
 ): Promise<SingleResult<WorkspaceRow>> {
-  const host = getDaemonHost({ target: options.daemonTarget });
-  const client = await connectToDaemon({ target: options.daemonTarget }).catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error);
-    throw {
-      code: "DAEMON_NOT_RUNNING",
-      message: `Cannot connect to daemon at ${host}: ${message}`,
-    } satisfies CommandError;
-  });
+  const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
     const callerAgentId = await resolveCallerAgentId(client);
@@ -156,10 +150,27 @@ export async function runCreateCommand(
       ...(options.title ? { title: options.title } : {}),
       ...(options.background !== undefined ? { background: options.background } : {}),
       ...(callerAgentId ? { callerAgentId } : {}),
+      ...(callerAgentId
+        ? {
+            callerContext: {
+              agentId: callerAgentId,
+              ...(options.path !== undefined ? { requestedCwd: options.path } : {}),
+            },
+          }
+        : {}),
       ...(options.notifications ? { notifications: options.notifications } : {}),
     });
     if (!payload.workspace) {
       throw new Error(payload.error ?? "Workspace creation failed");
+    }
+    // An explicit --project is a deliberate choice; only a path-derived project can be a stray.
+    if (!options.project) {
+      await warnAboutAliasedProject({
+        client,
+        daemonTarget: options.daemonTarget,
+        workspaceId: payload.workspace.id,
+        projectId: payload.workspace.projectId,
+      });
     }
     return { type: "single", data: toWorkspaceRow(payload.workspace), schema: workspaceSchema };
   } catch (error) {
