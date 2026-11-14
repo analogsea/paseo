@@ -1,24 +1,33 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, relative } from "node:path";
+import { resolveOpenCodePatchTarget } from "./postinstall-patches-target.mjs";
 
 // In CI we often install a single workspace (e.g. server/relay/website). Only apply patches
 // when the patched dependency is actually present.
 // `cwd` is where patch-package must run from. Packages that npm does not hoist to the
 // workspace root live in their workspace's own node_modules, and patch-package resolves
 // the patch's node_modules/... paths relative to its working directory.
+const openCodePatchTarget = resolveOpenCodePatchTarget(existsSync);
 const patchedPackages = [
-  // Wait 1000 ms (react-navigation#13217) instead of 100 ms for browser popstate after
-  // history.go(n), and track the target entry id + replacement path so a late popstate settles
-  // in place instead of triggering the user-Back resetRoot listener (#9189, expo/expo#50374).
-  // Remove when the installed expo-router includes this fix.
+  // Gradle 9.8 needs newer Kotlin metadata support; Expo's Pika compiler caps
+  // the version at 2.3.20. Keep these plugin compilers consistent until Expo and
+  // React Native ship compatible pins.
   {
-    nodeModulesPath: "node_modules/expo-router",
-    patchPrefix: "expo-router+",
+    nodeModulesPath: "node_modules/@react-native/gradle-plugin",
+    patchPrefix: "@react-native+gradle-plugin+",
+  },
+  {
+    nodeModulesPath: "node_modules/expo-modules-autolinking",
+    patchPrefix: "expo-modules-autolinking+",
+  },
+  {
+    nodeModulesPath: "node_modules/expo-dev-launcher",
+    patchPrefix: "expo-dev-launcher+",
   },
   // Backport for expo-modules-core 57.0.23: https://github.com/expo/expo/pull/49634.
-  // Also retain in-flight picker callbacks across same-process Activity recreation (#7557).
-  // Remove when the installed Expo SDK includes both Activity recreation fixes.
+  // Remove the Activity hunks when Expo includes that fix; retain the Gradle plugin
+  // compiler alignment until Expo ships a compatible pin.
   {
     nodeModulesPath: "node_modules/expo-modules-core",
     patchPrefix: "expo-modules-core+",
@@ -157,11 +166,7 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/mermaid",
     patchPrefix: "mermaid+",
   },
-  {
-    nodeModulesPath: "packages/server/node_modules/@opencode-ai/sdk",
-    patchPrefix: "@opencode-ai+sdk+",
-    cwd: "packages/server",
-  },
+  ...(openCodePatchTarget ? [openCodePatchTarget] : []),
   // Windows: wait 30 s instead of 5 s for the ConPTY output worker to report ready. A loaded
   // machine delays that message past 5 s, and the program then exits with code -1 before it
   // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.

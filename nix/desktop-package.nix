@@ -2,7 +2,7 @@
   lib,
   stdenv,
   buildNpmPackage,
-  nodejs_22,
+  nodejs_26,
   python3,
   makeWrapper,
   autoPatchelfHook,
@@ -65,7 +65,7 @@ buildNpmPackage {
       && baseName != "release";
   };
 
-  nodejs = nodejs_22;
+  nodejs = nodejs_26;
   inherit (paseo) npmDeps;
 
   # Prevent onnxruntime-node's install script from running during automatic

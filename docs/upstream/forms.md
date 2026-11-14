@@ -45,6 +45,7 @@ The component renders state and dispatches intent. That is all it does.
    effects. Input plumbing is fine; orchestration effects are not — the sheet
    itself has zero `useEffect`/`useRef`, and that is the target for every form.
 4. **Resolution is explicit model state, per host** (`idle | pending |
+   complete`), keyed off the opened snapshot's serverId. Waiting for data is a
    state you can render, not an effect race.
    Create-agent model preferences are shared across hosts, so resolve remembered
    models against the selected host's ready catalog before applying them. Keep

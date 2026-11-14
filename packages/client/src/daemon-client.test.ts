@@ -10209,6 +10209,10 @@ test("uses modern usage RPC when both capabilities are advertised", async () => 
   mock.triggerMessage(
     wrapSessionMessage({
       type: "usage.list_reports.update",
+      payload: undefined,
+    }),
+  );
+  expect(updates).toEqual([]);
       payload: { requestId: "foreign", report },
     }),
   );

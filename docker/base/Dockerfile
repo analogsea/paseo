@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG NODE_IMAGE=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+ARG NODE_IMAGE=node:26.10.0-trixie-slim@sha256:899ac4c751888623eda5a4f367cee435d5a3ca277ce866d101fa99b80562d420
 # Build the workspace packages once, on the build host. The output is plain JS and is
 # the same for every target architecture.
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS build
