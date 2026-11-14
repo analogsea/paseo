@@ -123,7 +123,6 @@ import {
   unarchiveAgentState,
   type PromptDispatchDisposition,
 } from "./agent/agent-prompt.js";
-import { waitForHeldMessage } from "./agent/held-messages.js";
 import type { FinishSubscriptions } from "./agent/finish-subscriptions/index.js";
 import {
   resolveCreateAgentTitles,
@@ -11235,18 +11234,20 @@ export class Session {
         | undefined;
       const enqueue = async () => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        const attachments = await this.queuedAttachments(msg);
+        const messageId = msg.messageId ?? uuidv4();
         const notification = msg.notifyOnFinish && msg.sourceAgentId
           ? await this.requireFinishSubscriptions().register(
-              { childAgentId: agentId, callerAgentId: msg.sourceAgentId }, true,
+              { childAgentId: agentId, callerAgentId: msg.sourceAgentId, messageId }, true,
             )
           : undefined;
         const receipt = await this.agentMessages.enqueue({
           onDispatch: () => notification?.accept(),
           recipientId: agentId,
-          messageId: msg.messageId,
+          messageId,
           fingerprint,
           text: msg.text,
-          attachments: await this.queuedAttachments(msg),
+          attachments,
           ...(msg.sourceAgentId
             ? {
                 source: {
@@ -11369,9 +11370,22 @@ export class Session {
     messageId: string,
     signal: AbortSignal,
   ): Promise<boolean> {
-    // A message the daemon is not holding has started, steered, or was lost with a restart.
-    const held = waitForHeldMessage(this.agentManager, agentId, messageId, signal);
-    if (!held || (await held) !== "discarded") return false;
+    const dispatched = this.agentMessages.dispatchOf(agentId, messageId);
+    if (!dispatched) return false;
+    signal.throwIfAborted();
+    let abort!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      await Promise.race([dispatched, aborted]);
+      return false;
+    } catch (error) {
+      if (signal.aborted || !(error instanceof Error && error.name === "AbortError")) throw error;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
     this.emit({
       type: "wait_for_finish_response",
       payload: {
@@ -11419,7 +11433,7 @@ export class Session {
 
     try {
       const signal = AbortSignal.any([abortController.signal, sourceSignal]);
-      await this.agentMessages.waitForDispatch(agentId, signal);
+      if (!messageId) await this.agentMessages.waitForDispatch(agentId, signal);
       if (
         messageId &&
         (await this.reportDiscardedHeldMessage(agentId, requestId, messageId, signal))

@@ -919,7 +919,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       ? "interrupt"
       : "steer";
     const sweepsHumanQueued = prefix.some(isDirectUrgent);
-    const replaceActiveTurn = behavior === "interrupt" || sweepsHumanQueued;
+    const replaceActiveTurn = behavior === "interrupt";
     const running = isRunning(recipientId);
     // While a turn is running, agent steers and interrupts leave human-queued items untouched.
     // Once idle, release in strict FIFO order so agent steers never overtake waiting human items.
@@ -931,7 +931,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (!head) return false;
     const now = head.providerSwitch ? [head] : (modeGroups(released)[0] ?? []);
     // A non-steering provider keeps agent/finish steer messages queued until turn end rather
-    // than interrupting it. Human promotions ("Send now") and interrupts still replace it.
+    // than interrupting it. Only an explicit interrupt replaces it.
     if (running && behavior === "steer" && !replaceActiveTurn && !canSteer(recipientId)) {
       await clearUrgency(recipientId, released);
       return false;
@@ -942,7 +942,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const deferred = prefix.filter((message) => isUrgent(message) && !nowIds.has(message.id));
     await clearUrgency(recipientId, deferred);
     await deliver(recipientId, now, stopped, {
-      idleOnly: !replaceActiveTurn && isHumanQueued(head),
+      idleOnly: !replaceActiveTurn && !sweepsHumanQueued && isHumanQueued(head),
       activeTurnBehavior: behavior,
       allowReplace: replaceActiveTurn,
       onDispatched,
@@ -1369,6 +1369,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   function enqueueDirect(input: {
+    defer?: boolean;
     direct: DirectPrompt;
     insertBeforeId?: string;
   }): Promise<AgentMessageReceipt> {
@@ -1385,7 +1386,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         providerSwitch: direct.providerSwitch,
         unarchive: direct.unarchive,
         clearPendingPermissions: direct.clearPendingPermissions,
-        activeTurnBehavior: direct.activeTurnBehavior ?? "interrupt",
+        activeTurnBehavior: input.defer ? "queue" : direct.activeTurnBehavior ?? "interrupt",
         fingerprint: direct.fingerprint,
         onDispatch: direct.onDispatch,
       },
@@ -1476,6 +1477,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             }
             result = await send(prepareDirectPrompt(direct));
           } catch (error) {
+            if (error instanceof AgentTurnBusyError && direct.activeTurnBehavior === "steer" && !stopped() && !closed) {
+              try {
+                const receipt = await enqueueDirect({ direct, defer: true });
+                resolve({ disposition: "queued", receipt });
+              } catch (queueError) {
+                reject(queueError);
+              }
+              return;
+            }
             reject(error);
             return;
           }
