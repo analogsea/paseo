@@ -1,4 +1,5 @@
 import { Image } from "react-native";
+import { useTranslation } from "react-i18next";
 import { isWeb } from "@/constants/platform";
 import { useMemo, useEffect, useId, useRef } from "react";
 import { useFetchQueries } from "@/data/query";
@@ -84,15 +85,18 @@ export function useMarkdownSource(
   const { commandNames, forgeReferencePattern, destinations = "host" } = links;
   const httpsOnly = destinations === "https";
   const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
+  const { t } = useTranslation();
+  const imageLabel = t("panels.file.filePanels.builtin.image");
+  const imageUnavailableLabel = t("message.attachments.imageUnavailable");
   const prepared = useMemo(
     () =>
       prepareMarkdownSource(text, workspaceRoot, {
         supportsSvg: isWeb,
         commandNames,
         forgeReferencePattern,
-        destinations,
+        destinations, imageLabel, imageUnavailableLabel,
       }),
-    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations],
+    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations, imageLabel, imageUnavailableLabel],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {
