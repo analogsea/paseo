@@ -159,6 +159,7 @@ import {
 } from "@/screens/workspace/workspace-header-source";
 import {
   resolveWorkspaceRouteState,
+  shouldDismissUnavailableWorkspace,
   type WorkspaceRouteState,
 } from "@/screens/workspace/workspace-route-state";
 import {
@@ -1371,6 +1372,16 @@ function WorkspaceScreenContent({
     recovery: workspaceRecovery.state,
     isLookingUpArchive: archive.pending,
   });
+  const router = useRouter();
+  const dismissUnavailableWorkspace = shouldDismissUnavailableWorkspace(
+    workspaceRouteState,
+    isRouteFocused,
+  );
+  useEffect(() => {
+    if (dismissUnavailableWorkspace) {
+      router.replace("/open-project");
+    }
+  }, [dismissUnavailableWorkspace, router]);
   const workspaceHeaderCheckoutState = buildWorkspaceHeaderCheckoutState({
     isCheckoutStatusLoading,
     isError: checkoutQuery.isError,

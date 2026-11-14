@@ -21,13 +21,20 @@ import { rename } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, metroTest, test } from "../support/fixtures";
+import { expectAppRoute } from "../support/helpers/route-assertions";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   expectWorkspaceBranch,
   openChangesPanel,
   switchBranchFromChangesPanel,
 } from "../support/helpers/branch-switcher";
-import { createIdleAgent, fetchAgentArchivedAt } from "../support/helpers/archive-tab";
+import {
+  createIdleAgent,
+  createMockIdleAgent,
+  expectSessionRowNotArchived,
+  fetchAgentArchivedAt,
+  openSessions,
+} from "../support/helpers/archive-tab";
 import {
   archiveWorkspaceFromDaemon,
   archiveLocalWorkspaceFromDaemon,
@@ -61,7 +68,11 @@ test.describe("Worktree restore", () => {
 
   async function createArchivedMissingWorktree(
     prefix: string,
-    options: { agentCount?: number; keepAgentsArchived?: boolean } = {},
+    options: {
+      agentCount?: number;
+      keepAgentsArchived?: boolean;
+      createAgent?: typeof createIdleAgent;
+    } = {},
   ) {
     const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
     createdProjectIds.add(project.projectKey);
@@ -71,10 +82,11 @@ test.describe("Worktree restore", () => {
     });
     createdProjectIds.add(worktree.projectKey);
     createdWorktreeDirectories.add(worktree.workspaceDirectory);
+    const createAgent = options.createAgent ?? createIdleAgent;
     const agents: Awaited<ReturnType<typeof createIdleAgent>>[] = [];
     for (let index = 0; index < (options.agentCount ?? 1); index++) {
       agents.push(
-        await createIdleAgent(client, {
+        await createAgent(client, {
           cwd: worktree.workspaceDirectory,
           workspaceId: worktree.workspaceId,
           title: `${prefix}-${randomUUID().slice(0, 8)}`,
@@ -304,6 +316,7 @@ test.describe("Worktree restore", () => {
     const { agents, worktree } = await createArchivedMissingWorktree("restore-agents", {
       agentCount: 2,
       keepAgentsArchived: true,
+      createAgent: createMockIdleAgent,
     });
     const [firstAgent, secondAgent] = agents;
     if (!firstAgent || !secondAgent) {
@@ -453,36 +466,26 @@ test.describe("Worktree restore", () => {
     ).toBeVisible({ timeout: 30_000 });
   });
 
-  test("an unrecoverable missing workspace shows no misleading recovery action", async ({
-    page,
-  }) => {
+  test("an unrecoverable missing workspace returns to the main menu", async ({ page }) => {
     const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
     createdProjectIds.add(project.projectKey);
-    const agent = await createIdleAgent(client, {
+    const agent = await createMockIdleAgent(client, {
       cwd: project.workspaceDirectory,
       workspaceId: project.workspaceId,
       title: `unrecoverable-${randomUUID().slice(0, 8)}`,
     });
     await archiveLocalWorkspaceFromDaemon(worktreeClient, project.workspaceId);
-    await client.refreshAgent(agent.id).catch(() => undefined);
-    await expect.poll(() => fetchAgentArchivedAt(client, agent.id), { timeout: 30_000 }).toBeNull();
+    await expect
+      .poll(() => fetchAgentArchivedAt(client, agent.id), { timeout: 30_000 })
+      .not.toBeNull();
 
     const displacedProjectPath = `${tempRepo.path}-missing`;
     await rename(tempRepo.path, displacedProjectPath);
     try {
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await openArchivedWorkspaceFromSidebar(page, project.workspaceId);
+      await page.goto(`/h/${getServerId()}/agent/${agent.id}`);
 
-      await expect(page.getByText("Workspace unavailable", { exact: true })).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(
-        page.getByText(
-          "The archived workspace directory no longer exists and cannot be recreated.",
-          { exact: true },
-        ),
-      ).toBeVisible();
+      await expectAppRoute(page, "/open-project", { timeout: 30_000 });
+      await expect(page.getByTestId("open-project-submit")).toBeVisible();
       await expect(page.getByTestId("workspace-recovery-action")).toHaveCount(0);
     } finally {
       await rename(displacedProjectPath, tempRepo.path);
