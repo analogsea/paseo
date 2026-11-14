@@ -103,10 +103,11 @@ export function createSqliteReplicaRowStore(
   }
 
   async function readIndex(): Promise<ReplicaHostIndex[]> {
-    // The database stores text as UTF-8, so the blob length is the payload's UTF-8 size.
+    // octet_length reads only the record header for overflowing payloads; length(CAST(... AS
+    // BLOB)) would still load every payload from disk. Both count bytes in the database encoding,
+    // which expo-sqlite opens as UTF-8.
     const storedRows = await getConnection().all<StoredRowSize>(
-      `SELECT server_id, kind, id, length(CAST(payload AS BLOB)) AS bytes FROM rows
-       ORDER BY server_id, kind, id`,
+      "SELECT server_id, kind, id, octet_length(payload) AS bytes FROM rows ORDER BY server_id, kind, id",
     );
     const hosts = new Map<string, ReplicaRowSize[]>();
     for (const storedRow of storedRows) {
