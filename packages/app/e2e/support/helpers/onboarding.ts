@@ -152,7 +152,7 @@ export async function hostGivesAgentsPaseoTools(host: { port: number }): Promise
   >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
   try {
     const config = (await client.getDaemonConfig()).config;
-    return config.tools?.enabled ?? config.mcp.injectIntoAgents !== false;
+    return config.tools?.enabled ?? config.mcp?.injectIntoAgents !== false;
   } finally {
     await client.close();
   }

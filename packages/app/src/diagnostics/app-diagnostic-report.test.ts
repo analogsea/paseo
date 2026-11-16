@@ -61,6 +61,7 @@ function makeSnapshot(host: HostProfile): HostRuntimeSnapshot {
     lastOnlineAt: "2026-06-25T00:00:00.000Z",
     agentDirectoryStatus: "ready",
     agentDirectoryError: null,
+    agentDirectoryRefresh: null,
     hasEverLoadedAgentDirectory: true,
     hasEverSettledConnection: true,
     probeByConnectionId: new Map([
@@ -139,6 +140,7 @@ describe("app diagnostics report", () => {
         lastOnlineAt: null,
         agentDirectoryStatus: "ready",
         agentDirectoryError: null,
+        agentDirectoryRefresh: null,
         hasEverLoadedAgentDirectory: true,
         hasEverSettledConnection: true,
         probeByConnectionId: new Map(),
