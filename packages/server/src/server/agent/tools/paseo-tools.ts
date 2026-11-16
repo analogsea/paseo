@@ -1440,7 +1440,7 @@ function createToolCatalog(
   const topLevelSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional().describe(
-      'Default "interrupt": the running turn stops and a new turn starts with the prompt. "steer": the prompt joins the running turn; a provider that cannot steer interrupts the turn instead. "queue": ordinary prompts wait for the running turn to end. Some provider commands can run alongside an active turn.',
+      'Default "steer": the prompt joins the running turn when the provider supports it, otherwise waits behind it. "interrupt" replaces the turn. "queue" waits for the turn to end.',
     ),
     notifyOnFinish: z
       .boolean()
@@ -2495,6 +2495,8 @@ function createToolCatalog(
     }) => {
       const activeTurnBehavior: AgentSendBehavior =
         legacyActiveTurnBehavior ?? ifRunning ?? (callerAgentId ? "queue" : "steer");
+      const agentId = await resolveToolAgentId(requestedAgentId);
+      if (sessionMode !== undefined) await callerPolicy.assertSelfWithinCeiling({agentId,modeId:sessionMode});
       if (callerAgentId && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
@@ -3983,7 +3985,11 @@ function createToolCatalog(
       },
     },
     async () => {
-      const permissions = listPendingAgentPermissions({ agentManager });
+      const visibleAgents = [];
+      for(const agent of agentManager.listAgents()) {
+        if(await callerPolicy.isDescendant({agentId:agent.id,labels:agent.labels})) visibleAgents.push(agent);
+      }
+      const permissions = listPendingAgentPermissions({ agentManager:{listAgents:()=>visibleAgents} });
 
       return {
         content: [],
