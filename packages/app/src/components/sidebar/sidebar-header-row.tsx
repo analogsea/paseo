@@ -22,6 +22,7 @@ import {
   SIDEBAR_ONE_LINE_ROW_HEIGHT,
 } from "@/components/sidebar/sidebar-metrics";
 import { densityIconBox, type DensityIconSizes } from "@/styles/density";
+import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 
 type SidebarHeaderRowVariant = "header" | "compact" | "inline";
@@ -45,7 +46,7 @@ interface SidebarHeaderRowProps {
    * sidebar footer.
    */
   variant?: SidebarHeaderRowVariant;
-  /** Shown in the right slot while the row is hovered, when `trailing` is not set. */
+  /** Shown on hover or modifier hold in the right slot, when `trailing` is not set. */
   shortcutKeys?: ShortcutKey[][] | null;
   /**
    * The right slot. A sibling of the row's button, never inside it (web cannot nest buttons). A
@@ -70,13 +71,14 @@ export function SidebarHeaderRow({
 }: SidebarHeaderRowProps) {
   const isCompact = useIsCompactFormFactor();
   const [isHovered, setIsHovered] = useState(false);
+  const showShortcutBadges = useShowShortcutBadges();
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const isHighlighted = isHovered || isActive;
   const iconSize = ROW_ICON_SIZES[variant];
 
   let right = trailing ?? null;
-  if (right === null && shortcutKeys && isHovered) {
+  if (right === null && shortcutKeys && (isHovered || showShortcutBadges)) {
     right = <Shortcut chord={shortcutKeys} />;
   }
 
