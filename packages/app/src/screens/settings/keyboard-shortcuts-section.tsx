@@ -1,7 +1,7 @@
 import { isNative } from "@/constants/platform";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLayoutEffect,useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { View, Text, type PressableStateCallbackType } from "react-native";
+import { Platform,View, Text, type PressableStateCallbackType } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
 import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -27,7 +27,7 @@ import {
   type ShortcutSection,
 } from "@/core-actions";
 import {
-  getDisplayPlatform,
+  hasFocusedKeyboardTextInput, setShortcutCaptureActive, getDisplayPlatform,
   isCaptureComplete,
   normalizeCapturedCombo,
   useHardwareKeyboardPresent,
@@ -38,8 +38,7 @@ import {
 } from "@/keyboard";
 import {
   comboStringToShortcutKeys,
-  heldModifiersFromEvent,
-  keyboardEventToComboString,
+  normalizeShortcutCapture,
 } from "@/keyboard/shortcut-string";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -350,7 +349,7 @@ function ShortcutRow({
               <Text style={styles.capturingText}>{t("settings.shortcuts.captureIndexPrompt")}</Text>
             )}
           </View>
-          {isNative ? null : isCapturing ? (
+          {isNative && Platform.OS !== "android" ? null : isCapturing ? (
             <>
               {showDone && (
                 <Button variant="ghost" disabled={!captureComplete || !canSave} onPress={onDone}>
@@ -474,22 +473,37 @@ export function KeyboardShortcutsSection() {
     manageFocus: false,
     onKeyDown(event) {
       if (capturingBinding === null) return false;
+      const result = normalizeShortcutCapture(event, hasFocusedKeyboardTextInput());
+      if (result.kind === "pass") return false;
       event.preventDefault();
-      if (event.code === "Backspace" && heldModifiersFromEvent(event) === null) {
-        setCapturedCombos((current) => current.slice(0, -1));
-        return true;
+      switch (result.kind) {
+        case "ignore":
+          break;
+        case "modifiers":
+          setHeldModifiers(result.value);
+          break;
+        case "remove":
+          setCapturedCombos((current) => current.slice(0, -1));
+          break;
+        case "cancel":
+          cancelCapture();
+          break;
+        case "combo":
+          setHeldModifiers(null);
+          setCapturedCombos((current) => [
+            ...current,
+            normalizeCapturedCombo(capturingBinding, result.value),
+          ]);
+          break;
       }
-      const comboString = keyboardEventToComboString(event);
-      if (comboString === null) {
-        setHeldModifiers(heldModifiersFromEvent(event));
-        return true;
-      }
-      setHeldModifiers(null);
-      const capturedCombo = normalizeCapturedCombo(capturingBinding, comboString);
-      setCapturedCombos((current) => [...current, capturedCombo]);
       return true;
     },
   });
+
+  useLayoutEffect(() => {
+    setShortcutCaptureActive(isFocused && capturingBindingId !== null);
+    return () => setShortcutCaptureActive(false);
+  }, [isFocused, capturingBindingId]);
 
   useEffect(() => {
     return () => {

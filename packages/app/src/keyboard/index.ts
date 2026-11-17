@@ -10,6 +10,8 @@ export {
 export { hasFocusedTextInput, registerFocusedTextInput } from "./internal/focused-text-input";
 export { useKeyboardFocusSurface } from "./internal/use-focus-surface";
 export { KeyboardRoot } from "./internal/keyboard-root";
+export { hasFocusedTextInput as hasFocusedKeyboardTextInput } from "./internal/focused-text-input";
+export { setShortcutCaptureActive } from "./internal/sources/hardware";
 export { subscribeHardwareKeyboard } from "./internal/sources/hardware";
 export type { HardwareKeyboardEvent } from "./internal/sources/hardware";
 export {
