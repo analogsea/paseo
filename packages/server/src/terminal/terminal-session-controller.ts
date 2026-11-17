@@ -107,7 +107,7 @@ export interface TerminalSessionControllerOptions {
   // constant 0 (no backpressure signal) so callers without a transport always
   // stream.
   // Bytes queued on the client transport but not yet sent, or null when the
-  // transport exposes no backpressure signal (e.g. the multiplexed relay socket).
+  // transport exposes no backpressure signal.
   getClientBufferedAmount?: (source: object) => number | null;
 }
 
@@ -1065,10 +1065,9 @@ export class TerminalSessionController {
           // past the byte threshold. outputBytesSinceSnapshot keeps accumulating
           // in that case — it's harmless, it only gates the snapshot decision at
           // the instant backpressure appears, and trySendSnapshot resets it to 0.
-          // A null reading means the transport exposes no backpressure signal
-          // (e.g. the multiplexed relay socket); there we can't tell a slow client
-          // from a fast one, so fall back unconditionally at the byte threshold to
-          // keep a slow relay client from falling unboundedly behind.
+          // A null reading means the transport exposes no backpressure signal.
+          // Fall back at the byte threshold so an unmeasured slow client cannot
+          // fall unboundedly behind.
           const clientBufferedAmount = this.getClientBufferedAmount(owner.source);
           if (
             !activeStream.exiting &&
