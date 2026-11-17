@@ -30,7 +30,11 @@ import Plus from "lucide-react-native/icons/plus";
 import X from "lucide-react-native/icons/x";
 import Search from "lucide-react-native/icons/search";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import Animated from "react-native-reanimated";
+import Animated, {
+  useAnimatedScrollHandler,
+  useComposedEventHandler,
+} from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import { useTranslation } from "react-i18next";
 import { SortableInlineList } from "@/components/sortable-inline-list";
 import type {
@@ -47,12 +51,13 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger,ShortcutHintLayoutProvider,ShortcutHintClipProvider } from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/keyboard";
 import { useActionHandler, useActionScope } from "@/actions";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
+import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
 import { useWorkspaceTabsScroll } from "@/screens/workspace/workspace-tabs-scroll";
@@ -249,6 +254,7 @@ function WorkspaceNewTabButton({
         label={tooltipText}
         shortcut={shortcutKeys}
         testID="workspace-new-tab-button"
+        shortcutOffset={64}
         style={placement === "inline" ? styles.inlineNewTabButton : undefined}
       >
         <ThemedPlus size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />
@@ -743,6 +749,10 @@ function TabHandleContent({
   );
 }
 
+function activeHintKeys(active: boolean, keys: ShortcutKey[][] | null) {
+  return active ? keys : null;
+}
+
 function TabChip({
   serverId,
   workspaceId,
@@ -750,6 +760,7 @@ function TabChip({
   isActive,
   isDragging,
   isFocused,
+  indexShortcut,
   resolvedTabWidth,
   showLabel,
   showCloseButton,
@@ -771,6 +782,7 @@ function TabChip({
   isActive: boolean;
   isDragging: boolean;
   isFocused: boolean;
+  indexShortcut: ShortcutKey[][] | null;
   resolvedTabWidth: number;
   showLabel: boolean;
   showCloseButton: boolean;
@@ -789,6 +801,7 @@ function TabChip({
 }) {
   const { closeButtonTestId, contextMenuTestId, menuEntries } = resolvedTab;
   const { t } = useTranslation();
+  const closeKeys = useShortcutKeys("workspace-tab-close-current");
   const openWith = useFilePanelOpenWithMenu(
     { serverId, workspaceId, tabId: tab.tabId },
     contextMenuTestId,
@@ -913,7 +926,15 @@ function TabChip({
       onPointerLeave={handleTabPointerLeave}
     >
       <ContextMenu key={tab.key}>
-        <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
+        <Tooltip
+          delayDuration={400}
+          enabledOnDesktop
+          enabledOnMobile={false}
+          heldShortcut={activeHintKeys(isFocused, indexShortcut)}
+          heldSide="bottom"
+          heldOffset={8}
+          heldTestID={`workspace-tab-index-hint-${testIdentity}`}
+        >
           <TooltipTrigger asChild triggerRefProp="triggerRef">
             <ContextMenuTrigger
               {...(dragHandleProps?.attributes as object | undefined)}
@@ -966,36 +987,46 @@ function TabChip({
             ]}
           >
             <TrailingActionScrim backdrop={chipBackdrop} />
-            <Pressable
-              {...(closeButtonDragBlockers as object | undefined)}
-              testID={closeButtonTestId}
-              accessibilityRole="button"
-              accessibilityLabel={t("workspace.tabs.menu.close")}
-              disabled={isClosingTab}
-              onPressIn={handleCloseButtonPressIn}
-              onHoverIn={handleCloseButtonHoverIn}
-              onHoverOut={handleCloseButtonHoverOut}
-              onPress={handleCloseButtonPress}
-              style={styles.tabCloseButton}
+            <Tooltip
+              heldShortcut={activeHintKeys(
+                isActiveFocused && showCloseControl && !isClosingTab,
+                closeKeys,
+              )}
+              heldSide="bottom"
+              heldOffset={36}
+              heldTestID={`workspace-tab-close-hint-${testIdentity}`}
             >
-              {({ hovered: closeHovered, pressed }) => {
-                const highlighted = closeHovered || pressed;
-                if (isClosingTab) {
+              <TooltipTrigger
+                {...(closeButtonDragBlockers as object | undefined)}
+                testID={closeButtonTestId}
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.tabs.menu.close")}
+                disabled={isClosingTab}
+                onPressIn={handleCloseButtonPressIn}
+                onHoverIn={handleCloseButtonHoverIn}
+                onHoverOut={handleCloseButtonHoverOut}
+                onPress={handleCloseButtonPress}
+                style={styles.tabCloseButton}
+              >
+                {({ hovered: closeHovered, pressed }) => {
+                  const highlighted = closeHovered || pressed;
+                  if (isClosingTab) {
+                    return (
+                      <ThemedLoadingSpinner
+                        size={12}
+                        uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
+                      />
+                    );
+                  }
                   return (
-                    <ThemedLoadingSpinner
+                    <ThemedX
                       size={12}
                       uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
                     />
                   );
-                }
-                return (
-                  <ThemedX
-                    size={12}
-                    uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
-                  />
-                );
-              }}
-            </Pressable>
+                }}
+              </TooltipTrigger>
+            </Tooltip>
           </View>
         ) : null}
 
@@ -1265,9 +1296,19 @@ function ResolvedWorkspaceDesktopTabsRow({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const tabsContainerWidth = useTabRailWidth(availableWidth);
-  const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
+  const effectiveNewTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const tabScrollBoundary = useHorizontalScrollBoundary();
   const { labelMeasurements, handleTabLabelLayout } = useTabLabelMeasurements(expectedTabKeys);
+  const newTabKeys = isFocused ? effectiveNewTabKeys : null;
+  const showHintBadges = useShowShortcutBadges();
+  const [hintScrollX, setHintScrollX] = useState(0);
+  const onHintScroll = useAnimatedScrollHandler(
+    (event) => {
+      if (showHintBadges) scheduleOnRN(setHintScrollX, event.contentOffset.x);
+    },
+    [showHintBadges],
+  );
+  const handleHintScroll = useComposedEventHandler([tabScrollBoundary.onScroll, onHintScroll]);
 
   const layoutMetrics = useMemo(
     () =>
@@ -1477,6 +1518,9 @@ function ResolvedWorkspaceDesktopTabsRow({
   );
 
   const row = (
+    <ShortcutHintLayoutProvider
+      value={`${tabsContainerWidth}:${hintScrollX}:${displayedTabs.map((item) => item.tab.tabId).join(":")}`}
+    >
     <View
       style={[styles.tabsContainer, onSidebar && styles.tabsContainerSidebar]}
       testID="workspace-tabs-row"
@@ -1498,6 +1542,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       </View>
       <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
       <View style={styles.tabsScrollContainer}>
+        <ShortcutHintClipProvider value={tabsScrollRef}>
         <Animated.ScrollView
           ref={tabsScrollRef}
           horizontal
@@ -1508,7 +1553,7 @@ function ResolvedWorkspaceDesktopTabsRow({
           showsHorizontalScrollIndicator={false}
           onLayout={tabScrollBoundary.onLayout}
           onContentSizeChange={tabScrollBoundary.onContentSizeChange}
-          onScroll={tabScrollBoundary.onScroll}
+          onScroll={handleHintScroll}
           scrollEventThrottle={16}
         >
           <SortableInlineList
@@ -1535,6 +1580,7 @@ function ResolvedWorkspaceDesktopTabsRow({
             />
           ) : null}
         </Animated.ScrollView>
+        </ShortcutHintClipProvider>
         <HorizontalScrollBoundaryShades
           visible={layout.requiresHorizontalScrollFallback}
           backdrop={rail}
@@ -1560,6 +1606,7 @@ function ResolvedWorkspaceDesktopTabsRow({
         onTogglePaneMaximized={onTogglePaneMaximized}
       />
     </View>
+    </ShortcutHintLayoutProvider>
   );
 
   return <RenderProfile id="WorkspaceDesktopTabsRow">{row}</RenderProfile>;
@@ -1619,6 +1666,14 @@ function ResolvedDesktopTabChip({
   showDropIndicatorBefore: boolean;
   showDropIndicatorAfter: boolean;
 }) {
+  const indexKeys = useShortcutKeys("workspace-tab-jump-index");
+  const digit = index < 9 ? String(index + 1) : null;
+  const indexShortcut =
+    digit && indexKeys?.some((combo) => combo.includes("1-9") || combo.includes("Digit"))
+      ? indexKeys.map((combo) =>
+          combo.map((key) => (key === "1-9" || key === "Digit" ? digit : key)),
+        )
+      : null;
   const { t } = useTranslation();
   const presentation = item.presentation;
   const resolvedTab = useMemo(
@@ -1678,6 +1733,7 @@ function ResolvedDesktopTabChip({
         isActive={item.isActive}
         isDragging={isDragging}
         isFocused={isFocused}
+        indexShortcut={indexShortcut}
         resolvedTabWidth={resolvedTabWidth}
         showLabel={showLabel}
         showCloseButton={showCloseButton}

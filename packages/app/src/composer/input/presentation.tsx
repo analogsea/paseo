@@ -3,6 +3,7 @@ import { View, type ViewProps } from "react-native";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
 import Minimize2 from "lucide-react-native/icons/minimize-2";
 import { useTranslation } from "react-i18next";
+import { ShortcutHintEnabledProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { ComposerFullscreenBody, ComposerFullscreenFooter } from "@/composer/dock";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
@@ -104,39 +105,41 @@ export function ComposerInputPresentation({
         </View>
       ) : null}
       <ComposerFullscreenBody fullscreen={fullscreen}>
-        <View
-          ref={inputWrapperRef}
-          // Keeps the editor's native parent across the toggle; see message-input-root.
-          collapsable={false}
-          style={fullscreen ? styles.fullscreenInputWrapper : inputWrapperStyle}
-          pointerEvents={inputPointerEvents}
-        >
-          {fullscreen ? null : attachmentSlot}
-          <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
-            {surface}
-            {showFullscreenButton && !fullscreen ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                accessibilityLabel={t("composer.input.fullscreen")}
-                leftIcon={maximizeIcon}
-                onPointerDown={keepEditorFocused}
-                onPress={onEnter}
-                style={enterStyle}
-                hitSlop={8}
-              >
-                {null}
-              </Button>
-            ) : null}
+        <ShortcutHintEnabledProvider value={inputPointerEvents !== "none"}>
+          <View
+            ref={inputWrapperRef} collapsable={false}
+            style={fullscreen ? styles.fullscreenInputWrapper : inputWrapperStyle}
+            pointerEvents={inputPointerEvents}
+          >
+            {fullscreen ? null : attachmentSlot}
+            <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
+              {surface}
+              {showFullscreenButton && !fullscreen ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  accessibilityLabel={t("composer.input.fullscreen")}
+                  leftIcon={maximizeIcon}
+                  onPointerDown={keepEditorFocused}
+                  onPress={onEnter}
+                  style={enterStyle}
+                  hitSlop={8}
+                >
+                  {null}
+                </Button>
+              ) : null}
+            </View>
+            {/* Keep the agent controls mounted for composer commands in fullscreen. */}
+            {toolbar}
           </View>
-          {/* Keep the agent controls mounted for composer commands in fullscreen. */}
-          {toolbar}
-        </View>
+        </ShortcutHintEnabledProvider>
       </ComposerFullscreenBody>
       {fullscreen ? (
         <ComposerFullscreenFooter style={styles.footer}>
-          {error}
-          <View style={styles.sendRow}>{send}</View>
+          <ShortcutHintEnabledProvider value={inputPointerEvents !== "none"}>
+            {error}
+            <View style={styles.sendRow}>{send}</View>
+          </ShortcutHintEnabledProvider>
         </ComposerFullscreenFooter>
       ) : null}
       {overlay}
