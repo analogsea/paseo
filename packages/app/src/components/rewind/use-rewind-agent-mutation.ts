@@ -7,7 +7,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { RewindMode } from "./use-rewind-capabilities";
 import { useRewindComposerRestore } from "./composer-restore";
 import { useSessionStore } from "@/stores/session-store";
-import { shouldRestoreComposerForRewindMode } from "./rewind-mode";
+import { runRewind } from "./rewind-mode";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { hostSupportsFeature } from "@/runtime/host-features";
 
@@ -38,39 +38,34 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
   const isPending = useIsMutating({ mutationKey, exact: true }) > 0;
   const { mutateAsync } = useMutation({
     mutationKey,
-    mutationFn: async ({ mode }: RewindAgentInput) => {
-      if (!input.client || !input.agentId || !input.messageId) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      await input.client.rewindAgent(input.agentId, input.messageId, mode);
+    mutationFn: ({ mode, rewoundText }: RewindAgentInput) =>
+      runRewind({
+        mode,
+        rewind: async () => {
+          if (!input.client || !input.agentId || !input.messageId) {
+            throw new Error(t("common.errors.daemonClientUnavailable"));
+          }
+          await input.client.rewindAgent(input.agentId, input.messageId, mode);
+        },
       // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. A daemon with
       // the feature delivers the rewind on the live timeline; an older one replaced the timeline
       // and this client has to read it again.
-      const appliesLive =
-        input.serverId !== undefined &&
-        hostSupportsFeature(
-          useSessionStore.getState().sessions[input.serverId]?.serverInfo,
-          "timelineRewindOperations",
-        );
-      if (mode !== "files" && !appliesLive) {
-        const cursor = input.serverId
-          ? useSessionStore
-              .getState()
-              .sessions[input.serverId]?.agentTimelineCursor.get(input.agentId)
-          : undefined;
-        if (!input.serverId) throw new Error(t("common.errors.daemonClientUnavailable"));
-        await getHostRuntimeStore().fetchAgentTimeline(input.serverId, input.agentId, {
-          ...planTimelineTailFetch(),
-          ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
-        });
-      }
-    },
-    onSuccess: (_data, variables) => {
-      if (!shouldRestoreComposerForRewindMode(variables.mode)) {
-        return;
-      }
-      composerRestore?.completeRewind(variables.rewoundText);
-    },
+        refreshTimeline: input.serverId !== undefined && hostSupportsFeature(useSessionStore.getState().sessions[input.serverId]?.serverInfo,"timelineRewindOperations")
+          ? undefined
+          : async () => {
+              if (!input.serverId || !input.agentId) {
+                throw new Error(t("common.errors.daemonClientUnavailable"));
+              }
+              const cursor = useSessionStore
+                .getState()
+                .sessions[input.serverId]?.agentTimelineCursor.get(input.agentId);
+              await getHostRuntimeStore().fetchAgentTimeline(input.serverId, input.agentId, {
+                ...planTimelineTailFetch(),
+                ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
+              });
+            },
+        restoreComposer: () => composerRestore?.completeRewind(rewoundText),
+      }),
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : t("rewind.errors.failed"));
     },
