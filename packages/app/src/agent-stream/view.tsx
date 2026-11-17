@@ -1410,6 +1410,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     isInitialHistoryLoading,
                     revealInitialHistory,
                     onInitialHistoryVisibilityChange,
+                    // Only while the preview is projected: the receipt outlives the open.
+                    placementPlaceholder:
+                      effectivePreviewPresentation.receipt &&
+                      effectivePreviewPresentation.previewId !== null ? (
+                        <NotificationMessagePreview
+                          receipt={effectivePreviewPresentation.receipt}
+                        />
+                      ) : null,
                     onNearBottomChange: nearBottom.set,
                     onReadingPositionChange: handleReadingPositionChange,
                     onNearHistoryStart: loadOlder,
