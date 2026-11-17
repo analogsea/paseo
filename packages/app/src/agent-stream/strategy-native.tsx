@@ -128,6 +128,7 @@ function distanceFromEnd(input: {
   return Math.max(0, input.contentHeight - input.viewportHeight - input.offsetY);
 }
 const viewportStyle: ViewStyle = { flex: 1 };
+const placementPlaceholderStyle: ViewStyle = { position: "absolute", top: 0, right: 0, left: 0 };
 
 function keyExtractor(item: { id: string }): string {
   return item.id;
@@ -169,6 +170,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     isInitialHistoryLoading,
     revealInitialHistory,
     onInitialHistoryVisibilityChange,
+    placementPlaceholder,
     onNearBottomChange,
     onReadingPositionChange,
     onNearHistoryStart,
@@ -484,6 +486,15 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     () => [baseListContentContainerStyle, { paddingTop: topOverlayInset }],
     [baseListContentContainerStyle, topOverlayInset],
   );
+  // The preview leaves the stream once authoritative history lands, which can be before the list
+  // has placed and shown that history. Keep the last one until the rows are on screen. An empty
+  // authoritative list never reports placed, so it ends the placeholder too.
+  const latchedPlaceholderRef = useRef<ReactNode>(null);
+  const rowsOnScreen = isListPlaced && historyStartPaginationState.visible;
+  const nothingToPlace = isAuthoritativeHistoryReady && rows.length === 0;
+  if (rowsOnScreen || nothingToPlace) latchedPlaceholderRef.current = null;
+  else if (placementPlaceholder) latchedPlaceholderRef.current = placementPlaceholder;
+  const shownPlaceholder = latchedPlaceholderRef.current;
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -938,6 +949,15 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       />
       {canExpandDrawDistance ? (
         <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
+      ) : null}
+      {shownPlaceholder ? (
+        <View
+          pointerEvents="none"
+          testID="agent-placement-placeholder"
+          style={[placementPlaceholderStyle, listContentContainerStyle]}
+        >
+          {shownPlaceholder}
+        </View>
       ) : null}
     </View>
   );
