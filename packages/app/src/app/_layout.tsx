@@ -563,6 +563,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <DesktopWindowControls />
         <FloatingPanelPortalHost />
       </AppearanceStyleBoundary>
+      <FloatingPanelPortalHost name="chrome-shortcut-hints" />
       <AppearanceStyleBoundary>
         <DownloadToast />
         <RosettaCalloutSource />
