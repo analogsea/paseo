@@ -3816,6 +3816,19 @@ export const ko: TranslationResources = {
       },
     },
     providers: {
+      cursorSdk: {
+        title: "Cursor 계정",
+        checking: "로그인 확인 중…",
+        signedIn: "Cursor에 로그인됨",
+        apiKey: "호스트의 Cursor API 키 사용 중",
+        signedOut: "로그인하여 이 호스트에서 Cursor 모델을 불러오세요.",
+        pending: "브라우저에서 로그인을 완료한 후 Paseo로 돌아오세요.",
+        signIn: "Cursor로 로그인",
+        openBrowser: "로그인 페이지 열기",
+        statusFailed: "Cursor 로그인 상태를 확인할 수 없습니다.",
+        startFailed: "Cursor 로그인을 시작할 수 없습니다.",
+        browserFailed: "브라우저를 열 수 없습니다. 로그인 페이지를 다시 열어 보세요.",
+      },
       title: "프로바이더",
       addProvider: "프로바이더 추가",
       list: {
