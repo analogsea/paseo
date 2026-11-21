@@ -205,6 +205,8 @@ export interface AgentCapabilityFlags {
   supportsNativePaseoTools?: boolean;
   /** When false, launch-only `pluginAppendSystemPrompt` instructions are ignored by this provider. */
   supportsAppendSystemPrompt?: boolean;
+  /** False when the adapter cannot pass scoped Paseo CLI environment to its tools. */
+  supportsPaseoCli?: boolean;
   supportsReasoningStream: boolean;
   supportsToolInvocations: boolean;
   supportsRewindConversation?: boolean;
