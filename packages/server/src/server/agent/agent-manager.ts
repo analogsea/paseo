@@ -162,7 +162,7 @@ import {
   type CompletionSubject,
 } from "./completion-subject-collector.js";
 import {
-  invokeRewindCapability,
+  RewindCapabilityError, invokeRewindCapability,
   RewindOutcomeUnknownError,
   type RewindMode,
 } from "./rewind/rewind.js";
@@ -6795,6 +6795,7 @@ export class AgentManager {
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     this.assertAdmittingTurns();
     let agent = this.requireSessionAgent(agentId);
+    if (agent.provider === "cursor-sdk") throw new RewindCapabilityError(mode);
     if (this.historySessions.has(agent.session)) {
       agent = await this.ensureInteractiveSession(agentId);
     }
