@@ -38,6 +38,7 @@ import {
 } from "../tools/types.js";
 import type { AgentCallerPolicy } from "../agent-caller-policy.js";
 import { TOP_LEVEL_QUEUED_PROMPT_GUIDANCE } from "../agent-messages/guidance.js";
+import type { FinishRegistration } from "../finish-subscriptions/index.js";
 
 export class HostOperationRejectedError extends Error {
   readonly code: unknown;
@@ -379,6 +380,11 @@ export function createHostResolver(input: {
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
   callerPolicy: Pick<AgentCallerPolicy, "assertMutableLabels">;
   lockedCwd?: string;
+  prepareRemoteSendNotification: (
+    agent: AgentSnapshotPayload,
+    destination: string,
+    notifyOnFinish: boolean | undefined,
+  ) => Promise<FinishRegistration | undefined>;
 }) {
   return {
     directory: () => input.hosts().directory(),
@@ -452,11 +458,13 @@ export function createHostResolver(input: {
             if (!input.callerAgentId && args.sessionMode !== undefined) {
               await client.setAgentMode(agentId, args.sessionMode as string);
             }
-            await context.beforeRemotePromptSend?.(agentId).catch((error) => {
-              throw new HostOperationRejectedError(error);
-            });
+            const notification = await input.prepareRemoteSendNotification(
+              agent,
+              destination,
+              args.notifyOnFinish as boolean | undefined,
+            );
             const receipt = await client
-              .sendMessage(agentId, args.prompt as string, {
+              .sendMessage(agent.id, args.prompt as string, {
                 sessionMode: input.callerAgentId
                   ? (args.sessionMode as string | undefined)
                   : undefined,
@@ -464,23 +472,31 @@ export function createHostResolver(input: {
                 sourceAgentServerId: input.callerAgentId ? input.serverId : undefined,
                 activeTurnBehavior: args.activeTurnBehavior as AgentActiveTurnBehavior | undefined,
               })
-              .catch((error) => {
-                if (isAmbiguousPromptFailure(error)) throw error;
+              .catch(async (error) => {
+                // A lost response may follow admission. Keep observing that turn.
+                if (isAmbiguousPromptFailure(error)) {
+                  notification?.accept();
+                  throw error;
+                }
+                await notification?.reject();
                 throw new HostOperationRejectedError(error);
               });
-            // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
-            // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
-            const queuedGuidance = input.callerAgentId
-              ? `${receipt.guidance ?? "Queued for delivery after the current turn ends."} You will get notified when the prompted agent finishes, errors, or needs permission unless notifyOnFinish is false.`
-              : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
+            notification?.accept();
             return result({
               success: true,
               ...receipt,
               status: agent.status,
               guidance:
-                receipt.deliveryStatus === "queued"
-                  ? queuedGuidance
-                  : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
+                (receipt.deliveryStatus === "queued"
+                  ? (
+                      // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
+                      // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
+                      input.callerAgentId ? (receipt.guidance ?? "Queued for delivery after the current turn ends.") : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE
+                    )
+                  : "Dispatch acknowledged.") +
+                (notification
+                  ? " You will get notified when the prompted agent finishes, errors, or needs permission."
+                  : " Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs."),
             });
           },
           async getStatus(args) {
