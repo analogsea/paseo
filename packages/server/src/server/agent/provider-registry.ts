@@ -518,8 +518,8 @@ function wrapClientProvider(
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
-  const listCommands = inner.listCommands?.bind(inner);
   const listControls = inner.listControls?.bind(inner);
+  const listCommands = inner.listCommands?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
@@ -598,8 +598,8 @@ function wrapClientProvider(
       ? (own) => inner.resolveCapabilities!(withDefaults(own))
       : undefined,
     listCommands: listCommands
-      ? async (config) =>
-          await listCommands({
+      ? (config) =>
+          listCommands({
             ...config,
             provider: inner.provider,
             providerOptions: withDefaults(config.providerOptions),
