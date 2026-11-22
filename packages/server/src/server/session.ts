@@ -1437,6 +1437,8 @@ export class Session {
           agentManager.setAgentOptions(agentId, patch, mutationOptions),
         setThinking: (agentId, thinkingOptionId, mutationOptions) =>
           agentManager.setAgentThinkingOption(agentId, thinkingOptionId, mutationOptions),
+        trySetThinkingAndOptions: (agentId, thinkingOptionId, patch, mutationOptions) =>
+          agentManager.setAgentThinkingAndOptions(agentId, thinkingOptionId, patch, mutationOptions),
       },
       logger: this.sessionLogger,
     });
