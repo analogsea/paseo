@@ -1,3 +1,4 @@
+import type { CursorSkillReference } from "@getpaseo/protocol/messages";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type {
   AgentMetric,
@@ -1077,6 +1078,19 @@ export function handoffCreatedAgentUserMessageToStream(params: {
   });
 }
 
+function hasUserMessageContent(
+  textHasContent: boolean,
+  references?: CursorSkillReference[],
+): boolean {
+  return textHasContent || Boolean(references?.length);
+}
+
+function cursorSkillAttachments(
+  references: readonly CursorSkillReference[] | undefined,
+): AgentAttachment[] | undefined {
+  return references?.map((reference) => ({ type: "cursor_skill", reference }));
+}
+
 function appendUserMessage(
   state: StreamItem[],
   text: string,
@@ -1087,10 +1101,11 @@ function appendUserMessage(
   timelineCursor?: TimelinePosition,
   turnId?: string,
   images?: UserMessageImageAttachment[],
+  cursorSkills?: CursorSkillReference[],
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   const hasImages = Boolean(images && images.length > 0);
-  if (!hasContent && !hasImages) {
+  if (!hasContent && !hasImages && !cursorSkills?.length) {
     return state;
   }
 
@@ -1103,6 +1118,7 @@ function appendUserMessage(
     turnId,
     text: chunk,
     images,
+    attachments: cursorSkillAttachments(cursorSkills),
     timestamp,
   });
   return upsertUserMessage(state, nextItem);
@@ -1835,6 +1851,7 @@ function reduceTimelineEvent(
         timelineCursor,
         event.turnId,
         toDaemonUploadedImageAttachments(item.images),
+        item.cursorSkills,
       );
     case "assistant_message":
       return appendAssistantMessage(
@@ -2203,7 +2220,7 @@ function buildCanonicalUserMessage(params: {
   const { tail, head, item, turnId, timestamp, timelineCursor } = params;
   const normalized = normalizeChunk(item.text);
   const images = toDaemonUploadedImageAttachments(item.images);
-  const hasContent = normalized.hasContent || Boolean(images?.length);
+  const hasContent = normalized.hasContent || Boolean(images?.length) || Boolean(item.cursorSkills?.length);
   const fallbackKey = normalized.chunk.trim() || images?.[0]?.id || "image";
   const canonical = createUserMessage({
     id:
@@ -2216,6 +2233,7 @@ function buildCanonicalUserMessage(params: {
     timelineCursor,
     text: normalized.chunk,
     images,
+    attachments:cursorSkillAttachments(item.cursorSkills),
     timestamp,
   });
   return { canonical, hasContent };

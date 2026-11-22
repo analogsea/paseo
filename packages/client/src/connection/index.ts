@@ -158,6 +158,7 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.pluginBinaryPayloads]: true,
   [CLIENT_CAPS.backgroundAgents]: true,
   [CLIENT_CAPS.agentCommandUpdates]: true,
+  [CLIENT_CAPS.cursorSdkSkillSelection]: true,
   [CLIENT_CAPS.explicitEventSubscriptions]: true,
   [CLIENT_CAPS.workspaceWaitingStatus]: true,
 } satisfies Record<

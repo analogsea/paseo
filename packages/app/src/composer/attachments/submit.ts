@@ -55,6 +55,10 @@ export function splitComposerAttachmentsForSubmit(
       continue;
     }
 
+    if (attachment.kind === "skill") {
+      agentAttachments.push({ type: "cursor_skill", reference: attachment.reference });
+      continue;
+    }
     if (attachment.kind === "agent_attachment") {
       agentAttachments.push(attachment.attachment);
       continue;

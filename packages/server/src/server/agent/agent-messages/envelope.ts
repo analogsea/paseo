@@ -246,7 +246,7 @@ export function parseAgentMessage(text: string): AgentMessage | null {
 }
 
 function renderMessageText(block: AgentPromptContentBlock): string[] {
-  if (block.type === "image") return [];
+  if (block.type === "image" || block.type === "cursor_skill") return [];
   if (block.type === "text") return [block.text];
   return [renderPromptAttachmentAsText(block)];
 }
@@ -291,7 +291,7 @@ export function envelopeMessage(
     prompt:
       typeof prompt === "string"
         ? marked
-        : [{ type: "text", text: marked }, ...prompt.filter((block) => block.type === "image")],
+        : [{ type: "text", text: marked }, ...prompt.filter((block) => block.type === "image" || block.type === "cursor_skill")],
   };
 }
 

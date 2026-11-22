@@ -1,4 +1,5 @@
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
+import { cursorSkillRoots } from "./agent/cursor-skill-catalog.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
@@ -1114,6 +1115,7 @@ async function assemblePaseoDaemon({
       ),
   });
   const agentManager = new AgentManager({
+    resolveCursorSkillRoots: (target) => cursorSkillRoots(target, workspaceRegistry ?? undefined),
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,
     clients: initialAgentManagerState.clients,

@@ -228,6 +228,7 @@ export const ru: TranslationResources = {
       removeAttachment: "Удалить вложение",
       removeImage: "Удалить прикрепленное изображение",
       removeFile: "Удалить прикрепленный файл",
+      removeSkill: "Удалить навык {{name}}",
       openGithub: "Открыть {{kind}} {{number}}",
       removeGithub: "Удалить {{kind}} {{number}}",
       element: "Элемент",

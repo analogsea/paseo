@@ -6,6 +6,7 @@ export const CLIENT_CAPS = {
   frameCodecs: "frame_codecs",
   // COMPAT(agentCommandUpdates): added in v0.23.2, remove gate after 2027-05-06.
   agentCommandUpdates: "agent_command_updates",
+  cursorSdkSkillSelection: "cursor_sdk_skill_selection",
   helloRejection: "hello_rejection",
   // COMPAT(evolvableHelloRejection): added in v0.20.0, remove after 2027-06-03 once client floor >= v0.20.0.
   // Clients advertising this accept open hello.rejected reason/accepts/message payloads; older

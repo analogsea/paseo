@@ -1,3 +1,4 @@
+import type { DraftCommandTarget } from "@/agent-commands";
 import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
@@ -487,6 +488,26 @@ function buildComposerInitialValues(input: {
     };
   }
   return undefined;
+}
+
+function scopeNewWorkspaceCommands(draft: DraftCommandTarget | undefined, isWorktree: boolean) {
+  return isWorktree && draft?.status === "ready" && draft.config.provider === "cursor-sdk"
+    ? { ...draft, skillScope: "user" as const }
+    : draft;
+}
+
+function validateNewWorkspaceSkills(
+  isWorktree: boolean,
+  attachments: MessagePayload["attachments"],
+) {
+  if (
+    isWorktree &&
+    attachments.some(
+      (attachment) => attachment.kind === "skill" && attachment.reference.scope === "workspace",
+    )
+  ) {
+    throw new Error("Remove the selected workspace skill and select it again in the new worktree.");
+  }
 }
 
 function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
@@ -1399,6 +1420,7 @@ export function NewWorkspaceScreen({
     async (payload: MessagePayload) => {
       try {
         setErrorMessage(null);
+        validateNewWorkspaceSkills(effectiveIsolation === "worktree", payload.attachments);
         await composerState?.persistFormPreferences();
         await updateFormPreferences({ launchTarget });
         if (isEmptyWorkspaceSubmission(payload)) {
@@ -1458,6 +1480,7 @@ export function NewWorkspaceScreen({
     },
     [
       composerState,
+      effectiveIsolation,
       draftContextScopeKey,
       creationIdentity,
       chatDraft.clear,
@@ -1658,6 +1681,11 @@ export function NewWorkspaceScreen({
   const importSession = useImportSession({ serverId: selectedServerId, newWorkspace: true });
 
   const isComposerFullscreen = composerEditing.isFullscreen(isTerminalLaunch);
+  const commandDraft = useMemo(
+    () => scopeNewWorkspaceCommands(composerState?.commandDraft, effectiveIsolation === "worktree"),
+    [composerState?.commandDraft, effectiveIsolation],
+  );
+
   const composer = isTerminalLaunch ? (
     <Composer
       key="terminal"
@@ -1720,7 +1748,7 @@ export function NewWorkspaceScreen({
       autoFocus
       autoFocusKey={launchFocusKey}
       onFocusInput={handleComposerFocusInput}
-      commandDraft={composerState?.commandDraft}
+      commandDraft={commandDraft}
       agentControls={agentControlsWithDisabled}
       error={errorMessage}
     />
