@@ -9,6 +9,7 @@ import {
   matchesAgentSnapshotFilters,
   type BackgroundVisibility,
 } from "./agent/directory.js";
+import {isFinishNotificationParent} from "./agent/finish-subscriptions/index.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import {
   closeWorkspaceServiceTunnels,
@@ -1096,6 +1097,7 @@ export class Session {
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
+  private readonly serverId: string | undefined;
   private readonly finishSubscriptions: (() => FinishSubscriptions) | undefined;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
@@ -1201,6 +1203,7 @@ export class Session {
         onError: (error, resource) =>
           this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
       });
+    this.serverId = serverId;
     this.finishSubscriptions = options.finishSubscriptions;
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
@@ -11363,6 +11366,7 @@ export class Session {
         "agent.session.send_agent_message",
       );
       const requested = msg.activeTurnBehavior;
+      let disposition: PromptDispatchDisposition | undefined;
       const request = {
         prompt,
         ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
@@ -11380,11 +11384,16 @@ export class Session {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const attachments = await this.queuedAttachments(msg);
         const messageId = msg.messageId ?? uuidv4();
-        const notification = msg.notifyOnFinish && msg.sourceAgentId
-          ? await this.requireFinishSubscriptions().register(
-              { childAgentId: agentId, callerAgentId: msg.sourceAgentId, messageId }, true,
-            )
-          : undefined;
+        const serverId = this.serverId ?? "self";
+        const notifyOnFinish = msg.sourceAgentId && (msg.notifyOnFinish ??
+          ((!msg.sourceAgentServerId || msg.sourceAgentServerId===serverId) &&
+            isFinishNotificationParent({agentId:msg.sourceAgentId,serverId},
+            (this.agentManager.getAgent(agentId) ?? await this.agentStorage.get(agentId))?.labels,serverId)));
+        const notification = notifyOnFinish && msg.sourceAgentId
+          ? await this.requireFinishSubscriptions().register({
+            childAgentId:agentId,callerAgentId:msg.sourceAgentId,messageId,
+            requireParentOwnership:msg.notifyOnFinish===undefined,
+          },true) : undefined;
         const receipt = await this.agentMessages.enqueue({
           onDispatch: () => notification?.accept(),
           recipientId: agentId,
@@ -11447,6 +11456,7 @@ export class Session {
           await this.agentQueue.flush({ agentId });
           return "queued";
         }
+        disposition = result.disposition;
         if (result.disposition === "turn_started") {
           await waitForAgentRunStartWithTimeout(
             this.agentManager,
@@ -11490,7 +11500,7 @@ export class Session {
           error: null,
           // The wire enum has no "deferred"; an accepted send with no disposition is the honest
           // answer for a steer that will start its own turn later.
-          disposition: disposition === "deferred" ? undefined : disposition,
+          disposition,
         },
       });
     } catch (error) {

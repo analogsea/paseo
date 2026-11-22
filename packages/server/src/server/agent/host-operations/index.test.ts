@@ -263,6 +263,7 @@ function resolverFor(client: DaemonClient, caller: Caller | null) {
     caller: () => caller,
     callerPolicy: { assertMutableLabels() {} },
     local: {} as HostOperations,
+    prepareRemoteSendNotification: async () => undefined,
     hosts: () => ({
       directory: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
       use: (_serverId, action) => action(client),
