@@ -1481,6 +1481,9 @@ export class VoiceAssistantWebSocketServer {
     if (!permissions.includes("workspace.write")) {
       this.networkTunnel.revokePrincipal(principalId);
     }
+    if (!permissions.includes("daemon.manage")) {
+      this.providerSnapshotManager.cursorSdkSignIn.revokePrincipal(principalId);
+    }
     for (const [socket, link] of this.hostLinks) {
       if (this.sessions.get(socket)?.principalId === principalId) {
         link.close("permission_denied");
@@ -2625,6 +2628,7 @@ export class VoiceAssistantWebSocketServer {
         workspaceSetupRun: true,
         workspaceSetupObservation: true,
         cursorSdkAuth: true,
+        cursorSdkAuthRecovery: true,
         workspaceSortTimes: true,
         // COMPAT(providersSnapshot): keep optional until all clients rely on snapshot flow.
         providersSnapshot: true,

@@ -1,4 +1,8 @@
-import { normalizeAgentModelCatalog, type ProviderOptions } from "@getpaseo/protocol/agent-types";
+import {
+  normalizeAgentModelCatalog,
+  type ProviderOptions,
+  type ProviderSnapshotEntry,
+} from "@getpaseo/protocol/agent-types";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { stat } from "node:fs/promises";
@@ -23,7 +27,6 @@ import {
   type AgentProvider,
   type AgentSessionConfig,
   type FetchCatalogOptions,
-  type ProviderSnapshotEntry,
   type ProviderUsageEnvironment,
 } from "./agent-sdk-types.js";
 import {
@@ -46,6 +49,7 @@ import {
   CursorSdkSignIn,
   getCursorSdkEnvKey,
 } from "./providers/cursor-sdk-auth.js";
+import { CursorSdkAvailabilityError } from "./providers/cursor-sdk-availability.js";
 import type { OpenCodeBridge } from "./providers/opencode/bridge.js";
 import {
   buildProviderUsageLaunch,
@@ -1689,7 +1693,13 @@ export class ProviderSnapshotManager {
       }
     } catch (error) {
       const emitted = setEntry(
-        { ...base, status: "error", enabled: true, error: toErrorMessage(error) },
+        {
+          ...base,
+          status: "error",
+          enabled: true,
+          error: toErrorMessage(error),
+          ...(error instanceof CursorSdkAvailabilityError ? { errorCode: error.code } : {}),
+        },
         { incomplete: false },
       );
       if (emitted) {
@@ -1906,6 +1916,7 @@ function toErrorMessage(error: unknown): string {
 }
 
 function formatProviderStatus(entry: ProviderSnapshotEntry): string {
+  if (!entry.enabled) return "Disabled";
   if (entry.status === "ready") return "Ready";
   if (entry.status === "error") return `Error: ${entry.error ?? "Unknown error"}`;
   if (entry.status === "unavailable") return "Unavailable";
