@@ -15,6 +15,7 @@ import {
   type ProviderSwitchContextSummary,
   type ProviderSwitchTimelineItem,
   type ToolPolicy,
+  type AgentUsage,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
@@ -39,6 +40,7 @@ export type {
   McpToolIdentity,
   ProviderSwitchContextSummary,
   ProviderSwitchTimelineItem,
+  AgentUsage,
 };
 
 export type AgentProvider = string;
@@ -266,15 +268,6 @@ export type SteerResult =
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
-}
-
-export interface AgentUsage {
-  inputTokens?: number;
-  cachedInputTokens?: number;
-  outputTokens?: number;
-  totalCostUsd?: number;
-  contextWindowMaxTokens?: number;
-  contextWindowUsedTokens?: number;
 }
 
 export const TOOL_CALL_ICON_NAMES = [
@@ -883,6 +876,7 @@ export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
   usageSession?(): AgentUsageSession | null;
+  readLastUsage?(): Promise<AgentUsage | undefined>;
   readonly provider: AgentProvider;
   readonly id: string | null;
   readonly capabilities: AgentCapabilityFlags;
