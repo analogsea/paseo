@@ -1131,6 +1131,7 @@ function projectImportedTimelineEntries(
         item,
         provider,
         ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
+        ...(entry.turnId ? { turnId: entry.turnId } : {}),
       };
       projected.push(timelineEntry);
       projection.append({
@@ -2988,7 +2989,10 @@ export class AgentManager {
 
       handedToRegistration = true;
       const agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
-        launchedOptions,
+        launchedOptions:
+          this.adapterOf(input.provider) === "cursor-sdk"
+            ? (importedConfig.providerOptions ?? {})
+            : launchedOptions,
         labels: input.labels,
         workspaceId: input.workspaceId,
         providerHistory: importedEntries,
