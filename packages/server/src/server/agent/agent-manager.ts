@@ -400,6 +400,13 @@ async function resolveResumePurpose(
   }
 }
 
+function shouldAttachCursorVoice(
+  adapter: AgentProvider,
+  purpose: PluginSessionOpenRequest["purpose"] | undefined,
+): boolean {
+  return adapter === "cursor-sdk" && purpose === "interactive";
+}
+
 function restoredProviderState(
   client: AgentClient,
   record: StoredAgentRecord | null,
@@ -9940,7 +9947,7 @@ export class AgentManager {
       mcpServerOwners,
       env: launchEnv,
     };
-    await this.attachLaunchPaseoTools({ context, agentId, paseoToolPolicy, toolSupport });
+    await this.attachLaunchPaseoTools({ context, agentId, paseoToolPolicy, toolSupport, useCursorVoice:this.isGeneralPaseoToolsEnabled(paseoToolPolicy) && shouldAttachCursorVoice(this.adapterOf(client.provider),opening?.purpose) });
     await this.attachProjectResourceApproval(context, cwd, opening);
     return context;
   }
@@ -9970,21 +9977,24 @@ export class AgentManager {
     context: AgentLaunchContext;
     agentId: string;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
+    useCursorVoice:boolean;
     toolSupport: ReturnType<AgentManager["resolveSessionToolSupport"]>;
   }): Promise<void> {
-    const { context, agentId, paseoToolPolicy, toolSupport } = options;
+    const { context, agentId, paseoToolPolicy, toolSupport,useCursorVoice } = options;
     const { voiceActive, generalEnabled, useNativeTools } = toolSupport;
     if (
       this.paseoToolCatalogFactory &&
-      (useNativeTools || this.getPluginTools(agentId).length > 0)
+      (useNativeTools || useCursorVoice || this.getPluginTools(agentId).length > 0)
     ) {
       // Building the catalog checks the plugin tools against Paseo's own names.
       const catalog = await this.paseoToolCatalogFactory({
         callerAgentId: agentId,
         paseoToolPolicy,
-        ...(useNativeTools && voiceActive && !generalEnabled ? { voiceOnly: true } : {}),
+        ...(useCursorVoice || useNativeTools && voiceActive && !generalEnabled ? { voiceOnly: true } : {}),
       });
-      if (useNativeTools) context.paseoTools = catalog;
+      if (useNativeTools || (useCursorVoice && catalog.getTool("speak"))) {
+        context.paseoTools = catalog;
+      }
     }
   }
 
