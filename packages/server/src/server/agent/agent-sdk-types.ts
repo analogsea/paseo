@@ -198,6 +198,9 @@ export interface AgentCapabilityFlags {
   supportsStreaming: boolean;
   supportsSessionPersistence: boolean;
   supportsSessionListing?: boolean;
+  /** History-purpose resume can read local records without a workspace or interactive availability. */
+  readonly supportsOfflineHistory?: boolean;
+
   supportsDynamicModes: boolean;
   supportsMcpServers: boolean;
   /** When false, HTTP MCP servers (such as Paseo's loopback endpoint) are not supported even if stdio MCP works. */
