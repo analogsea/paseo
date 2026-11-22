@@ -6,7 +6,6 @@ import { EditingTextInput } from "./index";
 interface MountedInput {
   root: Root;
   container: HTMLDivElement;
-  textarea: HTMLTextAreaElement;
 }
 
 const mountedInputs: MountedInput[] = [];
@@ -39,7 +38,7 @@ function SchedulePromptHarness({
   );
 }
 
-function mountSchedulePrompt(changes: string[]): MountedInput {
+function mountSchedulePrompt(changes: string[]) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -109,5 +108,72 @@ describe("EditingTextInput web IME composition and resetKey", () => {
       );
     });
     expect(mounted.textarea.value).toBe("fresh");
+  });
+});
+
+function mountSelectOnFocusInput(initialValue = "", autoFocus = false) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mountedInputs.push({ root, container });
+  act(() =>
+    root.render(
+      <EditingTextInput initialValue={initialValue} selectTextOnFocus autoFocus={autoFocus} />,
+    ),
+  );
+  const input = container.querySelector("input");
+  if (!input) throw new Error("Expected a text input");
+  return input;
+}
+
+function insertText(value: string) {
+  expect(document.execCommand("insertText", false, value)).toBe(true);
+}
+
+function finishFocusTask() {
+  // Run after the selection scheduled by focus.
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+describe("EditingTextInput web select on focus", () => {
+  it("selects the initial value on autofocus before the input ref attaches", async () => {
+    const input = mountSelectOnFocusInput("original", true);
+    expect(document.activeElement).toBe(input);
+    await finishFocusTask();
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, "original".length]);
+  });
+
+  it("preserves the first edit in an empty field and selects existing text on refocus", async () => {
+    const input = mountSelectOnFocusInput();
+    // Keep focus and the first edit in the same browser task to exercise deferred select-all.
+    act(() => {
+      input.focus();
+      insertText("1");
+    });
+    await finishFocusTask();
+    act(() => insertText("0"));
+    expect(input.value).toBe("10");
+
+    act(() => {
+      input.blur();
+      input.focus();
+    });
+    await finishFocusTask();
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
+    act(() => insertText("2"));
+    expect(input.value).toBe("2");
+  });
+
+  it("does not reselect edited text even if its value still matches the value at focus", async () => {
+    const input = mountSelectOnFocusInput("7");
+    act(() => {
+      input.focus();
+      input.setSelectionRange(0, 1);
+      insertText("7");
+    });
+    await finishFocusTask();
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 1]);
+    act(() => insertText("0"));
+    expect(input.value).toBe("70");
   });
 });
