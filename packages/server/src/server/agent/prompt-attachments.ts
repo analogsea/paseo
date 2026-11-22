@@ -1,6 +1,6 @@
 import { getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
 import type {
-  AgentAttachment,
+  AgentAttachment, CursorSkillReference,
   FirstAgentContext,
   UploadedFileAttachment,
   UploadedImage,
@@ -16,6 +16,34 @@ const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 export interface ResolvedAgentPrompt {
   prompt: AgentPromptInput;
   uploadedImages: UploadedImage[];
+}
+
+export function cursorSkillReferences(
+  blocks: readonly AgentPromptContentBlock[] | undefined,
+): CursorSkillReference[] {
+  return Array.isArray(blocks)
+    ? blocks.flatMap((block) => (block.type === "cursor_skill" ? [block.reference] : []))
+    : [];
+}
+
+export function withoutCursorSkills(
+  attachments: AgentAttachment[] | undefined,
+): AgentAttachment[] | undefined {
+  return attachments?.filter((attachment) => attachment.type !== "cursor_skill");
+}
+
+export function assertCursorSkillTarget(
+  blocks: readonly AgentPromptContentBlock[] | undefined,
+  provider: string | undefined,
+  callerAgentId?: string,
+): void {
+  if (
+    Array.isArray(blocks) &&
+    blocks.some((block) => block.type === "cursor_skill") &&
+    (provider !== "cursor-sdk" || callerAgentId)
+  ) {
+    throw new Error("Selected Cursor skills require a user message to a Cursor SDK agent.");
+  }
 }
 
 export function buildAgentPrompt(
@@ -125,6 +153,8 @@ export async function resolveAgentPrompt(input: {
 
 export function renderPromptAttachmentAsText(attachment: AgentAttachment): string {
   switch (attachment.type) {
+    case "cursor_skill":
+      return "";
     case "forge_change_request": {
       return renderChangeRequestAttachment({
         forge: attachment.forge,

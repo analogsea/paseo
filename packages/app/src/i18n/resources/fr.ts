@@ -229,6 +229,7 @@ export const fr: TranslationResources = {
       removeAttachment: "Supprimer la pièce jointe",
       removeImage: "Retirer l’image jointe",
       removeFile: "Retirer le fichier joint",
+      removeSkill: "Retirer la compétence {{name}}",
       openGithub: "Ouvrir {{kind}} {{number}}",
       removeGithub: "Retirer {{kind}} {{number}}",
       element: "Élément",

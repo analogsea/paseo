@@ -228,6 +228,7 @@ export const ja: TranslationResources = {
       removeAttachment: "添付を削除",
       removeImage: "画像添付ファイルを削除",
       removeFile: "ファイル添付ファイルを削除",
+      removeSkill: "スキル {{name}} を削除",
       openGithub: "{{kind}} {{number}}を開く",
       removeGithub: "{{kind}} {{number}}を削除",
       element: "要素",

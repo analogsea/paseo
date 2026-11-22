@@ -271,6 +271,7 @@ export const en = {
       removeAttachment: "Remove attachment",
       removeImage: "Remove image attachment",
       removeFile: "Remove file attachment",
+      removeSkill: "Remove skill {{name}}",
       openGithub: "Open {{kind}} {{number}}",
       removeGithub: "Remove {{kind}} {{number}}",
       element: "Element",

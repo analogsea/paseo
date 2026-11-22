@@ -728,6 +728,12 @@ describe("dispatchComposerAgentMessage", () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();
     const image = imageWithId("img-2");
+    const reference = {
+      name: "review-code",
+      scope: "workspace" as const,
+      id: "a".repeat(64),
+      revision: "b".repeat(64),
+    };
 
     await dispatchComposerAgentMessage({
       client,
@@ -736,6 +742,7 @@ describe("dispatchComposerAgentMessage", () => {
       attachments: [
         { kind: "image", metadata: image },
         { kind: "github_pr", item: prItem },
+        { kind: "skill", reference },
       ],
       uploadImages: passthroughUploadImages,
       submission: stream,
@@ -768,6 +775,7 @@ describe("dispatchComposerAgentMessage", () => {
         path: "/home/user/.paseo/uploads/upload_img-2/img-2.png",
         role: "image",
       },
+      { type: "cursor_skill", reference },
     ]);
 
     expect(stream.head.get("agent")).toEqual([]);
