@@ -25,7 +25,6 @@ export interface ToolCallSheetData {
   displayName: string;
   summary?: string;
   detail?: ToolCallDetail;
-  metadata?: Record<string, unknown>;
   errorText?: string;
   icon: ToolCallIconComponent;
   showLoadingSkeleton?: boolean;
@@ -155,7 +154,6 @@ function ToolCallSheetContent({ data, onClose }: ToolCallSheetContentProps) {
     mcp,
     displayName,
     detail,
-    metadata,
     errorText,
     icon: IconComponent,
     showLoadingSkeleton,
@@ -178,7 +176,6 @@ function ToolCallSheetContent({ data, onClose }: ToolCallSheetContentProps) {
           toolName={toolName}
           mcp={mcp}
           detail={detail}
-          metadata={metadata}
           errorText={errorText}
           fillAvailableHeight
           showLoadingSkeleton={showLoadingSkeleton}
