@@ -479,7 +479,13 @@ export type AgentStreamEvent =
       /** True when a claimed replacement or ready queued follow-up is starting next. */
       nextTurnPending?: boolean;
     }
-  | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
+  | {
+      type: "usage_updated";
+      provider: AgentProvider;
+      usage: AgentUsage;
+      turnId?: string;
+      sessionOnly?: boolean;
+    }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
   | { type: "session_metrics_updated"; provider: AgentProvider; metrics: AgentMetric[] }
   | {
