@@ -56,6 +56,8 @@ export function usageFromV2(session: SessionInfo): AgentUsage {
     inputTokens: session.tokens.input,
     outputTokens: session.tokens.output,
     cachedInputTokens: session.tokens.cache.read,
+    cacheWriteTokens: session.tokens.cache.write,
+    reasoningTokens: session.tokens.reasoning,
     totalCostUsd: session.cost,
   };
 }
