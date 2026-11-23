@@ -2427,7 +2427,6 @@ export const ToolCall = memo(function ToolCall({
         displayName: presentation.displayName,
         summary: presentation.summary,
         detail: presentation.detail,
-        metadata,
         errorText: presentation.errorText,
         icon: presentation.icon,
         showLoadingSkeleton: presentation.isLoadingDetails,
@@ -2442,7 +2441,6 @@ export const ToolCall = memo(function ToolCall({
     openToolCall,
     toolName,
     mcp,
-    metadata,
     presentation.detail,
     presentation.displayName,
     presentation.summary,
@@ -2479,7 +2477,6 @@ export const ToolCall = memo(function ToolCall({
         toolName={toolName}
         mcp={mcp}
         detail={presentation.detail}
-        metadata={metadata}
         errorText={presentation.errorText}
         maxHeight={maxDetailHeight}
         showLoadingSkeleton={presentation.isLoadingDetails}
@@ -2489,7 +2486,6 @@ export const ToolCall = memo(function ToolCall({
     shouldRenderInline,
     toolName,
     mcp,
-    metadata,
     presentation.detail,
     presentation.errorText,
     presentation.isLoadingDetails,

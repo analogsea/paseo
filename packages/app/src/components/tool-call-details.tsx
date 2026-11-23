@@ -62,7 +62,6 @@ interface ToolCallDetailsContentProps {
   toolName?: string;
   mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
-  metadata?: Record<string, unknown>;
   errorText?: string;
   maxHeight?: number;
   fillAvailableHeight?: boolean;
@@ -480,6 +479,15 @@ function buildPaseoUnknownSections(
   return sections.map((section) => <PaseoDetailSection key={section.title} section={section} />);
 }
 
+// Providers without a navigable child session carry the sub-agent's answer in `log`.
+function buildSubAgentSections(
+  detail: Extract<ToolCallDetail, { type: "sub_agent" }>,
+  ds: DetailStyles,
+): ReactNode[] {
+  if (detail.childSessionId || !detail.log?.trim()) return [];
+  return [<ScrollableMarkdownSection key="sub-agent" text={detail.log} ds={ds} />];
+}
+
 function buildDetailSections(
   toolName: string | undefined,
   mcp: McpToolIdentity | undefined,
@@ -494,7 +502,8 @@ function buildDetailSections(
       <ShellDetailSection key="shell" command={detail.command} output={detail.output} ds={ds} />,
     ];
   }
-  if (detail.type === "worktree_setup" || detail.type === "sub_agent") return [];
+  if (detail.type === "worktree_setup") return [];
+  if (detail.type === "sub_agent") return buildSubAgentSections(detail, ds);
   if (detail.type === "edit") {
     return [<EditDetailSection key="edit" diffLines={diffLines} ds={ds} />];
   }
@@ -581,7 +590,6 @@ export function ToolCallDetailsContent({
   toolName,
   mcp,
   detail,
-  metadata,
   errorText,
   maxHeight,
   fillAvailableHeight = false,
@@ -594,16 +602,6 @@ export function ToolCallDetailsContent({
   const diffLines = useDiffLines(detail);
 
   const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, diffLines, ds, t);
-  const raw = metadata?.cursorSdk;
-  if (
-    detail?.type !== "unknown" &&
-    raw &&
-    typeof raw === "object" &&
-    "input" in raw &&
-    "output" in raw
-  ) {
-    sections.push(...buildUnknownSections({ input: raw.input, output: raw.output }, ds, t));
-  }
 
   if (errorText) {
     sections.push(<ErrorSection key="error" errorText={errorText} ds={ds} />);
