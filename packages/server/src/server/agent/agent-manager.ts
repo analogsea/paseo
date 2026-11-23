@@ -162,7 +162,7 @@ import {
   type CompletionSubject,
 } from "./completion-subject-collector.js";
 import {
-  RewindCapabilityError, invokeRewindCapability,
+  assertRewindCapability, invokeRewindCapability,
   RewindOutcomeUnknownError,
   type RewindMode,
 } from "./rewind/rewind.js";
@@ -1141,9 +1141,10 @@ function validateAgentId(agentId: string, source: string): string {
 
 function toTimelineEntry(event: Extract<AgentStreamEvent, { type: "timeline" }>): TimelineEntry {
   return {
-    item: event.item,
-    provider: event.provider,
-    ...(event.timestamp ? { timestamp: event.timestamp } : {}),
+    item:event.item,provider:event.provider,
+    ...(event.timestamp ? {timestamp:event.timestamp}:{}),
+    ...(event.turnId ? {turnId:event.turnId}:{}),
+    ...(event.item.type==="user_message" && event.item.messageId ? {providerMessageId:event.item.messageId}:{}),
   };
 }
 
@@ -6872,7 +6873,6 @@ export class AgentManager {
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     this.assertAdmittingTurns();
     let agent = this.requireSessionAgent(agentId);
-    if (agent.provider === "cursor-sdk") throw new RewindCapabilityError(mode);
     if (this.historySessions.has(agent.session)) {
       agent = await this.ensureInteractiveSession(agentId);
     }
@@ -6886,6 +6886,7 @@ export class AgentManager {
     try {
       await this.reconcilePendingProviderSwitch(agentId);
       agent = this.requireSessionAgent(agentId);
+      assertRewindCapability(agent.session, mode);
       if (mode !== "files") await this.settleOpenRewind(agent, { judge: false });
       else await this.timeline.assertRewindTargetInActiveSegment(scope, messageId);
       providerMessageId = await this.resolveRewindTarget(agentId, messageId);
@@ -6908,6 +6909,8 @@ export class AgentManager {
       try {
         if (intent) {
           outcome = await this.rewindConversation(agent, intent, { providerMessageId, mode });
+          await this.restoreUsageAfterRewind(agent);
+          this.emitState(agent);
         } else {
           await invokeRewindCapability(agent.session, { messageId: providerMessageId, mode });
           await this.persistRewoundSession(agent);
@@ -6931,6 +6934,20 @@ export class AgentManager {
         "agent.rewind.failed",
       );
       throw error;
+    }
+  }
+
+  /** A token reading from a rewound turn no longer describes the conversation. */
+  private async restoreUsageAfterRewind(agent: ActiveManagedAgent): Promise<void> {
+    if (!agent.session.readLastUsage) return;
+    try {
+      const usage = await agent.session.readLastUsage();
+      // Lifetime cost still counts the rewound turns.
+      const totalCostUsd = usage?.totalCostUsd ?? agent.lastUsage?.totalCostUsd;
+      if (usage) agent.lastUsage = { ...usage, totalCostUsd };
+      else agent.lastUsage = totalCostUsd === undefined ? undefined : { totalCostUsd };
+    } catch (error) {
+      this.logger.warn({ err: error, agentId: agent.id }, "Could not refresh usage after rewind");
     }
   }
 
