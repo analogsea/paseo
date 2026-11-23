@@ -8,7 +8,7 @@ import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
 import {
   RewindNotAppliedError,
-  type AgentClient,
+  type AgentUsage, type AgentClient,
   type AgentPersistenceHandle,
   type AgentSession,
   type AgentSessionConfig,
@@ -128,6 +128,39 @@ async function createConversationHarness(options: { registry?: AgentStorage } = 
 }
 
 describe("AgentManager conversation rewind", () => {
+  test("rewinds a reloaded prompt whose history keeps the client message ID", async () => {
+    const { manager, session, agentId } = await createRewindHarness();
+    // Cursor SDK history reports a submitted prompt under its client message ID.
+    session.history = [
+      { type: "user_message", text: "before", messageId: "msg-1", clientMessageId: "msg-1" },
+    ];
+    await manager.reconcileProviderHistory(agentId);
+
+    await manager.rewind(agentId, "msg-1", "conversation");
+
+    expect(session.recordedRewinds).toEqual([{ mode: "conversation", messageId: "msg-1" }]);
+  });
+
+  test("replaces a token reading from a rewound turn with the provider's", async () => {
+    const { manager, session, agentId, prompt } = await createConversationHarness();
+    await prompt("A"); await prompt("B"); await prompt("C");
+    let reading: AgentUsage | undefined = { inputTokens: 900, tokenReadingTurnId: "dropped" };
+    Object.assign(session, { readLastUsage: async () => reading });
+    await manager.rewind(agentId, "C", "conversation");
+    expect(manager.getAgent(agentId)?.lastUsage).toMatchObject({ tokenReadingTurnId: "dropped" });
+
+    reading = { inputTokens: 100, tokenReadingTurnId: "kept" };
+    await manager.rewind(agentId, "B", "conversation");
+    expect(manager.getAgent(agentId)?.lastUsage).toMatchObject({
+      inputTokens: 100,
+      tokenReadingTurnId: "kept",
+    });
+
+    reading = undefined;
+    await manager.rewind(agentId, "A", "conversation");
+    expect(manager.getAgent(agentId)?.lastUsage).toBeUndefined();
+  });
+
   test("A, B, rewind B, C keeps A, stores B outside the conversation, and shows C once", async () => {
     const harness = await createConversationHarness();
     const { manager, agentId, session, backend } = harness;
@@ -702,6 +735,22 @@ describe("AgentManager rewind run ownership", () => {
 
     expect(session.aborted).toBe(true);
     expect(session.recordedRewinds).toEqual([{ mode: "files", messageId: "message-1" }]);
+  });
+
+  test("keeps an in-flight turn running when the mode is unsupported", async () => {
+    const { manager, session, agentId } = await createRewindHarness();
+    Object.assign(session, {
+      capabilities: { ...REWIND_TEST_CAPABILITIES, supportsRewindFiles: false },
+    });
+    const run = manager.streamAgent(agentId, "keep working");
+    await run.next();
+
+    await expect(manager.rewind(agentId, "message-1", "files")).rejects.toThrow(
+      "Provider does not support rewinding files",
+    );
+
+    expect(session.aborted).toBe(false);
+    expect(session.recordedRewinds).toEqual([]);
   });
 
   test("does not rewind when the in-flight turn rejects cancellation", async () => {
