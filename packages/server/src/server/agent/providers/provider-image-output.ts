@@ -397,6 +397,38 @@ function escapeMarkdownImageSource(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
 }
 
+const OMITTED_IMAGE_TEXT =
+  "Image output was omitted because it was not available as a file path or URL.";
+
+function imageMessage(source: string, altText: string | null | undefined): AgentTimelineItem {
+  const alt = escapeMarkdownImageAlt(nonEmptyString(altText) ?? "Image");
+  return {
+    type: "assistant_message",
+    // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
+    text: `\n\n![${alt}](${escapeMarkdownImageSource(source)})\n\n`,
+  };
+}
+
+// One or more whole image paragraphs as rendered above (merged adjacent
+// outputs included), or the omitted-image notice. Callers use it to tell image
+// output apart from an assistant's answer text.
+const PROVIDER_IMAGE_MESSAGE = /^(?:\n\n!\[(?:[^\]\\]|\\.)*\]\((?:[^)\\]|\\.)*\)\n\n)+$/;
+
+export function isProviderImageMessage(text: string): boolean {
+  return text === OMITTED_IMAGE_TEXT || PROVIDER_IMAGE_MESSAGE.test(text);
+}
+
+// Synchronous variant for an image that already has a file path, for callers
+// such as history replay that cannot await materialization.
+export function renderProviderImagePathAsAssistantMarkdown(image: {
+  path: string | null | undefined;
+  altText?: string | null;
+}): AgentTimelineItem | null {
+  const source = nonEmptyString(image.path);
+  const resolved = source && !isDataImageSource(source) ? markdownImageSource(source):null;
+  return resolved ? imageMessage(resolved,image.altText):null;
+}
+
 export async function renderProviderImageOutputAsAssistantMarkdown(
   image: ProviderImageOutput,
   options: RenderProviderImageOutputOptions = {},
