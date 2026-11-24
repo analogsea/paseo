@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashDaemonPassword } from "@getpaseo/server/auth";
 import { savePersistedConfig } from "@getpaseo/server/configuration";
 import { startDaemonInstance, readDaemonInstance } from "@getpaseo/server/daemon-control";
-import { describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test } from "vitest";
 import { connectToDaemon } from "../../utils/client.js";
 
 const repo = fileURLToPath(new URL("../../../../..", import.meta.url));
@@ -78,12 +78,15 @@ async function pollUntil<T>(
 // process to take a reserved one. Use it when the test needs no fixed port.
 const ownPort = "127.0.0.1:0";
 
+const compileCacheDir = await mkdtemp(path.join(tmpdir(),"paseo-lifecycle-compile-cache-"));
+afterAll(async()=>{await rm(compileCacheDir,{recursive:true,force:true});});
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "paseo lifecycle "));
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_"))),
     HOME: root,
     USERPROFILE: root,
+    NODE_COMPILE_CACHE:compileCacheDir,
   };
   const homes = [path.join(root, "a"), path.join(root, "b")];
   const owned = new Map<string, { pid: number; startedAt: string }>();
