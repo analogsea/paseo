@@ -131,6 +131,7 @@ import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { readCursorUsageHistory } from "./agent/providers/cursor-sdk-history.js";
 import { CursorTurnJournal } from "./agent/providers/cursor-sdk-turn-journal.js";
+import { closeCursorSdkStores, openCursorSdkStore } from "./agent/providers/cursor-sdk-store.js";
 import { SpendLedger } from "./agent/spend-ledger.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import {
@@ -1109,7 +1110,12 @@ async function assemblePaseoDaemon({
       if (!records.length) return;
       const { JsonlLocalAgentStore } = await import("@cursor/sdk");
       const directory = path.join(config.paseoHome, "cursor-sdk");
-      const store = new JsonlLocalAgentStore(directory);
+      const store = await openCursorSdkStore({
+        root: directory,
+        openLegacy: () => new JsonlLocalAgentStore(directory),
+        onMigrationError: (err) =>
+          logger.error({ err }, "Cursor SDK store migration failed; serving the JSONL store"),
+      });
       let incomplete = false;
       for (const record of records) {
         const id = record.persistence!.nativeHandle ?? record.persistence!.sessionId;
@@ -2154,6 +2160,10 @@ async function assemblePaseoDaemon({
       unsubscribeObservedUsage();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await agentProviderRuntime.shutdown().catch(() => undefined);
+    await closeCursorSdkStores().catch((err) =>
+      logger.warn({ err }, "Could not close the Cursor SDK store"),
+    );
+
       await keepAwake.stop();
       await listeners.stop();
       await loopbackAgentEndpoint?.stop().catch(() => undefined);
@@ -2231,6 +2241,9 @@ async function assemblePaseoDaemon({
         );
         await agentStorage.flush().catch(() => undefined);
       }
+    await closeCursorSdkStores().catch((err) =>
+      logger.warn({ err }, "Could not close the Cursor SDK store"),
+    );
       await withTimeout({
         promise: tunnelManager.closeAll(),
         timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
