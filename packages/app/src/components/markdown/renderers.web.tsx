@@ -1,5 +1,6 @@
 import { Text, View } from "react-native";
 import {
+  createContext,
   forwardRef,
   useCallback,
   useContext,
@@ -64,7 +65,12 @@ function PendingWebLink({
   return <span style={style}>{children}</span>;
 }
 
+// MD4C also autolinks a URL label whose query contains `&`, so `[url](url)` can nest a link inside
+// the markdown link. Each anchor opens on click and the click bubbles, which opened two tabs.
+const InsideLink = createContext(false);
+
 function WebLink(props: LinkRendererProps) {
+  if (useContext(InsideLink)) return props.children;
   const streaming = useContext(MarkdownStreamingContext);
   if (streaming && props.link.url === PENDING_MARKDOWN_LINK) {
     return <PendingWebLink anchorProps={props.anchorProps}>{props.children}</PendingWebLink>;
@@ -243,7 +249,7 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
       onMouseLeave={handleMouseLeave}
       onContextMenu={handleContextMenu}
     >
-      {children}
+      <InsideLink.Provider value>{children}</InsideLink.Provider>
     </a>
   );
   if (tooltipState.skipTooltip) {
