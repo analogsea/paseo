@@ -141,7 +141,8 @@ async function installListCommandsStub(
     | (() => ListCommandsReply | Promise<ListCommandsReply>)
     | {
         commands?: () => ListCommandsReply["commands"];
-        legacyHost?: boolean;
+        /** The host predates `/name` Cursor skills while this returns true. */
+        legacyHost?: () => boolean;
         onSocket?: (send: (message: string) => void) => void;
       } = () => TEST_COMMANDS_REPLY,
   clientOptions?: {
@@ -176,8 +177,8 @@ async function installListCommandsStub(
         };
       }>(message);
       const payload = parsed?.message?.payload;
-      if (options?.legacyHost && payload?.status==="server_info" && payload.features) {
-        delete payload.features.cursorSdkSkillSelection;
+      if (options?.legacyHost?.() && payload?.status==="server_info" && payload.features) {
+        delete payload.features.cursorSdkTextSkills;
         ws.send(JSON.stringify(parsed));return;
       }
       if (
@@ -191,10 +192,6 @@ async function installListCommandsStub(
           ws.send(JSON.stringify(parsed));
         };
         const result = reply();
-        if (options?.legacyHost && payload?.status==="server_info" && payload.features) {
-        delete payload.features.cursorSdkSkillSelection;
-        ws.send(JSON.stringify(parsed));return;
-      }
       if (result instanceof Promise) void result.then(send);
         else send(result);
         return;
@@ -225,23 +222,19 @@ async function holdWorkspaceCreateWithCommandsStub(page: Page): Promise<{ releas
   };
 }
 
-function cursorSkillCollisionCommands(edited: boolean): ListCommandsReply {
-  const name = "review-fixture";
+function cursorSkillCommands(): ListCommandsReply {
+  const skill = (name: string, description: string, id: string) => ({
+    name,
+    description,
+    argumentHint: "",
+    kind: "skill",
+    skill: { name: "review-fixture", scope: "workspace" as const, id, revision: "b".repeat(64) },
+  });
   return {
     commands: [
-      {
-        name,
-        description: edited ? "Run the edited workspace skill" : "Run the selected workspace skill",
-        argumentHint: "",
-        kind: "skill",
-        skill: {
-          name,
-          scope: "workspace",
-          id: "a".repeat(64),
-          revision: (edited ? "c" : "b").repeat(64),
-        },
-      },
-      { name, description: "Run the command", argumentHint: "", kind: "command" },
+      skill("review-fixture", "Run the selected workspace skill", "a".repeat(64)),
+      // Text cannot spell this name, so the menu leaves it out.
+      skill("Code Review", "Run the spaced skill", "c".repeat(64)),
     ],
     error: null,
   };
@@ -1132,77 +1125,38 @@ test.describe("Composer autocomplete", () => {
         if (mobile)
           test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
-        test("keeps a selected skill separate from a same-name command and persists the draft", async ({
+        test("inserts a Cursor skill as /name text, and an older host lists none", async ({
           page,
         }, testInfo) => {
-          let edited = false;
-          let sendCatalogChange: ((message: string) => void) | undefined;
+          let legacyHost = false;
           await installListCommandsStub(page, {
-            commands: () => cursorSkillCollisionCommands(edited).commands,
-            legacyHost: true,
-            onSocket: (send) => {
-              sendCatalogChange = send;
-            },
+            commands: () => cursorSkillCommands().commands,
+            legacyHost: () => legacyHost,
           });
           const agent = await openReadyMockAgent(page, { expectWorkspaceTab: !mobile });
           try {
             const input = composerLocator(page);
             const menu = page.getByTestId("composer-autocomplete-popover");
-            const chip = page.getByTestId("composer-skill-attachment-pill");
+            const skill = menu.getByRole("button", {
+              name: "/review-fixture, Run the selected workspace skill",
+            });
             await input.fill("/review");
-            await expect(
-              menu.getByRole("button", { name: "/review-fixture, Run the command" }),
-            ).toBeVisible();
-            await menu
-              .getByRole("button", { name: "/review-fixture, Run the selected workspace skill" })
-              .click();
-            await expect(chip).toHaveText(/review-fixture/);
-            await expect(input).toHaveValue("");
+            await expect(skill).toBeVisible();
+            await expect(menu.getByRole("button", { name: /Code Review/ })).toHaveCount(0);
+            await skill.click();
+            await expect(input).toHaveValue("/review-fixture ");
 
             await input.fill("Keep my text $review");
-            await expect(
-              menu.getByRole("button", {
-                name: "$review-fixture, Run the selected workspace skill",
-              }),
-            ).toBeVisible();
-            await expect(menu.getByRole("button", { name: /Run the command/ })).toHaveCount(0);
-            edited = true;
-            expect(sendCatalogChange).toBeDefined();
-            sendCatalogChange!(
-              JSON.stringify({
-                type: "session",
-                message: {
-                  type: "agent.commands.changed",
-                  payload: { agentId: agent.agentId, cwd: "/repo", provider: "mock" },
-                },
-              }),
-            );
-            await expect(
-              menu.getByRole("button", { name: "$review-fixture, Run the edited workspace skill" }),
-            ).toBeVisible();
-            await expect(input).toHaveValue("Keep my text $review");
-            await page.screenshot({ path: testInfo.outputPath("cursor-dollar-menu.png") });
-            await menu
-              .getByRole("button", { name: "$review-fixture, Run the edited workspace skill" })
-              .click();
-            await expect(input).toHaveValue("Keep my text ");
-            await expect(chip).toHaveCount(1);
+            await expect(skill).toBeVisible();
+            await page.screenshot({ path: testInfo.outputPath("cursor-text-skill-menu.png") });
+            await skill.click();
+            await expect(input).toHaveValue("Keep my text /review-fixture ");
+            await expect(page.getByTestId("composer-skill-attachment-pill")).toHaveCount(0);
 
+            legacyHost = true;
             await page.reload();
-            await expect(input).toHaveValue("Keep my text ");
-            await expect(chip).toHaveText(/review-fixture/);
-            await page.getByRole("button", { name: "Send message", exact: true }).click();
-            await expect(
-              page.getByRole("alert").filter({ hasText: "Update the Paseo host" }),
-            ).toBeVisible();
-            await expect(input).toHaveValue("Keep my text ");
-            await expect(chip).toHaveText(/review-fixture/);
-            if (!mobile) await chip.hover();
-            await page
-              .getByRole("button", { name: "Remove skill review-fixture", exact: true })
-              .click();
-            await expect(chip).toHaveCount(0);
-            await expect(input).toHaveValue("Keep my text ");
+            await input.fill("/review");
+            await expect(menu.getByRole("button", { name: /review-fixture/ })).toHaveCount(0);
           } finally {
             await agent.cleanup();
           }
