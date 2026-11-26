@@ -1,4 +1,6 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { on } from "node:events";
+import type { Readable } from "node:stream";
 import {
   mkdtemp,
   mkdir,
@@ -29,6 +31,64 @@ const cli = path.join(repo, "packages/cli/dist/index.js");
 // listen. A port from this range is never handed out that way.
 const reservedPorts = { first: 20_000, count: 12_000 };
 const claimedPorts = new Set<number>();
+
+// Use stdout delivery as the acknowledgement for each file mutation.
+async function waitForOutput(
+  stream: Readable,
+  readOutput: () => string,
+  matches: (output: string) => boolean,
+) {
+  const chunks = on(stream, "data", {
+    close: ["end", "close"],
+    signal: AbortSignal.timeout(25_000),
+  });
+  try {
+    if (matches(readOutput())) return;
+    for await (const _ of chunks) {
+      if (matches(readOutput())) return;
+    }
+    throw new Error(`CLI stdout closed before the expected output: ${readOutput()}`);
+  } finally {
+    await chunks.return?.();
+  }
+}
+
+async function stopLogFollower(
+  child: ChildProcess,
+  closed: Promise<unknown>,
+  signal: NodeJS.Signals,
+) {
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, 10_000);
+  try {
+    child.kill(signal);
+    await closed;
+    if (timedOut) throw new Error(`Log follower did not stop after ${signal}`);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function holdWorkerUntilReleased(root: string) {
+  const preload = path.join(root, "held-worker.mjs");
+  const release = path.join(root, "worker-release");
+  await writeFile(
+    preload,
+    `
+      import { existsSync } from "node:fs";
+      import { setTimeout as pollDelay } from "node:timers/promises";
+      if (process.argv[1]?.endsWith("daemon-worker.js")) {
+        const release = ${JSON.stringify(release)};
+        const signal = AbortSignal.timeout(90_000);
+        while (!existsSync(release)) await pollDelay(25, undefined, { signal });
+      }
+    `,
+  );
+  return { env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }, release };
+}
 
 async function port() {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -358,41 +418,39 @@ describe.concurrent("daemon lifecycle", () => {
     }
   }, 120_000);
 
-  test("a slow worker outlives the caller's readiness deadline and remains stoppable", async () => {
-    const f = await fixture();
-    const home = f.homes[0]!;
-    try {
-      await f.configure(home, `127.0.0.1:${await port()}`);
-      const preload = path.join(f.root, "slow-worker.mjs");
-      await writeFile(
-        preload,
-        'if (process.argv[1]?.endsWith("daemon-worker.js")) await new Promise(resolve => setTimeout(resolve, 5000));',
-      );
-      const launch = await f.run(["--json", "start", "--home", home, "--timeout", "1"], {
-        NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
-      });
-      expect(launch.code).toBe(1);
-      expect(launch.stderr).toContain("DAEMON_NOT_READY");
-      expect(launch.stderr).toContain("remains running");
-      expect(launch.stderr).toContain("Logs:");
-      expect(launch.stderr).toContain("Status:");
-      expect(launch.stderr).toContain("Stop:");
-      const pending = await f.ok(["status", "--home", home]);
-      expect(pending.localDaemon).toBe("not_ready");
-      expect(pending.listen).toBeNull();
-      process.kill(pending.pid, 0);
-      const already = await f.ok(["start", "--home", home]);
-      expect(already.action).toBe("already_running");
-      expect(already.pid).toBe(pending.pid);
-      // The slow worker becomes ready on its own schedule, not within the CLI's connect wait.
-      await f.liveStatus(home);
-      await f.ok(["project", "ls", "--home", home]);
-      expect((await f.ok(["status", "--home", home])).pid).toBe(pending.pid);
-      await f.ok(["daemon", "stop", "--home", home]);
-    } finally {
-      await f.close();
-    }
-  }, 60_000);
+test("a slow worker outlives the caller's readiness deadline and remains stoppable", async ({
+  expect,
+}) => {
+  const f = await fixture();
+  const home = f.homes[0]!;
+  try {
+    await f.configure(home, `127.0.0.1:${await port()}`);
+    const heldWorker = await holdWorkerUntilReleased(f.root);
+    const launch = await f.run(["--json", "start", "--home", home, "--timeout", "1"], {
+      ...heldWorker.env,
+    });
+    expect(launch.code).toBe(1);
+    expect(launch.stderr).toContain("DAEMON_NOT_READY");
+    expect(launch.stderr).toContain("remains running");
+    expect(launch.stderr).toContain("Logs:");
+    expect(launch.stderr).toContain("Status:");
+    expect(launch.stderr).toContain("Stop:");
+    const pending = await f.ok(["status", "--home", home]);
+    expect(pending.localDaemon).toBe("not_ready");
+    expect(pending.listen).toBeNull();
+    process.kill(pending.pid, 0);
+    const already = await f.ok(["start", "--home", home]);
+    expect(already.action).toBe("already_running");
+    expect(already.pid).toBe(pending.pid);
+    await writeFile(heldWorker.release, "ready");
+    await f.liveStatus(home);
+    await f.ok(["project", "ls", "--home", home]);
+    expect((await f.ok(["status", "--home", home])).pid).toBe(pending.pid);
+    await f.ok(["daemon", "stop", "--home", home]);
+  } finally {
+    await f.close();
+  }
+}, 60_000);
 
   test("worker restart preserves an already-running legacy supervisor's launch flags", async () => {
     const f = await fixture();
@@ -464,14 +522,10 @@ describe.concurrent("daemon lifecycle", () => {
       let child: ReturnType<typeof spawn> | undefined;
       try {
         await f.configure(home, `127.0.0.1:${await port()}`);
-        const preload = path.join(f.root, "slow-worker.mjs");
-        await writeFile(
-          preload,
-          'if (process.argv[1]?.endsWith("daemon-worker.js")) await new Promise(resolve => setTimeout(resolve, 30000));',
-        );
+        const heldWorker = await holdWorkerUntilReleased(f.root);
         child = spawn(process.execPath, [cli, ...launchArgs, "--home", home], {
           cwd: repo,
-          env: { ...f.env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+          env: { ...f.env, ...heldWorker.env },
           stdio: "ignore",
         });
         const exited = new Promise((resolve) => child!.once("exit", resolve));
@@ -502,14 +556,10 @@ describe.concurrent("daemon lifecycle", () => {
       const home = f.homes[0]!;
       try {
         await f.configure(home, `127.0.0.1:${await port()}`);
-        const preload = path.join(f.root, "slow-worker.mjs");
-        await writeFile(
-          preload,
-          'if (process.argv[1]?.endsWith("daemon-worker.js")) await new Promise(resolve => setTimeout(resolve, 30000));',
-        );
-        const pending = await f.run(["--json", "start", "--home", home, "--timeout", "1"], {
-          NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
-        });
+      const heldWorker = await holdWorkerUntilReleased(f.root);
+      const pending = await f.run(["--json", "start", "--home", home, "--timeout", "1"], {
+        ...heldWorker.env,
+      });
         expect(pending.stderr).toContain("DAEMON_NOT_READY");
         const refused = await f.run(["--json", "daemon", "stop", "--home", home]);
         expect(refused.code).toBe(1);
@@ -601,6 +651,7 @@ describe.concurrent("daemon lifecycle", () => {
     const f = await fixture();
     const [a, b] = f.homes as [string, string];
     let follower: ReturnType<typeof spawn> | undefined;
+    let followerClosed: Promise<unknown> | undefined;
     try {
       await f.configure(a, ownPort);
       await f.configure(b, ownPort);
@@ -633,6 +684,8 @@ describe.concurrent("daemon lifecycle", () => {
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
+      const child = follower;
+      followerClosed = new Promise((resolve) => child.once("close", resolve));
       let output = "",
         errors = "";
       follower.stdout!.on("data", (data) => {
@@ -641,20 +694,20 @@ describe.concurrent("daemon lifecycle", () => {
       follower.stderr!.on("data", (data) => {
         errors += data;
       });
-      await pollUntil(
+      await waitForOutput(
+        follower.stdout!,
         () => output,
         (text) => text.includes("Following logs (no history;"),
-        15_000,
-        "log follow banner",
       );
       expect(errors).not.toContain("No agent found matching");
     } finally {
-      if (follower && follower.exitCode === null) {
-        const exited = new Promise((resolve) => follower!.once("exit", resolve));
-        follower.kill("SIGINT");
-        await exited;
+      try {
+        if (follower && followerClosed) {
+          await stopLogFollower(follower, followerClosed, "SIGINT");
+        }
+      } finally {
+        await f.close();
       }
-      await f.close();
     }
   }, 60_000);
 
@@ -872,14 +925,10 @@ test("malformed configuration cannot turn a readiness timeout into launch cancel
     await f.configure(home, `127.0.0.1:${await port()}`);
     const configPath = path.join(home, "config.json");
     const saved = await readFile(configPath, "utf8");
-    const preload = path.join(f.root, "slow-worker.mjs");
-    await writeFile(
-      preload,
-      'if (process.argv[1]?.endsWith("daemon-worker.js")) await new Promise(resolve => setTimeout(resolve, 30000));',
-    );
+    const heldWorker = await holdWorkerUntilReleased(f.root);
     starter = spawn(process.execPath, [cli, "--json", "start", "--home", home, "--timeout", "2"], {
       cwd: f.root,
-      env: { ...f.env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+      env: { ...f.env, ...heldWorker.env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let errors = "";
@@ -986,32 +1035,42 @@ test("daemon logs follow preserves unfinished lines and follows truncation and r
   const f = await fixture();
   const home = f.homes[0]!;
   await mkdir(home, { recursive: true });
-  const file = path.join(home, "daemon.log");
-  await writeFile(file, "abc");
-  const child = spawn(process.execPath, [cli, "daemon", "logs", "--home", home, "--follow"], {
-    env: f.env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let output = "";
-  child.stdout.on("data", (data) => {
-    output += data;
-  });
-  const closed = new Promise((resolve) => child.once("close", resolve));
-  try {
-    await expect.poll(() => output).toBe("abc");
-    await appendFile(file, "def\n");
-    await expect.poll(() => output).toBe("abcdef\n");
-    await writeFile(file, "x\n");
-    await expect.poll(() => output).toBe("abcdef\nx\n");
-    await rename(file, file + ".old");
-    await writeFile(file, "replacement\n");
-    await expect.poll(() => output).toBe("abcdef\nx\nreplacement\n");
-  } finally {
-    child.kill("SIGTERM");
-    await closed;
-    await f.close();
-  }
-  expect(output).toBe("abcdef\nx\nreplacement\n");
+    const file = path.join(home, "daemon.log");
+    await writeFile(file, "abc");
+    const child = spawn(process.execPath, [cli, "daemon", "logs", "--home", home, "--follow"], {
+      env: f.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", (data) => {
+      output += data;
+    });
+    const closed = new Promise((resolve) => child.once("close", resolve));
+    const expectOutput = async (expected: string) => {
+      await waitForOutput(
+        child.stdout,
+        () => output,
+        (text) => text.length >= expected.length,
+      );
+      expect(output).toBe(expected);
+    };
+    try {
+      await expectOutput("abc");
+      await appendFile(file, "def\n");
+      await expectOutput("abcdef\n");
+      await writeFile(file, "x\n");
+      await expectOutput("abcdef\nx\n");
+      await writeFile(file + ".next", "replacement\n");
+      await rename(file + ".next", file);
+      await expectOutput("abcdef\nx\nreplacement\n");
+    } finally {
+      try {
+        await stopLogFollower(child, closed, "SIGTERM");
+      } finally {
+        await f.close();
+      }
+    }
+    expect(output).toBe("abcdef\nx\nreplacement\n");
 }, 15_000);
 
 test("daemon log follow rejects normalized structured formats before reading", async () => {
