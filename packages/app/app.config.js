@@ -239,6 +239,8 @@ export default {
           },
           android: {
             minSdkVersion: 29,
+            compileSdkVersion: 37,
+            buildToolsVersion: "37.0.0",
             kotlinVersion: "2.3.20",
             enableMinifyInReleaseBuilds: true,
             enableShrinkResourcesInReleaseBuilds: true,
