@@ -21,14 +21,22 @@ const DEFAULT_MAX_CACHE_BYTES = 4 * 1024 * 1024;
 // Bodies outlive the catalogs they described until the byte budget evicts them. Naming only
 // the most recently confirmed keeps a request far smaller than the body it can save.
 const MAX_KNOWN_HASHES = 16;
+// SQLite before 3.32 limits each statement to 999 bound variables.
+const MAX_STORAGE_BATCH_KEYS = 999;
 
 interface ProviderSnapshotStorage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
   removeItem(key: string): Promise<void>;
   getAllKeys(): Promise<readonly string[]>;
-  multiGet(keys: readonly string[]): Promise<ReadonlyArray<readonly [string, string | null]>>;
-  multiRemove(keys: readonly string[]): Promise<void>;
+  getMany(keys: string[]): Promise<Record<string, string | null>>;
+  removeMany(keys: string[]): Promise<void>;
+}
+
+function* storageKeyBatches(keys: string[]): Iterable<string[]> {
+  for (let start = 0; start < keys.length; start += MAX_STORAGE_BATCH_KEYS) {
+    yield keys.slice(start, start + MAX_STORAGE_BATCH_KEYS);
+  }
 }
 
 interface ProviderSnapshotCacheOptions {
@@ -172,6 +180,10 @@ export function createProviderSnapshotCache(
   let operationQueue = Promise.resolve();
   const bodies = new Map<string, CachedProviderSnapshot>();
 
+  async function removeSnapshotKeys(keys: string[]): Promise<void> {
+    for (const batch of storageKeyBatches(keys)) await storage.removeMany(batch);
+  }
+
   // The stored index spares a restart from reading every snapshot to learn its size and age.
   // Storage keys stay the authority on what exists: an indexed key that is gone is dropped, and
   // a stored key the index does not list is read and measured here.
@@ -193,16 +205,19 @@ export function createProviderSnapshotCache(
         key === "@paseo/provider-snapshot-index/v1" ||
         key === "@paseo/provider-snapshot-index/v2",
     );
-    if (legacyKeys.length) await storage.multiRemove(legacyKeys);
+    await removeSnapshotKeys(legacyKeys);
     const keys = allKeys.filter((key) => key.startsWith(`${CACHE_KEY_PREFIX}:`));
     storedIndex = allKeys.includes(CACHE_INDEX_KEY) ? await storage.getItem(CACHE_INDEX_KEY) : null;
     const storedKeys = new Set(keys);
     const entries = parseStoredIndex(storedIndex).filter((entry) => storedKeys.has(entry.key));
     const indexedKeys = new Set(entries.map((entry) => entry.key));
     const unindexedKeys = keys.filter((key) => !indexedKeys.has(key));
-    const values = unindexedKeys.length > 0 ? await storage.multiGet(unindexedKeys) : [];
+    const values: Record<string, string | null> = {};
+    for (const batch of storageKeyBatches(unindexedKeys)) {
+      Object.assign(values, await storage.getMany(batch));
+    }
     const keysToRemove: string[] = [];
-    for (const [key, value] of values) {
+    for (const [key, value] of Object.entries(values)) {
       if (value === null) continue;
       try {
         const stored = parseStoredProviderSnapshot(key, value);
@@ -247,7 +262,7 @@ export function createProviderSnapshotCache(
     }
     if (keysToRemove.length > 0) {
       for (const removedKey of keysToRemove) bodies.delete(removedKey);
-      await storage.multiRemove(keysToRemove);
+      await removeSnapshotKeys(keysToRemove);
     }
     await commitIndex(retainedEntries);
   }
@@ -324,7 +339,7 @@ export function createProviderSnapshotCache(
     const removedKeys = new Set(keysToRemove);
     if (keysToRemove.length > 0) {
       for (const removedKey of keysToRemove) bodies.delete(removedKey);
-      await storage.multiRemove(keysToRemove);
+      await removeSnapshotKeys(keysToRemove);
     }
     // Body, then reference, then index. A failed write can leave a reusable
     // orphan body; reconciliation never retains a reference without its body.
