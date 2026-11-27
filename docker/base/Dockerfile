@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG NODE_IMAGE=node:26.10.0-trixie-slim@sha256:899ac4c751888623eda5a4f367cee435d5a3ca277ce866d101fa99b80562d420
+ARG NODE_IMAGE=node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
 # Build the workspace packages once, on the build host. The output is plain JS and is
 # the same for every target architecture.
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS build
@@ -8,6 +8,14 @@ FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS build
 ARG PASEO_VERSION
 
 ENV ONNXRUNTIME_NODE_INSTALL=skip
+
+# node-pty publishes Linux x64 prebuilds but needs node-gyp on arm64.
+RUN set -eux; \
+    if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends g++ make python3; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
 
 WORKDIR /tmp/paseo-src
 COPY . .
@@ -17,7 +25,7 @@ RUN set -eux; \
       test "$(node -p "require('./package.json').version")" = "${PASEO_VERSION}"; \
     fi; \
     node -e 'const fs=require("node:fs"); const pkg=JSON.parse(fs.readFileSync("package.json","utf8")); delete pkg.scripts.prepare; fs.writeFileSync("package.json", `${JSON.stringify(pkg)}\n`);'; \
-    npm ci
+    npm_config_nodedir=/usr/local npm ci
 
 RUN set -eux; \
     npm run build:server; \
@@ -118,8 +126,7 @@ RUN set -eux; \
       "$XDG_CACHE_HOME"; \
     chown -R paseo:paseo /home/paseo /workspace
 
-COPY docker/base/rootfs/ /
-RUN chmod +x /usr/local/bin/paseo-docker-entrypoint
+COPY --chmod=0755 docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint /usr/local/bin/paseo-docker-entrypoint
 
 WORKDIR /workspace
 
