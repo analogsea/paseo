@@ -20,7 +20,7 @@ import {
   type RefObject,
 } from "react";
 import { BackHandler, Platform, Pressable, ScrollView, Text, View } from "react-native";
-import { Gesture, ScrollView as GHScrollView } from "react-native-gesture-handler";
+import { Gesture, LegacyScrollView as GHScrollView } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
