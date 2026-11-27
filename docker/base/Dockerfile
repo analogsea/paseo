@@ -20,6 +20,10 @@ RUN set -eux; \
 WORKDIR /tmp/paseo-src
 COPY . .
 
+RUN npm install --global --prefix /opt/paseo-build-npm --ignore-scripts --no-audit --no-fund \
+    "$(node -p 'require("./package.json").packageManager')"
+ENV PATH=/opt/paseo-build-npm/bin:$PATH
+
 RUN set -eux; \
     if [ -n "${PASEO_VERSION:-}" ]; then \
       test "$(node -p "require('./package.json').version")" = "${PASEO_VERSION}"; \
@@ -36,6 +40,8 @@ RUN set -eux; \
 # Only the daemon workspaces are installed, so native packages (node-pty, the sherpa
 # speech runtime) resolve for the architecture the image runs on.
 FROM ${NODE_IMAGE} AS closure
+COPY --from=build /opt/paseo-build-npm /opt/paseo-build-npm
+ENV PATH=/opt/paseo-build-npm/bin:$PATH
 
 ENV ONNXRUNTIME_NODE_INSTALL=skip
 
