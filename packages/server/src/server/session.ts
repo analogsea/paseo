@@ -609,7 +609,6 @@ const nodeSessionFileSystem: SessionFileSystem = {
 };
 
 // Stub types for features under development (modules not yet available)
-type AgentMcpTransportFactory = () => Promise<unknown>;
 
 export interface SessionOptions {
   connectedHosts?: ConnectedHosts;
@@ -658,7 +657,6 @@ export interface SessionOptions {
   scheduleService: ScheduleService;
   checkoutDiffManager: CheckoutDiffManager;
   github?: ForgeService;
-  createAgentMcpTransport?: AgentMcpTransportFactory;
   // Injected so tests can substitute the git branch rename without module mocks;
   // defaults to the real checkout-git implementation.
   renameCurrentBranch?: typeof renameCurrentBranchDefault;
@@ -3347,13 +3345,23 @@ export class Session {
 
       try {
         const context = await this.resolveBrowserCommandContext(request);
-        const result = await executeBrowserAutomationCommand({
+        let result = await executeBrowserAutomationCommand({
           broker: this.browserToolsBroker,
           command: request.command,
+          browserHostId: request.browserHostId,
           ...context,
           requestId: request.requestId,
           signal: controller.signal,
         });
+        const supportsBrowserHosts =
+          request.browserHosts === true || request.browserHostId !== undefined;
+        if (!supportsBrowserHosts && !result.ok && result.error.code === "browser_host_ambiguous") {
+          result = browserToolsFailure({
+            requestId: request.requestId,
+            code: "browser_no_host",
+            message: result.error.message,
+          });
+        }
         if (!controller.signal.aborted) {
           const browserId =
             request.command.command === "list_tabs" || request.command.command === "new_tab"
@@ -3362,6 +3370,9 @@ export class Session {
           this.emitBrowserCommandResult(request.requestId, result, source, {
             ...context,
             ...(browserId ? { browserId } : {}),
+            ...(supportsBrowserHosts && request.command.command === "list_tabs"
+              ? { browserHosts: this.browserToolsBroker.listBrowserHosts() }
+              : {}),
           });
         }
       } catch (error) {
@@ -3418,7 +3429,13 @@ export class Session {
       | ReturnType<typeof browserToolsFailure>
       | Awaited<ReturnType<typeof executeBrowserAutomationCommand>>,
     source?: object,
-    context: { agentId?: string; cwd?: string; workspaceId?: string; browserId?: string } = {},
+    context: {
+      agentId?: string;
+      cwd?: string;
+      workspaceId?: string;
+      browserId?: string;
+      browserHosts?: ReturnType<BrowserToolsBroker["listBrowserHosts"]>;
+    } = {},
   ): void {
     this.emitForSource(
       { type: "browser.command.execute.response", payload: { requestId, result, context } },
@@ -4156,6 +4173,14 @@ export class Session {
     source?: object,
   ): Promise<void> | undefined {
     if (isAgentConfigUpdateMessage(msg)) return this.dispatchAgentConfigUpdateMessage(msg);
+
+    if (
+      msg.type === "daemon.notifications.rules.get.request" ||
+      msg.type === "daemon.notifications.rules.set.request"
+    ) {
+      return this.dispatchDaemonNotificationRulesMessage(msg);
+    }
+
     switch (msg.type) {
       case "get_daemon_config_request":
         this.emit({
@@ -6978,7 +7003,7 @@ export class Session {
    */
   private handleRegisterPushToken(
     token: string,
-    registrationId: string | null,
+    registrationId?: string | null,
     preferences?: Parameters<PushNotifications["renew"]>[2],
   ): void {
     this.currentClientMetadata().pushToken = token;

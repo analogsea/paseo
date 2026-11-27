@@ -470,7 +470,7 @@ export function createHostResolver(input: {
                   : undefined,
                 sourceAgentId: input.callerAgentId,
                 sourceAgentServerId: input.callerAgentId ? input.serverId : undefined,
-                activeTurnBehavior: args.activeTurnBehavior as AgentActiveTurnBehavior | undefined,
+                activeTurnBehavior: (args.activeTurnBehavior ?? args.ifRunning) as AgentActiveTurnBehavior | undefined,
               })
               .catch(async (error) => {
                 // A lost response may follow admission. Keep observing that turn.
@@ -485,6 +485,8 @@ export function createHostResolver(input: {
             return result({
               success: true,
               ...receipt,
+              agentId,
+              ...(receipt.deliveryStatus === "queued" ? { disposition: "queued" } : {}),
               status: agent.status,
               guidance:
                 (receipt.deliveryStatus === "queued"

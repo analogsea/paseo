@@ -3499,6 +3499,7 @@ export const es: TranslationResources = {
       },
       pairDevices: {
         rowTitle: "Emparejar un dispositivo",
+        rowHint: "Escanee un códigoQRo copie un enlace para conectar su teléfono a este host",
         keepAwake: {
           title: "Mantener este Mac activo para el relay",
           hint: "Evita la suspensión con corriente mientras el relay está activado, para que los dispositivos remotos puedan llegar a este Mac. Consume más energía y se calienta más mientras está enchufado.",

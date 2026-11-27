@@ -1724,6 +1724,74 @@ test("a person's prompt after Stop runs alone and reopens the held messages", as
   await recipient.delivery.close();
 });
 
+test("discarding a deferred direct steer preserves earlier queued reports after Stop", async () => {
+  const recipient = createRecipient();
+  recipient.send("queue", "earlier-report");
+  const held = Promise.withResolvers<"discarded">();
+  const deferred = await recipient.delivery.sendDirect(
+    { recipientId: "recipient", prompt: "later direct steer" },
+    async () => ({
+      disposition: "deferred",
+      held: held.promise,
+      withdrawHeld() {
+        held.resolve("discarded");
+        return true;
+      },
+    }),
+  );
+  await recipient.stop();
+  held.resolve("discarded");
+  await deferred.held;
+  const { prompt } = await recipient.person("continue", "after-stop");
+  expect(parseAgentMessages(String(prompt)).map((message) => message.id)).toEqual([
+    "earlier-report",
+    "after-stop",
+  ]);
+  await recipient.delivery.close();
+});
+
+test("an explicit interrupt carries the prefix of a deferred direct steer", async () => {
+  const recipient = createRecipient();
+  const first = recipient.send("queue", "earlier-report");
+  const held = Promise.withResolvers<"discarded">();
+  await recipient.delivery.sendDirect(
+    { recipientId: "recipient", prompt: "later direct steer" },
+    async () => ({
+      disposition: "deferred",
+      held: held.promise,
+      withdrawHeld() {
+        held.resolve("discarded");
+        return true;
+      },
+    }),
+  );
+  recipient.send("interrupt", "explicit-interrupt");
+  await recipient.settle();
+  expect(recipient.sent).toEqual([
+    { ids: [first, "explicit-interrupt"], behavior: "interrupt", idleOnly: false, mode: undefined },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("shutdown drains the prefix of a direct steer that never reached the provider", async () => {
+  const recipient = createRecipient();
+  const first = recipient.send("queue", "earlier-report");
+  const held = Promise.withResolvers<"discarded">();
+  await recipient.delivery.sendDirect(
+    { recipientId: "recipient", prompt: "later direct steer" },
+    async () => ({
+      disposition: "deferred",
+      held: held.promise,
+      withdrawHeld() {
+        held.resolve("discarded");
+        return true;
+      },
+    }),
+  );
+  await recipient.delivery.close();
+  expect(recipient.ids()).toEqual([first]);
+});
+
 test("a turn that ends on its own still releases the queue", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "report");
