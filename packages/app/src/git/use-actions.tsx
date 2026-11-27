@@ -622,13 +622,17 @@ export function useGitActions({
       });
   }, [baseRef, cwd, runMergeFromBase, serverId, t, toast, toastActionError, toastActionSuccess]);
 
+  const translateDynamicKey = useCallback(
+    (key: string, options: Record<string, unknown> = {}) => t(key, options),
+    [t],
+  );
   const archiveController = useWorkspaceScreenArchiveController({
     serverId,
     workspaceId,
     workspaceDirectory: status?.cwd,
     branchLabel,
     gitStatus,
-    t,
+    t: translateDynamicKey,
   });
 
   const handleArchiveWorkspace = useCallback(() => {
@@ -859,9 +863,9 @@ export function useGitActions({
         baseRefLabel,
         hasPullRequest,
         forge,
-        t,
+        t: translateDynamicKey,
       }),
-    [gitActionsInput, baseRefLabel, hasPullRequest, forge, t],
+    [gitActionsInput, baseRefLabel, hasPullRequest, forge, translateDynamicKey],
   );
 
   return {
