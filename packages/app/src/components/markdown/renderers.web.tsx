@@ -13,7 +13,7 @@ import {
   registerKaTeXStyleLoader,
   type CodeBlockRendererProps,
   type LinkRendererProps,
-  type MarkdownRenderers,
+  type MarkdownWebRenderers,
 } from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
@@ -70,8 +70,9 @@ function PendingWebLink({
 const InsideLink = createContext(false);
 
 function WebLink(props: LinkRendererProps) {
-  if (useContext(InsideLink)) return props.children;
+  const insideLink = useContext(InsideLink);
   const streaming = useContext(MarkdownStreamingContext);
+  if (insideLink) return props.children;
   if (streaming && props.link.url === PENDING_MARKDOWN_LINK) {
     return <PendingWebLink anchorProps={props.anchorProps}>{props.children}</PendingWebLink>;
   }
@@ -316,7 +317,7 @@ registerKaTeXStyleLoader(async () => {
   mod.ensureKaTeXStyles();
 });
 
-export const WEB_RENDERERS: MarkdownRenderers = {
+export const WEB_RENDERERS: MarkdownWebRenderers = {
   codeBlock: WebCodeBlock,
   link: WebLink,
   blockquote: WebBlockquote,

@@ -1022,7 +1022,7 @@ describe("quote copy", () => {
                 markdown,
                 flavor: "github",
                 md4cFlags: { latexMath, admonitions: true },
-                renderers: WEB_RENDERERS,
+                webRenderers: WEB_RENDERERS,
               }),
             }),
           ),
