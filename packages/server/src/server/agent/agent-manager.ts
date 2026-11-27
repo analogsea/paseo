@@ -7032,13 +7032,13 @@ export class AgentManager {
       providerMessageId = await this.resolveRewindTarget(agentId, messageId);
       if (mode !== "files") intent = await this.timeline.beginRewind(scope, messageId);
       if (!heldFromCall) await this.cancelAgentRunBefore(agentId, "rewind");
+      this.assertAdmittingTurns();
     } catch (error) {
       if (intent) await this.timeline.abandonRewind(scope, intent.id);
       if (heldFromCall) this.runs.settleForegroundRun(agentId, heldFromCall.token);
       throw error;
     }
 
-    this.assertAdmittingTurns();
     const lock = heldFromCall ?? this.runs.createPendingRun(agentId);
     try {
       this.logger.info(

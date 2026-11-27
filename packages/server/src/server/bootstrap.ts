@@ -139,7 +139,7 @@ import {
   createPaseoAgentToolManifest,
   type PaseoToolHostDependencies,
 } from "./agent/tools/paseo-tools.js";
-import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
+import type { PaseoToolCatalogFactory, PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
@@ -469,6 +469,7 @@ export interface PaseoDaemon {
 
 export interface PaseoDaemonDependencies {
   builtinPlugins?: BuiltinPluginLoader;
+  onAgentToolCatalog?: (factory: PaseoToolCatalogFactory) => void;
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
   getTailscaleNetwork?: () => TailscaleNetwork;
@@ -599,14 +600,14 @@ export async function createPaseoDaemon(
   dependencies: PaseoDaemonDependencies = {},
 ): Promise<PaseoDaemon> {
   applyWindowsNoDefaultCurrentDirectoryInExePath(process.env);
+  // Start hardware detection at the beginning of bootstrap so it overlaps with disk/registry init
+  // and does not hold up the listener when probes are slow.
+  const hostMachineKindReady = primeHostMachineKind();
   // The daemon has no caller. Managed agents receive their identity at session launch.
   delete process.env.PASEO_AGENT_ID;
   delete process.env.PASEO_AGENT_CWD;
   delete process.env.PASEO_WORKSPACE_ID;
 
-  // Start hardware detection at the beginning of bootstrap so it overlaps with disk/registry init
-  // and does not hold up the listener when probes are slow.
-  const hostMachineKindReady = primeHostMachineKind();
   configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
   const logger = rootLogger.child({ module: "bootstrap" });
   for (const warning of config.deprecatedConfigWarnings ?? []) {
@@ -1901,6 +1902,7 @@ async function assemblePaseoDaemon({
     );
   };
   agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog);
+  dependencies.onAgentToolCatalog?.(createAgentToolCatalog);
   agentManager.setAgentToolsEnabled(config.agentToolsEnabled !== false);
   setAgentProviderToolsEnabled(config.agentToolsEnabled !== false);
   loopbackAgentEndpoint = createLoopbackAgentEndpoint({
