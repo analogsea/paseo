@@ -12,5 +12,5 @@ export function getLoadedKaTeX() {
 }
 export function registerKaTeXStyleLoader(_loader) {}
 export { DEFAULT_ACCESSIBILITY_LABELS, resolveAccessibilityLabels } from "./accessibilityLabelDefaults.js";
-export { EnrichedMarkdownTextInput } from "./EnrichedMarkdownTextInput.js";
+export { EnrichedMarkdownTextInput } from './EnrichedMarkdownTextInput';
 //# sourceMappingURL=index.js.map

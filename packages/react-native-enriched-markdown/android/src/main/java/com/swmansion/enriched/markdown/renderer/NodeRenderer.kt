@@ -101,6 +101,7 @@ class RendererFactory(
     imageUrl: String,
     isInline: Boolean,
     altText: String,
+    occurrenceId: String? = null,
   ): ImageSpan =
     ImageSpan(
       context = context,
@@ -109,6 +110,7 @@ class RendererFactory(
       isInline = isInline,
       altText = altText,
       measureOnly = config.measureOnly,
+      sourceOverride = occurrenceId?.let { config.style.imageSourceOverrides[it] },
     )
 
   private val textRenderer = TextRenderer()
