@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { macDeltaProfile } from "./release-mac-index.mjs";
+import { assertBaselineDecoderClosure } from "./release-mac-seed-decoder.mjs";
 import {
   checkDeltaPlan,
   localReleaseFetch,
@@ -42,6 +43,27 @@ test("the transition smoke seeds 0.38.4 and other releases select the latest sta
       { tag_name: "paseo-v0.39.1" },
     ]),
     "paseo-v0.39.0",
+  );
+});
+
+test("decoder seeding rejects different bytes under an unchanged store path", () => {
+  const decoder = { path: "/nix/store/zstd-bin", narHash: "bin", narSize: 100 };
+  const library = { path: "/nix/store/zstd-lib", narHash: "lib", narSize: 200 };
+  const app = { path: "/nix/store/paseo-desktop", narHash: "app", narSize: 300 };
+  const signed = [app, decoder, library];
+  assertBaselineDecoderClosure([decoder, library], signed, decoder.path);
+  assert.throws(
+    () =>
+      assertBaselineDecoderClosure(
+        [decoder, { ...library, narHash: "rebuilt" }],
+        signed,
+        decoder.path,
+      ),
+    /differs from the signed baseline/,
+  );
+  assert.throws(
+    () => assertBaselineDecoderClosure([library], signed, decoder.path),
+    /omits the baseline decoder/,
   );
 });
 
