@@ -115,8 +115,8 @@ definition, no longer eligible to begin.
   provider's pans and the nearest explorer close pan. Browsers scroll an overflow container
   themselves and cancel the page's pointer stream, so the web `ScrollView` needs no gesture. The diff
   document's scroller differs on purpose: at its leading edge it waits for the explorer close pan.
-- Navigation gestures accept touch pointers only. Mouse and pen fail at touch-down, so dragging a
-  mouse to select text on a hybrid laptop never moves a panel. Browsers without a touch screen
+- Navigation gestures accept touch pointers only. On the web, reject mouse and pen at touch-down
+  to preserve text selection on hybrid laptops. Browsers without a touch screen
   (`hooks/pointer-capabilities`) never enable them.
 - Phone web opens a drawer only from the 32px edge it slides in from, so interior swipes stay with
   terminals, code blocks, and diff scrollers. Native drawers and the wide overlay open from anywhere.
