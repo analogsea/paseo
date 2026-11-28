@@ -108,10 +108,21 @@ jobs:
     env:
       VERSION: ${{ needs.resolve.outputs.version }}
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+    defaults:
+      run:
+        working-directory: source
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+          path: source
+          persist-credentials: false
+      # Use the dispatch's workflow revision for build orchestration, keeping
+      # the tagged source checkout clean for Nix and release provenance.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
@@ -120,6 +131,15 @@ jobs:
           github_access_token: ${{ github.token }}
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.1"
+          package-manager-cache: false
+      - name: Reuse the signed baseline decoder when its store path matches
+        timeout-minutes: 7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ../release-tools/.github/scripts/release-mac-seed-decoder.mjs
       - name: Build the desktop closure
         id: build
         timeout-minutes: 60
@@ -132,10 +152,6 @@ jobs:
       - name: Remove the Nix signing key file
         if: always()
         run: rm -f "$RUNNER_TEMP/paseo-nix-release-secret-key"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26.13.1"
-          package-manager-cache: false
       # Build deltas with the zstd version shipped in the desktop updater.
       - name: Write the update index and deltas from recent releases
         timeout-minutes: 15
@@ -465,6 +481,8 @@ jobs:
             zstd -dcq "$tar_file" | tar -xf -
             rm -f "$tar_file"
             echo "restored pinned node_modules, sha256 verified"
+            # This workspace vendors native assets outside the cached node_modules.
+            npm run postinstall --workspace react-native-enriched-markdown
             sha256="$PINNED_SHA256" save=false
           else
             node scripts/npm-retry.mjs ci
@@ -473,6 +491,7 @@ jobs:
             sha256="$(sha256sum "$tar_file" | cut -d' ' -f1)" save=true
             ls -l "$tar_file"
           fi
+          test -f packages/react-native-enriched-markdown/cpp/highlight/vendor/grammars/.stamp
           {
             echo "modules_sha256=$sha256"
             echo "modules_key=paseo-node-modules-v1-$INPUTS-$sha256"
