@@ -382,16 +382,20 @@ function assertReleaseSignatures(outputPaths) {
     assert.doesNotMatch(result.stderr, /ignoring the client-specified setting/);
 }
 
-/** Verify release-key trust and that the imported closure matches the manifest. */
-export function assertReleaseKeyOnly(outputPaths, closure) {
+export function readReleaseKeyOnlyClosure(outputPaths) {
   assertReleaseSignatures(outputPaths);
-  const imported = Object.entries(
+  return Object.entries(
     JSON.parse(
       run("nix", ["path-info", "--json", "--recursive", ...trustOnlyRelease, ...outputPaths]),
     ),
   )
     .map(([path, info]) => ({ path, narHash: info.narHash, narSize: info.narSize }))
     .sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+/** Verify release-key trust and that the imported closure matches the manifest. */
+export function assertReleaseKeyOnly(outputPaths, closure) {
+  const imported = readReleaseKeyOnlyClosure(outputPaths);
   assert.deepEqual(imported, closure, "Imported closure differs from its manifest");
   console.log(`Imported ${imported.length} signed store paths with only the release key`);
 }

@@ -439,6 +439,23 @@ test("fork Android resource watcher is paired and preserves child exit and signa
   }
 });
 
+test("macOS seeds the decoder with workflow tooling before building the tagged source", () => {
+  const release = load(readFileSync(new URL(".github/workflows/release.yml", repoRoot), "utf8"));
+  const build = release.jobs["macos-build"];
+  assert.deepEqual(
+    build.steps
+      .filter((step) => step.uses?.startsWith("actions/checkout@"))
+      .map((step) => [step.with.ref, step.with.path]),
+    [
+      ["${{ needs.resolve.outputs.sha }}", "source"],
+      ["${{ github.workflow_sha }}", "release-tools"],
+    ],
+  );
+  assert.equal(build.defaults.run["working-directory"], "source");
+  const seed = build.steps.findIndex((step) => step.run?.includes("release-mac-seed-decoder.mjs"));
+  assert.ok(seed >= 0 && seed < build.steps.findIndex((step) => step.id === "build"));
+});
+
 test("the macOS smoke imports the artifact without building candidate store paths", () => {
   const release = load(readFileSync(new URL(".github/workflows/release.yml", repoRoot), "utf8"));
   const smoke = release.jobs["macos-smoke"];
