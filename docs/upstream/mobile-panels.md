@@ -105,8 +105,8 @@ definition, no longer eligible to begin.
 
 - Callers request semantic targets through `panel-store`; they never write shared values.
 - Gesture behavior comes from the four explicit hooks in `mobile-panels/gestures.ts`.
-- Navigation gestures accept touch pointers only. Mouse and pen fail at touch-down, so dragging a
-  mouse to select text on a hybrid laptop never moves a panel. Browsers without a touch screen
+- Navigation gestures accept touch pointers only. On the web, reject mouse and pen at touch-down
+  to preserve text selection on hybrid laptops. Browsers without a touch screen
   (`hooks/pointer-capabilities`) never enable them.
 - Phone web opens a drawer only from the 32px edge it slides in from, so interior swipes stay with
   terminals, code blocks, and diff scrollers. Native drawers and the wide overlay open from anywhere.

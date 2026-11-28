@@ -1,4 +1,5 @@
 import { createContext, useContext, useRef, type RefObject, useCallback, useMemo } from "react";
+import { Platform } from "react-native";
 import { Gesture, PointerType, type GestureType } from "react-native-gesture-handler";
 import { useDerivedValue, useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
@@ -10,6 +11,9 @@ import { usePanelStore } from "@/stores/panel-store";
 import { canBeginMobilePanelGesture, isMobilePanelGestureCurrent } from "./model";
 import { useMobilePanelsRuntime } from "./provider";
 import { resolveMobilePanelGestureIntent } from "./gesture-intent";
+
+// RNGH 3 sends Android touch-down before updating the pointer type. Check it on move.
+const isAndroid = Platform.OS === "android";
 
 /** A horizontal surface takes the current touch before either panel opens. */
 export function usePanelAwareHorizontalScrollGesture() {
@@ -85,7 +89,7 @@ export function useOpenAgentListGesture(enabled: boolean) {
         .enabled(hasTouchScreen)
         .manualActivation(true)
         .onTouchesDown((event, stateManager) => {
-          if (!gate.value || event.pointerType !== PointerType.TOUCH) {
+          if (!gate.value || (!isAndroid && event.pointerType !== PointerType.TOUCH)) {
             stateManager.fail();
             return;
           }
@@ -97,7 +101,11 @@ export function useOpenAgentListGesture(enabled: boolean) {
         })
         .onTouchesMove((event, stateManager) => {
           const touch = event.changedTouches[0];
-          if (!touch || event.numberOfTouches !== 1) {
+          if (
+            !touch ||
+            event.numberOfTouches !== 1 ||
+            (isAndroid && event.pointerType !== PointerType.TOUCH)
+          ) {
             stateManager.fail();
             return;
           }
@@ -189,7 +197,7 @@ export function useCloseAgentListGesture(enabled = true) {
         .enabled(hasTouchScreen)
         .manualActivation(true)
         .onTouchesDown((event, stateManager) => {
-          if (!gate.value || event.pointerType !== PointerType.TOUCH) {
+          if (!gate.value || (!isAndroid && event.pointerType !== PointerType.TOUCH)) {
             stateManager.fail();
             return;
           }
@@ -201,7 +209,11 @@ export function useCloseAgentListGesture(enabled = true) {
         })
         .onTouchesMove((event, stateManager) => {
           const touch = event.changedTouches[0];
-          if (!touch || event.numberOfTouches !== 1) {
+          if (
+            !touch ||
+            event.numberOfTouches !== 1 ||
+            (isAndroid && event.pointerType !== PointerType.TOUCH)
+          ) {
             stateManager.fail();
             return;
           }
