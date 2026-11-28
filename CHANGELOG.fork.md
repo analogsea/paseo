@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.1](https://github.com/iExalt/paseo/compare/paseo-v0.39.0...paseo-v0.39.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **app:** restore Android sidebar swipe gestures ([#656](https://github.com/iExalt/paseo/issues/656)) ([a1a6509](https://github.com/iExalt/paseo/commit/a1a6509e345b4e40079a0a00a275a27b82f0a913))
+
 ## [0.39.0](https://github.com/iExalt/paseo/compare/paseo-v0.38.4...paseo-v0.39.0) (2026-11-28)
 
 
