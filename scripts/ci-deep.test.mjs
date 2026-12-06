@@ -145,7 +145,7 @@ test("deep workflow runs only for open release PRs or trusted dispatches", async
   const runs = new Function("github", "startsWith", `return (${workflow.jobs.browser.if});`);
   const startsWith = (value, prefix) => value.startsWith(prefix);
   const pr = {
-    repository: "iExalt/paseo",
+    repository: "analogsea/paseo",
     event_name: "pull_request",
     event: {
       action: "opened",
@@ -153,7 +153,7 @@ test("deep workflow runs only for open release PRs or trusted dispatches", async
       pull_request: {
         state: "open",
         head: {
-          repo: { full_name: "iExalt/paseo" },
+          repo: { full_name: "analogsea/paseo" },
           ref: "release-please--branches--dev",
         },
       },
@@ -181,7 +181,7 @@ test("deep workflow runs only for open release PRs or trusted dispatches", async
   }
   assert.equal(admitted({ ...pr, event: { ...pr.event, action: "synchronize" } }), true);
   const dispatch = {
-    repository: "iExalt/paseo",
+    repository: "analogsea/paseo",
     event_name: "workflow_dispatch",
     event: { repository: { private: false } },
     ref: "refs/heads/dev",

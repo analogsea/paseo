@@ -35,7 +35,7 @@ jobs:
     name: Resolve release identity
     # github-actions[bot] is release-please.yml handing over a fresh tag.
     if: >-
-      github.repository == 'iExalt/paseo' && github.ref == 'refs/heads/dev' &&
+      github.repository == 'analogsea/paseo' && github.ref == 'refs/heads/dev' &&
       ((github.actor == 'iExalt' && github.triggering_actor == 'iExalt') ||
        (github.actor == 'github-actions[bot]' && inputs.tag != ''))
     runs-on: ubuntu-26.04
