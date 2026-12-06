@@ -25,10 +25,10 @@ export function assertGitHubOrigin({ repositoryPath = process.cwd(), run = comma
   const fetchUrl = invoke([]);
   const pushUrls = invoke(["--push", "--all"]).split("\n");
   const canonical =
-    /^(?:https:\/\/github\.com\/iExalt\/paseo|git@github\.com:iExalt\/paseo|ssh:\/\/git@github\.com\/iExalt\/paseo)(?:\.git)?$/i;
-  assert.ok(canonical.test(fetchUrl), "origin fetch URL must target GitHub iExalt/paseo");
+    /^(?:https:\/\/github\.com\/analogsea\/paseo|git@github\.com:analogsea\/paseo|ssh:\/\/git@github\.com\/analogsea\/paseo)(?:\.git)?$/i;
+  assert.ok(canonical.test(fetchUrl), "origin fetch URL must target GitHub analogsea/paseo");
   assert.equal(pushUrls.length, 1, "origin must have exactly one push URL");
-  assert.ok(canonical.test(pushUrls[0]), "origin push URL must target GitHub iExalt/paseo");
+  assert.ok(canonical.test(pushUrls[0]), "origin push URL must target GitHub analogsea/paseo");
 }
 
 // The runner is injectable so failure aggregation never needs live credentials.
@@ -56,7 +56,7 @@ export function preflight({ upstream, repositoryPath = process.cwd(), run = comm
     });
   check("upstream-sync paused", () => {
     const workflow = JSON.parse(
-      invoke("gh", ["api", "repos/iExalt/paseo/actions/workflows/upstream-sync.yml"]),
+      invoke("gh", ["api", "repos/analogsea/paseo/actions/workflows/upstream-sync.yml"]),
     );
     assert.equal(workflow.state, "disabled_manually");
   });
@@ -66,7 +66,7 @@ export function preflight({ upstream, repositoryPath = process.cwd(), run = comm
         const runs = JSON.parse(
           invoke("gh", [
             "api",
-            `repos/iExalt/paseo/actions/workflows/${workflow}/runs?status=${state}&per_page=1`,
+            `repos/analogsea/paseo/actions/workflows/${workflow}/runs?status=${state}&per_page=1`,
           ]),
         );
         assert.equal(runs.total_count, 0, `${workflow} has ${state} runs`);
@@ -156,7 +156,7 @@ export async function assertHostedRoutine({
   );
   const candidate = git("rev-parse", "HEAD");
   const tree = git("rev-parse", "HEAD^{tree}");
-  const api = (path) => JSON.parse(run("gh", ["api", `repos/iExalt/paseo/${path}`], { cwd }));
+  const api = (path) => JSON.parse(run("gh", ["api", `repos/analogsea/paseo/${path}`], { cwd }));
   const workflowRun = api(`actions/runs/${routineRun}`);
   assert.equal(workflowRun.name, ROUTINE_WORKFLOW, "Run is not Routine CI");
   assert.equal(workflowRun.event, "pull_request", "Routine run must come from the candidate PR");

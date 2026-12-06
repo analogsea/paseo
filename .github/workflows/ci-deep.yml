@@ -19,9 +19,9 @@ jobs:
     name: deep (${{ matrix.lane }})
     # Release PR branches live in this repository, so only collaborators can push them.
     if: >-
-      github.repository == 'iExalt/paseo' && !github.event.repository.private &&
+      github.repository == 'analogsea/paseo' && !github.event.repository.private &&
       ((github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
-        github.event.pull_request.head.repo.full_name == 'iExalt/paseo' &&
+        github.event.pull_request.head.repo.full_name == 'analogsea/paseo' &&
         startsWith(github.event.pull_request.head.ref, 'release-please--branches--')) ||
        (github.event_name == 'workflow_dispatch' && github.actor == 'iExalt' &&
         github.ref == 'refs/heads/dev'))
