@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   plan:
-    if: github.repository == 'iExalt/paseo' && !github.event.repository.private
+    if: github.repository == 'analogsea/paseo' && !github.event.repository.private
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     outputs:
@@ -46,7 +46,7 @@ jobs:
   routine:
     name: routine (${{ matrix.lane }})
     needs: plan
-    if: github.repository == 'iExalt/paseo' && !github.event.repository.private
+    if: github.repository == 'analogsea/paseo' && !github.event.repository.private
     runs-on: ubuntu-26.04
     timeout-minutes: 7
     strategy:
@@ -119,7 +119,7 @@ jobs:
   install-cache:
     name: Refresh installed dependency cache
     if: >-
-      github.repository == 'iExalt/paseo' && !github.event.repository.private &&
+      github.repository == 'analogsea/paseo' && !github.event.repository.private &&
       github.event_name == 'push' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-26.04
     timeout-minutes: 7

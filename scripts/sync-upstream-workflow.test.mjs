@@ -73,7 +73,7 @@ function makeGithub({
 test("workflow is scheduled at 07:23 UTC and guarded to the fork dev branch", () => {
   assert.deepEqual(workflow.on.schedule, [{ cron: "23 7 * * *" }]);
   assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));
-  assert.match(workflow.jobs.sync.if, /github\.repository == 'iExalt\/paseo'/);
+  assert.match(workflow.jobs.sync.if, /github\.repository == 'analogsea\/paseo'/);
   assert.match(workflow.jobs.sync.if, /github\.ref == 'refs\/heads\/dev'/);
   assert.deepEqual(workflow.permissions, {});
   assert.deepEqual(workflow.jobs.sync.permissions, {});
@@ -112,18 +112,18 @@ test("source ahead of destination updates the mirror without force", async () =>
   assert.deepEqual(
     mock.calls.filter(([name]) => name === "getBranch").map(([, args]) => args),
     [
-      { owner: "iExalt", repo: "paseo", branch: "upstream/main" },
+      { owner: "analogsea", repo: "paseo", branch: "upstream/main" },
       { owner: "getpaseo", repo: "paseo", branch: "main" },
     ],
   );
   assert.deepEqual(compare, {
-    owner: "iExalt",
+    owner: "analogsea",
     repo: "paseo",
-    basehead: `iExalt:${destinationSha}...getpaseo:${sourceSha}`,
+    basehead: `analogsea:${destinationSha}...getpaseo:${sourceSha}`,
   });
   const update = mock.calls.find(([name]) => name === "updateRef")[1];
   assert.deepEqual(update, {
-    owner: "iExalt",
+    owner: "analogsea",
     repo: "paseo",
     ref: "heads/upstream/main",
     sha: sourceSha,
@@ -149,7 +149,7 @@ for (const comparisonStatus of ["behind", "diverged"]) {
 
 test("branch lookup, comparison, and ref update failures are reported", async (context) => {
   const cases = [
-    ["destination branch lookup", { getBranch: (args) => args.owner === "iExalt" }],
+    ["destination branch lookup", { getBranch: (args) => args.owner === "analogsea" }],
     ["source branch lookup", { getBranch: (args) => args.owner === "getpaseo" }],
     ["comparison", { compareCommitsWithBasehead: true }],
     ["ref update", { updateRef: true }],
@@ -205,7 +205,10 @@ for (const requestedRef of [
       mock.calls
         .filter(([name]) => name === "compareCommitsWithBasehead")
         .map(([, args]) => args.basehead),
-      [`${resolvedSha}...${"b".repeat(40)}`, `iExalt:${"a".repeat(40)}...getpaseo:${resolvedSha}`],
+      [
+        `${resolvedSha}...${"b".repeat(40)}`,
+        `analogsea:${"a".repeat(40)}...getpaseo:${resolvedSha}`,
+      ],
     );
     assert.equal(mock.calls.find(([name]) => name === "updateRef")[1].sha, resolvedSha);
   });

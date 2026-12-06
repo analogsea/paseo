@@ -215,7 +215,7 @@ export function verifyPublication({
       "api",
       "--paginate",
       "--slurp",
-      `repos/iExalt/paseo/compare/${upstream}...${published}?per_page=100`,
+      `repos/analogsea/paseo/compare/${upstream}...${published}?per_page=100`,
     ]),
   );
   const github = pages.flatMap((page) => page.commits);

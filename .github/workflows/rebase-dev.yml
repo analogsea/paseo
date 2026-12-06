@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   rebase:
-    if: github.repository == 'iExalt/paseo' && github.ref == 'refs/heads/dev' && github.actor == 'iExalt'
+    if: github.repository == 'analogsea/paseo' && github.ref == 'refs/heads/dev' && github.actor == 'iExalt'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -50,7 +50,7 @@ jobs:
         run: node .github/scripts/rebase-dev.mjs
         env:
           REBASE_DEV_DIAGNOSTICS: ${{ runner.temp }}/rebase-dev-diagnostics.txt
-          PASEO_REBASE_SSH_SIGNING_KEY: ${{ secrets.PASEO_REBASE_SSH_SIGNING_KEY }}
+          PASEO_REBASE_SSH_SIGNING_KEY: ${{ secrets.ANALOGSEA_CI_SSH_SIGNING_KEY }}
 
       - name: Bundle the exact rebased tree and captured inputs
         id: bundle
@@ -195,8 +195,8 @@ jobs:
         id: token
         if: ${{ !inputs.validate_only }}
         with:
-          client-id: ${{ vars.PASEO_SYNC_APP_CLIENT_ID }}
-          private-key: ${{ secrets.PASEO_SYNC_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.ANALOGSEA_FORK_SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ANALOGSEA_FORK_SYNC_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-workflows: write
