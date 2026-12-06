@@ -607,14 +607,14 @@ test("workflow is manual, actor/repository/ref guarded, and gates publication on
   assert.deepEqual(workflow.permissions, {});
   assert.equal(workflow.concurrency["cancel-in-progress"], false);
   assert.equal(workflow.jobs.rebase["timeout-minutes"], 45);
-  assert.match(workflow.jobs.rebase.if, /github\.repository == 'iExalt\/paseo'/);
+  assert.match(workflow.jobs.rebase.if, /github\.repository == 'analogsea\/paseo'/);
   assert.match(workflow.jobs.rebase.if, /github\.ref == 'refs\/heads\/dev'/);
   assert.match(workflow.jobs.rebase.if, /github\.actor == 'iExalt'/);
   assert.deepEqual(workflow.jobs.rebase.permissions, { contents: "read" });
   const rebaseStep = workflow.jobs.rebase.steps.find((step) => step.id === "rebase");
   assert.equal(
     rebaseStep.env.PASEO_REBASE_SSH_SIGNING_KEY,
-    "${{ secrets.PASEO_REBASE_SSH_SIGNING_KEY }}",
+    "${{ secrets.ANALOGSEA_CI_SSH_SIGNING_KEY }}",
   );
   assert.equal("GIT_COMMITTER_NAME" in rebaseStep.env, false);
   assert.equal("GIT_COMMITTER_EMAIL" in rebaseStep.env, false);
@@ -1776,7 +1776,7 @@ test("preflight aggregates independent environment failures and confines push to
     repositoryPath: fileURLToPath(new URL("../../", import.meta.url)),
     run(file, args) {
       calls.push([file, ...args]);
-      if (file === "git" && args[0] === "remote") return "https://github.com/iExalt/paseo.git\n";
+      if (file === "git" && args[0] === "remote") return "https://github.com/analogsea/paseo.git\n";
       if (file === "gh" && args[0] === "api")
         return JSON.stringify(
           args[1].endsWith("upstream-sync.yml") ? { state: "active" } : { total_count: 0 },
@@ -1964,7 +1964,7 @@ test("publication entry point verifies real pinned signatures and exact GitHub r
   const backup = "refs/heads/backup/rebase-dev/123-1";
   let badApi = null;
   const run = (file, args, options) => {
-    if (file === "git" && args[0] === "remote") return "https://github.com/iExalt/paseo.git\n";
+    if (file === "git" && args[0] === "remote") return "https://github.com/analogsea/paseo.git\n";
     if (file === "gh") {
       const commits = [b, published].map((sha) => ({
         sha,
@@ -2008,7 +2008,8 @@ test("preflight includes ledger refusal alongside an independent environment err
       resolutions: "c".repeat(40),
       repositoryPath: fileURLToPath(new URL("../../", import.meta.url)),
       run(file, args) {
-        if (file === "git" && args[0] === "remote") return "https://github.com/iExalt/paseo.git\n";
+        if (file === "git" && args[0] === "remote")
+          return "https://github.com/analogsea/paseo.git\n";
         throw new Error("missing environment");
       },
     },
@@ -2067,19 +2068,19 @@ test("publication treats prior generated commits as retained in the next rebase"
 
 test("origin binding accepts canonical GitHub URLs and rejects redirected or multiple pushes", () => {
   for (const url of [
-    "https://github.com/iExalt/paseo.git",
-    "git@github.com:iExalt/paseo.git",
-    "ssh://git@github.com/iExalt/paseo",
+    "https://github.com/analogsea/paseo.git",
+    "git@github.com:analogsea/paseo.git",
+    "ssh://git@github.com/analogsea/paseo",
   ]) {
     assert.doesNotThrow(() => assertGitHubOrigin({ run: () => url }));
   }
   for (const [fetchUrl, pushUrl] of [
     ["/workspace/frozen.git", "/workspace/frozen.git"],
     ["https://github.com/other/paseo.git", "https://github.com/other/paseo.git"],
-    ["https://github.com/iExalt/paseo.git", "https://github.com/other/paseo.git"],
+    ["https://github.com/analogsea/paseo.git", "https://github.com/other/paseo.git"],
     [
-      "https://github.com/iExalt/paseo.git",
-      "https://github.com/iExalt/paseo.git\nhttps://github.com/other/paseo.git",
+      "https://github.com/analogsea/paseo.git",
+      "https://github.com/analogsea/paseo.git\nhttps://github.com/other/paseo.git",
     ],
   ])
     assert.throws(() =>
@@ -2132,7 +2133,7 @@ test("origin binding checks Git's effective rewrites and separate push URL", () 
   const repositoryPath = join(root, "origin-rewrites");
   initRepo(repositoryPath);
   git(repositoryPath, "config", "url.https://github.com/.insteadOf", "rewrite:");
-  git(repositoryPath, "remote", "add", "origin", "rewrite:iExalt/paseo.git");
+  git(repositoryPath, "remote", "add", "origin", "rewrite:analogsea/paseo.git");
   assert.doesNotThrow(() => assertGitHubOrigin({ repositoryPath }));
   git(repositoryPath, "config", "remote.origin.pushurl", "rewrite:other/paseo.git");
   assert.throws(() => assertGitHubOrigin({ repositoryPath }), /origin push URL/);
@@ -2141,7 +2142,7 @@ test("origin binding checks Git's effective rewrites and separate push URL", () 
 test("preflight preserves the captured tuple and rejects movement in every frozen ref", async () => {
   const expected = { upstream: "a".repeat(40), dev: "b".repeat(40), resolutions: "c".repeat(40) };
   const run = (file, args) => {
-    if (file === "git" && args[0] === "remote") return "https://github.com/iExalt/paseo.git";
+    if (file === "git" && args[0] === "remote") return "https://github.com/analogsea/paseo.git";
     throw new Error("independent environment failure");
   };
   for (const changed of [null, "dev", "upstream", "resolutions"]) {

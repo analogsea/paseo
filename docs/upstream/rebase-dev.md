@@ -1,12 +1,12 @@
 # Rebasing fork `dev` onto the upstream mirror
 
-The `Rebase dev onto upstream mirror` workflow is a manual recovery tool for the `iExalt/paseo` fork. Dispatch it from `dev` as `iExalt`. It snapshots `dev`, `upstream/main`, and `rebase-resolutions` once at run start, rebases the captured `dev` tip onto the captured mirror tip, validates the result, then, by default, atomically creates a backup ref and updates `dev` with an exact force-with-lease. The backup is named `backup/rebase-dev/<run-id>-<attempt>` and points to the captured pre-rebase `dev` SHA. If captured `dev` already incorporates captured upstream, the run refuses before replay or resolution import. It leaves the checkout and remote refs unchanged; wait for a new upstream target instead of retrying.
+The `Rebase dev onto upstream mirror` workflow is a manual recovery tool for the `analogsea/paseo` fork. Dispatch it from `dev` as `iExalt`. It snapshots `dev`, `upstream/main`, and `rebase-resolutions` once at run start, rebases the captured `dev` tip onto the captured mirror tip, validates the result, then, by default, atomically creates a backup ref and updates `dev` with an exact force-with-lease. The backup is named `backup/rebase-dev/<run-id>-<attempt>` and points to the captured pre-rebase `dev` SHA. If captured `dev` already incorporates captured upstream, the run refuses before replay or resolution import. It leaves the checkout and remote refs unchanged; wait for a new upstream target instead of retrying.
 
 Set the boolean dispatch input `validate_only` to `true` to run the same capture, replay, production-key signing, generated release-config commits, and full routine validation, including the final clean-tree assertion, without publishing. This mode never requests the write-capable App token, pushes, or updates remote refs. Every job retains read-only `contents` permission. Both modes report the captured inputs and original-to-signed replay mapping in the job summary; only successful validation adds the tested SHA and tree. `validate_only` defaults to `false`.
 
 The workflow does not publish a partial rebase. Unknown conflicts, newly empty commits, partial supersession decisions, ledger key mismatches, failed tests, branch movement, a missing ref, or a failed atomic push stop the run. A failed run writes its starting SHAs and Git status to the bounded step summary. Reused `rerere` resolutions can still leave the rebase paused; the workflow continues only a merge-backend conflict stop where Git's C-locale output explicitly reports that it staged a previous resolution, the index has no unmerged entries, and the rebase makes progress. When a reused resolution settles on upstream's side, because upstream already made the change, the pick replays as an empty commit with its original author and message so retained commits still replay one-to-one. A pick that becomes empty without a conflict still stops. All other stops require a new manual resolution.
 
-Every retained curated commit keeps its original author name, email address, timestamp and timezone, and exact message bytes. The workflow rebuilds the commits with their rebased trees and parents, signs each one with the dedicated SSH key in `PASEO_REBASE_SSH_SIGNING_KEY`, and verifies each signature against the pinned public key before tests or publication. The temporary private-key file is removed before dependency installation.
+Every retained curated commit keeps its original author name, email address, timestamp and timezone, and exact message bytes. The workflow rebuilds the commits with their rebased trees and parents, signs each one with the shared SSH key in `ANALOGSEA_CI_SSH_SIGNING_KEY`, and verifies each signature against the pinned public key before tests or publication. The temporary private-key file is removed before dependency installation.
 
 GitHub marks a signed commit verified only when its committer email is a verified email of the account that registered the key, so the committer decides what the replay may keep. `SIGNING_EMAILS` in `.github/scripts/rebase-dev.mjs` lists those emails, and a committer with one of them is kept exactly. A GitHub web merge commits as `GitHub <noreply@github.com>` under GitHub's own signature, which no replay can keep; its committer becomes the signing identity (`SIGNING_NAME` and `SIGNING_EMAIL`) at the original timestamp. Any other committer email stops the run. Add an email to `SIGNING_EMAILS` only after verifying it on the same GitHub account.
 
@@ -59,7 +59,7 @@ To add a record, reproduce the conflict locally from the run's captured starting
 For an exact reproduction, copy the three SHAs from the failed run's step summary and use an isolated clone. Use git 2.55 or later, as the runners do: Apple Git 2.54 stops at the first pick that reuses a resolution with `Unable to create '.git/MERGE_RR.lock': File exists`, and `rebaseDev()` refuses older versions.
 
 ```sh
-git clone https://github.com/iExalt/paseo.git paseo-repro
+git clone https://github.com/analogsea/paseo.git paseo-repro
 cd paseo-repro
 git fetch origin "$DEV_SHA"
 git fetch origin "$UPSTREAM_SHA"
@@ -72,7 +72,7 @@ git -c rerere.enabled=true -c rerere.autoupdate=true rebase --merge --keep-empty
 Resolve each conflict by hand, stage only the resolved paths with `git add -- <resolved-paths>`, record the completed resolution with `git rerere`, and finish with `git -c core.editor=true rebase --continue`. Then create or clone a separate checkout of `rebase-resolutions`, checked out on that branch, and run the exporter from the reproduction checkout:
 
 ```sh
-git clone --branch rebase-resolutions https://github.com/iExalt/paseo.git ../paseo-resolutions
+git clone --branch rebase-resolutions https://github.com/analogsea/paseo.git ../paseo-resolutions
 mise exec -- node .github/scripts/rebase-dev.mjs export ../paseo-resolutions
 git -C ../paseo-resolutions add schema.json resolutions
 git -C ../paseo-resolutions commit -m "chore: add rebase rerere resolution"
@@ -87,4 +87,4 @@ Validation runs the full routine plan as an in-workflow lane matrix. A Git bundl
 
 Use validate-only as the recommended gate after changing a resolution snapshot. A draft PR checks its merge tree; it does not exercise production signing, the generated release boundary, or the final clean-tree assertion in this workflow. A passing validate-only run permits a separate publishing run after you confirm its captured inputs still match the reviewed target.
 
-The atomic Git push uses an `iexalt-paseo-sync` App token minted after validation only when `validate_only` is false, because `GITHUB_TOKEN` cannot push commits that change workflow files. Immediately before that push, publication requires the remote upstream and resolutions refs to match their captured SHAs; a moved or missing ref stops the run. This is a point-in-time freshness check, while the exact `dev` lease and backup creation are enforced by the atomic push. If the platform rejects the push, the run reports that failure and leaves the backup/dev refs unchanged because the update is atomic.
+The atomic Git push uses the organization fork-sync App token minted after validation only when `validate_only` is false, because `GITHUB_TOKEN` cannot push commits that change workflow files. Immediately before that push, publication requires the remote upstream and resolutions refs to match their captured SHAs; a moved or missing ref stops the run. This is a point-in-time freshness check, while the exact `dev` lease and backup creation are enforced by the atomic push. If the platform rejects the push, the run reports that failure and leaves the backup/dev refs unchanged because the update is atomic.

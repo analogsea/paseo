@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'iExalt/paseo' && github.ref == 'refs/heads/dev'
+    if: github.repository == 'analogsea/paseo' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -27,8 +27,8 @@ jobs:
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: token
         with:
-          client-id: ${{ vars.PASEO_SYNC_APP_CLIENT_ID }}
-          private-key: ${{ secrets.PASEO_SYNC_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.ANALOGSEA_FORK_SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ANALOGSEA_FORK_SYNC_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-workflows: write
@@ -40,7 +40,7 @@ jobs:
           github-token: ${{ steps.token.outputs.token }}
           script: |
             try {
-              const owner = 'iExalt';
+              const owner = 'analogsea';
               const repo = 'paseo';
               const destination = 'upstream/main';
 
@@ -83,7 +83,7 @@ jobs:
               const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
                 owner,
                 repo,
-                basehead: `iExalt:${destinationSha}...getpaseo:${sourceSha}`,
+                basehead: `analogsea:${destinationSha}...getpaseo:${sourceSha}`,
               });
 
               if (comparison.status !== 'ahead') {
