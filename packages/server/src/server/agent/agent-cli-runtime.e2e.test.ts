@@ -90,8 +90,7 @@ test("managed agent context exposes a callable CLI scoped to its daemon and call
       PASEO_HOST: "",
       PASEO_CLI: cliPath,
     });
-    expect(launch.config.daemonAppendSystemPrompt).toContain("agent query");
-    expect(launch.config.daemonAppendSystemPrompt).toContain('"$PASEO_CLI" <command> --help');
+    expect(launch.config.daemonAppendSystemPrompt).toContain('"$PASEO_CLI" prime');
 
     await acquirePidLock(daemonContext.daemon.paseoHome, `127.0.0.1:${daemonContext.daemon.port}`);
     const childEnv = { ...process.env, ...runtimeEnv };
