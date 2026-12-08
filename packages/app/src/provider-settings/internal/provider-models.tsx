@@ -17,6 +17,8 @@ import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
+import { providerModelEnabled, type ProviderModelPolicy } from "@getpaseo/protocol/provider-config";
+import { useHostFeature } from "@/runtime/host-features";
 import { setModelHidden } from "@/create-agent-preferences/preferences";
 import { Switch } from "@/components/ui/switch";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
@@ -72,6 +74,7 @@ export function ProviderModels({
   const provider = entry.provider;
   const discovered = refresh !== null;
   const { config, patchConfig } = useDaemonConfig(serverId);
+  const supportsPolicy = useHostFeature(serverId, "providerModelPolicy");
   const [query, setQuery] = useState("");
   const [addSheetOpen, setAddSheetOpen] = useState(false);
   const [deletingModelId, setDeletingModelId] = useState<string | null>(null);
@@ -193,6 +196,7 @@ export function ProviderModels({
 
   return (
     <View testID="provider-models">
+      {supportsPolicy && <ModelPolicyDefaults serverId={serverId} provider={provider} />}
       {discovered ? (
         <SettingsSection title={t("settings.providers.models.title")} trailing={discoveredTrailing}>
           <View style={styles.searchRow}>
@@ -261,7 +265,102 @@ interface ModelVisibilityProps {
   provider: string;
 }
 
-function ModelVisibilitySwitch({
+function ModelPolicyDefaults({ serverId, provider }: ModelVisibilityProps) {
+  const { t } = useTranslation();
+  const { preferences } = useFormPreferences();
+  const { config, patchConfig } = useDaemonConfig(serverId);
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const deviceHidden = preferences.hiddenModelIds?.[serverId]?.[provider];
+  const policy = config?.providers?.[provider]?.modelPolicy;
+  const save = useCallback(
+    (modelPolicy: ProviderModelPolicy) => {
+      setSaving(true);
+      void patchConfig({ providers: { [provider]: { modelPolicy } } })
+        .catch((error: unknown) =>
+          toast.error(error instanceof Error ? error.message : String(error)),
+        )
+        .finally(() => setSaving(false));
+    },
+    [patchConfig, provider, toast],
+  );
+  const setDefaultEnabled = useCallback(
+    (enabled: boolean) => save({ defaultEnabled: enabled }),
+    [save],
+  );
+  const applyHidden = useCallback(
+    () => save({ models: Object.fromEntries((deviceHidden ?? []).map((id) => [id, false])) }),
+    [deviceHidden, save],
+  );
+  return (
+    <>
+      {deviceHidden?.length && !policy ? (
+        <Button variant="ghost" disabled={!config || saving} onPress={applyHidden}>
+          {t("settings.providers.models.applyHidden")}
+        </Button>
+      ) : null}
+      <View style={styles.modelRow}>
+        <Text style={[styles.modelTitle, styles.customModelText]}>
+          {t("settings.providers.models.allowByDefault")}
+        </Text>
+        <Switch
+          value={policy?.defaultEnabled !== false}
+          onValueChange={setDefaultEnabled}
+          disabled={!config || saving}
+          accessibilityLabel={t("settings.providers.models.allowByDefault")}
+          testID="provider-model-default-enabled"
+        />
+      </View>
+    </>
+  );
+}
+
+function ModelVisibilitySwitch(
+  props: ModelVisibilityProps & { model: { id: string; label: string } },
+) {
+  const supported = useHostFeature(props.serverId, "providerModelPolicy");
+  return supported ? <HostModelSwitch {...props} /> : <LocalModelSwitch {...props} />;
+}
+
+function HostModelSwitch({
+  serverId,
+  provider,
+  model,
+}: ModelVisibilityProps & { model: { id: string; label: string } }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const { config, patchConfig } = useDaemonConfig(serverId);
+  const [saving, setSaving] = useState(false);
+  const policy = config?.providers?.[provider]?.modelPolicy;
+  const setEnabled = useCallback(
+    (enabled: boolean) => {
+      setSaving(true);
+      void patchConfig({
+        providers: { [provider]: { modelPolicy: { models: { [model.id]: enabled } } } },
+      })
+        .catch((error: unknown) =>
+          toast.error(error instanceof Error ? error.message : String(error)),
+        )
+        .finally(() => setSaving(false));
+    },
+    [patchConfig, provider, model.id, toast],
+  );
+  const base = config?.providers?.[provider]?.extends;
+  const inheritedDisabled =
+    typeof base === "string" &&
+    !providerModelEnabled(config?.providers?.[base]?.modelPolicy ?? {}, model.id);
+  return (
+    <Switch
+      value={!inheritedDisabled && providerModelEnabled(policy ?? {}, model.id)}
+      onValueChange={setEnabled}
+      disabled={!config || saving || Boolean(inheritedDisabled)}
+      accessibilityLabel={t("settings.providers.models.allowModel", { model: model.label })}
+      testID={`model-visibility-${model.id}`}
+    />
+  );
+}
+
+function LocalModelSwitch({
   serverId,
   provider,
   model,
@@ -307,26 +406,35 @@ function DiscoveredModelRow({
   serverId,
   provider,
 }: ModelVisibilityProps & { model: AgentModelDefinition; first: boolean }) {
+  const compact = useIsCompactFormFactor();
   return (
     <View style={[styles.modelRow, !first && settingsStyles.rowBorder]}>
-      <Text style={[styles.modelTitle, styles.customModelText]} numberOfLines={1}>
-        {model.label}
-      </Text>
-      <Text
-        style={[styles.monoHint, styles.customModelText]}
-        numberOfLines={1}
-        selectable
-        dataSet={CODE_SURFACE_DATASET}
-      >
-        {model.id}
-      </Text>
-      {model.description ? (
-        <Text style={styles.descriptionInline} numberOfLines={1}>
-          {model.description}
+      <View style={compact ? styles.compactDetails : styles.inlineDetails}>
+        <Text
+          style={[styles.modelTitle, styles.customModelText]}
+          numberOfLines={compact ? undefined : 1}
+        >
+          {model.label}
         </Text>
-      ) : (
-        <View style={styles.modelRowFiller} />
-      )}
+        <Text
+          style={[styles.monoHint, styles.customModelText]}
+          numberOfLines={compact ? undefined : 1}
+          selectable
+          dataSet={CODE_SURFACE_DATASET}
+        >
+          {model.id}
+        </Text>
+        {model.description ? (
+          <Text
+            style={compact ? styles.compactDescription : styles.descriptionInline}
+            numberOfLines={compact ? undefined : 1}
+          >
+            {model.description}
+          </Text>
+        ) : (
+          !compact && <View style={styles.modelRowFiller} />
+        )}
+      </View>
       <ModelVisibilitySwitch model={model} serverId={serverId} provider={provider} />
     </View>
   );
@@ -511,6 +619,9 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
+  inlineDetails: { flex: 1, flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  compactDetails: { flex: 1, minWidth: 0, gap: theme.spacing[1] },
+  compactDescription: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   customModelText: {
     flexShrink: 1,
     minWidth: 0,

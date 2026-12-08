@@ -48,6 +48,19 @@ export const ProviderProfileModelSchema = z.object({
   thinkingOptions: z.array(ProviderProfileThinkingOptionSchema).optional(),
 });
 
+export const ProviderModelPolicySchema = z.object({
+  // With no default configured, newly discovered models are enabled.
+  defaultEnabled: z.boolean().optional(),
+  models: z.record(z.string(), z.boolean()).optional(),
+});
+export type ProviderModelPolicy = z.infer<typeof ProviderModelPolicySchema>;
+
+export function providerModelEnabled(policy: ProviderModelPolicy, id: string): boolean {
+  return Object.hasOwn(policy.models ?? {}, id)
+    ? policy.models![id] === true
+    : policy.defaultEnabled !== false;
+}
+
 export const ProviderOverrideSchema = z.object({
   extends: z.string().optional(),
   label: z.string().optional(),
@@ -58,6 +71,7 @@ export const ProviderOverrideSchema = z.object({
   // COMPAT(providerParams): added in v0.10.0, remove after 2027-03-30 once configs use options.
   params: z.record(z.string(), z.unknown()).optional(),
   models: z.array(ProviderProfileModelSchema).optional(),
+  modelPolicy: ProviderModelPolicySchema.optional(),
   additionalModels: z.array(ProviderProfileModelSchema).optional(),
   disallowedTools: z.array(z.string()).optional(),
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),
