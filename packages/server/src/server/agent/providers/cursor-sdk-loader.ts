@@ -7,9 +7,9 @@ export function loadCursorSdk(): Promise<typeof import("@cursor/sdk")> {
 }
 
 async function importCursorSdk(): Promise<typeof import("@cursor/sdk")> {
-  // SDK 1.5.2 couples its opt-out to loading ambient user settings. Until Cursor
+  // SDK 1.5.5 couples its opt-out to loading ambient user settings. Until Cursor
   // exposes a standalone option, omit the commit-attribution request field.
-  const runtime = new URL("544.js", import.meta.resolve("@cursor/sdk")).href;
+  const runtime = new URL("977.js", import.meta.resolve("@cursor/sdk")).href;
   const optIn = ',commitAttributionMessage:J?"enabled":void 0';
   const unsupported = "Paseo cannot disable commit attribution with this Cursor SDK runtime.";
   if (typeof nodeModule.registerHooks !== "function") throw new Error(unsupported);

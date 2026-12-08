@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { selectP5Turn } from "./interactions.mjs";
 
-export const sdkVersion = "1.5.2";
+export const sdkVersion = "1.5.5";
 export const model = "paseo-loopback";
 export const apiKey = "cursor-fixture-key";
 export const assistantText = "PASEO_FIXTURE_DONE";
@@ -105,6 +105,15 @@ const emptyRoutes = new Set([
   "POST /aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam",
   "POST /aiserver.v1.AnalyticsService/TrackEvents",
 ]);
+
+// SDK 1.5.5 waits for a checkpoint naming the tool before running its executor.
+function toolCheckpoint(toolCallId) {
+  const message = JSON.stringify({
+    role: "assistant",
+    content: [{ type: "tool-call", toolCallId }],
+  });
+  return frame(bytes(3, bytes(4, message)));
+}
 
 // These field numbers are the SDK 1.4.2 loopback contract. Shell execution
 // requires both the command and the model-supplied parsed command.
@@ -223,7 +232,9 @@ export async function startBackend(
       return;
     initialRequests.delete(key);
     const p5Turn =
-      p5 && request && selectP5Turn(request, { bytes, frame, number, fields, concat: join });
+      p5 &&
+      request &&
+      selectP5Turn(request, { bytes, frame, number, fields, concat: join, toolCheckpoint });
     if (p5Turn) {
       stream.p5 = p5Turn;
       p5Turn.start(stream.response);
@@ -240,6 +251,7 @@ export async function startBackend(
 
   function startShell({ response, shell: command }) {
     response.write(command.started);
+    response.write(toolCheckpoint(callId));
     response.write(command.execute);
   }
 
@@ -292,8 +304,7 @@ export async function startBackend(
       if (action === "finish") finish(stream);
       if (action === "protected") {
         active.shell = protectedShell;
-        stream.write(protectedShell.started);
-        stream.write(protectedShell.execute);
+        startShell(active);
       }
       return;
     }
