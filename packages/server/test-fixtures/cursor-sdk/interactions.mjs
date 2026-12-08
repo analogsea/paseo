@@ -111,7 +111,7 @@ export async function prepareP5Fixture({ root, paseoHome, home, workspace }) {
   return { untrusted, explicitMcp: mcp("p5-explicit-mcp") };
 }
 
-export function selectP5Turn(raw, { bytes, frame, number, fields, concat }) {
+export function selectP5Turn(raw, { bytes, frame, number, fields, concat, toolCheckpoint }) {
   const mode = /PASEO_P5_TEST_(ALLOW|DENY|STOP|UNTRUSTED|NEXT)/.exec(raw.toString())?.[1];
   if (!mode) return;
   const untrusted = mode === "UNTRUSTED";
@@ -135,6 +135,7 @@ export function selectP5Turn(raw, { bytes, frame, number, fields, concat }) {
         assert.ok(reply[36].includes(tool), "MCP discovery omitted the requested tool");
         assert.ok(!reply[36].includes("p5_ambient_"), "Ambient MCP was registered");
         const args = untrusted ? {} : { questions };
+        stream.write(toolCheckpoint(execId));
         stream.write(
           request(
             52,
