@@ -53,7 +53,7 @@ test("release keeps each secret in its job and publishes only release tags", () 
     "android-build": ["PASEO_FORK_GOOGLE_SERVICES_JSON"],
     "android-sign": ["PASEO_FORK_SIGNING_CERT_PEM", "PASEO_FORK_SIGNING_KEY_PKCS8_PEM"],
     "android-delta": [],
-    publish: ["PASEO_RELEASE_MANIFEST_PRIVATE_KEY"],
+    publish: ["ANALOGSEA_RELEASE_APP_PRIVATE_KEY", "PASEO_RELEASE_MANIFEST_PRIVATE_KEY"],
   });
   // Publish waits for the optional APK deltas but requires every other job to succeed.
   const { needs, if: publishIf } = workflow.jobs.publish;
@@ -84,6 +84,14 @@ test("release keeps each secret in its job and publishes only release tags", () 
     publishing.map((step) => step.if),
     ["needs.resolve.outputs.publish == 'true'"],
   );
+  const token = workflow.jobs.publish.steps.find((step) => step.id === "publish-token");
+  assert.equal(token.if, publishing[0].if);
+  assert.equal(token.with.repositories, "${{ github.event.repository.name }}");
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(token.with).filter(([key]) => key.startsWith("permission-"))),
+    { "permission-contents": "write", "permission-workflows": "write" },
+  );
+  assert.equal(publishing[0].env.GH_TOKEN, "${{ steps.publish-token.outputs.token }}");
   assert.match(
     workflow.jobs.resolve.steps.at(-1).run,
     /if \[\[ -n "\$TAG" \]\]; then\s+publish=true\s+if \[\[ "\$TAG" != "paseo-v\$version" \]\][\s\S]*else\s+publish=false\s+tag="paseo-dryrun-\$GITHUB_RUN_ID"/,
