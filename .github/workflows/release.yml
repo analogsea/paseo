@@ -890,8 +890,20 @@ jobs:
         env:
           ASSETS: ${{ runner.temp }}/release-assets
         run: bash .github/scripts/release-publish.sh draft
+      # Publishing an older tag can require workflow write access when dev's workflow files differ.
+      - name: Create release publication token
+        id: publish-token
+        if: needs.resolve.outputs.publish == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.ANALOGSEA_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ANALOGSEA_RELEASE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
       - name: Publish as the latest release
         if: needs.resolve.outputs.publish == 'true'
         env:
+          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           RELEASE_ID: ${{ steps.draft.outputs.release_id }}
         run: bash .github/scripts/release-publish.sh publish
