@@ -1,5 +1,4 @@
 import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
 
 export interface ProviderDiscoveredModelsCache {
   serverId: string;
@@ -27,7 +26,9 @@ export function resolveProviderDiscoveredModels({
   providerSnapshotRefreshing,
   previousCache,
 }: ResolveProviderDiscoveredModelsInput): ResolveProviderDiscoveredModelsResult {
-  const selectableModels = filterSelectableModels(currentModels ?? null) ?? [];
+  const selectableModels =
+    currentModels?.filter((model) => model.isSelectable !== false || model.disabledByModelPolicy) ??
+    [];
   if (selectableModels.length > 0) {
     const cache = { serverId, provider, models: selectableModels };
     return { models: selectableModels, cache };

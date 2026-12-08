@@ -566,6 +566,11 @@ export function applyMutableProviderConfigToOverrides(
     nextOverrides[providerId] = withNormalizedShownModels({
       ...previousOverride,
       ...parsedOverride,
+      ...(parsedOverride.modelPolicy
+        ? {
+            modelPolicy: deepMerge(previousOverride?.modelPolicy ?? {}, parsedOverride.modelPolicy),
+          }
+        : {}),
       ...(parsedOverride.paseoTools
         ? {
             paseoTools: {

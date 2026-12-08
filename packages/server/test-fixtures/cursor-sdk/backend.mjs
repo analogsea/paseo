@@ -389,6 +389,13 @@ export async function startBackend(
           const key = fields(body.subarray(5))[1]?.toString();
           assert.ok(key, "Missing fixture run key");
           assert.ok(!streams.has(key), "Duplicate fixture run key");
+          if (inspectRequest) {
+            const excluded = String(request.headers["x-cursor-agent-exclude-tools"]).split(",");
+            assert.ok(
+              excluded.includes("task_tool_call"),
+              "Cursor must delegate through Paseo chats",
+            );
+          }
           runs++;
           streams.set(key, { response });
           response.on("close", () => {

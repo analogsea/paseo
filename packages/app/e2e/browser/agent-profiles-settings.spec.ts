@@ -46,7 +46,7 @@ function modelControlFitsViewport(element: Element): boolean {
 const MOCK_PROVIDER_LABEL = "Mock Load Test";
 
 test.describe("Agent profiles settings", () => {
-  test("hides unused models across reopen and search while retaining the selected model", async ({
+  test("disables models on the host and restores them from provider settings", async ({
     page,
   }, testInfo) => {
     const session = await seedMockAgentWorkspace({
@@ -75,10 +75,11 @@ test.describe("Agent profiles settings", () => {
       await page.screenshot({ path: testInfo.outputPath("model-settings-hidden.png") });
       await page.setViewportSize({ width: 390, height: 844 });
       const phoneSelected = page.getByRole("switch", {
-        name: "Show Ten second stream in model pickers",
+        name: "Allow Ten second stream on this host",
         exact: true,
       });
       await expect(phoneSelected).toBeVisible();
+      await phoneSelected.scrollIntoViewIfNeeded();
       await expect.poll(() => phoneSelected.evaluate(modelControlFitsViewport)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath("model-settings-phone.png") });
       await page.setViewportSize({ width: 1280, height: 720 });
@@ -91,7 +92,15 @@ test.describe("Agent profiles settings", () => {
       await expect(picker.getByText("No models match your search", { exact: true })).toBeVisible();
       await expect(picker.getByTestId("model-row-mock-one-minute-stream")).toHaveCount(0);
       await search.fill("ten-second-stream");
-      await expect(picker.getByTestId("model-row-mock-ten-second-stream")).toBeVisible();
+      await expect(picker.getByTestId("model-row-mock-ten-second-stream")).toHaveCount(0);
+      await expect(
+        session.client.createAgent({
+          provider: "mock",
+          cwd: session.cwd,
+          workspaceId: session.workspaceId,
+          model: "ten-second-stream",
+        }),
+      ).rejects.toThrow(/model policy/i);
       await page.getByTestId("selector-header-settings-mock").click();
       await expect(settings).toBeVisible();
       await settings.getByTestId("provider-settings-search").fill("one-minute-stream");
@@ -103,7 +112,11 @@ test.describe("Agent profiles settings", () => {
       await search.fill("one-minute-stream");
       await expect(picker.getByTestId("model-row-mock-one-minute-stream")).toBeVisible();
     } finally {
-      await session.cleanup();
+      try {
+        await session.client.editDaemonConfig("providers.mock.modelPolicy", { unset: true });
+      } finally {
+        await session.cleanup();
+      }
     }
   });
 
