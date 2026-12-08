@@ -473,9 +473,13 @@ test("release Android swap is provisioned after SDK setup and always cleaned bef
     "android-build"
   ].steps;
   const index = (pattern) => steps.findIndex((step) => pattern.test(step.run ?? ""));
-  const enable = index(/sdkmanager[\s\S]*runner-swap\.sh enable/);
+  const helper = steps.find((step) => step.id === "swap-tool");
+  assert.equal(helper.with.ref, "${{ github.workflow_sha }}");
+  assert.equal(helper.with.path, ".release-tools");
+  assert.equal(helper.with["sparse-checkout"], "scripts/runner-swap.sh");
+  const enable = index(/sdkmanager[\s\S]*\.release-tools\/scripts\/runner-swap\.sh enable/);
   const assemble = index(/gradlew :app:assembleRelease/);
-  const cleanup = index(/runner-swap\.sh cleanup/);
+  const cleanup = index(/\.release-tools\/scripts\/runner-swap\.sh cleanup/);
   const identity = index(/release-apk-identity\.sh/);
   assert.ok(enable >= 0 && enable < assemble && assemble < cleanup && cleanup < identity);
   assert.equal(steps[cleanup].if, "always()");
@@ -579,7 +583,7 @@ if [ -f "$ACTIVE_SWAP_FILE" ]; then cat "$ACTIVE_SWAP_FILE"; fi
     PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     GITHUB_ACTIONS: "true",
     RUNNER_OS: "Linux",
-    GITHUB_REPOSITORY: "iExalt/paseo",
+    GITHUB_REPOSITORY: "analogsea/paseo",
     GITHUB_REF: "refs/heads/dev",
     GITHUB_ACTOR: "iExalt",
     RUNNER_TEMP: runnerTemp,
@@ -609,6 +613,7 @@ if [ -f "$ACTIVE_SWAP_FILE" ]; then cat "$ACTIVE_SWAP_FILE"; fi
         timeout: 5000,
       }).status;
     assert.equal(cleanupAs({}), 0);
+    assert.equal(cleanupAs({ GITHUB_REPOSITORY: "iExalt/paseo" }), 1);
     assert.equal(cleanupAs({ GITHUB_REF: "refs/tags/paseo-v0.6.0" }), 1);
     assert.equal(cleanupAs({ GITHUB_ACTOR: "paseo-release[bot]" }), 1);
 

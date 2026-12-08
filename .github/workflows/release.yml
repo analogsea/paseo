@@ -577,6 +577,16 @@ jobs:
           fi
           rm -f "$dir/build.tar" "$dir/deps.tar"
           echo "deps_restored=$deps" >> "$GITHUB_OUTPUT"
+      # Swap is runner setup. A retry may repair it after the release was tagged.
+      - name: Check out the workflow's runner swap helper
+        id: swap-tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+          sparse-checkout: scripts/runner-swap.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Install Android SDK packages and runner swap
         run: |
           set -euo pipefail
@@ -585,7 +595,7 @@ jobs:
           yes | "$sdkmanager" --licenses > /dev/null
           set -o pipefail
           "$sdkmanager" --install "platform-tools" "platforms;android-37.0" "platforms;android-37.2" "build-tools;36.0.0" "build-tools;37.0.0"
-          bash scripts/runner-swap.sh enable
+          bash .release-tools/scripts/runner-swap.sh enable
       - name: Install ccache
         timeout-minutes: 3
         run: command -v ccache > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
@@ -665,8 +675,10 @@ jobs:
       - name: Disable runner swap and remove Firebase config
         if: always()
         run: |
-          bash scripts/runner-swap.sh cleanup
           rm -f "$RUNNER_TEMP/paseo-fork-google-services.json" packages/app/android/app/google-services.json
+          if [[ "${{ steps.swap-tool.outcome }}" == success ]]; then
+            bash .release-tools/scripts/runner-swap.sh cleanup
+          fi
       - name: Check unsigned APK identity
         run: |
           set -euo pipefail
