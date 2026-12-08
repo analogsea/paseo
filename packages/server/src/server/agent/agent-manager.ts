@@ -1,3 +1,4 @@
+import type { AgentModelDefinition } from "./agent-sdk-types.js";
 import { skillRoots, watchSkillChanges } from "./skill-catalog-watch.js";
 import type {
   AttachedAgentTool,
@@ -511,6 +512,7 @@ interface AgentManagerRescueTimeouts {
 }
 
 interface ProviderEnabledFlag {
+  policyCatalog?: (cwd: string) => Promise<AgentModelDefinition[]>;
   enabled: boolean;
   derivedFromProviderId?: string | null;
   applyToolPolicy?: (
@@ -3211,31 +3213,39 @@ export class AgentManager {
   }
 
   async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
-    return this.runLifecycleMutation(agentId, () =>
-      this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
-        const normalizedModelId =
-          typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
+    return this.runLifecycleMutation(agentId, async () => {
+      const current = this.requireSessionAgent(agentId);
+      const policyCatalog = this.providerDefinitions.get(current.provider)?.policyCatalog;
+      const normalizedModelId = modelId?.trim() || null;
+      const requestedModel = policyCatalog
+        ? await this.resolveAllowedModel(current.config, normalizedModelId, policyCatalog)
+        : normalizedModelId;
+      const overrides = policyCatalog && requestedModel ? { model: requestedModel } : undefined;
+      return this.withLiveInteractiveSessionUnlocked(
+        agentId,
+        async (agent) => {
+          const selection = await agent.session.setModel?.(requestedModel);
+          await this.drainSessionEvents(agentId);
 
-        const selection = await agent.session.setModel?.(normalizedModelId);
-        await this.drainSessionEvents(agentId);
+          // A reset clears the preference even when the provider retains its active model.
+          let effectiveModelId = requestedModel;
+          if (requestedModel !== null && selection) effectiveModelId = selection.model;
 
-        // A reset clears the preference even when the provider retains its active model.
-        let effectiveModelId = normalizedModelId;
-        if (normalizedModelId !== null && selection) effectiveModelId = selection.model;
-
-        agent.config.model = effectiveModelId ?? undefined;
-        if (selection?.optionsPatch) {
-          this.storeOptionsPatch({ agent, patch: selection.optionsPatch });
-          this.updateEffectiveOptions({ agent, sent: {}, reported: selection.optionsPatch });
-          await this.refreshRuntimeInfo(agent, { emit: false });
-        } else if (agent.runtimeInfo) {
-          agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
-        }
-        this.refreshSessionPersistence(agent);
-        this.touchUpdatedAt(agent);
-        this.emitState(agent);
-      }),
-    );
+          agent.config.model = effectiveModelId ?? undefined;
+          if (selection?.optionsPatch) {
+            this.storeOptionsPatch({ agent, patch: selection.optionsPatch });
+            this.updateEffectiveOptions({ agent, sent: {}, reported: selection.optionsPatch });
+            await this.refreshRuntimeInfo(agent, { emit: false });
+          } else if (agent.runtimeInfo) {
+            agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
+          }
+          this.refreshSessionPersistence(agent);
+          this.touchUpdatedAt(agent);
+          this.emitState(agent);
+        },
+        overrides,
+      );
+    });
   }
 
   async setAgentThinkingOption(
@@ -4047,7 +4057,7 @@ export class AgentManager {
         runOptions = { ...options, resolveCursorSkills: resolveSelectedSkills };
       }
       runOptions = this.withCursorTurnInstructions(agent, runOptions);
-      const result = await agent.session.startTurn(prompt, runOptions);
+      const result = await this.startProviderTurn(agent, pendingRun, prompt, runOptions);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
@@ -4119,7 +4129,10 @@ export class AgentManager {
   }
 
   /** Inside the agent's lane: a history session is upgraded before anything is applied to it. */
-  private async ensureInteractiveSessionUnlocked(agentId: string): Promise<ActiveManagedAgent> {
+  private async ensureInteractiveSessionUnlocked(
+    agentId: string,
+    overrides?: Pick<AgentSessionConfig, "model">,
+  ): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       const record = await this.registry?.get(agentId);
@@ -4128,15 +4141,18 @@ export class AgentManager {
         await this.assertWorkspaceResumeAllowed(record ?? null, agent, "interactive");
       }
     }
-    return this.upgradeHistorySessionUnlocked(agent);
+    return this.upgradeHistorySessionUnlocked(agent, overrides);
   }
 
   private async upgradeHistorySessionUnlocked(
     agent: ActiveManagedAgent,
+    overrides?: Pick<AgentSessionConfig, "model">,
   ): Promise<ActiveManagedAgent> {
     if (!this.historySessions.has(agent.session)) return agent;
     // Reload validates the directory before releasing readable history.
-    await this.trackAgentRegistrationOperation(this.reloadAgentSessionInternal(agent.id));
+    await this.trackAgentRegistrationOperation(
+      this.reloadAgentSessionInternal(agent.id, overrides),
+    );
     return this.requireSessionAgent(agent.id);
   }
 
@@ -4144,6 +4160,7 @@ export class AgentManager {
   private async withLiveInteractiveSessionUnlocked<T>(
     agentId: string,
     operation: (agent: ActiveManagedAgent) => Promise<T>,
+    overrides?: Pick<AgentSessionConfig, "model">,
   ): Promise<T> {
     const pendingCancellation = this.pendingCancellations.get(agentId);
     if (pendingCancellation) {
@@ -4155,14 +4172,16 @@ export class AgentManager {
         timeoutMs: this.rescueTimeouts.interruptSessionMs,
       });
     }
-    const agent = await this.ensureInteractiveSessionUnlocked(agentId);
+    const agent = await this.ensureInteractiveSessionUnlocked(agentId, overrides);
     try {
       return await operation(agent);
     } catch (error) {
       if (!isStaleProviderSessionError(error)) throw error;
       await this.runs.getPendingRun(agentId)?.settledPromise.catch(() => undefined);
       if (this.hasInFlightRun(agentId)) throw error;
-      await this.trackAgentRegistrationOperation(this.reloadAgentSessionInternal(agentId));
+      await this.trackAgentRegistrationOperation(
+        this.reloadAgentSessionInternal(agentId, overrides),
+      );
       return await operation(this.requireSessionAgent(agentId));
     }
   }
@@ -7582,7 +7601,18 @@ export class AgentManager {
     }
 
     const shouldResolveDefaultModel = options.resolveDefaultModel ?? true;
-    if (shouldResolveDefaultModel && !normalized.model) {
+    const policyCatalog = this.providerDefinitions.get(normalized.provider)?.policyCatalog;
+    if (
+      policyCatalog &&
+      options.purpose !== "history" &&
+      (normalized.model || shouldResolveDefaultModel)
+    ) {
+      normalized.model = await this.resolveAllowedModel(
+        normalized,
+        normalized.model,
+        policyCatalog,
+      );
+    } else if (shouldResolveDefaultModel && !normalized.model) {
       const defaultModelId = await this.resolveDefaultModelId(normalized);
       if (defaultModelId) {
         normalized.model = defaultModelId;
@@ -7615,6 +7645,47 @@ export class AgentManager {
         );
       }
     }
+  }
+
+  private startProviderTurn(
+    agent: ActiveManagedAgent,
+    pending: PendingForegroundRun,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ) {
+    // An option such as the provider connection can change the model after the session opens.
+    const policyCatalog = this.providerDefinitions.get(agent.provider)?.policyCatalog;
+    if (!policyCatalog) return agent.session.startTurn(prompt, options);
+    const model = agent.runtimeInfo?.model ?? agent.config.model;
+    if (!model)
+      throw new Error(`Provider '${agent.provider}' has no selected model under its model policy.`);
+    return this.resolveAllowedModel(agent.config, model, policyCatalog).then(() => {
+      if (pending.settled) throw new AgentTurnStartCanceledError();
+      return agent.session.startTurn(prompt, options);
+    });
+  }
+
+  private async resolveAllowedModel(
+    config: AgentSessionConfig,
+    requested: string | null | undefined,
+    policyCatalog: (cwd: string) => Promise<AgentModelDefinition[]>,
+  ): Promise<string> {
+    const { provider, cwd } = config;
+    const catalog = await policyCatalog(cwd);
+    if (requested) {
+      const model =
+        catalog.find((row) => row.id === requested) ??
+        catalog.find((row) => row.aliases?.includes(requested));
+      if (model && model.isSelectable !== false) return model.id;
+      throw new Error(
+        `Model '${requested}' is unavailable under the model policy for provider '${provider}'.`,
+      );
+    }
+    const models = catalog.filter((row) => row.isSelectable !== false);
+    const model = models.find((row) => row.isDefault) ?? models[0];
+    if (!model)
+      throw new Error(`No enabled models for provider '${provider}'. Check Settings → Providers.`);
+    return model.id;
   }
 
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
@@ -7699,6 +7770,11 @@ export class AgentManager {
         ? [
             "Use the Paseo CLI for Paseo operations that are not available as native provider tools.",
             'Run "$PASEO_CLI" prime for version-matched CLI conventions.',
+            ...(this.adapterOf(config.provider) === "cursor-sdk"
+              ? [
+                  'For delegated work, launch a Paseo chat with "$PASEO_CLI" run and the requested provider/model. Discover available models with "$PASEO_CLI" provider models <provider>.',
+                ]
+              : []),
             "CLI discovery does not grant authorization; daemon permissions still apply.",
             "It is scoped to this agent and daemon; preserve PASEO_AGENT_ID, PASEO_AGENT_CWD, and PASEO_HOME when invoking it.",
             "When a question's choices are visual, show images instead of describing them or drawing ASCII mockups: question dialogs show Markdown images in the question text, option descriptions, and option previews that contain only an image.",

@@ -9,6 +9,8 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { useHostFeature } from "@/runtime/host-features";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useTranslation } from "react-i18next";
 import {
@@ -374,7 +376,15 @@ export function useModelBrowser({
 }: ModelBrowserInput): ModelBrowserState {
   const { t } = useTranslation();
   const { preferences } = useFormPreferences();
-  const hiddenModelIds = serverId ? preferences.hiddenModelIds?.[serverId] : undefined;
+  const usesHostPolicy = useHostFeature(serverId, "providerModelPolicy");
+  const { config: hostConfig } = useDaemonConfig(serverId);
+  const deviceHidden = serverId ? preferences.hiddenModelIds?.[serverId] : undefined;
+  const hiddenModelIds = useMemo(() => {
+    if (!usesHostPolicy || !deviceHidden) return deviceHidden;
+    return Object.fromEntries(
+      Object.entries(deviceHidden).filter(([id]) => !hostConfig?.providers[id]?.modelPolicy),
+    );
+  }, [deviceHidden, hostConfig, usesHostPolicy]);
   const providers = useMemo(
     () =>
       filterHiddenProviderModels({

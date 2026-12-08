@@ -1268,6 +1268,22 @@ describe("DaemonConfigStore", () => {
     expect(persisted.daemon?.browserTools).toEqual({ enabled: true });
   });
 
+  test("successive per-model edits preserve the host policy after restart", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-provider-policy-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig({}));
+    await store.patch({ providers: { codex: { modelPolicy: { defaultEnabled: false } } } });
+    await Promise.all(
+      ["one", "two"].map((id) =>
+        store.patch({ providers: { codex: { modelPolicy: { models: { [id]: true } } } } }),
+      ),
+    );
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.codex?.modelPolicy).toEqual({
+      defaultEnabled: false,
+      models: { one: true, two: true },
+    });
+  });
+
   test("patch persists provider additional models into config.json", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);

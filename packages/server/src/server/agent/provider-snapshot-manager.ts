@@ -222,7 +222,9 @@ export interface AgentManagerProviderState {
   providerDefinitions: Partial<
     Record<
       AgentProvider,
-      Pick<ProviderDefinition, "enabled" | "derivedFromProviderId" | "applyToolPolicy">
+      Pick<ProviderDefinition, "enabled" | "derivedFromProviderId" | "applyToolPolicy"> & {
+        policyCatalog?: (cwd: string) => Promise<AgentModelDefinition[]>;
+      }
     >
   >;
   clients: Partial<Record<AgentProvider, AgentClient>>;
@@ -473,6 +475,10 @@ export class ProviderSnapshotManager {
         enabled: definition.enabled,
         derivedFromProviderId: definition.derivedFromProviderId,
         applyToolPolicy: definition.applyToolPolicy,
+        ...(definition.configuration?.modelPolicies && {
+          policyCatalog: async (cwd: string) =>
+            (await this.getReadyProvider({ provider, cwd, wait: true })).models ?? [],
+        }),
       };
       if (definition.enabled) {
         clients[provider] = this.ensureClient(provider, definition, providerClients);

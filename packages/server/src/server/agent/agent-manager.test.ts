@@ -2961,6 +2961,40 @@ test("normalizeConfig strips legacy 'default' model id", async () => {
   expect(snapshot.config.modeId).toBeUndefined();
 });
 
+test("model policy resolves aliases and defaults before launch and live model changes", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-model-policy-"));
+  const client = new TestAgentClient();
+  const rows = [
+    {
+      provider: "codex",
+      id: "blocked",
+      label: "Blocked",
+      aliases: ["old"],
+      isDefault: true,
+      isSelectable: false,
+    },
+    { provider: "codex", id: "enabled", label: "Enabled", aliases: ["new"], isSelectable: true },
+  ];
+  const manager = new AgentManager({
+    clients: { codex: client },
+    providerDefinitions: { codex: { enabled: true, policyCatalog: async () => rows } },
+    registry: new AgentStorage(join(cwd, "agents"), logger),
+    logger,
+  });
+  const create = (model?: string) =>
+    manager.createAgent({ provider: "codex", cwd, model }, undefined, { workspaceId: undefined });
+  await expect(create("old")).rejects.toThrow(/model policy/i);
+  expect(client.createdConfigs).toHaveLength(0);
+  const agent = await create();
+  expect(agent.config.model).toBe("enabled");
+  await manager.setAgentModel(agent.id, "new");
+  await expect(manager.setAgentModel(agent.id, "blocked")).rejects.toThrow(/model policy/i);
+  await manager.setAgentModel(agent.id, null);
+  expect(manager.getAgent(agent.id)?.config.model).toBe("enabled");
+  rows.splice(1);
+  await expect(create()).rejects.toThrow(/no enabled models/i);
+});
+
 test("listDraftCommands returns no commands without guessing a missing model", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-commands-"));
   const storagePath = join(workdir, "agents");

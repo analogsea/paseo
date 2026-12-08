@@ -484,6 +484,23 @@
                   "required": ["id", "label"]
                 }
               },
+              "modelPolicy": {
+                "type": "object",
+                "properties": {
+                  "defaultEnabled": {
+                    "type": "boolean"
+                  },
+                  "models": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
               "additionalModels": {
                 "type": "array",
                 "items": {

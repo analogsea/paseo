@@ -1440,6 +1440,53 @@ describe("model merging", () => {
     expect(models.map((model) => model.id)).toEqual(["profile-curated", "profile-extra"]);
   });
 
+  test("a configured alias cannot restore an excluded native Cursor model", () => {
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: {
+        "cursor-sdk": {
+          enabled: true,
+          additionalModels: [{ id: "opus", label: "Configured alias" }],
+          modelPolicy: { models: { "native-opus": false } },
+        },
+      },
+    });
+    const { models } = registry["cursor-sdk"].applyCatalogConfig!({
+      modes: [],
+      models: [
+        { provider: "cursor-sdk", id: "native-opus", aliases: ["opus"], label: "Opus" },
+        { provider: "cursor-sdk", id: "gemini", label: "Gemini" },
+      ],
+    });
+    expect(models.filter((row) => row.isSelectable !== false).map((row) => row.id)).toEqual([
+      "gemini",
+    ]);
+  });
+
+  test("a derived provider can narrow its base model policy and newly reported models follow the default", async () => {
+    mockState.runtimeModels.set(
+      "claude",
+      ["one", "two", "future"].map((id) => ({ provider: "claude", id, label: id })),
+    );
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: {
+        claude: { modelPolicy: { defaultEnabled: false, models: { one: true, two: true } } },
+        work: {
+          extends: "claude",
+          label: "Work",
+          modelPolicy: { models: { two: false, future: true } },
+        },
+      },
+    });
+    const { models } = await registry.work.fetchCatalog({ scope: "global", force: false });
+    expect(models.filter((row) => row.isSelectable !== false).map((row) => row.id)).toEqual([
+      "one",
+    ]);
+    expect(models.filter((row) => row.disabledByModelPolicy).map((row) => row.id)).toEqual([
+      "two",
+      "future",
+    ]);
+  });
+
   test("additional models override matching runtime models in place", async () => {
     mockState.runtimeModels.set("claude", [
       {

@@ -23,6 +23,7 @@ import {
   isDefaultAgentCreateConfigUnattended,
   resolveDefaultAgentCreateConfig,
 } from "./create-agent-mode.js";
+import { providerModelEnabled, type ProviderModelPolicy } from "@getpaseo/protocol/provider-config";
 import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
@@ -151,6 +152,7 @@ type ProviderClientFactory = (
 interface ResolvedProvider {
   definition: AgentProviderDefinition;
   runtimeSettings?: ProviderRuntimeSettings;
+  modelPolicies?: ProviderModelPolicy[];
   profileModels: ProviderProfileModel[];
   additionalModels: ProviderProfileModel[];
   profileModelsAreAdditive: boolean;
@@ -744,7 +746,7 @@ function createRegistryEntry(
 
   const hasStaticModes = resolved.definition.modes.length > 0;
 
-  const applyCatalogConfig = (catalog: ProviderCatalog): ProviderCatalog => {
+  const mergeCatalogConfig = (catalog: ProviderCatalog): ProviderCatalog => {
     if (hasReplacementModels) {
       return {
         ...catalog,
@@ -761,13 +763,33 @@ function createRegistryEntry(
     };
   };
 
+  const applyCatalogConfig = (raw: ProviderCatalog): ProviderCatalog => {
+    const catalog = mergeCatalogConfig(raw);
+    const policies = resolved.modelPolicies;
+    if (!policies) return catalog;
+    const cursor = provider === "cursor-sdk" || resolved.derivedFromProviderId === "cursor-sdk";
+    const nativeModels = cursor ? new Map(raw.models.map((row) => [row.id, row])) : null;
+    return {
+      ...catalog,
+      models: catalog.models.map((model) => {
+        if (model.isSelectable === false) return model;
+        // A configured alias cannot make a different native Cursor model selectable.
+        const native = nativeModels?.get(model.id);
+        if (cursor && (!native || native.isSelectable === false))
+          return Object.assign({}, model, { isSelectable: false });
+        if (policies.every((policy) => providerModelEnabled(policy, model.id))) return model;
+        return Object.assign({}, model, { isSelectable: false, disabledByModelPolicy: true });
+      }),
+    };
+  };
+
   const fetchRawCatalog = async (
     options: FetchCatalogOptions,
     client?: AgentClient,
     context?: ProviderRefreshContext,
   ): Promise<{ catalog: ProviderCatalog; discovered: boolean }> => {
     const catalogClient = client ?? modelClient;
-    if (hasReplacementModels && hasStaticModes) {
+    if (hasReplacementModels && hasStaticModes && !resolved.modelPolicies) {
       const defaultModeId = await runProviderRefreshActivity(
         context,
         "default-mode",
@@ -865,6 +887,7 @@ function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider 
   return {
     definition: applyOverrideToDefinition(definition, override),
     runtimeSettings,
+    modelPolicies: override?.modelPolicy ? [override.modelPolicy] : undefined,
     profileModels: override?.models ?? [],
     additionalModels: override?.additionalModels ?? [],
     profileModelsAreAdditive: false,
@@ -950,6 +973,7 @@ function addDerivedProviders(
           override,
         ),
         runtimeSettings: toRuntimeSettings(override),
+        modelPolicies: override.modelPolicy ? [override.modelPolicy] : undefined,
         profileModels: override.models ?? [],
         additionalModels: override.additionalModels ?? [],
         profileModelsAreAdditive: false,
@@ -1005,6 +1029,9 @@ function addDerivedProviders(
     resolvedProviders.set(providerId, {
       definition: createDerivedDefinition(providerId, baseDefinition, override),
       runtimeSettings: mergedRuntimeSettings,
+      modelPolicies: override.modelPolicy
+        ? [...(baseProvider.modelPolicies ?? []), override.modelPolicy]
+        : baseProvider.modelPolicies,
       profileModels: override.models ?? [],
       additionalModels: override.additionalModels ?? [],
       profileModelsAreAdditive: false,
