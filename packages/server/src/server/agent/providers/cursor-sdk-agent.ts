@@ -476,7 +476,7 @@ export class CursorSdkAgentClient implements AgentClient {
     const options: CursorOwnerStart["options"] = {
       model: selectCursorModel(model.sdkId, providerOptions),
       name: config.title ?? undefined,
-      disallowedTools: ["askQuestion"],
+      disallowedTools: ["askQuestion", "task"],
       local: {
         cwd,
         settingSources: [],

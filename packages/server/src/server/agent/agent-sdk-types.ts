@@ -116,6 +116,7 @@ export interface AgentModelDefinition {
   id: string;
   aliases?: string[];
   isSelectable?: boolean;
+  disabledByModelPolicy?: boolean;
   label: string;
   description?: string;
   isDefault?: boolean;
