@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.39.2](https://github.com/analogsea/paseo/compare/paseo-v0.39.1...paseo-v0.39.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **cursor-sdk:** update the bundled SDK to 1.5.5 ([#662](https://github.com/analogsea/paseo/issues/662)) ([9a07332](https://github.com/analogsea/paseo/commit/9a07332c153a2447e739e065d532492306c290eb))
+* **release:** restore Android grammars and reuse signed macOS zstd ([#657](https://github.com/analogsea/paseo/issues/657)) ([4ffbd58](https://github.com/analogsea/paseo/commit/4ffbd5805d296313747e4ce940796f7c7251e429))
+
 ## [0.39.1](https://github.com/iExalt/paseo/compare/paseo-v0.39.0...paseo-v0.39.1) (2026-11-28)
 
 
