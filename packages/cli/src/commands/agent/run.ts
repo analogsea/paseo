@@ -9,6 +9,7 @@ import { prepareAgentFork, validateAgentForkBoundary } from "./fork.js";
 import type { CreateAgentRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import { Command, Option } from "commander";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import { finishNotificationGuidance } from "../../utils/finish-notification.js";
 import { resolveCallerAgentId } from "../../utils/caller-agent.js";
 import { connectToDaemon } from "../../utils/client.js";
 import type {
@@ -44,6 +45,7 @@ export function addRunOptions(cmd: Command): Command {
       )
       .option("--prompt <text>", "Provide the task/prompt inline as a flag")
       .option("--prompt-file <path>", "Read the task/prompt from a UTF-8 text file (- for stdin)")
+      .option("--wait", "Wait for completion even when the caller will be notified")
       .option("--no-wait", "Return immediately without waiting for completion")
       // COMPAT(backgroundRunFlag): --background was the documented spelling of
       // --no-wait. Added in v0.2.0; remove after 2027-04-01.
@@ -138,6 +140,7 @@ export interface AgentRunResult {
   provider: string;
   cwd: string;
   title: string | null;
+  guidance?: string;
 }
 
 /** Schema for agent run output */
@@ -499,9 +502,14 @@ function validateRunCreateIntent(
 }
 
 export function waitsForFinish(
-  options: Pick<AgentRunOptions, "wait" | "background" | "detach">,
+  options: Pick<AgentRunOptions, "wait" | "background" | "detach" | "forkSource">,
+  defaultWait = true,
 ): boolean {
-  return options.wait !== false && !options.background && !options.detach;
+  return (
+    (options.wait ?? (Boolean(options.forkSource) || defaultWait)) &&
+    !options.background &&
+    !options.detach
+  );
 }
 
 function parseWaitTimeoutOption(waitTimeout: string | undefined): number {
@@ -717,7 +725,7 @@ interface StructuredRunRequest {
   notifyOnFinish: boolean | undefined;
   runtimeCwd: string | undefined;
   waitTimeoutMs: number;
-  runOptions: Pick<AgentRunOptions, "wait" | "background" | "detach">;
+  runOptions: Pick<AgentRunOptions, "wait" | "background" | "detach" | "forkSource">;
 }
 
 async function runStructuredAgent(
@@ -829,7 +837,12 @@ async function runStandardAgent(
     labels: Object.keys(request.labels).length > 0 ? request.labels : undefined,
   });
 
-  if (waitsForFinish(request.runOptions)) {
+  const willNotify = Boolean(
+    request.callerAgentId &&
+    request.notifyOnFinish !== false &&
+    (request.prompt?.trim() || request.images?.length || request.attachments?.length),
+  );
+  if (waitsForFinish(request.runOptions, !willNotify || request.waitTimeoutMs > 0)) {
     const state = await request.client.waitForFinish(agent.id, request.waitTimeoutMs);
     await request.client.close();
 
@@ -845,8 +858,16 @@ async function runStandardAgent(
   await request.client.close();
   return {
     type: "single",
-    data: toRunResult(agent),
-    schema: agentRunSchema,
+    data: {
+      ...toRunResult(agent),
+      ...(willNotify ? { guidance: finishNotificationGuidance } : {}),
+    },
+    schema: willNotify
+      ? {
+          ...agentRunSchema,
+          columns: [...agentRunSchema.columns, { header: "GUIDANCE", field: "guidance" }],
+        }
+      : agentRunSchema,
   };
 }
 

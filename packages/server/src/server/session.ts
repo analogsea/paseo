@@ -10346,6 +10346,7 @@ export class Session {
       );
       let deliveryStatus: "queued" | undefined;
       let queuedReceipt: { activeTurnBehavior: AgentMessageBehavior; guidance: string } | undefined;
+      let notificationRegistered = false;
       let disposition: PromptDispatchDisposition | undefined;
       const send = async (beforeDispatch: () => Promise<void>) => {
         if (msg.sourceAgentId) {
@@ -10405,11 +10406,27 @@ export class Session {
             await notification?.reject();
             throw error;
           }
+          notificationRegistered = Boolean(notification);
           deliveryStatus = "queued";
           queuedReceipt = receipt;
           queued();
           await receipt.dispatched.catch(async (error: unknown) => {
-            await notification?.reject();
+            if (notification) {
+              await notification.reject();
+              const failure = this.agentMessages.enqueue({
+                recipientId: caller.agentId,
+                prompt: `Agent ${agentId} could not receive your message: ${errorToFriendlyMessage(error)}`,
+                source: { kind: "agent-notification", agentId, serverId, event: "errored" },
+                activeTurnBehavior: "queue",
+                unarchive: false,
+              });
+              void failure.dispatched.catch((deliveryError) =>
+                this.sessionLogger.error(
+                  { err: deliveryError, agentId },
+                  "Failed to notify caller of send failure",
+                ),
+              );
+            }
             throw error;
           });
           return;
@@ -10470,6 +10487,7 @@ export class Session {
           agentId,
           accepted: true,
           ...(deliveryStatus ? { deliveryStatus } : {}),
+          ...(notificationRegistered ? { notifyOnFinish: true } : {}),
           ...(queuedReceipt
             ? {
                 activeTurnBehavior: queuedReceipt.activeTurnBehavior,

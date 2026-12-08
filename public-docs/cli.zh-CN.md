@@ -125,7 +125,7 @@ paseo run --provider codex --output-schema '{"type":"object","properties":{"summ
 
 `run` 和 `send` 都接受一个提示词来源：位置参数文本、`--prompt <text>` 或 `--prompt-file <path>`。使用 `--prompt-file -` 显式读取 UTF-8 stdin；不会自动读取 stdin。例如：`paseo run --provider codex --prompt-file task.md --no-wait --json`。
 
-`paseo run` 默认等待完成。使用 `--no-wait` 可以立即返回，同时让 Agent 继续运行，`paseo send` 也使用同一个参数。
+参阅[异步委派](#asynchronous-delegation)，了解 `paseo run` 和 `paseo send` 何时等待，以及如何改变默认行为。
 
 旧的 `run --background` 和 `-d` 别名仍然表示 `--no-wait`。它们已被弃用，不会出现在帮助中，并会向 stderr 输出警告。请在脚本中使用 `--no-wait`。工作区的可见性通过 `workspace create --background` 单独选择；本版本不会改变 `run --background` 的含义。
 
@@ -452,7 +452,7 @@ paseo agent update <id> --features-json '{"choice":"a,b","count":2,"custom":{"le
 
 ## 异步委派 {#asynchronous-delegation}
 
-`run` 和 `send` 默认会等待；`--no-wait` 在启动或分发被确认后返回。父子关系是独立的：在受管的调用方中，`run` 默认创建子 Agent，即使在不同的 `--workspace` 中也是如此。`--relationship detached` 创建独立的工作；`--relationship subagent` 需要调用方上下文。
+如果 Paseo 会通知调用方，`run` 和 `send` 在启动或接受消息后返回。其他调用默认等待。使用 `--wait` 等待完成，或用 `--no-wait` 立即返回。父子关系是独立的：在受管的调用方中，`run` 默认创建子 Agent，即使在不同的 `--workspace` 中也是如此。`--relationship detached` 创建独立的工作；`--relationship subagent` 需要调用方上下文。
 
 确定调用方后，`run` 默认会发送完成、错误和权限通知。`send` 默认仅在接收方是调用方的直接子 Agent 时发送这些通知。使用 `--notify-on-finish` 订阅任意接收方的通知，或用 `--no-notify-on-finish` 关闭通知。人工操作的 shell 没有父级回调。没有回调可用时，请使用 `wait`、`agent status` 或 `agent activity`；启用通知时请避免反复轮询。
 
@@ -645,7 +645,7 @@ JSON 结构由命令决定，而不是由输出格式决定。以下现有字段
 
 | 命令                                            | JSON 结构与字段                                                                                                                                                                                |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent run --no-wait --json`                    | 对象：`agentId`、`title`（可为 null）、`provider`、`cwd`、`status`。                                                                                                                           |
+| `agent run --no-wait --json`                    | 对象：`agentId`、`title`（可为 null）、`provider`、`cwd`、`status`。启用完成通知并提前返回时还包含 `guidance`。                                                                                |
 | `agent ls --json`                               | 展示摘要数组：`id`、`shortId`、`name`、`provider`、`thinking`、`status`、`cwd`、`created`。`provider` 可能包含模型，`cwd` 可能以 `~` 开头，`created` 是相对时间文本。                          |
 | `agent query --json`                            | 详细目录条目数组：`id`、`title`（可为 null）、独立的 `provider` 和 `model`、绝对路径 `cwd`、`createdAt`、`updatedAt`、`labels`，以及 `requiresAttention` 和 `attentionReason` 等可选关注字段。 |
 | `agent status <id> --json`                      | 对象：`status` 和 `snapshot`。从 `snapshot.id`、`snapshot.title`、`snapshot.provider`、`snapshot.model` 和 `snapshot.cwd` 读取身份及运行时设置。                                               |

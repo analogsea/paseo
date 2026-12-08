@@ -520,6 +520,7 @@ export interface DaemonClientTrace {
 
 /** A queued agent message carries the applied behavior and what happens next. */
 export interface AgentMessageReceipt {
+  notifyOnFinish?: boolean;
   deliveryStatus?: "queued";
   activeTurnBehavior?: AgentActiveTurnBehavior;
   guidance?: string;
@@ -4714,6 +4715,7 @@ export class DaemonClient {
     return {
       agentId: payload.agentId,
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
+      ...(payload.notifyOnFinish ? { notifyOnFinish: true } : {}),
       ...(payload.disposition ? { disposition: payload.disposition } : {}),
       ...(payload.activeTurnBehavior ? { activeTurnBehavior: payload.activeTurnBehavior } : {}),
       ...(payload.guidance ? { guidance: payload.guidance } : {}),
