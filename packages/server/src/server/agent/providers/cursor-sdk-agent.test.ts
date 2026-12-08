@@ -816,6 +816,7 @@ describe("Cursor SDK provider", () => {
     const session = await client.createSession(configured, launch);
     expect(sdk.Agent.create).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
+        disallowedTools: ["askQuestion", "task"],
         local: expect.objectContaining({ sandboxOptions: { enabled: false }, autoReview: false }),
       }),
     );
@@ -837,6 +838,7 @@ describe("Cursor SDK provider", () => {
       agentId,
       expect.objectContaining({
         apiKey: "test-key",
+        disallowedTools: ["askQuestion", "task"],
         local: expect.objectContaining({
           cwd,
           sandboxOptions: { enabled: false },
