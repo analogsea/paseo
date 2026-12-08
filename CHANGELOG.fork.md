@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/analogsea/paseo/compare/paseo-v0.39.2...paseo-v0.40.0) (2026-12-08)
+
+
+### Features
+
+* **providers:** enforce host model availability and use Paseo chats for Cursor delegation ([#665](https://github.com/analogsea/paseo/issues/665)) ([26b9c8d](https://github.com/analogsea/paseo/commit/26b9c8dc9b6dc502e946d5c613a645acac67df46))
+
 ## [0.39.2](https://github.com/analogsea/paseo/compare/paseo-v0.39.1...paseo-v0.39.2) (2026-12-08)
 
 
