@@ -17,8 +17,7 @@ async function writeSource(files: Record<string, string>): Promise<void> {
   }
 }
 
-// Total directories Git visits while listing files, read from its trace2 events.
-async function directoriesVisited(run: () => Promise<unknown>): Promise<number> {
+async function gitTrace(run: () => Promise<unknown>) {
   const trace = join(root, "trace.json");
   process.env.GIT_TRACE2_EVENT = trace;
   try {
@@ -29,7 +28,15 @@ async function directoriesVisited(run: () => Promise<unknown>): Promise<number> 
   return (await readFile(trace, "utf8"))
     .split("\n")
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as { event: string; key?: string; value?: string })
+    .map(
+      (line) =>
+        JSON.parse(line) as { event: string; key?: string; value?: string; argv?: string[] },
+    );
+}
+
+// Total directories Git visits while listing files, read from its trace2 events.
+async function directoriesVisited(run: () => Promise<unknown>): Promise<number> {
+  return (await gitTrace(run))
     .filter((event) => event.event === "data" && event.key === "directories-visited")
     .reduce((total, event) => total + Number(event.value), 0);
 }
@@ -272,11 +279,8 @@ describe("copyWorktreeIncludes", () => {
     expect(await copied()).toEqual(["Config/a.json", "ÉTÉ/sub/.env"]);
   });
 
-  // Each searched folder is one argument to Git. Windows caps a command line at 32,767
-  // characters and Linux at 2 MB, so each platform gets enough folders to exceed its own
-  // limit, with names short enough for Windows paths.
-  it("searches more ignored folders than fit on one command line", async () => {
-    const folders = process.platform === "win32" ? 300 : 15_000;
+  it("batches a folder search that exceeds the smallest supported command line limit", async () => {
+    const folders = 300;
     const name = (i: number) => `${"x".repeat(150)}${i}`;
     await writeSource({
       ".gitignore": "x*/\n.env\n",
@@ -288,8 +292,24 @@ describe("copyWorktreeIncludes", () => {
       Array.from({ length: folders - 1 }, (_, i) => writeFile(join(source, name(i), "a"), "")),
     );
 
-    expect(await copied()).toEqual([`${name(folders - 1)}/.env`]);
-  }, 60_000);
+    const trace = await gitTrace(async () => {
+      expect(await copied()).toEqual([`${name(folders - 1)}/.env`]);
+    });
+    const searches = trace.flatMap(({ event, argv }) =>
+      event === "start" && argv?.includes("--exclude-from=.worktreeinclude") && argv.includes("--")
+        ? [argv]
+        : [],
+    );
+    const pathspecCount = searches.reduce(
+      (total, argv) => total + argv.length - argv.indexOf("--") - 1,
+      0,
+    );
+    expect(pathspecCount).toBe(folders);
+    // Enforce Windows' command line budget even on hosts that would accept one oversized call.
+    const limit = 32_767;
+    expect(searches.flat().join(" ").length).toBeGreaterThan(limit);
+    for (const argv of searches) expect(argv.join(" ").length).toBeLessThan(limit);
+  });
 
   it("copies ignored files inside an untracked directory a pattern names", async () => {
     await writeSource({
