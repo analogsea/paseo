@@ -80,4 +80,6 @@ export interface CommandError {
   message: string;
   /** Additional context */
   details?: unknown;
+  /** Workspace left behind by a failed launch */
+  workspaceId?: string;
 }

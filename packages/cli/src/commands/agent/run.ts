@@ -16,6 +16,7 @@ import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "@getpaseo
 import { finishNotificationGuidance } from "../../utils/finish-notification.js";
 import { resolveCallerAgent } from "../../utils/caller-agent.js";
 import { connectToDaemon } from "../../utils/client.js";
+import { toCommandError } from "../../output/index.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -685,6 +686,11 @@ interface RunWorkspace {
   cwd: string;
 }
 
+interface CreatedRunWorkspace {
+  id: string;
+  preserveCheckout: boolean;
+}
+
 export interface RunWorkspaceLookupClient {
   fetchWorkspaces(options: { filter: { query: string }; page: { limit: number } }): Promise<{
     entries: Array<{
@@ -735,6 +741,7 @@ async function resolveRunWorkspace(
   cwd: string,
   callerAgentId: string | undefined,
   notifications: "on" | "off" | undefined,
+  onWorkspaceCreated: (workspace: CreatedRunWorkspace) => void,
 ): Promise<RunWorkspace> {
   const newWorkspace = resolveNewWorkspaceKind(options);
   if (!newWorkspace) {
@@ -749,7 +756,7 @@ async function resolveRunWorkspace(
     }
   }
 
-  return createRunWorkspace(client, options, cwd, callerAgentId, notifications);
+  return createRunWorkspace(client, options, cwd, callerAgentId, notifications, onWorkspaceCreated);
 }
 
 async function createRunWorkspace(
@@ -758,6 +765,7 @@ async function createRunWorkspace(
   cwd: string,
   callerAgentId: string | undefined,
   notifications: "on" | "off" | undefined,
+  onWorkspaceCreated: (workspace: CreatedRunWorkspace) => void,
 ): Promise<RunWorkspace> {
   await assertModeBeforeWorkspaceCreate(
     client,
@@ -768,15 +776,21 @@ async function createRunWorkspace(
   // TODO: thread the run `prompt` as firstAgentContext so workspace-level
   // title/branch generation picks up the task description (U8/U6 deferred).
   const source = buildRunWorkspaceSource(options, cwd);
+  const recordWorkspace = (id: string) =>
+    onWorkspaceCreated({ id, preserveCheckout: source.kind === "directory" });
   const result = await client.createWorkspace({
     source,
     ...guardWorktreeAction(client, source),
     ...(callerAgentId ? { callerAgentId } : {}),
     ...(notifications !== undefined ? { notifications } : {}),
     ...(options.background === false ? { background: false } : {}),
+    onEvent: ({ workspace }) => {
+      if (workspace) recordWorkspace(workspace.id);
+    },
   });
 
-  if (!result.workspace) {
+  if (result.workspace) recordWorkspace(result.workspace.id);
+  if (!result.workspace || result.error) {
     throw {
       code: "WORKSPACE_CREATE_FAILED",
       message: result.error ?? "Failed to create workspace for this run",
@@ -815,6 +829,7 @@ async function createRunWorkspace(
 
 interface StructuredRunRequest {
   client: ConnectedDaemonClient;
+  onAgentCreated: (agent: AgentSnapshotPayload) => void;
   attachments?: CreateAgentRequestOptions["attachments"];
   prompt: string;
   outputSchema: ReturnType<typeof loadOutputSchema>;
@@ -892,13 +907,27 @@ function agentCreateOptions(
   };
 }
 
+async function createRunAgent(
+  request: Omit<StructuredRunRequest, "outputSchema">,
+  options: CreateAgentRequestOptions,
+): Promise<AgentSnapshotPayload> {
+  const agent = await request.client.createAgent({
+    ...options,
+    onEvent: ({ agent: readyAgent }) => {
+      if (readyAgent) request.onAgentCreated(readyAgent);
+    },
+  });
+  request.onAgentCreated(agent);
+  return agent;
+}
+
 async function runStructuredAgent(
   request: StructuredRunRequest,
 ): Promise<SingleResult<AgentRunResult>> {
   let structuredAgent: AgentSnapshotPayload | null = null;
   const callStructuredTurn = async (structuredPrompt: string): Promise<string> => {
     if (!structuredAgent) {
-      structuredAgent = await request.client.createAgent({
+      structuredAgent = await createRunAgent(request, {
         ...agentCreateOptions(request, structuredPrompt),
         outputSchema: request.outputSchema,
       });
@@ -962,7 +991,7 @@ async function runStructuredAgent(
 async function runStandardAgent(
   request: Omit<StructuredRunRequest, "outputSchema">,
 ): Promise<SingleResult<AgentRunResult>> {
-  const agent = await request.client.createAgent(agentCreateOptions(request, request.prompt));
+  const agent = await createRunAgent(request, agentCreateOptions(request, request.prompt));
 
   assertAgentSettings(request, agent);
   const willNotify = Boolean(
@@ -1038,6 +1067,8 @@ export async function runRunCommand(
   validateRunProviderOptions(options);
 
   const client = await connectToDaemon({ target: options.daemonTarget });
+  let createdWorkspace: CreatedRunWorkspace | undefined;
+  let createdAgent: AgentSnapshotPayload | undefined;
 
   try {
     if (options.profile)
@@ -1081,6 +1112,9 @@ export async function runRunCommand(
       cwd,
       callerAgentId,
       options.notifications,
+      (created) => {
+        createdWorkspace = created;
+      },
     );
     const workspaceId = workspace.id;
     const runCwd = workspace.cwd;
@@ -1090,6 +1124,9 @@ export async function runRunCommand(
 
     const request = {
       client,
+      onAgentCreated: (agent: AgentSnapshotPayload) => {
+        createdAgent = agent;
+      },
       attachments,
       prompt,
       provider: resolvedProviderModel.provider,
@@ -1117,19 +1154,46 @@ export async function runRunCommand(
     return outputSchema
       ? await runStructuredAgent({ ...request, outputSchema })
       : await runStandardAgent(request);
-  } catch (err) {
-    await client.close().catch(() => {});
+  } catch (error) {
+    throw await runFailure(client, error, createdWorkspace, createdAgent);
+  }
+}
 
-    if (err && typeof err === "object" && "code" in err) {
-      throw err;
+async function runFailure(
+  client: ConnectedDaemonClient,
+  error: unknown,
+  workspace: CreatedRunWorkspace | undefined,
+  agent: AgentSnapshotPayload | undefined,
+): Promise<CommandError> {
+  const failure =
+    error && typeof error === "object" && "code" in error
+      ? toCommandError(error)
+      : {
+          code: "AGENT_CREATE_FAILED",
+          message: `Failed to create agent: ${error instanceof Error ? error.message : String(error)}`,
+        };
+
+  try {
+    if (workspace && (!agent || (agent.workspaceId && agent.workspaceId !== workspace.id))) {
+      const archive = await client.archiveWorkspace(workspace.id, undefined, {
+        onlyIfEmpty: { preserveCheckout: workspace.preserveCheckout },
+      });
+      if (archive.error || !archive.archivedAt) {
+        throw new Error(archive.error ?? "Workspace archive did not return an archive timestamp.");
+      }
+      if (archive.directoryLeftBehind) {
+        throw new Error(
+          `Worktree kept at ${archive.directoryLeftBehind.path}. ${archive.directoryLeftBehind.reason}`,
+        );
+      }
     }
-
-    const message = err instanceof Error ? err.message : String(err);
-    const error: CommandError = {
-      code: "AGENT_CREATE_FAILED",
-      message: `Failed to create agent: ${message}`,
-    };
-    throw error;
+    return failure;
+  } catch (cleanupError) {
+    const message = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+    console.error(`Workspace ${workspace?.id} needs cleanup after the failed launch. ${message}`);
+    return { ...failure, workspaceId: workspace?.id };
+  } finally {
+    await client.close().catch(() => {});
   }
 }
 

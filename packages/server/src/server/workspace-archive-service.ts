@@ -106,8 +106,8 @@ export interface ArchiveByScopeRequest {
   // point of no return: once it starts the archive completes.
   signal?: AbortSignal;
   guard?: { force?: boolean; callerAgentId?: string };
-  // Internal lifecycle cascade, never a user-selectable archive mode.
   onlyIfEmpty?: boolean;
+  preserveCheckout?: boolean;
 }
 
 // Cancellation carries the operation stamp even before the workspace record is archived.
@@ -200,8 +200,9 @@ export async function archiveByScope(
         // A worktree-scope request can discover another workspace while queued.
         // Acquire the complete sorted set before touching any of their agents.
         if (target.workspaceIds.some((id) => !workspaceIds.includes(id))) return;
+        const archiveTarget = request.preserveCheckout ? { ...target, backing: null } : target;
         result = await runWithGitCommandPriority("high", () =>
-          archiveByScopeWithPriority(dependencies, request, target),
+          archiveByScopeWithPriority(dependencies, request, archiveTarget),
         );
       });
       if (result) return result;
@@ -783,7 +784,12 @@ async function maybeRemoveDirectory(
         { err: error, targetPath: backing.path, requestId: request.requestId },
         "Worktree teardown failed during archive; workspace already archived",
       );
-      return { removedDirectory: false };
+      return {
+        removedDirectory: false,
+        ...(request.protectChanges
+          ? { directoryLeftBehind: { path: backing.path, reason: error.message } }
+          : {}),
+      };
     }
     throw error;
   }

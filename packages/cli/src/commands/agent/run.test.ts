@@ -6,6 +6,7 @@ import { Command } from "commander";
 import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
+import { renderError, toCommandError } from "../../output/index.js";
 import { resolveCallerAgentId as resolveRunCallerAgentId } from "../../utils/caller-agent.js";
 import {
   addRunOptions,
@@ -476,6 +477,12 @@ describe("run workspace creation and reuse", () => {
     const createWorkspace = vi.spyOn(client, "createWorkspace").mockResolvedValue({
       workspace: { id: "ws-new", name: "new", workspaceDirectory: "/workspace", projectId: "prj" },
     } as never);
+    const archiveWorkspace = vi.spyOn(client, "archiveWorkspace").mockResolvedValue({
+      requestId: "archive",
+      workspaceId: "ws-new",
+      archivedAt: "2026-10-10T00:00:00.000Z",
+      error: null,
+    });
     const fetchWorkspaces = vi.spyOn(client, "fetchWorkspaces").mockResolvedValue({
       entries: [
         { id: "ws-existing", workspaceDirectory: "/workspace/existing" },
@@ -494,7 +501,14 @@ describe("run workspace creation and reuse", () => {
     }));
     vi.spyOn(client, "close").mockResolvedValue();
     vi.mocked(connectToDaemon).mockResolvedValueOnce(client);
-    return { client, getProvidersSnapshot, createWorkspace, fetchWorkspaces, createAgent };
+    return {
+      client,
+      getProvidersSnapshot,
+      createWorkspace,
+      fetchWorkspaces,
+      createAgent,
+      archiveWorkspace,
+    };
   }
 
   beforeEach(() => {
@@ -553,6 +567,123 @@ describe("run workspace creation and reuse", () => {
         notifyOnFinish: true,
       }),
     );
+  });
+
+  it("archives a new workspace if placement verification fails before agent creation", async () => {
+    const { archiveWorkspace, createAgent } = setup();
+
+    await expect(run({ newWorkspace: "local", project: "different" })).rejects.toMatchObject({
+      code: "WORKSPACE_PLACEMENT_MISMATCH",
+    });
+    expect(createAgent).not.toHaveBeenCalled();
+    expect(archiveWorkspace).toHaveBeenCalledExactlyOnceWith("ws-new", undefined, {
+      onlyIfEmpty: { preserveCheckout: true },
+    });
+  });
+
+  it("archives a newly provisioned worktree when the provider rejects agent creation", async () => {
+    const { archiveWorkspace, createAgent, createWorkspace } = setup();
+    createWorkspace.mockResolvedValueOnce({
+      workspace: {
+        id: "ws-new",
+        name: "new",
+        workspaceDirectory: "/worktrees/new",
+        projectId: "prj",
+        workspaceKind: "worktree",
+      },
+    } as never);
+    createAgent.mockRejectedValue(new Error("Model unavailable"));
+
+    await expect(run({ newWorkspace: "worktree" })).rejects.toMatchObject({
+      code: "AGENT_CREATE_FAILED",
+      message: "Failed to create agent: Model unavailable",
+    });
+    expect(archiveWorkspace).toHaveBeenCalledExactlyOnceWith("ws-new", undefined, {
+      onlyIfEmpty: { preserveCheckout: false },
+    });
+  });
+
+  it.each(["archive refused", "connection lost", "worktree kept"])(
+    "keeps the launch error and reports the surviving workspace when cleanup fails: %s",
+    async (reason) => {
+      const { archiveWorkspace, createAgent } = setup();
+      createAgent.mockRejectedValue(new Error("Model unavailable"));
+      if (reason === "connection lost") {
+        archiveWorkspace.mockRejectedValue(new Error(reason));
+      } else {
+        archiveWorkspace.mockResolvedValue({
+          requestId: "archive",
+          workspaceId: "ws-new",
+          archivedAt: reason === "worktree kept" ? "2026-10-10T00:00:00.000Z" : null,
+          error: reason === "archive refused" ? reason : null,
+          ...(reason === "worktree kept"
+            ? { directoryLeftBehind: { path: "/worktrees/new", reason } }
+            : {}),
+        });
+      }
+
+      const error = await run({ newWorkspace: "local" }).catch((failure: unknown) => failure);
+      expect(JSON.parse(renderError(toCommandError(error), { format: "json" }))).toEqual({
+        error: {
+          code: "AGENT_CREATE_FAILED",
+          message: "Failed to create agent: Model unavailable",
+          workspaceId: "ws-new",
+        },
+      });
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringMatching(new RegExp(`Workspace ws-new needs cleanup.*${reason}`)),
+      );
+    },
+  );
+
+  it("uses the workspace-ready receipt when the create response is lost", async () => {
+    const { archiveWorkspace, createWorkspace, createAgent } = setup();
+    createWorkspace.mockImplementationOnce(async ({ onEvent }) => {
+      onEvent?.({
+        kind: "workspace",
+        idempotencyKey: "workspace-request",
+        revision: 1,
+        phase: "workspace_ready",
+        workspaceId: "ws-new",
+        agentId: null,
+        workspace: { id: "ws-new" },
+        error: null,
+      } as never);
+      throw new DaemonConnectionError("Creation response lost", "DAEMON_CONNECTION_LOST");
+    });
+
+    await expect(run({ newWorkspace: "local" })).rejects.toMatchObject({
+      code: "DAEMON_CONNECTION_LOST",
+      message: "Creation response lost",
+    });
+    expect(createAgent).not.toHaveBeenCalled();
+    expect(archiveWorkspace).toHaveBeenCalledExactlyOnceWith("ws-new", undefined, {
+      onlyIfEmpty: { preserveCheckout: true },
+    });
+  });
+
+  it("never archives a reused workspace after a failed launch", async () => {
+    const { archiveWorkspace, createAgent } = setup();
+    createAgent.mockRejectedValue(new Error("Model unavailable"));
+
+    await expect(run({ workspace: "ws-existing" })).rejects.toMatchObject({
+      code: "AGENT_CREATE_FAILED",
+    });
+    expect(archiveWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("keeps a newly minted workspace after an agent has landed in it", async () => {
+    const { archiveWorkspace, createAgent } = setup();
+    createAgent.mockResolvedValue({
+      ...createAgentSnapshot("created-agent"),
+      workspaceId: "ws-new",
+      model: "fallback",
+    });
+
+    await expect(run({ newWorkspace: "local", model: "requested" })).rejects.toMatchObject({
+      code: "AGENT_SETTINGS_MISMATCH",
+    });
+    expect(archiveWorkspace).not.toHaveBeenCalled();
   });
 
   it("preserves subagent parentage for a fork into another workspace", async () => {
