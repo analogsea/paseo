@@ -25,6 +25,7 @@ import type {
 } from "../../output/index.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
 import { lookup } from "mime-types";
 import { parseDuration } from "../../utils/duration.js";
 import { collectMultiple } from "../../utils/command-options.js";
@@ -683,6 +684,8 @@ function parseKeyValueFlags(
 // runs in. The CLI resolves one before creating any agent, so no run leans on
 // createAgent's legacy cwd->workspace fallback.
 interface RunWorkspace {
+  modelValidationWarning?: string;
+  modelPreflight?: Pick<CreateAgentRequestOptions, "agentId" | "modelPreflightKey">;
   background?: boolean;
   isolation?: AgentRunResult["isolation"];
   id?: string;
@@ -770,11 +773,8 @@ async function createRunWorkspace(
   notifications: "on" | "off" | undefined,
   onWorkspaceCreated: (workspace: CreatedRunWorkspace) => void,
 ): Promise<RunWorkspace> {
-  await assertModeBeforeWorkspaceCreate(
-    client,
-    resolveProviderAndModel(options).provider,
-    options.mode,
-  );
+  const { provider, model } = resolveProviderAndModel(options);
+  await assertModeBeforeWorkspaceCreate(client, provider, options.mode);
 
   // TODO: thread the run `prompt` as firstAgentContext so workspace-level
   // title/branch generation picks up the task description (U8/U6 deferred).
@@ -784,9 +784,11 @@ async function createRunWorkspace(
   const result = await client.createWorkspace({
     source,
     ...guardWorktreeAction(client, source),
-    ...(callerAgentId ? { callerAgentId } : {}),
-    ...(notifications !== undefined ? { notifications } : {}),
-    ...(options.background === false ? { background: false } : {}),
+    launchModel:
+      model && !options.env?.length ? { provider, model, agentId: randomUUID() } : undefined,
+    callerAgentId,
+    notifications,
+    background: options.background === false ? false : undefined,
     onEvent: ({ workspace }) => {
       if (workspace) recordWorkspace(workspace.id);
     },
@@ -795,10 +797,14 @@ async function createRunWorkspace(
   if (result.workspace) recordWorkspace(result.workspace.id);
   if (!result.workspace || result.error) {
     throw {
-      code: "WORKSPACE_CREATE_FAILED",
+      code: result.errorCode === "UNKNOWN_MODEL" ? result.errorCode : "WORKSPACE_CREATE_FAILED",
       message: result.error ?? "Failed to create workspace for this run",
     } satisfies CommandError;
   }
+
+  const modelValidationWarning = reportModelValidationWarning(
+    result.creation?.modelValidationWarning,
+  );
 
   assertWorkspacePlacement(
     result.workspace,
@@ -824,6 +830,8 @@ async function createRunWorkspace(
   );
   return {
     id: result.workspace.id,
+    modelValidationWarning,
+    modelPreflight: workspaceModelPreflight(result.creation),
     cwd: result.workspace.workspaceDirectory ?? cwd,
     isolation: result.workspace.workspaceKind === "worktree" ? "worktree" : "local",
     background: result.workspace.background ?? false,
@@ -910,14 +918,32 @@ function agentCreateOptions(
   };
 }
 
+function workspaceModelPreflight(
+  snapshot: Awaited<ReturnType<ConnectedDaemonClient["createWorkspace"]>>["creation"],
+): RunWorkspace["modelPreflight"] {
+  return snapshot?.launchModel?.agentId
+    ? { agentId: snapshot.launchModel.agentId, modelPreflightKey: snapshot.idempotencyKey }
+    : undefined;
+}
+
+function reportModelValidationWarning(warning: string | undefined): string | undefined {
+  if (warning) console.error(`Warning: ${warning}`);
+  return warning;
+}
+
 async function createRunAgent(
   request: Omit<StructuredRunRequest, "outputSchema">,
   options: CreateAgentRequestOptions,
 ): Promise<AgentSnapshotPayload> {
+  let warning = request.workspace.modelValidationWarning;
   const agent = await request.client.createAgent({
     ...options,
-    onEvent: ({ agent: readyAgent }) => {
+    ...request.workspace.modelPreflight,
+    onEvent: ({ agent: readyAgent, modelValidationWarning }) => {
       if (readyAgent) request.onAgentCreated(readyAgent);
+      if (modelValidationWarning && warning !== modelValidationWarning) {
+        warning = reportModelValidationWarning(modelValidationWarning);
+      }
     },
   });
   request.onAgentCreated(agent);
