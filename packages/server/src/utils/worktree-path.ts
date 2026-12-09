@@ -15,7 +15,7 @@ async function normalizeAbsolute(path: string): Promise<string> {
 // destination): realpath the nearest existing ancestor, then append the
 // missing tail. A plain resolve() would let a symlinked parent smuggle
 // the destination past the denylist — e.g. <repo>/alias -> <repo>/.git.
-async function normalizeCandidatePath(path: string): Promise<string> {
+export async function normalizeWorktreeDestinationPath(path: string): Promise<string> {
   let current = resolve(path);
   const missing: string[] = [];
   while (!(await pathExists(current))) {
@@ -54,7 +54,7 @@ export async function validateWorktreePath(options: {
   if (!isAbsolute(candidate)) {
     throw new Error(`The returned path is relative: ${candidate}. Use an absolute path.`);
   }
-  const normalized = await normalizeCandidatePath(candidate);
+  const normalized = await normalizeWorktreeDestinationPath(candidate);
   const normalizedRepoPath = await normalizeAbsolute(repoPath);
 
   if (normalized === parse(normalized).root) {

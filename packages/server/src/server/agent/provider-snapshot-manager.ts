@@ -758,6 +758,7 @@ export class ProviderSnapshotManager {
     cwd: string;
     env?: Record<string, string>;
     placementPending?: boolean;
+    canReject?: () => Promise<boolean>;
   }): Promise<string | undefined> {
     const model = input.model;
     const definition = this.generation.definitions[input.provider];
@@ -799,6 +800,10 @@ export class ProviderSnapshotManager {
       return warning;
     }
     if (result?.available === false) {
+      const canReject = await input.canReject?.().catch(() => false);
+      if (canReject === false) {
+        return `Could not verify model '${model}' before creating the worktree because its provider settings may differ. Continuing with the requested model.`;
+      }
       throw Object.assign(
         new Error(
           `Unknown model '${model}' for provider '${input.provider}'. Available models include: ${result.models.slice(0, 5).join(", ")}.`,

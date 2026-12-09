@@ -370,7 +370,11 @@ import {
 } from "./project-directory-service.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
-import { resolveWorktreeSourceCwd } from "./workspace-source.js";
+import {
+  canRejectModelBeforeWorktreeCheckout,
+  resolveWorktreeSourceCwd,
+} from "./workspace-source.js";
+import type { PlannedWorktreeCheckout } from "../utils/worktree.js";
 
 type ProviderSubagentManagerEvent = Extract<
   AgentManagerEvent,
@@ -5726,6 +5730,7 @@ export class Session {
       Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
       "agent" | "launchModel"
     >,
+    checkout?: PlannedWorktreeCheckout,
   ): Promise<string | undefined> {
     const { agent } = launch;
     const launchModel = agent
@@ -5740,7 +5745,9 @@ export class Session {
     return this.providerSnapshotManager.validateLaunchModel({
       ...launchModel,
       cwd,
-      placementPending: source.kind === "worktree",
+      canReject: checkout
+        ? () => canRejectModelBeforeWorktreeCheckout(launchModel.provider, cwd, checkout)
+        : undefined,
     });
   }
 
@@ -8776,13 +8783,31 @@ export class Session {
         };
       }
     }
-    const modelValidationWarning = await this.validateWorkspaceLaunchModel(
+    if (creationRequest.source.kind === "directory") {
+      const modelValidationWarning = await this.validateWorkspaceLaunchModel(
+        creationRequest,
+        request,
+      );
+      const descriptor = await this.handleWorkspaceCreateLocal(creationRequest, workspaceId);
+      return { descriptor, modelValidationWarning };
+    }
+
+    let modelValidationWarning: string | undefined;
+    const beforeCheckout =
+      request.agent?.config.model || request.launchModel?.model
+        ? async (checkout: PlannedWorktreeCheckout) => {
+            modelValidationWarning = await this.validateWorkspaceLaunchModel(
+              creationRequest,
+              request,
+              checkout,
+            );
+          }
+        : undefined;
+    const descriptor = await this.handleWorkspaceCreateWorktree(
       creationRequest,
-      request,
+      workspaceId,
+      beforeCheckout,
     );
-    const descriptor = await (creationRequest.source.kind === "directory"
-      ? this.handleWorkspaceCreateLocal(creationRequest, workspaceId)
-      : this.handleWorkspaceCreateWorktree(creationRequest, workspaceId));
     return { descriptor, modelValidationWarning };
   }
 
@@ -8850,6 +8875,7 @@ export class Session {
   private async handleWorkspaceCreateWorktree(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     workspaceId?: string,
+    beforeCheckout?: (checkout: PlannedWorktreeCheckout) => Promise<void>,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.source.kind !== "worktree") {
       throw new Error("Unexpected workspace source");
@@ -8870,6 +8896,7 @@ export class Session {
       {
         cwd: sourceCwd,
         verifyWorktreeAction: request.verifyWorktreeAction,
+        beforeCheckout,
         workspaceId,
         projectId: source.projectId,
         worktreeSlug: source.worktreeSlug,
