@@ -3585,7 +3585,11 @@ export const ArchiveWorkspaceRequestSchema = z.object({
   workspaceId: z.string(),
   force: z.boolean().optional(),
   guard: z
-    .object({ force: z.boolean().optional(), callerAgentId: z.string().optional() })
+    .object({
+      force: z.boolean().optional(),
+      callerAgentId: z.string().optional(),
+      onlyIfEmpty: z.object({ preserveCheckout: z.boolean() }).optional(),
+    })
     .optional(),
   requestId: z.string(),
 });
@@ -4939,6 +4943,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(archiveHeads): added in v0.21.3, remove gate after 2027-06-13.
         archiveHeads: z.boolean().optional(),
         guardedWorkspaceArchive: z.boolean().optional(),
+        // COMPAT(emptyWorkspaceArchive): old daemons must never receive an empty-only archive.
+        emptyWorkspaceArchive: z.boolean().optional(),
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: z.boolean().optional(),
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
