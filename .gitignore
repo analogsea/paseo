@@ -1,6 +1,9 @@
 # Dependencies
 node_modules/
 
+# Patch staging can survive an interrupted postinstall.
+/.tmp/postinstall-patches-*/
+
 # Build outputs
 build/
 dist/
