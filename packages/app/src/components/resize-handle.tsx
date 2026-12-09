@@ -267,6 +267,7 @@ export function ResizeHandle({
         <View
           role="separator"
           aria-orientation={direction === "horizontal" ? "vertical" : "horizontal"}
+          aria-disabled={containerSize <= 0}
           style={hitAreaStyle}
           onPointerDown={handlePointerDown}
           onPointerEnter={handlePointerEnter}
@@ -277,6 +278,7 @@ export function ResizeHandle({
           <View
             role="separator"
             aria-orientation={direction === "horizontal" ? "vertical" : "horizontal"}
+            aria-disabled={containerSize <= 0}
             collapsable={false}
             style={touchHitAreaStyle}
           >
