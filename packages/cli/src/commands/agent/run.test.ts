@@ -432,7 +432,7 @@ describe("structured run output", () => {
   });
 });
 
-describe("mode check before workspace creation", () => {
+describe("run workspace creation and reuse", () => {
   const modes = {
     entries: [
       {
@@ -445,7 +445,7 @@ describe("mode check before workspace creation", () => {
     ],
   };
 
-  function setup(callerAgentId?: string) {
+  function setup(callerAgentId?: string, callerWorkspaceId = "ws-caller") {
     const client = new DaemonClient({
       url: "ws://daemon.test",
       clientId: "cli-run-mode-test",
@@ -454,11 +454,19 @@ describe("mode check before workspace creation", () => {
     vi.spyOn(client, "getLastServerInfoMessage").mockReturnValue({
       status: "server_info",
       serverId: "cli-run-mode-test",
-      features: { agentOrchestrationParity: true, verifyAgentLaunchSettings: true },
+      features: {
+        agentOrchestrationParity: true,
+        verifyAgentLaunchSettings: true,
+        agentForkContext: true,
+      },
     });
     if (callerAgentId) {
       vi.spyOn(client, "fetchAgent").mockResolvedValue({
-        agent: createAgentSnapshot(callerAgentId),
+        agent: {
+          ...createAgentSnapshot(callerAgentId),
+          cwd: "/workspace/existing",
+          workspaceId: callerWorkspaceId || undefined,
+        },
         project: null,
       });
     }
@@ -469,7 +477,10 @@ describe("mode check before workspace creation", () => {
       workspace: { id: "ws-new", name: "new", workspaceDirectory: "/workspace", projectId: "prj" },
     } as never);
     const fetchWorkspaces = vi.spyOn(client, "fetchWorkspaces").mockResolvedValue({
-      entries: [{ id: "ws-existing", workspaceDirectory: "/workspace/existing" }],
+      entries: [
+        { id: "ws-existing", workspaceDirectory: "/workspace/existing" },
+        { id: "ws-caller", workspaceDirectory: "/workspace/existing" },
+      ],
       pageInfo: { nextCursor: null },
     } as never);
     const createAgent = vi.spyOn(client, "createAgent").mockImplementation(async (request) => ({
@@ -483,7 +494,7 @@ describe("mode check before workspace creation", () => {
     }));
     vi.spyOn(client, "close").mockResolvedValue();
     vi.mocked(connectToDaemon).mockResolvedValueOnce(client);
-    return { getProvidersSnapshot, createWorkspace, fetchWorkspaces, createAgent };
+    return { client, getProvidersSnapshot, createWorkspace, fetchWorkspaces, createAgent };
   }
 
   beforeEach(() => {
@@ -503,6 +514,104 @@ describe("mode check before workspace creation", () => {
       { provider: "codex", wait: false, daemonTarget, ...options },
       new Command("run"),
     );
+
+  it.each([
+    { name: "a new workspace", options: { newWorkspace: "local" }, expected: "detached" },
+    {
+      name: "another workspace with the same cwd",
+      options: { workspace: "ws-existing" },
+      expected: "detached",
+    },
+    { name: "the caller workspace", options: { workspace: "ws-caller" }, expected: undefined },
+    { name: "implicit caller workspace", options: {}, expected: undefined },
+    {
+      name: "explicit detach in the caller workspace",
+      options: { workspace: "ws-caller", relationship: "detached" },
+      expected: "detached",
+    },
+    {
+      name: "explicit subagent in a new workspace",
+      options: { newWorkspace: "local", relationship: "subagent" },
+      expected: "subagent",
+    },
+    {
+      name: "explicit subagent in another workspace",
+      options: { workspace: "ws-existing", relationship: "subagent" },
+      expected: "subagent",
+    },
+  ] as const)("uses the expected relationship for $name", async ({ options, expected }) => {
+    vi.stubEnv("PASEO_AGENT_ID", "parent-agent");
+    vi.stubEnv("PASEO_WORKSPACE_ID", "ws-existing");
+    const { createAgent } = setup("parent-agent");
+
+    await run(options);
+
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callerAgentId: "parent-agent",
+        relationship: expected,
+        notifyOnFinish: true,
+      }),
+    );
+  });
+
+  it("preserves subagent parentage for a fork into another workspace", async () => {
+    vi.stubEnv("PASEO_AGENT_ID", "parent-agent");
+    const { client, createAgent } = setup("parent-agent");
+    vi.spyOn(client, "buildAgentForkContext").mockResolvedValue({
+      agentId: "parent-agent",
+      requestId: "test",
+      boundaryMessageId: "message",
+      boundaryCursor: null,
+      itemCount: 1,
+      attachment: {
+        type: "text",
+        mimeType: "text/plain",
+        text: "history",
+        contextKind: "chat_history",
+        title: "Chat history",
+      },
+      error: null,
+    });
+
+    await run({ workspace: "ws-existing", forkSource: { agentId: "parent-agent" } });
+
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callerAgentId: "parent-agent",
+        workspaceId: "ws-existing",
+        relationship: undefined,
+      }),
+    );
+  });
+
+  it("preserves the human run default in a new workspace", async () => {
+    const { createAgent } = setup();
+
+    await run({ newWorkspace: "local" });
+
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ callerAgentId: undefined, relationship: undefined }),
+    );
+  });
+
+  it("requires an explicit relationship when the caller's workspace is unknown", async () => {
+    vi.stubEnv("PASEO_AGENT_ID", "parent-agent");
+    const { createAgent, createWorkspace } = setup("parent-agent", "");
+
+    await expect(run({ workspace: "ws-existing" })).rejects.toMatchObject({
+      code: "WORKSPACE_NOT_FOUND",
+      message: expect.stringContaining("Pass --relationship explicitly"),
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(createAgent).not.toHaveBeenCalled();
+
+    const explicit = setup("parent-agent", "");
+    await run({ workspace: "ws-existing", relationship: "detached" });
+    expect(explicit.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ relationship: "detached" }),
+    );
+  });
 
   it("rejects a mode label before creating a workspace", async () => {
     const { createWorkspace } = setup();
