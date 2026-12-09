@@ -10,7 +10,7 @@ export interface StructuredGenerationLogger {
 
 export type JsonSchema = Record<string, unknown>;
 
-export type AgentCaller = (prompt: string) => Promise<string>;
+export type AgentCaller = (prompt: string, outputSchema?: JsonSchema) => Promise<string>;
 
 export class StructuredAgentResponseError extends Error {
   readonly lastResponse: string;
@@ -90,6 +90,7 @@ export interface StructuredAgentResponseOptions<T> {
   schema: z.ZodType<T> | JsonSchema;
   maxRetries?: number;
   schemaName?: string;
+  native?: boolean;
 }
 
 export interface StructuredAgentGenerationOptions<T> {
@@ -216,15 +217,13 @@ export function buildStructuredAgentResponsePrompt(options: {
   return buildBasePrompt(options.prompt, validator.jsonSchema);
 }
 
-function buildRetryPrompt(basePrompt: string, errors: string[]): string {
+function buildRetryPrompt(errors: string[]): string {
   const formattedErrors = errors.map((error) => `- ${error}`).join("\n");
   return [
-    basePrompt,
-    "",
     "Previous response was invalid with validation errors:",
     formattedErrors.length > 0 ? formattedErrors : "- Unknown validation error",
     "",
-    "Respond again with JSON only that matches the schema.",
+    "Return only corrected JSON for the schema already in this conversation.",
   ].join("\n");
 }
 
@@ -332,18 +331,19 @@ function extractFirstJsonSnippet(text: string): string | null {
 export async function getStructuredAgentResponse<T>(
   options: StructuredAgentResponseOptions<T>,
 ): Promise<T> {
-  const { caller, prompt, schema, maxRetries = 2, schemaName = "Response" } = options;
+  const { caller, prompt, schema, schemaName = "Response", native = false } = options;
+  const maxRetries = native ? 0 : (options.maxRetries ?? 2);
   const validator = buildValidator(schema, schemaName);
-  const basePrompt = buildBasePrompt(prompt, validator.jsonSchema);
-
-  let attemptPrompt = basePrompt;
+  let attemptPrompt = native ? prompt : buildBasePrompt(prompt, validator.jsonSchema);
   let lastResponse = "";
   let lastErrors: string[] = [];
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const response = await caller(attemptPrompt);
+    const response = native
+      ? await caller(attemptPrompt, validator.jsonSchema)
+      : await caller(attemptPrompt);
     lastResponse = response;
-    const jsonText = extractJsonFromMarkdown(response);
+    const jsonText = native ? response : extractJsonFromMarkdown(response);
 
     let parsed: unknown;
     try {
@@ -354,7 +354,7 @@ export async function getStructuredAgentResponse<T>(
       if (attempt === maxRetries) {
         break;
       }
-      attemptPrompt = buildRetryPrompt(basePrompt, lastErrors);
+      attemptPrompt = buildRetryPrompt(lastErrors);
       continue;
     }
 
@@ -367,7 +367,7 @@ export async function getStructuredAgentResponse<T>(
     if (attempt === maxRetries) {
       break;
     }
-    attemptPrompt = buildRetryPrompt(basePrompt, lastErrors);
+    attemptPrompt = buildRetryPrompt(lastErrors);
   }
 
   throw new StructuredAgentResponseError("Agent response did not match the required JSON schema", {
@@ -382,6 +382,7 @@ export async function generateStructuredAgentResponse<T>(
   const { manager, agentConfig, agentId, persistSession, prompt, schema, maxRetries, schemaName } =
     options;
   const timeoutMs = options.timeoutMs ?? DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS;
+  const native = manager.supportsNativeStructuredOutput(agentConfig.provider);
   const agent = await manager.createAgent(agentConfig, agentId, {
     persistSession,
     workspaceId: undefined,
@@ -389,11 +390,13 @@ export async function generateStructuredAgentResponse<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   try {
-    const caller: AgentCaller = async (nextPrompt) => {
-      if (timedOut) {
-        throw new StructuredAgentTimeoutError(timeoutMs);
-      }
-      const result = await manager.runAgent(agent.id, nextPrompt);
+    const caller: AgentCaller = async (nextPrompt, outputSchema) => {
+      if (timedOut) throw new StructuredAgentTimeoutError(timeoutMs);
+      const result = await manager.runAgent(
+        agent.id,
+        nextPrompt,
+        outputSchema ? { outputSchema } : undefined,
+      );
       if (typeof result.finalText === "string" && result.finalText.length > 0) {
         return result.finalText;
       }
@@ -410,6 +413,7 @@ export async function generateStructuredAgentResponse<T>(
         schema,
         maxRetries,
         schemaName,
+        native,
       }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {

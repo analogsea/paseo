@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { ClaudeSkillContent } from "./skill-tool-call.js";
 import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
@@ -85,7 +86,11 @@ import {
   formatProviderDiagnostic,
   formatProviderDiagnosticError,
 } from "../diagnostic-utils.js";
-import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "../provider-runner.js";
+import {
+  appendOrReplaceGrowingAssistantMessage,
+  replaceFinalTextWithAssistantMessage,
+  runProviderTurn,
+} from "../provider-runner.js";
 import {
   applyClaudeToolPolicy,
   ClaudeProviderOptionsSchema,
@@ -397,6 +402,7 @@ interface PersistedTimelineEntry {
 interface ClaudeRewindTurnAnchor {
   userMessageId: string;
   assistantMessageId: string | null;
+  structuredOutput?: { attachmentId?: string };
 }
 
 /** Where a conversation rewind forks, and which prompts the fork keeps. */
@@ -2787,6 +2793,7 @@ class ClaudeAgentSession implements AgentSession {
   private compacting = false;
   private compactionMarkerOpen = false;
   private queryRestartNeeded = false;
+  private queryOutputFormat: ClaudeOptions["outputFormat"];
   /** True from the moment a query's launch options are copied until the query exists. */
   private queryStarting = false;
   /** The launch in flight, shared by every caller that asks for a query meanwhile. */
@@ -2934,7 +2941,10 @@ class ClaudeAgentSession implements AgentSession {
       startTurn: (p, o) => this.startTurn(p, o),
       subscribe: (callback) => this.subscribe(callback),
       getSessionId: () => this.claudeSessionId ?? "",
-      reduceFinalText: appendOrReplaceGrowingAssistantMessage,
+      reduceFinalText:
+        options?.outputSchema === undefined
+          ? appendOrReplaceGrowingAssistantMessage
+          : replaceFinalTextWithAssistantMessage,
     });
 
     this.cachedRuntimeInfo = null;
@@ -2970,6 +2980,8 @@ class ClaudeAgentSession implements AgentSession {
     if (this.autonomousTurn) {
       this.completeAutonomousTurn();
     }
+
+    this.setQueryOutputSchema(options?.outputSchema);
 
     const sdkMessage = this.toSdkUserMessage(prompt);
     const sdkUserMessageId =
@@ -3715,7 +3727,7 @@ class ClaudeAgentSession implements AgentSession {
     } catch (error) {
       throw RewindNotAppliedError.from(error);
     }
-    if (await this.rewindConversationInPlace(input.messageId)) return { kind: "at_target" };
+    if (!this.getRewindKeptTurn(input.messageId)?.structuredOutput && await this.rewindConversationInPlace(input.messageId)) return { kind: "at_target" };
     if (target.kind === "fresh-session") {
       this.startFreshConversationSession();
       return { kind: "after", retainedMessageId: null };
@@ -4169,6 +4181,42 @@ class ClaudeAgentSession implements AgentSession {
     return messageId;
   }
 
+  private getRewindKeptTurn(messageId: string): ClaudeRewindTurnAnchor | undefined {
+    const target = this.resolveClaudeMessageId(messageId);
+    const index = this.rewindTurnAnchors.findIndex((anchor) => anchor.userMessageId === target);
+    // A turn interrupted before the first reply has no assistant entry to preserve.
+    for (let previous = index - 1; previous >= 0; previous -= 1) {
+      const anchor = this.rewindTurnAnchors[previous];
+      if (anchor.assistantMessageId || anchor.structuredOutput) return anchor;
+    }
+    return undefined;
+  }
+
+  private async resolveStructuredOutputRewindAnchor(userMessageId: string): Promise<string | null> {
+    const transcriptPath = this.claudeSessionId
+      ? await this.resolveHistoryPath(this.claudeSessionId)
+      : null;
+    if (!transcriptPath) return null;
+    return withClaudeReplayHistory(transcriptPath, async ({ parentEntries }) => {
+      let inTurn = false;
+      let attachmentId: string | undefined;
+      for await (const entry of parentEntries) {
+        if (
+          entry.type === "user" &&
+          !isSyntheticHistoryUserEntry(entry) &&
+          !isToolResultUserEntry(entry)
+        ) {
+          if (inTurn) break;
+          inTurn = entry.uuid === userMessageId;
+        }
+        if (inTurn && readStructuredOutputAttachment(entry)) {
+          attachmentId = readTrimmedString(entry.uuid);
+        }
+      }
+      return attachmentId ?? null;
+    });
+  }
+
   private async resolveConversationRewindTarget(
     messageId: string,
   ): Promise<ClaudeConversationRewindTarget> {
@@ -4198,10 +4246,15 @@ class ClaudeAgentSession implements AgentSession {
     // conversation.
     for (let previous = index - 1; previous >= 0; previous -= 1) {
       const anchor = this.rewindTurnAnchors[previous];
-      if (anchor?.assistantMessageId) {
+      const attachment = anchor?.structuredOutput;
+      const retained = attachment
+        ? attachment.attachmentId ?? await this.resolveStructuredOutputRewindAnchor(anchor.userMessageId)
+        : anchor?.assistantMessageId;
+      if (attachment && !retained) throw new Error("Claude's structured reply is missing from its transcript");
+      if (retained) {
         return {
           kind: "fork",
-          messageId: anchor.assistantMessageId,
+          messageId: retained,
           cut:
             previous === index - 1
               ? { kind: "at_target" }
@@ -4254,6 +4307,18 @@ class ClaudeAgentSession implements AgentSession {
       }).catch(() => {
         /* process may already be dead */
       });
+    }
+  }
+
+  private setQueryOutputSchema(outputSchema: unknown): void {
+    const schema = toObjectRecord(outputSchema);
+    if (outputSchema !== undefined && !schema) {
+      throw new Error("Claude output schema must be a JSON Schema object");
+    }
+    if (!isDeepStrictEqual(schema, this.queryOutputFormat?.schema)) {
+      // Output format belongs to the SDK query, so changing it requires resuming the session.
+      this.queryOutputFormat = schema ? { type: "json_schema", schema } : undefined;
+      if (this.query || this.queryStarting) this.queryRestartNeeded = true;
     }
   }
 
@@ -4554,6 +4619,7 @@ class ClaudeAgentSession implements AgentSession {
     permissionMode: PermissionMode,
   ): Promise<{ options: ClaudeOptions; promptSnapshot: ClaudePromptSnapshotPlan }> {
     const { thinking, effort } = this.resolveThinkingConfig();
+    const outputFormat = this.queryOutputFormat;
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const {
       fast_mode: _fastMode,
@@ -4618,6 +4684,7 @@ class ClaudeAgentSession implements AgentSession {
       ...(effort ? { effort } : {}),
       ...providerOptions,
       ...settingsOptions,
+      outputFormat,
       // Provider subagent panes render the child's nested transcript.
       forwardSubagentText: true,
       // Stop and replace abort only the main turn, like Esc in Claude Code, and background
@@ -6078,30 +6145,18 @@ class ClaudeAgentSession implements AgentSession {
     const releasedErrorReply = this.withheldErrorReply.length > 0;
     this.releaseWithheldErrorReply(events);
     if (message.subtype === "success") {
-      events.push(...this.sidechainTracker.finishAll("completed"));
-      // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
-      // run client-side in the Claude CLI with no model turn — output_tokens
-      // is 0 and the user-visible text is carried in `result`. Surface it only
-      // when the turn has not already emitted assistant text so zero-token
-      // accounting from provider gateways does not duplicate streamed output.
-      const resultText = typeof message.result === "string" ? message.result.trim() : "";
-      const outputTokens = message.usage?.output_tokens;
       if (
-        resultText.length > 0 &&
-        outputTokens === 0 &&
-        !this.activeTurnHasAssistantText &&
-        !releasedErrorReply
+        this.queryOutputFormat &&
+        this.activeForegroundTurnId &&
+        message.structured_output === undefined
       ) {
-        events.push({
-          type: "timeline",
-          provider: "claude",
-          item: {
-            type: "assistant_message",
-            text: resultText,
-            messageId: message.uuid,
-          },
-        });
+        if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
+        events.push(...this.sidechainTracker.finishAll("failed"));
+        events.push(this.buildTurnFailedEvent("Claude finished without structured output"));
+        return;
       }
+      events.push(...this.sidechainTracker.finishAll("completed"));
+      this.appendSuccessfulResultText(message, releasedErrorReply, events);
       events.push({ type: "turn_completed", provider: "claude", usage, metrics: turnMetrics });
       return;
     }
@@ -6117,6 +6172,50 @@ class ClaudeAgentSession implements AgentSession {
     }
     events.push(...this.sidechainTracker.finishAll("failed"));
     events.push(this.buildTurnFailedEvent(errorMessage));
+  }
+
+  private appendSuccessfulResultText(
+    message: Extract<SDKResultMessage, { subtype: "success" }>,
+    releasedErrorReply: boolean,
+    events: AgentStreamEvent[],
+  ): void {
+    if (message.structured_output !== undefined) {
+      const anchor = this.rewindTurnAnchors.at(-1);
+      if (anchor && this.activeForegroundTurnId) anchor.structuredOutput = {};
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "assistant_message",
+          text: JSON.stringify(message.structured_output),
+          messageId: message.uuid,
+        },
+      });
+      return;
+    }
+    // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
+    // run client-side in the Claude CLI with no model turn — output_tokens
+    // is 0 and the user-visible text is carried in `result`. Surface it only
+    // when the turn has not already emitted assistant text so zero-token
+    // accounting from provider gateways does not duplicate streamed output.
+    const resultText = typeof message.result === "string" ? message.result.trim() : "";
+    const outputTokens = message.usage?.output_tokens;
+    if (
+      resultText.length > 0 &&
+      outputTokens === 0 &&
+      !this.activeTurnHasAssistantText &&
+      !releasedErrorReply
+    ) {
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "assistant_message",
+          text: resultText,
+          messageId: message.uuid,
+        },
+      });
+    }
   }
 
   private releaseWithheldErrorReply(events: AgentStreamEvent[]): void {
@@ -6747,6 +6846,19 @@ class ClaudeAgentSession implements AgentSession {
         labelReplayedSubagentCard(item, replay.subagentToolCalls),
       ),
     ];
+    this.rememberReplayRewindAnchor(entry);
+
+    if (items.length > 0) {
+      for (const item of items) {
+        timeline.push({
+          item,
+          timestamp: historyTimestamp ?? undefined,
+        });
+      }
+    }
+  }
+
+  private rememberReplayRewindAnchor(entry: ClaudeHistoryEntry): void {
     const isVisibleUserEntry =
       entry.type === "user" &&
       typeof entry.uuid === "string" &&
@@ -6759,14 +6871,9 @@ class ClaudeAgentSession implements AgentSession {
     if (entry.type === "assistant" && typeof entry.uuid === "string") {
       this.rememberRewindAssistantAnchor(entry.uuid);
     }
-
-    if (items.length > 0) {
-      for (const item of items) {
-        timeline.push({
-          item,
-          timestamp: historyTimestamp ?? undefined,
-        });
-      }
+    const anchor = this.rewindTurnAnchors.at(-1);
+    if (anchor && readStructuredOutputAttachment(entry)) {
+      anchor.structuredOutput = { attachmentId: readTrimmedString(entry.uuid) ?? undefined };
     }
   }
 
@@ -7851,6 +7958,25 @@ function readGoalAcknowledgement(entry: ClaudeHistoryEntry): AgentTimelineItem |
   };
 }
 
+function readStructuredOutputAttachment(entry: ClaudeHistoryEntry) {
+  if (entry.type !== "attachment") return undefined;
+  const attachment = toObjectRecord(entry.attachment);
+  return attachment?.type === "structured_output" && attachment.data !== undefined
+    ? attachment
+    : undefined;
+}
+
+function readStructuredOutputHistoryItem(entry: ClaudeHistoryEntry): AgentTimelineItem | null {
+  const attachment = readStructuredOutputAttachment(entry);
+  if (!attachment) return null;
+  const messageId = readTrimmedString(entry.uuid);
+  return {
+    type: "assistant_message",
+    text: JSON.stringify(attachment.data),
+    ...(messageId ? { messageId } : {}),
+  };
+}
+
 function convertClaudeHistoryEntryPreamble(
   entry: ClaudeHistoryEntry,
 ): { shortCircuit: AgentTimelineItem[] } | { proceed: { content: unknown } } {
@@ -7879,9 +8005,10 @@ function convertClaudeHistoryEntryPreamble(
   if (entry.type === "user" && isSyntheticHistoryUserEntry(entry)) {
     return { shortCircuit: [] };
   }
-  const steeredPrompt = readSteeredPromptHistoryItem(entry);
-  if (steeredPrompt) {
-    return { shortCircuit: [steeredPrompt] };
+  const attachmentItem =
+    readStructuredOutputHistoryItem(entry) ?? readSteeredPromptHistoryItem(entry);
+  if (attachmentItem) {
+    return { shortCircuit: [attachmentItem] };
   }
   const goalAcknowledgement = readGoalAcknowledgement(entry);
   if (goalAcknowledgement) {

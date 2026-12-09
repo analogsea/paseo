@@ -327,7 +327,7 @@ describe("structured run output", () => {
     vi.unstubAllEnvs();
   });
 
-  function fixture(response: string, fork = false, attach: string[] = []) {
+  function fixture(response: string, fork = false, attach: string[] = [], nativeProvider?: string) {
     const client = new DaemonClient({
       url: "ws://daemon.test",
       clientId: "cli-structured-run-test",
@@ -340,6 +340,7 @@ describe("structured run output", () => {
         agentOrchestrationParity: true,
         verifyAgentLaunchSettings: true,
         agentForkContext: true,
+        ...(nativeProvider ? { nativeStructuredOutputProviders: [nativeProvider] } : {}),
       },
     });
     vi.spyOn(client, "fetchAgent").mockResolvedValue({
@@ -379,7 +380,7 @@ describe("structured run output", () => {
       runRunCommand(
         "Answer the question",
         {
-          provider: "codex",
+          provider: nativeProvider ?? "codex",
           attach,
           forkSource: fork ? { agentId: "parent-agent" } : undefined,
           daemonTarget,
@@ -429,8 +430,29 @@ describe("structured run output", () => {
     expect(context.createAgent).toHaveBeenCalledTimes(1);
     expect(context.waitForFinish).toHaveBeenCalledTimes(3);
     expect(context.sendMessage).toHaveBeenCalledTimes(2);
+    for (const [, retry] of context.sendMessage.mock.calls) {
+      expect(retry).toContain("must be string");
+      expect(retry).not.toContain("Answer the question");
+      expect(retry).not.toContain("JSON Schema:");
+    }
     expect(context.close).toHaveBeenCalledTimes(1);
   });
+  it.each(["claude", "codex", "opencode", "custom-claude"])(
+    "passes the schema through without altering the task on a native host (%s)",
+    async (provider) => {
+      const context = fixture('{"answer":"ready"}', false, [], provider);
+      const result = await context.run();
+      expect(result.schema.serialize!(result.data)).toEqual({ answer: "ready" });
+      expect(context.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider,
+          initialPrompt: "Answer the question",
+          outputSchema: expect.objectContaining({ required: ["answer"] }),
+        }),
+      );
+      expect(context.sendMessage).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("run workspace creation and reuse", () => {
