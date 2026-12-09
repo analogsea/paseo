@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { once } from "node:events";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { NetworkInterfaceInfo } from "node:os";
 import {
   createDaemonListeners,
@@ -20,23 +20,28 @@ test.each([
 });
 
 test("retries an occupied extra listener and serves the original HTTP handler", async () => {
-  const blocker = createTcpServer().listen(0, "127.0.0.2");
+  const blocker = createTcpServer().listen(0, "127.0.0.1");
   await once(blocker, "listening");
   const address = blocker.address();
   if (!address || typeof address === "string") throw new Error("Expected TCP");
-  const extra = `127.0.0.2:${address.port}`;
+  const extra = `127.0.0.1:${address.port}`;
   const http = createServer((_req, res) => res.end("shared"));
-  const listeners = createExtraListeners(http, 25);
+  const retryMs = 25;
+  const listeners = createExtraListeners(http, retryMs);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     await listeners.apply([extra]);
     expect(listeners.status()).toEqual([{ address: extra, state: "waiting" }]);
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    await vi.advanceTimersByTimeAsync(retryMs);
+    vi.useRealTimers();
     await expect.poll(() => listeners.status()).toEqual([{ address: extra, state: "listening" }]);
     expect(await (await fetch(`http://${extra}`)).text()).toBe("shared");
     await listeners.apply([]);
     expect(listeners.status()).toEqual([]);
     await expect(fetch(`http://${extra}`)).rejects.toThrow();
   } finally {
+    vi.useRealTimers();
     await listeners.apply([]);
     blocker.close();
   }
@@ -174,35 +179,35 @@ test("does not count an extra listener on a non-Tailscale interface in the share
 });
 
 test("re-probes a waiting Tailscale listener immediately on refreshStatus", async () => {
-  const blocker = createTcpServer().listen(0, "127.0.0.2");
+  const blocker = createTcpServer().listen(0, "127.0.0.1");
   await once(blocker, "listening");
   const bound = blocker.address();
   if (!bound || typeof bound === "string") throw new Error("Expected TCP");
-  const address = `127.0.0.2:${bound.port}`;
-  const listen = `127.0.0.1:${bound.port},${address}`;
+  const address = `127.0.0.1:${bound.port}`;
+  const listen = `[::1]:${bound.port},${address}`;
   const http = createServer((_req, res) => res.end("ok"));
   const listeners = createDaemonListeners({
     http,
     listen,
     overridden: false,
     retryMs: 60_000,
-    getMain: () => ({ type: "tcp", host: "127.0.0.1", port: bound.port }),
+    getMain: () => ({ type: "tcp", host: "::1", port: bound.port }),
     getTailscaleNetwork: () => ({
-      addresses: ["127.0.0.2"],
+      addresses: ["127.0.0.1"],
       otherAddresses: new Set(),
     }),
   });
   try {
     await listeners.apply(listen);
     expect(listeners.status()).toMatchObject({
-      tailscale: { ip: "127.0.0.2", address, state: "waiting" },
+      tailscale: { ip: "127.0.0.1", address, state: "waiting" },
       extraListeners: [{ address, state: "waiting" }],
     });
 
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
 
     expect(await listeners.refreshStatus()).toMatchObject({
-      tailscale: { ip: "127.0.0.2", address, state: "on" },
+      tailscale: { ip: "127.0.0.1", address, state: "on" },
       extraListeners: [{ address, state: "listening" }],
     });
     expect(await (await fetch(`http://${address}`)).text()).toBe("ok");
