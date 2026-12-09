@@ -1,8 +1,8 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
-import { afterEach, describe, expect, it } from "vitest";
+import type { ProviderConnection, ProviderEvent } from "@getpaseo/plugin/server/provider";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { createAntigravityProvider } from "./provider.js";
 
 const directories: string[] = [];
@@ -25,6 +25,19 @@ async function launchAgent(source: string) {
       env: { CAPTURE: path.join(directory, "requests.ndjson") },
     },
   };
+}
+
+function nextProviderEvent(
+  connection: ProviderConnection,
+  matches: (event: ProviderEvent) => boolean,
+): Promise<ProviderEvent> {
+  return new Promise((resolve) => {
+    const unsubscribe = connection.onEvent((event) => {
+      if (!matches(event)) return;
+      unsubscribe();
+      resolve(event);
+    });
+  });
 }
 
 it("uses clean agy acp command without --disable-telemetry and on_demand catalog refresh", () => {
@@ -471,106 +484,105 @@ it.each(["live", "replay"] as const)(
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
-    try {
+    onTestFinished(() => connection.close());
+    const calls = () =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "tool_call" ? [event.item] : [],
+      );
+    const ready = nextProviderEvent(
+      connection,
+      (event) => event.type === "session.ready" || event.type === "request.failed",
+    );
+    const toolsCompleted = nextProviderEvent(
+      connection,
+      () =>
+        calls().filter((call) => call.status === "completed").length === completedToolCalls.length,
+    );
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: source === "replay" ? "replay" : "skip",
+      persistence:
+        source === "replay" ? { version: 1, data: { sessionId: "agy-session" } } : undefined,
+      config: {
+        cwd: directory,
+        env: {},
+        mcpServers: {
+          paseo_get: { type: "stdio", command: "other-server" },
+          local_tools: { type: "stdio", command: "echo-mcp" },
+        },
+        settings: {},
+        persist: true,
+      },
+    });
+    expect(await ready).toMatchObject({ type: "session.ready" });
+    if (source === "live") {
       await connection.send({
-        type: "session.open",
-        requestId: "open",
+        type: "session.prompt",
         sessionId: "test",
-        history: source === "replay" ? "replay" : "skip",
-        persistence:
-          source === "replay" ? { version: 1, data: { sessionId: "agy-session" } } : undefined,
-        config: {
-          cwd: directory,
-          env: {},
-          mcpServers: {
-            paseo_get: { type: "stdio", command: "other-server" },
-            local_tools: { type: "stdio", command: "echo-mcp" },
-          },
-          settings: {},
-          persist: true,
+        prompt: {
+          clientMessageId: "exercise-tools",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Exercise tools" }] },
         },
       });
-      await expect
-        .poll(
-          () =>
-            events.find(
-              (event) => event.type === "session.ready" || event.type === "request.failed",
-            ),
-          { timeout: 4_000 },
-        )
-        .toMatchObject({ type: "session.ready" });
-      if (source === "live") {
-        await connection.send({
-          type: "session.prompt",
-          sessionId: "test",
-          prompt: {
-            clientMessageId: "exercise-tools",
-            delivery: "auto",
-            input: { type: "message", content: [{ type: "text", text: "Exercise tools" }] },
-          },
-        });
-      }
-      const calls = () =>
-        events.flatMap((event) =>
-          event.type === "timeline.item" && event.item.type === "tool_call" ? [event.item] : [],
-        );
-      await expect
-        .poll(() => calls().filter((call) => call.status === "completed").length)
-        .toBe(completedToolCalls.length);
-      const completed = Object.fromEntries(calls().map((call) => [call.id, call]));
-      expect(completed.shell.detail).toEqual({
-        type: "shell",
-        command: "printf test; exit 7",
-        output: "Command exited with code 7.\n\nCommand output:\ntest",
-        exitCode: 7,
-      });
-      expect(completed.read.detail).toEqual({
-        type: "read",
-        filePath: "/repo/probe.txt",
-        offset: 2,
-        limit: 1,
-      });
-      expect(completed.write.detail).toEqual({
-        type: "write",
-        filePath: "/repo/probe.txt",
-        content: "alpha\nbeta\ngamma\n",
-      });
-      expect(completed.edit.detail).toEqual({
-        type: "edit",
-        filePath: "/repo/probe.txt",
-        oldString: "alpha\nbeta\ngamma\n",
-        newString: "alpha\ndelta\ngamma\n",
-      });
-      expect(completed.web.detail).toEqual({
-        type: "search",
-        toolName: "web_search",
-        query: "IANA example domains",
-      });
-      expect(completed.paseo).toMatchObject({
-        name: "paseo.send_agent_prompt",
-        detail: { type: "unknown", input: { agentId: "agent-1", prompt: "Hello" }, output: null },
-      });
-      expect(completed.paseo.detail).not.toHaveProperty("input.toolSummary");
-      expect(completed.mcp).toMatchObject({
-        name: "local_tools.echo_message",
-        detail: { type: "unknown", input: { message: "hello" }, output: null },
-      });
-      expect(completed.mcp.detail).not.toHaveProperty("input.toolSummary");
-      expect(completed.ambiguous).toMatchObject({
-        name: "mcp_paseo_get_agent_status",
-        detail: { type: "unknown", input: { agentId: "agent-1" }, output: null },
-      });
-      if (source === "live") {
-        expect(calls()).toContainEqual(
-          expect.objectContaining({
-            id: "shell",
-            status: "running",
-            detail: { type: "shell", command: "printf test; exit 7" },
-          }),
-        );
-      }
-    } finally {
-      await connection.close();
+    }
+    await toolsCompleted;
+    expect(calls().filter((call) => call.status === "completed")).toHaveLength(
+      completedToolCalls.length,
+    );
+    const completed = Object.fromEntries(calls().map((call) => [call.id, call]));
+    expect(completed.shell.detail).toEqual({
+      type: "shell",
+      command: "printf test; exit 7",
+      output: "Command exited with code 7.\n\nCommand output:\ntest",
+      exitCode: 7,
+    });
+    expect(completed.read.detail).toEqual({
+      type: "read",
+      filePath: "/repo/probe.txt",
+      offset: 2,
+      limit: 1,
+    });
+    expect(completed.write.detail).toEqual({
+      type: "write",
+      filePath: "/repo/probe.txt",
+      content: "alpha\nbeta\ngamma\n",
+    });
+    expect(completed.edit.detail).toEqual({
+      type: "edit",
+      filePath: "/repo/probe.txt",
+      oldString: "alpha\nbeta\ngamma\n",
+      newString: "alpha\ndelta\ngamma\n",
+    });
+    expect(completed.web.detail).toEqual({
+      type: "search",
+      toolName: "web_search",
+      query: "IANA example domains",
+    });
+    expect(completed.paseo).toMatchObject({
+      name: "paseo.send_agent_prompt",
+      detail: { type: "unknown", input: { agentId: "agent-1", prompt: "Hello" }, output: null },
+    });
+    expect(completed.paseo.detail).not.toHaveProperty("input.toolSummary");
+    expect(completed.mcp).toMatchObject({
+      name: "local_tools.echo_message",
+      detail: { type: "unknown", input: { message: "hello" }, output: null },
+    });
+    expect(completed.mcp.detail).not.toHaveProperty("input.toolSummary");
+    expect(completed.ambiguous).toMatchObject({
+      name: "mcp_paseo_get_agent_status",
+      detail: { type: "unknown", input: { agentId: "agent-1" }, output: null },
+    });
+    if (source === "live") {
+      expect(calls()).toContainEqual(
+        expect.objectContaining({
+          id: "shell",
+          status: "running",
+          detail: { type: "shell", command: "printf test; exit 7" },
+        }),
+      );
     }
   },
 );
@@ -622,64 +634,55 @@ it("offers each model its own thinking options and opens Orchestrator with its d
     versions: [1],
     capabilities: ["session.configure"],
   });
-  const events: ProviderEvent[] = [];
-  connection.onEvent((event) => events.push(event));
-  try {
-    await connection.send({ type: "catalog", requestId: "catalog", cwd: directory });
-    await expect
-      .poll(() =>
-        events.find((event) => event.type === "catalog" || event.type === "request.failed"),
-      )
-      .toMatchObject({ type: "catalog" });
-    const catalog = events.find((event) => event.type === "catalog");
-    if (catalog?.type !== "catalog") throw new Error("Expected a catalog");
-    expect(catalog.catalog.defaultMode).toBe("full-access");
-    const thinkingByModel = Object.fromEntries(
-      catalog.catalog.models.map((model) => [
-        model.id,
-        {
-          options: model.thinkingOptions?.map((option) => option.id),
-          default: model.defaultThinkingOptionId,
-        },
-      ]),
-    );
-    expect(thinkingByModel).toEqual({
-      "gemini-4-neon": { options: ["low", "medium", "high", "xhigh"], default: "high" },
-      "gemini-4-carbon": { options: ["low", "medium", "high"], default: "high" },
-      "gemini-pro-orchestrator-neon": { options: [], default: undefined },
-      "claude-opus-5-5": { options: ["low", "medium", "high"], default: "medium" },
-    });
-
-    await connection.send({
-      type: "session.open",
-      requestId: "open",
-      sessionId: "orchestrator",
-      history: "skip",
-      config: {
-        cwd: directory,
-        model: "gemini-pro-orchestrator-neon",
-        mode: "full-access",
-        thinkingOption: thinkingByModel["gemini-pro-orchestrator-neon"]!.default,
-        env: {},
-        mcpServers: {},
-        settings: {},
-        persist: true,
+  onTestFinished(() => connection.close());
+  const catalogResponse = nextProviderEvent(
+    connection,
+    (event) => event.type === "catalog" || event.type === "request.failed",
+  );
+  await connection.send({ type: "catalog", requestId: "catalog", cwd: directory });
+  const catalog = await catalogResponse;
+  expect(catalog).toMatchObject({ type: "catalog" });
+  if (catalog.type !== "catalog") throw new Error("Expected a catalog");
+  expect(catalog.catalog.defaultMode).toBe("full-access");
+  const thinkingByModel = Object.fromEntries(
+    catalog.catalog.models.map((model) => [
+      model.id,
+      {
+        options: model.thinkingOptions?.map((option) => option.id),
+        default: model.defaultThinkingOptionId,
       },
-    });
-    await expect
-      .poll(
-        () =>
-          events.find(
-            (event) =>
-              (event.type === "session.ready" && event.sessionId === "orchestrator") ||
-              (event.type === "request.failed" && event.requestId === "open"),
-          ),
-        { timeout: 3_000 },
-      )
-      .toMatchObject({ type: "session.ready" });
-  } finally {
-    await connection.close();
-  }
+    ]),
+  );
+  expect(thinkingByModel).toEqual({
+    "gemini-4-neon": { options: ["low", "medium", "high", "xhigh"], default: "high" },
+    "gemini-4-carbon": { options: ["low", "medium", "high"], default: "high" },
+    "gemini-pro-orchestrator-neon": { options: [], default: undefined },
+    "claude-opus-5-5": { options: ["low", "medium", "high"], default: "medium" },
+  });
+
+  const sessionResponse = nextProviderEvent(
+    connection,
+    (event) =>
+      (event.type === "session.ready" && event.sessionId === "orchestrator") ||
+      (event.type === "request.failed" && event.requestId === "open"),
+  );
+  await connection.send({
+    type: "session.open",
+    requestId: "open",
+    sessionId: "orchestrator",
+    history: "skip",
+    config: {
+      cwd: directory,
+      model: "gemini-pro-orchestrator-neon",
+      mode: "full-access",
+      thinkingOption: thinkingByModel["gemini-pro-orchestrator-neon"]!.default,
+      env: {},
+      mcpServers: {},
+      settings: {},
+      persist: true,
+    },
+  });
+  expect(await sessionResponse).toMatchObject({ type: "session.ready" });
 });
 
 describe("installation", () => {
