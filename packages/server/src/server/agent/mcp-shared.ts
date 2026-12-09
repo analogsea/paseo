@@ -2,9 +2,7 @@ import { z } from "zod";
 import type { Logger } from "pino";
 
 import type { AgentPermissionRequest } from "./agent-sdk-types.js";
-import type { AgentManager, ManagedAgent, WaitForAgentResult } from "./agent-manager.js";
-import { curateAgentActivity } from "./activity-curator.js";
-import { selectItemsByProjectedLimit } from "./timeline-projection.js";
+import type { ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { serializeAgentSnapshot } from "../messages.js";
 import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
@@ -57,9 +55,6 @@ export const AgentModelSchema = z
   })
   .passthrough();
 
-// 30 seconds - surface friendly message before SDK tool timeout (~60s)
-export const AGENT_WAIT_TIMEOUT_MS = 30000;
-
 export interface ResolvedProviderModel {
   provider: AgentProvider;
   model: string | undefined;
@@ -103,84 +98,6 @@ export function resolveRequiredProviderModel(
     provider: provider,
     model,
   };
-}
-
-export interface AgentWaitWithTimeoutResult extends WaitForAgentResult {
-  /** The wait gave up while the agent was still working. */
-  timedOut: boolean;
-}
-
-/**
- * Wraps agentManager.waitForAgentEvent with a self-imposed timeout.
- * Returns a friendly message when timeout occurs, rather than letting
- * the SDK tool timeout trigger a generic "tool failed" error.
- */
-export async function waitForAgentWithTimeout(
-  agentManager: AgentManager,
-  agentId: string,
-  options?: {
-    signal?: AbortSignal;
-    waitForActive?: boolean;
-  },
-): Promise<AgentWaitWithTimeoutResult> {
-  const timeoutController = new AbortController();
-  const combinedController = new AbortController();
-
-  const timeoutId = setTimeout(() => {
-    timeoutController.abort(new Error("wait timeout"));
-  }, AGENT_WAIT_TIMEOUT_MS);
-
-  const forwardAbort = (reason: unknown) => {
-    if (!combinedController.signal.aborted) {
-      combinedController.abort(reason);
-    }
-  };
-
-  if (options?.signal) {
-    if (options.signal.aborted) {
-      forwardAbort(options.signal.reason);
-    } else {
-      options.signal.addEventListener("abort", () => forwardAbort(options.signal!.reason), {
-        once: true,
-      });
-    }
-  }
-
-  timeoutController.signal.addEventListener(
-    "abort",
-    () => forwardAbort(timeoutController.signal.reason),
-    { once: true },
-  );
-
-  try {
-    const result = await agentManager.waitForAgentEvent(agentId, {
-      signal: combinedController.signal,
-      waitForActive: options?.waitForActive,
-    });
-    return { ...result, timedOut: false };
-  } catch (error) {
-    if (error instanceof Error && error.message === "wait timeout") {
-      const snapshot = agentManager.getAgent(agentId);
-      const timeline = agentManager.getTimeline(agentId);
-      const recent = selectItemsByProjectedLimit({
-        items: timeline,
-        direction: "tail",
-        limit: 5,
-      });
-      const recentActivity = curateAgentActivity(recent.items);
-      const waitedSeconds = Math.round(AGENT_WAIT_TIMEOUT_MS / 1000);
-      const message = `Awaiting the agent timed out after ${waitedSeconds}s. This does not mean the agent failed - it is still running. Call get_agent_status to check on it, or continue with other work if you will receive a finish notification.\n\nRecent activity:\n${recentActivity}`;
-      return {
-        status: snapshot?.lifecycle ?? "idle",
-        permission: null,
-        lastMessage: message,
-        timedOut: true,
-      };
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
-  }
 }
 
 export function sanitizePermissionRequest(
