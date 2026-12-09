@@ -172,6 +172,9 @@ describe("canonical CLI surface", () => {
     const run = createCli().commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();
     expect(help).toContain("--worktree-mode <mode>");
+    expect(help).toContain("--project <id>");
+    expect(help).toContain("--no-background");
+    expect(help).toContain("--base <ref>");
     expect(help).toContain("--worktree-slug <slug>");
     expect(help).toContain("--new-branch <name>");
     expect(help).toContain("--branch <name>");
@@ -184,7 +187,6 @@ describe("canonical CLI surface", () => {
     const help = run?.helpInformation();
     expect(help).toContain("--no-wait");
     expect(help).toContain("--wait ");
-    expect(help).not.toContain("--background");
     expect(help).not.toContain("--background");
     expect(help).not.toContain("--detach");
   });

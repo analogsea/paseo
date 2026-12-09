@@ -2,11 +2,12 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { buildWorkspaceSource } from "./create.js";
+import { assertWorkspacePlacement, buildWorkspaceSource } from "./create.js";
 
 const createWorkspace = vi.fn(async () => ({
   workspace: {
     id: "ws-created",
+    projectId: "project-1",
     projectDisplayName: "Paseo",
     name: "feature",
     workspaceDirectory: "/repo/worktree",
@@ -16,9 +17,15 @@ const createWorkspace = vi.fn(async () => ({
 }));
 const close = vi.fn(async () => undefined);
 const listProjects = vi.fn(async () => ({ projects: [] }));
+const getLastServerInfoMessage = () => ({ features: { verifyAgentLaunchSettings: true } });
 
 vi.mock("../../utils/client.js", () => ({
-  connectToDaemon: vi.fn(async () => ({ createWorkspace, close, listProjects })),
+  connectToDaemon: vi.fn(async () => ({
+    createWorkspace,
+    close,
+    listProjects,
+    getLastServerInfoMessage,
+  })),
   getDaemonHost: vi.fn(() => "ws://127.0.0.1:6767"),
 }));
 
@@ -42,6 +49,7 @@ describe("workspace create source", () => {
 
     expect(createWorkspace).toHaveBeenCalledWith({
       source: { kind: "worktree", cwd: "/repo", action: "branch-off" },
+      verifyWorktreeAction: true,
       notifications: "off",
     });
     expect(result.data).toMatchObject({ workspaceId: "ws-created", notifications: "off" });
@@ -49,6 +57,33 @@ describe("workspace create source", () => {
     expect(listProjects).toHaveBeenCalledOnce();
     createWorkspace.mockClear();
     close.mockClear();
+  });
+
+  it("fails when the host reports different placement", async () => {
+    await expect(
+      runCreateCommand(
+        {
+          daemonTarget: { kind: "instance", home: "/tmp/workspace-create-test" },
+          isolation: "worktree",
+          project: "different-project",
+        },
+        {} as never,
+      ),
+    ).rejects.toMatchObject({
+      code: "WORKSPACE_PLACEMENT_MISMATCH",
+      details: expect.stringContaining("requested different-project, got project-1"),
+    });
+  });
+
+  it("compares UNC paths using the Windows rules for both spellings", () => {
+    const workspace = {
+      id: "ws-network",
+      workspaceDirectory: "\\\\server\\share\\repo",
+      workspaceKind: "worktree",
+    } as Parameters<typeof assertWorkspacePlacement>[0];
+    expect(() =>
+      assertWorkspacePlacement(workspace, { isolation: "local" }, "//server/share/repo/"),
+    ).not.toThrow();
   });
 
   it("maps local isolation to a directory workspace", () => {

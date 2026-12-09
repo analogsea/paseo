@@ -1,5 +1,6 @@
 import type {
   AgentActivityResult,
+  AgentSnapshotPayload,
   AgentDirectoryQueryRequest,
   AgentStatusResult,
   AgentListItemPayload,
@@ -108,13 +109,32 @@ export async function queryAgentDirectory(
   });
 }
 
+export async function attachWorkspacePlacement(
+  { workspaceRegistry }: Pick<AgentQueryServiceDependencies, "workspaceRegistry">,
+  snapshot: AgentSnapshotPayload,
+): Promise<AgentSnapshotPayload> {
+  if (!snapshot.workspaceId) return snapshot;
+  const workspace = await workspaceRegistry?.get(snapshot.workspaceId);
+  return workspace
+    ? {
+        ...snapshot,
+        projectId: workspace.projectId,
+        workspaceKind: workspace.kind,
+        workspaceBackground: Boolean(workspace.background),
+      }
+    : snapshot;
+}
+
 export async function getAgentStatus(input: AgentStatusServiceInput): Promise<AgentStatusResult> {
   const { dependencies, agentId } = input;
   const liveSnapshot = dependencies.agentManager.getAgent(agentId);
   if (liveSnapshot) {
     return {
       status: liveSnapshot.lifecycle,
-      snapshot: await projectLiveAgent(dependencies, liveSnapshot),
+      snapshot: await attachWorkspacePlacement(
+        dependencies,
+        await projectLiveAgent(dependencies, liveSnapshot),
+      ),
     };
   }
 
@@ -129,7 +149,10 @@ export async function getAgentStatus(input: AgentStatusServiceInput): Promise<Ag
     (provider, own) => dependencies.agentManager.effectiveOptionsFor(provider, own),
     dependencies.agentManager.getAgentBackgroundWorkSummary(record.id),
   );
-  return { status: snapshot.status, snapshot };
+  return {
+    status: snapshot.status,
+    snapshot: await attachWorkspacePlacement(dependencies, snapshot),
+  };
 }
 
 export async function getAgentActivity(

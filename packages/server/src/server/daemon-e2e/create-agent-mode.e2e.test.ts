@@ -1,9 +1,11 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, test } from "vitest";
-import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
+import { expect, test, vi } from "vitest";
 import { createDaemonTestContext } from "../test-utils/index.js";
-import { readLocalCredential } from "../local-credential.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { DaemonClient } from "../test-utils/daemon-client.js";
+import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
 
 test("an attended agent tool caller can discover and supply a cross-provider child mode", async () => {
   const artifacts = path.join(process.cwd(), ".artifacts");
@@ -95,20 +97,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
-async function connectAgentMcp(
-  daemon: { port: number; paseoHome: string },
-  callerAgentId: string,
-): Promise<Client> {
-  const mcp = new Client({ name: "agent-caller-policy-test", version: "1" });
-  const localToken = readLocalCredential(daemon.paseoHome)!;
-  await mcp.connect(
-    new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${daemon.port}/mcp/agents?callerAgentId=${callerAgentId}`),
-      { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
-    ),
-  );
-  return mcp;
-}
+type Client = ReturnType<Awaited<ReturnType<typeof createTestPaseoDaemon>>["nativeTools"]>;
 
 async function callTool(mcp: Client, name: string, args: Record<string, unknown>) {
   const result = await mcp.callTool({ name, arguments: args });
@@ -123,7 +112,7 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
   await writeFile(agy, FAKE_AGY);
   const ctx = await createDaemonTestContext({
     paseoHomeRoot: root,
-    mcpEnabled: true,
+    agentToolsEnabled: true,
     builtinPlugins: new BuiltinPluginLoader(undefined, ["antigravity-provider"]),
     providerOverrides: { antigravity: { command: [process.execPath, agy, "acp"] } },
   });
@@ -138,7 +127,7 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
     });
     // The fake client rejects Claude's mode ids at creation but accepts them as a mode change.
     await ctx.client.setAgentMode(caller.id, "plan");
-    mcp = await connectAgentMcp(ctx.daemon, caller.id);
+    mcp = ctx.daemon.nativeTools(caller.id);
 
     // Nothing has loaded the Antigravity catalog for this directory when the caller asks.
     // A legacy relative child directory resolves against the caller's cwd before cold discovery.
@@ -183,7 +172,6 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
     ]);
     expect(availableModes?.find((mode) => mode.id === "auto")?.colorTier).toBeUndefined();
   } finally {
-    await mcp?.close();
     await ctx.cleanup();
     await rm(root, { recursive: true, force: true });
   }
@@ -199,14 +187,13 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
     createDaemonTestContext({
       paseoHomeRoot: root,
       cleanup: false,
-      mcpEnabled: true,
+      agentToolsEnabled: true,
       builtinPlugins: new BuiltinPluginLoader(undefined, ["antigravity-provider"]),
       providerOverrides: { antigravity: { command: [process.execPath, agy, "acp"] } },
     });
 
   let ctx1: Awaited<ReturnType<typeof startDaemon>> | undefined;
   let ctx2: Awaited<ReturnType<typeof startDaemon>> | undefined;
-  const clients: Client[] = [];
 
   try {
     ctx1 = await startDaemon();
@@ -217,8 +204,7 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
       title: "Parent",
     });
     await ctx1.client.setAgentMode(caller.id, "acceptEdits");
-    const mcp1 = await connectAgentMcp(ctx1.daemon, caller.id);
-    clients.push(mcp1);
+    const mcp1 = ctx1.daemon.nativeTools(caller.id);
     const created = await callTool(mcp1, "create_agent", {
       provider: "antigravity/gemini",
       title: "Persisted Antigravity child",
@@ -227,7 +213,6 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
     });
     const childId = (created as { agentId: string }).agentId;
     expect((await ctx1.client.waitForFinish(childId, 5000)).status).toBe("idle");
-    await mcp1.close();
     await ctx1.cleanup();
     ctx1 = undefined;
 
@@ -235,8 +220,7 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
     ctx2 = await startDaemon();
     await ctx2.client.sendMessage(childId, "Reply with OK");
     expect((await ctx2.client.waitForFinish(childId, 5000)).status).toBe("idle");
-    const childMcp = await connectAgentMcp(ctx2.daemon, childId);
-    clients.push(childMcp);
+    const childMcp = ctx2.daemon.nativeTools(childId);
 
     expect(
       await callTool(childMcp, "set_agent_mode", { agentId: childId, modeId: "auto" }),
@@ -263,16 +247,45 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
     ).toEqual({ success: true, newMode: "plan" });
 
     // The parent's harness decides what it does to another agent's mode.
-    const parentMcp = await connectAgentMcp(ctx2.daemon, caller.id);
-    clients.push(parentMcp);
+    const parentMcp = ctx2.daemon.nativeTools(caller.id);
     expect(
       await callTool(parentMcp, "set_agent_mode", { agentId: childId, modeId: "auto" }),
     ).toEqual({ success: true, newMode: "auto" });
     expect((await ctx2.client.fetchAgent(childId))?.agent.currentModeId).toBe("auto");
   } finally {
-    await Promise.all(clients.map((client) => client.close()));
     await ctx1?.cleanup();
     await ctx2?.cleanup();
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("strict launch settings reject a provider substitution before the first prompt", async () => {
+  const onStartTurn = vi.fn();
+  const agentClients = createTestAgentClients({ onStartTurn });
+  const codex = agentClients.codex!;
+  const open = codex.createSession.bind(codex);
+  vi.spyOn(codex, "createSession").mockImplementation(async (...args) => {
+    const session = await open(...args);
+    const getInfo = session.getRuntimeInfo.bind(session);
+    session.getRuntimeInfo = async () => ({ ...(await getInfo()), model: "substituted-model" });
+    return session;
+  });
+  const daemon = await createTestPaseoDaemon({ agentClients });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    await expect(
+      client.createAgent({
+        provider: "codex",
+        cwd: daemon.paseoHome,
+        model: "gpt-5.4-mini",
+        verifyLaunchSettings: true,
+        initialPrompt: "attempted task",
+      }),
+    ).rejects.toThrow(/model: requested gpt-5.4-mini, got substituted-model/);
+    expect(onStartTurn).not.toHaveBeenCalled();
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 20_000);
