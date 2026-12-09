@@ -225,8 +225,7 @@ paseo workspace archive <workspace-id>
 
 Inside an agent session, `PASEO_WORKSPACE_ID` holds the agent's own workspace ID, so an agent can run `paseo workspace rename "$PASEO_WORKSPACE_ID" "Auth rework"` or `paseo workspace archive "$PASEO_WORKSPACE_ID"` even when other workspaces share its directory.
 
-Explicit workspace archive deletes a Paseo-owned worktree, including dirty, untracked,
-and ignored files. External directories not owned by Paseo are preserved.
+The CLI checks Paseo-owned worktrees for changes, nonignored untracked files, commits absent from remote-tracking refs, and other running agents before archiving. Use `--force` to override the checks. If changes appear after the workspace record is archived, Paseo keeps the directory and reports its path. External directories are preserved.
 
 Add `--forge <name>` to PR checkout when Paseo cannot infer the forge from the source checkout. See [Git worktrees](/docs/worktrees) for setup hooks and services.
 

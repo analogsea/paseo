@@ -132,10 +132,9 @@ describe("canonical CLI surface", () => {
     expect(help(workspace, "create")).toContain(
       "Classification does not establish Paseo ownership",
     );
-    expect(help(workspace, "archive")).toContain("dirty, untracked, and ignored files");
-    expect(help(workspace, "archive")).toContain(
-      "External directories not owned by Paseo are preserved",
-    );
+    expect(help(workspace, "archive")).toContain("--force");
+    expect(help(workspace, "archive")).toContain("unpushed commits");
+    expect(help(workspace, "archive")).toContain("External directories are preserved");
     expect(help(daemon, "run")).toContain("Foreground output streams text logs");
     expect(help(daemon, "run")).toContain("daemon start or daemon status with --json");
   });

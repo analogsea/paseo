@@ -10211,10 +10211,14 @@ export class Session {
               force: request.force,
               requestId: request.requestId,
               signal,
+              guard: request.guard,
             },
           );
         },
         request.force,
+        request.guard
+          ? JSON.stringify([request.guard.force === true, request.guard.callerAgentId])
+          : undefined,
       );
 
       if (outcome.kind === "canceled") {
