@@ -40,7 +40,7 @@ describe("bounded fork release discovery", () => {
     expect(await f.discover()).toBe("paseo-v0.1.8");
     expect(f.verifyTag.mock.calls.flat()).toEqual(["paseo-v0.1.9", "paseo-v0.1.8"]);
     expect(f.fetchBytes).toHaveBeenLastCalledWith(
-      "https://api.github.com/repos/iExalt/paseo/releases?per_page=6&page=2",
+      "https://api.github.com/repos/analogsea/paseo/releases?per_page=6&page=2",
       "the fallback release list",
     );
   });

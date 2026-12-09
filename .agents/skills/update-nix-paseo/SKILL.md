@@ -40,9 +40,11 @@ set -o pipefail
 repo=$(git rev-parse --show-toplevel)
 git -C "$repo" fetch -q origin dev
 updater_dir=$(mktemp -d /tmp/paseo-updater.XXXXXX)
-git -C "$repo" archive origin/dev 'scripts/paseo-nix-update*.mjs' packages/protocol/src |
+updater_dir=$(cd "$updater_dir" && pwd -P)
+git -C "$repo" archive origin/dev 'scripts/paseo-nix-update*.mjs' scripts/desktop-release.mjs \
+  packages/protocol/src |
   tar -x -C "$updater_dir"
-upd() { (cd "$updater_dir" && mise exec -C "$repo" -- node scripts/paseo-nix-update.mjs "$@") }
+upd() { mise exec -C "$repo" -- node "$updater_dir/scripts/paseo-nix-update.mjs" "$@"; }
 ```
 
 Run network commands with the environment's supported network permissions. Clean up

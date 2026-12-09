@@ -1,5 +1,6 @@
 import { compareForkVersions, forkVersionFromTag } from "./fork-version.ts";
-import { FORK_RELEASE_REPOSITORY } from "./release-manifest-v2.ts";
+
+export const FORK_RELEASE_GITHUB_REPOSITORY = "analogsea/paseo";
 
 const PAGE_SIZE = 6;
 const MAX_PAGES = 10;
@@ -31,7 +32,7 @@ export async function discoverVerifiedForkRelease<T>({
   const tags = new Set<string>();
   for (let page = 1; page <= MAX_PAGES; page++) {
     const bytes = await fetchBytes(
-      `https://api.github.com/repos/${FORK_RELEASE_REPOSITORY}/releases?per_page=${PAGE_SIZE}&page=${page}`,
+      `https://api.github.com/repos/${FORK_RELEASE_GITHUB_REPOSITORY}/releases?per_page=${PAGE_SIZE}&page=${page}`,
       "the fallback release list",
     );
     const releases: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
