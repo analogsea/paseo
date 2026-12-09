@@ -3286,6 +3286,7 @@ export class HostRuntimeStore {
       ports: {
         ...ports,
         observe: (agentIds, cursors) => {
+          const receipt = useNotificationReceipt.getState().receipt;
           const keepAgents = directory.captureSubscribedAgents(agentIds);
           const observation = ports.observe(agentIds, cursors);
           return {
@@ -3293,6 +3294,16 @@ export class HostRuntimeStore {
               if (answer?.agents) keepAgents(answer.agents);
               return answer;
             }),
+            confirmCurrent: (agentId) => {
+              if (
+                receipt?.serverId === serverId &&
+                receipt.agentId === agentId &&
+                receipt.preview.kind === "permission" &&
+                !receipt.synchronized
+              ) {
+                confirmNotificationReceipt(receipt);
+              }
+            },
             release: () => observation.release(),
           };
         },
