@@ -119,7 +119,7 @@ paseo run --provider codex --output-schema '{"type":"object","properties":{"summ
 
 创建 worktree 时接受 `--worktree-mode branch-off|checkout-branch|checkout-pr`，以及相应的 `--new-branch`/`--base`、`--branch` 或 `--pr-number`/`--forge` 选项。使用 `--worktree-slug` 选择托管目录的 slug。
 
-当一个已有的 Paseo Agent 运行同样的命令时，Paseo 会通过 `PASEO_AGENT_ID` 识别它。如果没有显式指定位置，新的 Agent 会成为它在同一工作区中的子 Agent。`--workspace` 可以把这个子 Agent 放到其他地方，而不改变它的父 Agent。
+[异步委派](#asynchronous-delegation)介绍了工作区位置如何影响 Agent 发起运行时的父子关系。
 
 使用 `--new-workspace` 时，可以通过 `--project <id>` 选择项目，并用 `--no-background` 让新工作区可见。
 
@@ -456,7 +456,7 @@ paseo agent update <id> --features-json '{"choice":"a,b","count":2,"custom":{"le
 
 ## 异步委派 {#asynchronous-delegation}
 
-如果 Paseo 会通知调用方，`run` 和 `send` 在启动或接受消息后返回。其他调用默认等待。使用 `--wait` 等待完成，或用 `--no-wait` 立即返回。父子关系是独立的：在受管的调用方中，`run` 默认创建子 Agent，即使在不同的 `--workspace` 中也是如此。`--relationship detached` 创建独立的工作；`--relationship subagent` 需要调用方上下文。
+如果 Paseo 会通知调用方，`run` 和 `send` 在启动或接受消息后返回。其他调用默认等待。使用 `--wait` 等待完成，或用 `--no-wait` 立即返回。Paseo Agent 调用 `run` 时，默认在自己的工作区中创建子 Agent。通过 `--workspace` 选择其他工作区，或通过 `--new-workspace` 创建新工作区时，默认创建独立的 Agent。可以用 `--relationship detached` 或 `--relationship subagent` 覆盖默认关系。指定子 Agent 时，调用方必须是 Agent。
 
 确定调用方后，`run` 默认会发送完成、错误和权限通知。`send` 默认仅在接收方是调用方的直接子 Agent 时发送这些通知。使用 `--notify-on-finish` 订阅任意接收方的通知，或用 `--no-notify-on-finish` 关闭通知。人工操作的 shell 没有父级回调。没有回调可用时，请使用 `wait`、`agent status` 或 `agent activity`；启用通知时请避免反复轮询。
 
@@ -616,7 +616,7 @@ agent_id=$("$PASEO_CLI" run --provider codex --no-wait --quiet --title api-agent
 "$PASEO_CLI" logs "$agent_id" --tail 5
 ```
 
-Agent B 默认使用 Agent A 的工作区。另一个 `--workspace` 只改变放置位置；使用 `--relationship detached` 才会改变父子关系。参阅[异步委派](#asynchronous-delegation)。
+Agent B 默认使用 Agent A 的工作区。参阅[异步委派](#asynchronous-delegation)，了解如何选择其他工作区或父子关系。
 
 简单的实现加验证循环：
 

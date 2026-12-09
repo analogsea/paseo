@@ -119,7 +119,7 @@ Accepting new work after an ambiguous interruption would create a split-brain se
 
 ## Relationships
 
-Agents launch workers with `paseo run --no-wait`. Caller-scoped creation defaults to a subagent and stamps `paseo.parent-agent-id`; `--relationship detached` explicitly selects independent work. Omit `--workspace` to use the caller's workspace, or pass an ID returned by `paseo workspace create`. Placement never changes parentage. See [CLI delegation](../../public-docs/cli.md#asynchronous-delegation) for waiting and notification behavior.
+Agents launch workers with `paseo run --no-wait`. The daemon stamps `paseo.parent-agent-id` on subagents. The CLI chooses the launch relationship from the workspace placement or the explicit `--relationship` flag. See [CLI delegation](../../public-docs/cli.md#asynchronous-delegation) for waiting and notification behavior.
 
 - **Subagents** — exist as part of the creating agent's work, appear in that agent's subagent track, and are archived with it.
 - **Detached agents** — stand on their own after an explicit detach transition, do not appear in the former parent's subagent track, and are not archived with it.

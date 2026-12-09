@@ -75,7 +75,7 @@ run and send accept one prompt source: positional text, --prompt, or --prompt-fi
 (use - for stdin). --attach accepts quoted text:, file:, github-issue:, and
 github-pr: values. Repeat --attach for multiple items.
 
-Delegation: managed run creates a subagent unless --relationship detached.
+Managed run defaults to subagent in the caller's workspace and detached in a different or new workspace. Use --relationship to override.
 agent detach <id> makes an existing subagent independent. Managed run notifies
 its caller by default. Send notifies by default for a direct child; use
 --notify-on-finish or --no-notify-on-finish to override. When Paseo will notify

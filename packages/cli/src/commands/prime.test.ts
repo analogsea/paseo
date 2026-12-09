@@ -12,7 +12,8 @@ function primeText(...args: string[]): string {
 describe("prime", () => {
   it("teaches launchers to place workers explicitly and answer their questions", () => {
     const text = primeText();
-    expect(text).toContain("--relationship detached");
+    expect(text).toContain("detached in a different or new workspace");
+    expect(text).toContain("Use --relationship to override");
     expect(text).toContain("--project <id> --no-background");
     expect(text).toContain("agent detach <id>");
     expect(text).toContain(

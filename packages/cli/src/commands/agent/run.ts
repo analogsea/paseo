@@ -14,7 +14,7 @@ import type { CreateAgentRequestOptions } from "@getpaseo/client/internal/daemon
 import { Command, Option } from "commander";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import { finishNotificationGuidance } from "../../utils/finish-notification.js";
-import { resolveCallerAgentId } from "../../utils/caller-agent.js";
+import { resolveCallerAgent } from "../../utils/caller-agent.js";
 import { connectToDaemon } from "../../utils/client.js";
 import type {
   CommandOptions,
@@ -40,7 +40,7 @@ import { assertModeBeforeWorkspaceCreate } from "./run-mode-check.js";
 
 export { resolveProviderAndModel } from "../../utils/provider-model.js";
 
-export function addRunOptions(cmd: Command): Command {
+export function addRunOptions(cmd: Command, { fork = false }: { fork?: boolean } = {}): Command {
   return (
     cmd
       .description("Create and start an agent with a task")
@@ -82,10 +82,12 @@ export function addRunOptions(cmd: Command): Command {
       )
       .option("--features-json <object>", "Set provider feature values from a JSON object")
       .addOption(
-        new Option("--relationship <relationship>", "Set the new agent relationship").choices([
-          "subagent",
-          "detached",
-        ]),
+        new Option(
+          "--relationship <relationship>",
+          fork
+            ? "Set the new agent relationship"
+            : "Agent callers default to subagent in their own workspace and detached in a different or new workspace",
+        ).choices(["subagent", "detached"]),
       )
       .option("--notify-on-finish", "Notify the calling agent when this agent finishes")
       .option("--no-notify-on-finish", "Do not notify the calling agent when this agent finishes")
@@ -542,6 +544,37 @@ function validateRunCreateIntent(
       message: "--notifications can only be set when creating a workspace",
     } satisfies CommandError;
   }
+}
+
+async function resolveRunCreateIntent(client: ConnectedDaemonClient, options: AgentRunOptions) {
+  const caller = await resolveCallerAgent(client);
+  const callerAgentId = caller?.id;
+  const runtimeCwdRequested = shouldUseExplicitRuntimeCwd(options, callerAgentId);
+  validateRunCreateIntent(
+    options,
+    callerAgentId,
+    runtimeCwdRequested,
+    client.getLastServerInfoMessage()?.features?.agentOrchestrationParity === true,
+  );
+
+  let relationship = options.relationship;
+  if (caller && !options.forkSource && relationship === undefined) {
+    const explicitWorkspaceId = options.workspace?.trim();
+    if (explicitWorkspaceId && !caller.workspaceId) {
+      throw {
+        code: "WORKSPACE_NOT_FOUND",
+        message:
+          "Could not determine the calling agent's workspace. Pass --relationship explicitly.",
+      } satisfies CommandError;
+    }
+    if (
+      resolveNewWorkspaceKind(options) ||
+      (explicitWorkspaceId && explicitWorkspaceId !== caller.workspaceId)
+    ) {
+      relationship = "detached";
+    }
+  }
+  return { callerAgentId, relationship, runtimeCwdRequested };
 }
 
 export function waitsForFinish(
@@ -1033,18 +1066,14 @@ export async function runRunCommand(
     const hasFeatureValues = Boolean(options.feature?.length) || options.featuresJson !== undefined;
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
 
-    const callerAgentId = await resolveCallerAgentId(client);
     const verifyLaunchSettings = shouldVerifyLaunchSettings(client, [
       resolvedProviderModel.model,
       thinkingOptionId,
       options.mode,
     ]);
-    const runtimeCwdRequested = shouldUseExplicitRuntimeCwd(options, callerAgentId);
-    validateRunCreateIntent(
+    const { callerAgentId, relationship, runtimeCwdRequested } = await resolveRunCreateIntent(
+      client,
       options,
-      callerAgentId,
-      runtimeCwdRequested,
-      client.getLastServerInfoMessage()?.features?.agentOrchestrationParity === true,
     );
     const workspace = await resolveRunWorkspace(
       client,
@@ -1079,7 +1108,7 @@ export async function runRunCommand(
       visible: options.background === false,
       cwd: runCwd,
       callerAgentId,
-      relationship: options.relationship,
+      relationship,
       notifyOnFinish: options.notifyOnFinish,
       runtimeCwd,
       waitTimeoutMs,

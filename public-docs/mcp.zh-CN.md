@@ -57,7 +57,7 @@ Paseo 不再提供 `/mcp/agents`，也不再向 Agent 会话注入自己的 MCP 
 
 ## 心智模型 {#mental-model}
 
-工作区决定工作在哪里进行；父子关系决定谁拥有这项工作。受管 Agent 的 `paseo run` 默认在自己的工作区中创建子 Agent。`--workspace <id>` 只改变放置位置，不改变父子关系。`--relationship detached` 显式创建独立的 Agent。`--no-wait` 只是在启动或分发之后返回，并不会让执行者脱离父级。参阅[异步委派](/docs/cli#asynchronous-delegation)。
+工作区决定工作在哪里进行。父子关系决定谁拥有这项工作。参阅[异步委派](/docs/cli#asynchronous-delegation)，了解工作区和 `--relationship` 如何影响父子关系。`--no-wait` 在启动或分发后返回，并保留启动时的关系。
 
 ## 替换外部 MCP 客户端 {#replacing-external-mcp-clients}
 
