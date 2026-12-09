@@ -80,6 +80,30 @@ describe("agent send --if-running", () => {
     else expect(sent.notifyOnFinish).toBe(expected);
   });
 
+  it.each([
+    { flag: undefined, caller: "caller", notifyOnFinish: true, foreground: false },
+    { flag: "--wait", caller: "caller", notifyOnFinish: true, foreground: true },
+    { flag: undefined, caller: "caller", notifyOnFinish: undefined, foreground: true },
+    { flag: undefined, caller: undefined, notifyOnFinish: undefined, foreground: true },
+  ])(
+    "uses the daemon notification receipt to decide whether to wait (%j)",
+    async ({ flag, caller, notifyOnFinish, foreground }) => {
+      const { sendAgentMessage, waitForFinish } = createClient();
+      vi.mocked(resolveCallerAgentId).mockResolvedValueOnce(caller);
+      sendAgentMessage.mockResolvedValueOnce({ agentId: "agent-1", notifyOnFinish });
+      const args = ["agent-1", "hello"];
+      if (flag) args.push(flag);
+      const result = await runSendCommand(
+        "agent-1",
+        "hello",
+        { ...parseSend(args), daemonTarget },
+        new Command(),
+      );
+      expect(waitForFinish).toHaveBeenCalledTimes(foreground ? 1 : 0);
+      if (!foreground) expect(result.data.message).toContain("Paseo will notify you");
+    },
+  );
+
   it("waits for the message it sent, so a held message is not reported early", async () => {
     const { sendAgentMessage, waitForFinish } = createClient();
 

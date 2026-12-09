@@ -13,6 +13,7 @@ import {
 import { collectMultiple } from "../../utils/command-options.js";
 import { connectToDaemon } from "../../utils/client.js";
 import type { AgentMessageReceipt } from "@getpaseo/client/internal/daemon-client";
+import { finishNotificationGuidance } from "../../utils/finish-notification.js";
 import { resolveCallerAgentId } from "../../utils/caller-agent.js";
 import type {
   CommandOptions,
@@ -88,6 +89,7 @@ export function addSendOptions(cmd: Command): Command {
       "Notify the calling agent when the recipient finishes (by default, only for direct children)",
     )
     .option("--no-notify-on-finish", "Do not notify the calling agent when this agent finishes")
+    .option("--wait", "Wait for completion even when the caller will be notified")
     .option("--no-wait", "Return immediately without waiting for completion");
 }
 
@@ -158,13 +160,18 @@ function buildSendResult(agentIdArg: string, state: SendWaitState): AgentSendRes
   return { agentId, status: "completed", message: "Agent completed processing the message" };
 }
 
-export function buildNoWaitResult(agentId: string, receipt: AgentMessageReceipt): AgentSendResult {
+export function buildNoWaitResult(
+  agentId: string,
+  receipt: AgentMessageReceipt,
+  willNotify = false,
+): AgentSendResult {
+  const message = sendReceiptMessage(receipt);
   return {
     agentId,
     status: receipt.deliveryStatus ?? "sent",
     ...(receipt.activeTurnBehavior ? { activeTurnBehavior: receipt.activeTurnBehavior } : {}),
     ...(receipt.disposition ? { disposition: receipt.disposition } : {}),
-    message: sendReceiptMessage(receipt),
+    message: willNotify ? `${message} ${finishNotificationGuidance}` : message,
   };
 }
 
@@ -225,13 +232,13 @@ export async function runSendCommand(
     // Wait on and report the Paseo ID the daemon resolved, not the prefix or session ID typed.
     const agentId = dispatch.agentId;
 
-    // If --no-wait, return immediately
-    if (options.wait === false) {
+    const willNotify = Boolean(callerAgentId && dispatch.notifyOnFinish);
+    if (!(options.wait ?? !willNotify)) {
       await client.close();
 
       return {
         type: "single",
-        data: buildNoWaitResult(agentId, dispatch),
+        data: buildNoWaitResult(agentId, dispatch, willNotify),
         schema: agentSendSchema,
       };
     }

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PARENT_AGENT_ID_LABEL, parentAddressLabels } from "@getpaseo/protocol/agent-labels";
-import pino from "pino";
 import { expect, test } from "vitest";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -23,6 +22,7 @@ test("waiting on a held send follows the message it sent", async () => {
       title: "Held send",
       modeId: "full-access",
     });
+    const caller = await client.createAgent({ provider: "codex", cwd: daemon.paseoHome });
     for (const behavior of ["steer", "queue"] as const) {
       await client.sendMessage(agent.id, "run sleep in the shell");
       const messageId = randomUUID();
@@ -31,10 +31,12 @@ test("waiting on a held send follows the message it sent", async () => {
         "run sleep in the shell, then say 'state saved'",
         {
           activeTurnBehavior: behavior,
+          ...(behavior === "queue" ? { sourceAgentId: caller.id } : {}),
           messageId,
         },
       );
-      expect(dispatch.disposition).toBe(behavior === "queue" ? "queued" : undefined);
+      if (behavior === "queue") expect(dispatch.deliveryStatus).toBe("queued");
+      else expect(dispatch.disposition).toBeUndefined();
       const state = await client.waitForFinish(agent.id, 20_000, { messageId });
       expect(state.status).toBe("idle");
       expect(state.lastMessage).toContain("state saved");
@@ -45,25 +47,17 @@ test("waiting on a held send follows the message it sent", async () => {
   }
 }, 60_000);
 
-// An agent's send waits two quiet seconds before dispatch, so the first turn stays open until the
-// daemon logs the follow-up as held behind it.
-test("a held send notifies its caller when its own turn finishes", async () => {
-  const notifications: string[] = [];
+test("queued sends batch in order and notify the caller when their turn finishes", async () => {
+  const notification = Promise.withResolvers<string>();
   const firstTurn = Promise.withResolvers<void>();
-  const held = Promise.withResolvers<void>();
+  const starts: string[] = [];
   const daemon = await createTestPaseoDaemon({
-    logger: pino(
-      { level: "info" },
-      {
-        write: (line: string) => {
-          if (line.includes('"agent.held_message.held"')) held.resolve();
-        },
-      },
-    ),
     agentClients: createTestAgentClients({
       onStartTurn: (prompt) => {
-        if (String(prompt).includes('kind="agent-notification"'))
-          notifications.push(String(prompt));
+        const text = String(prompt);
+        if (text.includes('kind="agent-notification"')) notification.resolve(text);
+        else if (text.includes("state saved") || text.includes("Checkpoint context"))
+          starts.push(text);
       },
       beforeTurnComplete: async (prompt) => {
         if (String(prompt).includes("First task")) await firstTurn.promise;
@@ -83,20 +77,65 @@ test("a held send notifies its caller when its own turn finishes", async () => {
     const caller = await create("Caller");
     const agent = await create("Held send");
     await client.sendMessage(agent.id, "First task");
-    await client.sendAgentMessage(agent.id, "say 'state saved'", {
+    const first = await client.sendAgentMessage(agent.id, "Checkpoint context", {
       sourceAgentId: caller.id,
       notifyOnFinish: true,
     });
-    await held.promise;
+    const second = await client.sendAgentMessage(agent.id, "say 'state saved'", {
+      sourceAgentId: caller.id,
+      notifyOnFinish: true,
+    });
+    expect(first).toMatchObject({ deliveryStatus: "queued", notifyOnFinish: true });
+    expect(second).toMatchObject({ deliveryStatus: "queued", notifyOnFinish: true });
+    expect(starts).toEqual([]);
     firstTurn.resolve();
-    await expect.poll(() => notifications.length, { timeout: 20_000 }).toBe(1);
-    expect(notifications[0]).toContain("state saved");
+    expect(await notification.promise).toContain("state saved");
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatch(/Checkpoint context[\s\S]*state saved/);
   } finally {
     firstTurn.resolve();
     await client.close();
     await daemon.close();
   }
 }, 60_000);
+
+test("an accepted notified send reports a later dispatch failure to its caller", async () => {
+  const failureNotice = Promise.withResolvers<string>();
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      beforeSetMode: async (mode) => {
+        if (mode === "plan") throw new Error("Mode change failed in provider");
+      },
+      onStartTurn: (prompt) => {
+        const text = String(prompt);
+        if (text.includes('kind="agent-notification"')) failureNotice.resolve(text);
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const create = (title: string) =>
+      client.createAgent({
+        provider: "codex",
+        cwd: daemon.paseoHome,
+        title,
+        modeId: "full-access",
+      });
+    const caller = await create("Caller");
+    const recipient = await create("Recipient");
+    const receipt = await client.sendAgentMessage(recipient.id, "Do the task", {
+      sourceAgentId: caller.id,
+      notifyOnFinish: true,
+      sessionMode: "plan",
+    });
+    expect(receipt.notifyOnFinish).toBe(true);
+    expect(await failureNotice.promise).toContain("Mode change failed in provider");
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 20_000);
 
 test("omitted finish notifications only subscribe the recipient's parent", async () => {
   const notifications: string[] = [];
@@ -123,9 +162,12 @@ test("omitted finish notifications only subscribe the recipient's parent", async
     const before = await client.sendAgentMessage(child.id, "Delegated task", {
       sourceAgentId: parent.id,
     });
-    expect(before.deliveryStatus).toBe("queued");
+    expect(before).toMatchObject({ deliveryStatus: "queued", notifyOnFinish: true });
 
-    await client.sendAgentMessage(parent.id, "Child status report", { sourceAgentId: child.id });
+    const report = await client.sendAgentMessage(parent.id, "Child status report", {
+      sourceAgentId: child.id,
+    });
+    expect(report.notifyOnFinish).toBeUndefined();
     await client.sendAgentMessage(parent.id, "Detached status report", {
       sourceAgentId: detached.id,
     });

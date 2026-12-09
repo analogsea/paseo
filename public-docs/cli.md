@@ -130,7 +130,7 @@ Use `--output-schema` to return only matching JSON output. You can pass a schema
 
 Both `run` and `send` accept one prompt source: positional text, `--prompt <text>`, or `--prompt-file <path>`. Use `--prompt-file -` to read UTF-8 stdin explicitly; stdin is not read automatically. For example, `paseo run --provider codex --prompt-file task.md --no-wait --json`.
 
-By default, `paseo run` waits for completion. Use `--no-wait` to return immediately while the agent keeps running, the same flag `paseo send` takes.
+See [asynchronous delegation](#asynchronous-delegation) for when `paseo run` and `paseo send` wait and how to override it.
 
 The old `run --background` and `-d` aliases still mean `--no-wait`. They are deprecated, hidden
 from help, and print a warning to stderr. Use `--no-wait` in scripts. Workspace visibility is
@@ -493,7 +493,7 @@ Combined updates apply mode, model, thinking, each feature, then metadata. This 
 
 ## Asynchronous delegation
 
-`run` and `send` wait by default; `--no-wait` returns after startup or dispatch acknowledgement. Parentage is independent: in a managed caller, `run` defaults to a subagent, even in a different `--workspace`. `--relationship detached` creates independent work; `--relationship subagent` requires caller context.
+`run` and `send` return after startup or acceptance when Paseo will notify the caller. Other calls wait by default. Use `--wait` for a foreground result or `--no-wait` to return immediately. Parentage is independent: in a managed caller, `run` defaults to a subagent, even in a different `--workspace`. `--relationship detached` creates independent work; `--relationship subagent` requires caller context.
 
 For a resolved caller, `run` defaults to finish, error, and permission notifications. `send` enables these notifications by default only for direct children of the caller. Use `--notify-on-finish` to subscribe for any recipient or `--no-notify-on-finish` to opt out. A human shell has no parent callback. Use `wait`, `agent status`, or `agent activity` when no callback is available; avoid repeated polling when notifications are enabled.
 
@@ -701,7 +701,7 @@ The JSON shape belongs to the command, not the output format. These existing fie
 
 | Command                                         | JSON shape and fields                                                                                                                                                                                                            |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent run --no-wait --json`                    | Object: `agentId`, `title` (nullable), `provider`, `cwd`, `status`.                                                                                                                                                              |
+| `agent run --no-wait --json`                    | Object: `agentId`, `title` (nullable), `provider`, `cwd`, `status`. Includes `guidance` when returning early with a finish notification.                                                                                         |
 | `agent ls --json`                               | Array of display summaries: `id`, `shortId`, `name`, `provider`, `thinking`, `status`, `cwd`, `created`. `provider` may include the model, `cwd` may start with `~`, and `created` is relative text.                             |
 | `agent query --json`                            | Array of rich directory entries: `id`, `title` (nullable), separate `provider` and `model`, absolute `cwd`, `createdAt`, `updatedAt`, `labels`, and optional attention fields such as `requiresAttention` and `attentionReason`. |
 | `agent status <id> --json`                      | Object: `status` and `snapshot`. Read identity and runtime settings from `snapshot.id`, `snapshot.title`, `snapshot.provider`, `snapshot.model`, and `snapshot.cwd`.                                                             |
