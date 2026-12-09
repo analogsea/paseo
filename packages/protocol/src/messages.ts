@@ -3286,6 +3286,8 @@ export const WorkspaceCreateRequestSchema = z.object({
     .regex(/^wks_[a-f0-9]{16}$/)
     .optional(),
   agent: WorkspaceInitialAgentSchema.optional(),
+  // A two-step launcher can validate its model before provisioning the workspace.
+  launchModel: z.object({ provider: AgentProviderSchema, model: z.string().min(1) }).optional(),
   subscribe: z.boolean().optional(),
   requestId: z.string(),
   idempotencyKey: z.string().min(1).max(512).optional(),
@@ -5934,6 +5936,7 @@ export const CreationSnapshotSchema = z.object({
   agent: AgentSnapshotPayloadSchema.optional(),
   error: z.string().nullable(),
   setupSkippedReason: z.string().optional(),
+  modelValidationWarning: z.string().optional(),
   errorCode: z.string().optional(),
   failedStage: z.enum(["workspace", "agent", "prompt"]).optional(),
   outcomeUnknown: z.boolean().optional(),

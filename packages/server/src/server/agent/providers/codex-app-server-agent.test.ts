@@ -290,6 +290,75 @@ describe("Codex file-change approvals", () => {
   });
 });
 
+describe("Codex model availability", () => {
+  test.each([
+    { model: "native-hidden", available: true },
+    { model: "configured", available: true },
+    { model: "missing", available: false },
+  ])("checks $model against the complete ChatGPT catalog", async ({ model, available }) => {
+    const appServer = createFakeCodexAppServer({
+      "account/read": () => ({ account: { type: "chatgpt" } }),
+      "config/read": () => ({ config: { model_provider: "openai", model: "configured" } }),
+      "account/rateLimits/read": () => ({ rateLimits: {} }),
+      "model/list": (params) =>
+        (params as { cursor?: string }).cursor
+          ? { data: [{ id: "hidden-id", model: "native-hidden" }] }
+          : { data: [{ id: "visible-id" }], nextCursor: "second-page" },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const context = {
+      signal: new AbortController().signal,
+      runActivity: <T>(_name: string, operation: () => Promise<T>) => operation(),
+    };
+    expect(await provider.checkModelAvailability({ cwd: "/workspace", model }, context)).toEqual(
+      available ? { available } : { available, models: ["visible-id", "hidden-id"] },
+    );
+    expect(appServer.requests()).toContainEqual(
+      expect.objectContaining({ method: "config/read", params: { cwd: "/workspace" } }),
+    );
+    expect(appServer.requests().some(({ method }) => method === "thread/start")).toBe(false);
+  });
+
+  test("does not reject a miss from a catalog returned offline", async () => {
+    const appServer = createFakeCodexAppServer({
+      "account/read": () => ({ account: { type: "chatgpt" } }),
+      "config/read": () => ({ config: {} }),
+      "model/list": () => ({ data: [{ id: "cached-model" }] }),
+      "account/rateLimits/read": () => {
+        throw new Error("account backend unavailable");
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    await expect(
+      provider.checkModelAvailability(
+        { cwd: "/workspace", model: "missing" },
+        {
+          signal: new AbortController().signal,
+          runActivity: (_name, operation) => operation(),
+        },
+      ),
+    ).rejects.toThrow("account backend unavailable");
+  });
+
+  test("leaves custom gateway models to Codex", async () => {
+    const appServer = createFakeCodexAppServer({
+      "account/read": () => ({ account: { type: "chatgpt" } }),
+      "config/read": () => ({ config: { model_provider: "my-gateway" } }),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    await expect(
+      provider.checkModelAvailability(
+        { cwd: "/workspace", model: "custom" },
+        {
+          signal: new AbortController().signal,
+          runActivity: (_name, operation) => operation(),
+        },
+      ),
+    ).resolves.toBeUndefined();
+    expect(appServer.requests().some(({ method }) => method === "model/list")).toBe(false);
+  });
+});
+
 describe("Codex active-turn steering admission", () => {
   test("steers an accepted turn whose native id arrives after startTurn returns", async () => {
     const appServer = createFakeCodexAppServer({

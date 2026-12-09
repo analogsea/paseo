@@ -45,7 +45,8 @@ export interface CreateAgentCommandDependencies {
   paseoHome?: string;
   worktreesRoot?: string;
   terminalManager?: TerminalManager | null;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "resolveCreateConfig">;
+  providerSnapshotManager: Pick<ProviderSnapshotManager, "resolveCreateConfig"> &
+    Partial<Pick<ProviderSnapshotManager, "validateLaunchModel">>;
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: EnsureWorkspaceForCreate;
@@ -315,6 +316,13 @@ async function resolveMcpCreateAgent(
     ? requireParentAgent(dependencies.agentManager, input.callerAgentId)
     : null;
   const cwd = resolveMcpInitialCwd(input, parentAgent);
+  const warning = await dependencies.providerSnapshotManager.validateLaunchModel?.({
+    provider,
+    model: resolvedProviderModel.model ?? input.config?.model,
+    cwd,
+    env: input.env,
+  });
+  if (warning) dependencies.logger.warn(warning);
   const workspaceIntent = {
     notifications: input.notifications,
     background: inheritWorkspaceBackground(input.background, parentAgent),

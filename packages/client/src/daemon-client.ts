@@ -611,6 +611,7 @@ function sendAgentMessageOptions(
 export interface CreateWorkspaceRequestOptions {
   verifyWorktreeAction?: boolean;
   source: WorkspaceCreateRequest["source"];
+  launchModel?: WorkspaceCreateRequest["launchModel"];
   title?: string;
   /** Plugin-owned data stored on the workspace. Needs a host with `entityMetadata`. */
   metadata?: WorkspaceCreateRequest["metadata"];
@@ -3860,7 +3861,10 @@ export class DaemonClient {
         ? await this.routeLegacyCreateConfig(config)
         : config,
     });
-    if (result.error || !result.agent) throw new Error(result.error ?? "Agent creation failed");
+    if (result.error || !result.agent) {
+      const code = result.creation?.errorCode ?? result.errorCode;
+      throw Object.assign(new Error(result.error ?? "Agent creation failed"), code ? { code } : {});
+    }
     return result.agent;
   }
 

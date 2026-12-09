@@ -1043,6 +1043,7 @@ interface CodexModel {
 }
 
 const CodexModelListResponseSchema = z.object({
+  nextCursor: z.string().nullish(),
   data: z
     .array(
       z.object({
@@ -4090,8 +4091,13 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error("Update Codex to 0.121.0 or newer to apply agent instruction updates.");
       }
 
-      this.speedModels =
-        CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
+      try {
+        this.speedModels =
+          CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
+      } catch (error) {
+        this.logger.debug({ err: error }, "Codex model catalog unavailable for speed discovery");
+        this.speedModels = [];
+      }
       this.normalizeSpeed();
       await this.loadResolvedConfig();
       await this.loadCollaborationModes();
@@ -8652,6 +8658,85 @@ export class CodexAppServerAgentClient implements AgentClient {
       : DEFAULT_CODEX_MODE_ID;
   }
 
+  async checkModelAvailability(
+    input: { cwd: string; model: string },
+    context: ProviderRefreshContext,
+  ): Promise<{ available: true } | { available: false; models: string[] } | undefined> {
+    const environment = buildCodexAppServerEnv(this.runtimeSettings);
+    if (
+      this.customProviderConfig() ||
+      environment.OPENAI_BASE_URL ||
+      environment.CODEX_OSS_BASE_URL
+    ) {
+      return;
+    }
+    const client = await runProviderRefreshActivity(context, "app-server.start", () =>
+      this.startAppServer({ signal: context.signal }),
+    );
+    let disposePromise: Promise<void> | undefined;
+    const dispose = () => (disposePromise ??= client.dispose());
+    const handleAbort = () => void dispose().catch(() => undefined);
+    context.signal.addEventListener("abort", handleAbort, { once: true });
+    try {
+      context.signal.throwIfAborted();
+      const [accountResult, configResult] = await runProviderRefreshActivity(
+        context,
+        "account and config",
+        () =>
+          Promise.all([
+            client.request("account/read", { refreshToken: false }),
+            client.request("config/read", { cwd: input.cwd }),
+          ]),
+      );
+      const account = toObjectRecord(toObjectRecord(accountResult)?.account);
+      const config = toObjectRecord(toObjectRecord(configResult)?.config);
+      if (!config) throw new Error("Codex config/read returned no configuration");
+      if (!account) throw new Error("Codex account/read returned no authenticated account");
+      // API keys and custom gateways can serve IDs absent from Codex's list.
+      if (account.type !== "chatgpt" || !usesBuiltinCodexCatalog(config)) return;
+      if (config.model === input.model) return { available: true };
+
+      const result = await this.findCatalogModel(client, input.model, context);
+      if (!result.available) {
+        // Codex can return bundled or cached rows when offline. Confirm the account
+        // can reach the backend before treating a catalog miss as definitive.
+        await runProviderRefreshActivity(context, "account/rateLimits/read", () =>
+          client.request("account/rateLimits/read", {}),
+        );
+      }
+      return result;
+    } finally {
+      context.signal.removeEventListener("abort", handleAbort);
+      await dispose();
+    }
+  }
+
+  private async findCatalogModel(
+    client: CodexAppServerClient,
+    modelId: string,
+    context: ProviderRefreshContext,
+  ): Promise<{ available: true } | { available: false; models: string[] }> {
+    const modelIds = new Set<string>();
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const response = await runProviderRefreshActivity(context, "model/list", () =>
+        client.request("model/list", { includeHidden: true, cursor }),
+      );
+      const page = CodexModelListResponseSchema.parse(response);
+      if (!page.data) throw new Error("Codex model/list returned no catalog");
+      for (const model of page.data) {
+        if (model.id === modelId || model.model === modelId) return { available: true };
+        modelIds.add(model.id);
+      }
+      cursor = page.nextCursor ?? undefined;
+      if (cursor && cursors.has(cursor)) throw new Error("Codex model/list repeated a cursor");
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    if (!modelIds.size) throw new Error("Codex model/list returned an empty catalog");
+    return { available: false, models: [...modelIds] };
+  }
+
   private async fetchModelsFromAppServer(
     context?: ProviderRefreshContext,
   ): Promise<AgentModelDefinition[]> {
@@ -8769,6 +8854,14 @@ interface CodexModelBuildContext {
   configuredDefaultModelId: string | undefined;
   configuredDefaultThinkingOptionId: string | undefined;
   hasConfiguredDefaultModel: boolean;
+}
+
+function usesBuiltinCodexCatalog(config: Record<string, unknown>): boolean {
+  return (
+    (config.model_provider == null || config.model_provider === "openai") &&
+    !config.model_catalog_json &&
+    !config.openai_base_url
+  );
 }
 
 function buildCodexModelDefinition(

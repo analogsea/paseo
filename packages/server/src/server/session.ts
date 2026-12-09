@@ -5657,6 +5657,8 @@ export class Session {
           const record = await this.agentStorage.get(id);
           return record ? this.buildStoredAgentPayload(record) : null;
         },
+        validateModel: () =>
+          this.validateSessionLaunchModel({ ...request, type: "create_agent_request" }),
         createAgent: async (id, _workspace, onReady) => {
           try {
             return await this.createSessionAgent(
@@ -5711,6 +5713,33 @@ export class Session {
     }
   }
 
+  private workspaceLaunchModelValidator(
+    request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
+  ): (() => Promise<string | undefined>) | undefined {
+    const agent = request.agent;
+    if (
+      (agent || request.launchModel) &&
+      !this.authorization.allowsPermission("workspace.write") &&
+      !this.authorization.allowsPermission("hub.execute")
+    ) {
+      throw new Error("Session is not authorized to create an agent");
+    }
+    const launchModel = agent
+      ? { provider: agent.config.provider, model: agent.config.model, env: agent.env }
+      : request.launchModel;
+    if (!launchModel?.model) return;
+    return async () => {
+      const cwd =
+        request.source.kind === "directory"
+          ? request.source.path
+          : await resolveWorktreeSourceCwd(request.source, this.projectRegistry);
+      return this.providerSnapshotManager.validateLaunchModel({
+        ...launchModel,
+        cwd: agent?.config.cwd ?? cwd,
+      });
+    };
+  }
+
   private async handleWorkspaceCreation(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     source?: object,
@@ -5724,13 +5753,7 @@ export class Session {
         )
       : undefined;
     try {
-      if (
-        request.agent &&
-        !this.authorization.allowsPermission("workspace.write") &&
-        !this.authorization.allowsPermission("hub.execute")
-      ) {
-        throw new Error("Session is not authorized to create an agent");
-      }
+      const validateModel = this.workspaceLaunchModelValidator(request);
       const agentInput = request.agent;
       assertCursorSkillTarget(
         agentInput?.attachments,
@@ -5752,6 +5775,7 @@ export class Session {
           hasAgent: Boolean(agentInput),
           hasPrompt: hasInitialCreationPrompt(agentInput),
           exists: this.creationResourceExists,
+          validateModel,
           provision: async (id) => {
             const descriptor = await this.createRequestedWorkspace(
               {
@@ -5864,6 +5888,8 @@ export class Session {
         if (!record) throw new Error("Previously created agent no longer exists");
         agent = this.buildStoredAgentPayload(record);
       } else {
+        const warning = await this.validateSessionLaunchModel(msg);
+        if (warning) this.sessionLogger.warn(warning);
         ({ agent } = await this.createSessionAgent(msg));
       }
       this.emit({
@@ -5876,7 +5902,11 @@ export class Session {
         },
       });
     } catch (error) {
-      const wireError = error instanceof SessionRequestError ? error : toWorktreeWireError(error);
+      const wireError =
+        error instanceof SessionRequestError ||
+        (error instanceof Error && "code" in error && error.code === "UNKNOWN_MODEL")
+          ? { message: error.message, code: String(error.code) }
+          : toWorktreeWireError(error);
       this.sessionLogger.error({ err: error }, "Failed to create agent");
       this.emit({
         type: "status",
@@ -5897,6 +5927,24 @@ export class Session {
         },
       });
     }
+  }
+
+  private async validateSessionLaunchModel(
+    request: CreateAgentRequestMessage,
+  ): Promise<string | undefined> {
+    if (!request.config.model) return;
+    this.validatePublicAgentWorkspaceIntent(request);
+    const caller = await this.resolveCreationCaller(request.callerAgentId);
+    const workspaceId = request.workspaceId ?? caller?.workspaceId;
+    const runtimeCwd = await this.resolveSessionRuntimeCwd(request);
+    const workspace =
+      workspaceId && !runtimeCwd ? await this.workspaceRegistry.get(workspaceId) : null;
+    return this.providerSnapshotManager.validateLaunchModel({
+      provider: request.config.provider,
+      model: request.config.model,
+      cwd: runtimeCwd ?? workspace?.cwd ?? request.config.cwd,
+      env: request.env,
+    });
   }
 
   private validatePublicAgentWorkspaceIntent(request: CreateAgentRequestMessage): void {

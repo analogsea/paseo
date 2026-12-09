@@ -752,15 +752,65 @@ export class ProviderSnapshotManager {
     }
   }
 
+  async validateLaunchModel(input: {
+    provider: AgentProvider;
+    model?: string | null;
+    cwd: string;
+    env?: Record<string, string>;
+  }): Promise<string | undefined> {
+    const model = input.model;
+    const definition = this.generation.definitions[input.provider];
+    // Derived and overridden providers can have a catalog that differs from their runtime.
+    if (!model || !definition?.enabled || definition.derivedFromProviderId || input.env) return;
+    const client = this.ensureClient(input.provider, definition);
+    const checkModelAvailability = client.checkModelAvailability?.bind(client);
+    if (!checkModelAvailability) return;
+
+    const warning = `Could not verify model '${model}' for provider '${input.provider}' because its model catalog was unavailable. Continuing with the requested model.`;
+    let result;
+    try {
+      const entry = await this.getProvider({
+        provider: input.provider,
+        cwd: input.cwd,
+        wait: false,
+      });
+      if (entry.models?.some((row) => row.id === model || row.aliases?.includes(model))) return;
+
+      result = await runProviderRefreshWithDeadline({
+        label: definition.label,
+        timeoutMs: Math.min(this.refreshTimeoutMs, 5_000),
+        signal: this.stopped.signal,
+        operation: (context) =>
+          checkModelAvailability({ cwd: expandTilde(input.cwd), model }, context),
+      });
+    } catch (error) {
+      this.logger.debug({ err: error, provider: input.provider }, "Model validation unavailable");
+      return warning;
+    }
+    if (result?.available === false) {
+      throw Object.assign(
+        new Error(
+          `Unknown model '${model}' for provider '${input.provider}'. Available models include: ${result.models.slice(0, 5).join(", ")}.`,
+        ),
+        { code: "UNKNOWN_MODEL" },
+      );
+    }
+  }
+
   async resolveCreateConfig(
     input: ResolveProviderCreateConfigOptions,
   ): Promise<ResolvedProviderCreateConfig> {
-    const entry = await this.getReadyProvider({
-      cwd: input.cwd,
-      provider: input.provider,
-      wait: true,
-    });
+    const request = { cwd: input.cwd, provider: input.provider, wait: true };
     const definition = this.requireProvider(input.provider);
+    const snapshot = await this.getProvider(request);
+    const allowCatalogFailure =
+      snapshot.enabled &&
+      snapshot.status === "error" &&
+      this.ensureClient(input.provider, definition).checkModelAvailability;
+    const entry =
+      (snapshot.status === "ready" && snapshot.enabled) || allowCatalogFailure
+        ? snapshot
+        : await this.getReadyProvider(request);
     const parent = input.parent ? this.resolveParent(input.parent) : null;
     return definition.resolveCreateConfig({
       provider: input.provider,
@@ -768,7 +818,7 @@ export class ProviderSnapshotManager {
       providerOptions: input.providerOptions,
       parent,
       unattended: input.unattended || parent?.isUnattended === true,
-      availableModes: entry.modes ?? [],
+      availableModes: entry.modes ?? definition.modes ?? [],
     });
   }
 
