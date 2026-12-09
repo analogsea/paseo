@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, writeFile, rm, readFile, lstat, utimes } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, readFile, lstat, realpath, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, test } from "vitest";
@@ -346,7 +346,7 @@ test.skipIf(process.platform === "win32")(
     try {
       execFileSync("git", ["init", "-b", "main"], { cwd });
       const { worktreeRoot } = await import("./git.js");
-      expect(await worktreeRoot(cwd)).toBe(cwd);
+      expect(await worktreeRoot(cwd)).toBe(await realpath(cwd));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
