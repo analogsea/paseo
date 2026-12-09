@@ -1485,6 +1485,7 @@ async function listExactGitWorktreePaths(cwd: string): Promise<Set<string> | nul
 }
 
 export interface DeletePaseoWorktreeOptions {
+  protectChanges?: boolean;
   cwd: string | null;
   worktreePath?: string;
   teardownCwds?: string[];
@@ -1566,6 +1567,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   worktreeManagers,
   worktreeManagerPluginId,
   removeReason = "archive",
+  protectChanges = false,
   untrusted = false,
   signal,
 }: DeletePaseoWorktreeOptions): Promise<void> {
@@ -1616,6 +1618,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
       worktreeManagerPluginId,
       removeReason,
       untrusted,
+      force: !protectChanges,
       signal,
     });
     if (removedByPlugin) {
@@ -1624,22 +1627,39 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     }
   }
 
+  if (protectChanges) return removeCleanGitWorktree(cwd, resolvedWorktree);
+
   if (cwd) {
     try {
-      await runGitCommand(["worktree", "remove", resolvedWorktree, "--force"], {
+      await runGitCommand(["worktree", "remove", "--force", "--", resolvedWorktree], {
         cwd,
         timeout: 120_000,
       });
     } catch {
-      // `git worktree remove` fails if the admin dir is already gone (e.g. a
-      // prior archive attempt removed it before the working tree could be
-      // fully cleaned up), or if the repo root has moved. Fall through to the
-      // rm retry loop below so the operation stays idempotent.
+      // The checkout can exist after Git's admin directory is gone. Retry filesystem removal.
     }
   }
-
   await removeDirectoryWithRetries(resolvedWorktree);
   await pruneWorktreesBestEffort(cwd);
+}
+
+async function removeCleanGitWorktree(cwd: string | null, worktreePath: string): Promise<void> {
+  if (!cwd) {
+    if (await pathExists(worktreePath)) {
+      throw new Error(
+        `Cannot safely remove Git worktree ${worktreePath} without its repository root.`,
+      );
+    }
+    return;
+  }
+  try {
+    await runGitCommand(
+      ["-c", "status.showUntrackedFiles=all", "worktree", "remove", "--", worktreePath],
+      { cwd, timeout: 120_000 },
+    );
+  } catch (error) {
+    if (await pathExists(worktreePath)) throw error;
+  }
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
@@ -1697,6 +1717,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   worktreeManagerPluginId?: string | null;
   removeReason: "archive" | "rollback";
   untrusted: boolean;
+  force: boolean;
   signal?: AbortSignal;
 }): Promise<boolean> {
   const {
@@ -1707,6 +1728,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
     worktreeManagerPluginId,
     removeReason,
     untrusted,
+    force,
     signal,
   } = options;
   for (const teardownCwd of teardownCwds ?? [resolvedWorktree]) {
@@ -1741,7 +1763,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       path: resolvedWorktree,
       branch,
       reason: removeReason,
-      force: true,
+      force,
       untrusted,
     },
     { preferredPluginId: effectiveManagerPluginId, signal },

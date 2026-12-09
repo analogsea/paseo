@@ -28,6 +28,7 @@ import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
+import { isRealpathInsideRoot } from "../../utils/path.js";
 import {
   AGENT_LIFECYCLE_STATUSES,
   type AgentLifecycleStatus,
@@ -1131,6 +1132,7 @@ export class AgentManager {
   // Agents an archive is stopping: a send that arrives meanwhile fails instead of starting a
   // turn the archive then kills.
   private readonly archivingAgentIds = new Set<string>();
+  private readonly guardedArchivePaths = new Map<string, ReadonlySet<string>>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
   private agentToolsEnabled = true;
@@ -3582,8 +3584,32 @@ export class AgentManager {
 
   private assertNotArchiving(agentId: string): void {
     this.assertAdmittingTurns();
-    if (this.archivingAgentIds.has(agentId)) {
+    if (this.archivingAgentIds.has(agentId) || this.isInGuardedArchive(agentId)) {
       throw new Error(`Agent ${agentId} is being archived`);
+    }
+  }
+
+  private isInGuardedArchive(agentId: string): boolean {
+    if (this.guardedArchivePaths.size === 0) return false;
+    const agent = this.agents.get(agentId);
+    if (!agent) return false;
+    for (const [path, workspaces] of this.guardedArchivePaths) {
+      if (workspaces.has(agent.workspaceId ?? "") || isRealpathInsideRoot(path, agent.cwd))
+        return true;
+    }
+    return false;
+  }
+
+  async whileGuardingArchive<T>(
+    path: string,
+    workspaceIds: string[],
+    work: () => Promise<T>,
+  ): Promise<T> {
+    this.guardedArchivePaths.set(path, new Set(workspaceIds));
+    try {
+      return await work();
+    } finally {
+      this.guardedArchivePaths.delete(path);
     }
   }
 

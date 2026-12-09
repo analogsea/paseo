@@ -3626,12 +3626,14 @@ export class DaemonClient {
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
+    guard?: { force?: boolean; callerAgentId?: string },
   ): Promise<ArchiveWorkspacePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "archive_workspace_request",
         workspaceId,
+        ...(guard === undefined ? {} : { guard }),
       },
       responseType: "archive_workspace_response",
       // Archive may wait for a queued checkout operation and then run teardown/manager removal,

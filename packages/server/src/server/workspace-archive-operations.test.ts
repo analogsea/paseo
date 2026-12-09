@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import { type ArchiveResult, WorkspaceArchiveCanceledError } from "./workspace-archive-service.js";
@@ -415,4 +415,29 @@ describe("WorkspaceArchiveOperations", () => {
     await expect(second).resolves.toBe("second");
     expect(order).toEqual(["a1-start", "b", "a1-end", "a2"]);
   });
+});
+
+test("different safety controls do not join an in-progress archive", async () => {
+  const operations = new WorkspaceArchiveOperations();
+  const running = Promise.withResolvers<{
+    archivedAgentIds: string[];
+    archivedWorkspaceIds: string[];
+    removedDirectory: boolean;
+  }>();
+  const archive = operations.archive("workspace", () => running.promise, "protected");
+  const another = vi.fn(async () => ({
+    archivedAgentIds: [],
+    archivedWorkspaceIds: [],
+    removedDirectory: true,
+  }));
+  await expect(operations.archive("workspace", another, "forced")).rejects.toThrow(
+    "different safety options",
+  );
+  expect(another).not.toHaveBeenCalled();
+  running.resolve({
+    archivedAgentIds: [],
+    archivedWorkspaceIds: ["workspace"],
+    removedDirectory: false,
+  });
+  await expect(archive).resolves.toMatchObject({ kind: "archived" });
 });

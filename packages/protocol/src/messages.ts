@@ -3261,6 +3261,9 @@ export const ProjectGithubCloneRequestSchema = z.object({
 export const ArchiveWorkspaceRequestSchema = z.object({
   type: z.literal("archive_workspace_request"),
   workspaceId: z.string(),
+  guard: z
+    .object({ force: z.boolean().optional(), callerAgentId: z.string().optional() })
+    .optional(),
   requestId: z.string(),
 });
 
@@ -4516,6 +4519,7 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceRecovery: z.boolean().optional(),
         // COMPAT(workspaceArchiveUndo): added in v0.15.3, remove gate after 2027-05-06.
         workspaceArchiveUndo: z.boolean().optional(),
+        guardedWorkspaceArchive: z.boolean().optional(),
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: z.boolean().optional(),
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
@@ -5576,6 +5580,7 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     canceled: z.boolean().optional(),
     archivedAgentIds: z.array(z.string()).optional(),
     removedDirectory: z.boolean().optional(),
+    directoryLeftBehind: z.object({ path: z.string(), reason: z.string() }).optional(),
   }),
 });
 

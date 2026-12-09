@@ -208,6 +208,8 @@ paseo workspace archive <workspace-id>
 
 在 Agent 会话中，`PASEO_WORKSPACE_ID` 保存该 Agent 自己的工作区 ID。即使其他工作区共享同一个目录，Agent 也可以运行 `paseo workspace rename "$PASEO_WORKSPACE_ID" "Auth rework"` 或 `paseo workspace archive "$PASEO_WORKSPACE_ID"`。
 
+CLI 在归档 Paseo 自有的 worktree 之前，会检查本地改动、未被忽略的未跟踪文件、远程跟踪引用中不存在的提交，以及其他正在运行的 Agent。使用 `--force` 可跳过这些检查。如果工作区记录已归档后出现新改动，Paseo 会保留目录并报告路径。外部目录会保留。
+
 当 Paseo 无法从源检出推断代码托管平台时，为 PR 检出添加 `--forge <name>`。setup 钩子和服务见 [Git worktree](/docs/worktrees)。
 
 ### 更新工作区设置 {#update-workspace-settings}

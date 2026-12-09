@@ -107,9 +107,13 @@ export function createWorkspaceCommand(): Command {
     workspace
       .command("archive")
       .description("Archive a workspace and everything it owns")
+      .option(
+        "--force",
+        "Archive even if the worktree has local changes, unpushed commits, or running agents",
+      )
       .addHelpText(
         "after",
-        "\nExplicit archive deletes a Paseo-owned worktree, including dirty, untracked, and ignored files. External directories not owned by Paseo are preserved.\n\nArchiving your own workspace can terminate the invoking shell before a result is printed. Send the handoff first; use an external session for cleanup and verification.",
+        "\nArchive removes a Paseo-owned worktree only when it has no local changes, untracked non-ignored files, unpushed commits, or other running agents. --force overrides these checks. External directories are preserved.\n\nArchiving your own workspace can terminate the invoking shell before a result is printed. Send the handoff first; use an external session for cleanup and verification.",
       )
       .argument("<workspace-id>", "Workspace id"),
   ).action(withOutput(runArchiveCommand));
