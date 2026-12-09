@@ -572,6 +572,8 @@ describeIfZsh("login shell env", () => {
     homes.add(home);
     const binDir = path.join(home, "tools");
     await mkdir(binDir);
+    // User startup files still run, while system startup files can change PATH on this host.
+    await writeFile(path.join(home, ".zshenv"), "unsetopt GLOBAL_RCS\n");
     await writeFile(path.join(home, ".zprofile"), 'export PATH="$HOME/tools:$PATH"\n');
     const env = createEnv(home);
     const logger = new RecordingLoginShellLogger();

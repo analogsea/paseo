@@ -109,7 +109,7 @@ function gitService() {
 }
 
 beforeEach(async () => {
-  tmpDir = mkdtempSync(path.join(os.tmpdir(), "workspace-provisioning-"));
+  tmpDir = mkdtempSync(path.join(realpathSync(os.tmpdir()), "workspace-provisioning-"));
   gitRoots = new Set();
   gitBranches = new Map();
   checkoutFailure = null;
