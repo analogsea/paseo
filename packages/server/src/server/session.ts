@@ -613,7 +613,10 @@ export interface SessionOptions {
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
   finishSubscriptions?: () => FinishSubscriptions;
-  creationService: Pick<CreationService, "create" | "subscribe">;
+  creationService: Pick<
+    CreationService,
+    "create" | "subscribe" | "readCompletedWorkspaceLaunchModel"
+  >;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
   workspaceBaseBranch?: WorkspaceBaseBranchService;
@@ -1031,7 +1034,10 @@ export class Session {
   private readonly serverId: string | undefined;
   private readonly finishSubscriptions: (() => FinishSubscriptions) | undefined;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
-  private readonly creationService: Pick<CreationService, "create" | "subscribe">;
+  private readonly creationService: Pick<
+    CreationService,
+    "create" | "subscribe" | "readCompletedWorkspaceLaunchModel"
+  >;
 
   constructor(options: SessionOptions) {
     const {
@@ -5658,8 +5664,10 @@ export class Session {
           const record = await this.agentStorage.get(id);
           return record ? this.buildStoredAgentPayload(record) : null;
         },
-        validateModel: () =>
-          this.validateSessionLaunchModel({ ...request, type: "create_agent_request" }),
+        validateModel: async () => {
+          if (await this.matchesWorkspaceModelPreflight(request)) return;
+          return this.validateSessionLaunchModel({ ...request, type: "create_agent_request" });
+        },
         createAgent: async (id, _workspace, onReady) => {
           try {
             return await this.createSessionAgent(
@@ -5803,6 +5811,7 @@ export class Session {
             return {
               workspace: descriptor,
               modelValidationWarning,
+              launchModel: request.agent ? undefined : request.launchModel,
               setupSkippedReason: workspace?.untrustedSource
                 ? formatWorkspaceAutomationBlockedMessage(workspace.untrustedSource)
                 : undefined,
@@ -5938,6 +5947,22 @@ export class Session {
         },
       });
     }
+  }
+
+  private async matchesWorkspaceModelPreflight(request: AgentCreateRequest): Promise<boolean> {
+    const { agentId, modelPreflightKey, workspaceId, config } = request;
+    if (!agentId || !modelPreflightKey || !workspaceId || request.env || request.runtimeCwd) {
+      return false;
+    }
+    const preflight = await this.creationService.readCompletedWorkspaceLaunchModel(
+      modelPreflightKey,
+      workspaceId,
+    );
+    return (
+      preflight?.agentId === agentId &&
+      preflight.provider === config.provider &&
+      preflight.model === config.model
+    );
   }
 
   private async validateSessionLaunchModel(

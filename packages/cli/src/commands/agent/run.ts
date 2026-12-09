@@ -25,6 +25,7 @@ import type {
 } from "../../output/index.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
 import { lookup } from "mime-types";
 import { parseDuration } from "../../utils/duration.js";
 import { collectMultiple } from "../../utils/command-options.js";
@@ -681,6 +682,7 @@ function parseKeyValueFlags(
 // createAgent's legacy cwd->workspace fallback.
 interface RunWorkspace {
   modelValidationWarning?: string;
+  modelPreflight?: Pick<CreateAgentRequestOptions, "agentId" | "modelPreflightKey">;
   background?: boolean;
   isolation?: AgentRunResult["isolation"];
   id?: string;
@@ -779,7 +781,8 @@ async function createRunWorkspace(
   const result = await client.createWorkspace({
     source,
     ...guardWorktreeAction(client, source),
-    ...(model && !options.env?.length ? { launchModel: { provider, model } } : {}),
+    launchModel:
+      model && !options.env?.length ? { provider, model, agentId: randomUUID() } : undefined,
     callerAgentId,
     notifications,
     background: options.background === false ? false : undefined,
@@ -825,6 +828,7 @@ async function createRunWorkspace(
   return {
     id: result.workspace.id,
     modelValidationWarning,
+    modelPreflight: workspaceModelPreflight(result.creation),
     cwd: result.workspace.workspaceDirectory ?? cwd,
     isolation: result.workspace.workspaceKind === "worktree" ? "worktree" : "local",
     background: result.workspace.background ?? false,
@@ -911,6 +915,14 @@ function agentCreateOptions(
   };
 }
 
+function workspaceModelPreflight(
+  snapshot: Awaited<ReturnType<ConnectedDaemonClient["createWorkspace"]>>["creation"],
+): RunWorkspace["modelPreflight"] {
+  return snapshot?.launchModel?.agentId
+    ? { agentId: snapshot.launchModel.agentId, modelPreflightKey: snapshot.idempotencyKey }
+    : undefined;
+}
+
 function reportModelValidationWarning(warning: string | undefined): string | undefined {
   if (warning) console.error(`Warning: ${warning}`);
   return warning;
@@ -923,6 +935,7 @@ async function createRunAgent(
   let warning = request.workspace.modelValidationWarning;
   const agent = await request.client.createAgent({
     ...options,
+    ...request.workspace.modelPreflight,
     onEvent: ({ agent: readyAgent, modelValidationWarning }) => {
       if (readyAgent) request.onAgentCreated(readyAgent);
       if (modelValidationWarning && warning !== modelValidationWarning) {

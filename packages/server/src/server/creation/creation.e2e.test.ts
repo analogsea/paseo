@@ -52,7 +52,7 @@ test("model preflight rejects both run commands without provisioning, and fails 
   clients.codex.checkModelAvailability = checkModelAvailability;
   const daemon = await createCreationDaemon({ agentClients: clients });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  const launch = (command: string[], model: string, provider = "codex") =>
+  const launch = (command: string[], model: string, provider = "codex", args: string[] = []) =>
     promisify(execFile)(
       process.execPath,
       [
@@ -69,6 +69,7 @@ test("model preflight rejects both run commands without provisioning, and fails 
         daemon.staticDir,
         "--no-wait",
         "--json",
+        ...args,
         "model preflight test",
       ],
       {
@@ -128,6 +129,18 @@ test("model preflight rejects both run commands without provisioning, and fails 
     const custom = await launch(["run"], "my/custom-model", "opencode");
     expect(JSON.parse(custom.stdout)).toMatchObject({ model: "my/custom-model" });
     expect(custom.stderr).not.toContain("Could not verify model");
+
+    await initializeSetupRepository(daemon.staticDir);
+    const worktree = await launch(["run"], "missing", "codex", [
+      "--new-workspace",
+      "worktree",
+      "--base",
+      "main",
+    ]);
+    expect(JSON.parse(worktree.stdout)).toMatchObject({ model: "missing", isolation: "worktree" });
+    expect(worktree.stderr).toContain(
+      "Could not verify model 'missing' before creating the worktree",
+    );
   } finally {
     await client.close();
     await daemon.close();

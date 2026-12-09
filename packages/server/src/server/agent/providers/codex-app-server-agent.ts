@@ -48,7 +48,7 @@ import { importSessionFromPersistence } from "../provider-session-import.js";
 import { runProviderRefreshActivity } from "../provider-refresh-deadline.js";
 import type { Logger } from "pino";
 
-import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
+import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Dirent } from "node:fs";
 import fs from "node:fs/promises";
@@ -90,7 +90,7 @@ import {
   probeExecutable,
 } from "../../../executable-resolution/executable-resolution.js";
 import { createPathEquivalenceMatcher } from "../../../utils/path.js";
-import { spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
+import { execCommand, spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
 import { extractCodexTerminalSessionId, nonEmptyString } from "./tool-call-mapper-utils.js";
 import {
   buildCodexControls,
@@ -349,6 +349,7 @@ interface CodexAppServerProcessPort {
 
 interface CodexAppServerAgentDeps {
   appServerProcess?: CodexAppServerProcessPort;
+  readBundledModelSlugs?: (signal: AbortSignal) => Promise<string[]>;
   environment?: Record<string, string>;
   /** Where update checks learn the newest release; defaults to Codex's own release sources. */
   lookupLatestRelease?: LatestReleaseLookup;
@@ -1044,11 +1045,12 @@ interface CodexModel {
 
 // Codex reuses a provider catalog for up to five minutes.
 const CODEX_MODEL_CACHE_TTL_MS = 5 * 60_000;
+const CodexModelSlugsSchema = z.array(z.object({ slug: z.string() }));
 const CodexModelsCacheSchema = z.object({
   fetched_at: z.string(),
   identity: z.string().min(1),
   client_version: z.string().min(1),
-  models: z.array(z.object({ slug: z.string() })),
+  models: CodexModelSlugsSchema,
 });
 
 const CodexModelListResponseSchema = z.object({
@@ -8436,6 +8438,7 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   private async prepareAppServerSpawn(options: {
     environment: Record<string, string>;
+    cwd?: string;
     goalsEnabled?: boolean;
     agentId?: string;
     wrap?: AgentLaunchContext["wrap"];
@@ -8465,6 +8468,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           wrap: options.wrap,
           detached: process.platform !== "win32",
           stdio: ["pipe", "pipe", "pipe"],
+          cwd: options.cwd,
           baseEnv: options.environment,
         },
       });
@@ -8474,10 +8478,14 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   private async startAppServer(
-    options: { signal?: AbortSignal; onInitialized?: (initialized: unknown) => void } = {},
+    options: {
+      cwd?: string;
+      signal?: AbortSignal;
+      onInitialized?: (initialized: unknown) => void;
+    } = {},
   ): Promise<CodexAppServerClient> {
     const environment = buildCodexAppServerEnv(this.runtimeSettings);
-    const spawn = await this.prepareAppServerSpawn({ environment });
+    const spawn = await this.prepareAppServerSpawn({ environment, cwd: options.cwd });
     const { client, initialized } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(environment),
       spawn,
@@ -8683,6 +8691,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     let version: string | undefined;
     const client = await runProviderRefreshActivity(context, "app-server.start", () =>
       this.startAppServer({
+        cwd: input.cwd,
         signal: context.signal,
         onInitialized: (initialized) => {
           const agent = toObjectRecord(initialized)?.userAgent;
@@ -8768,7 +8777,29 @@ export class CodexAppServerAgentClient implements AgentClient {
     ) {
       throw new Error("Codex model/list did not match a current provider catalog");
     }
+    const bundledSlugs = new Set(
+      await runProviderRefreshActivity(context, "bundled model catalog", () =>
+        this.readBundledModelSlugs(context.signal),
+      ),
+    );
+    // An account switch can leave another account's fresh cache on disk. Only rows
+    // the built-in fallback cannot produce can establish that Codex accepted this cache.
+    if (!bundledSlugs.size || [...listedSlugs].every((slug) => bundledSlugs.has(slug))) {
+      throw new Error("Codex model/list could be using the bundled fallback");
+    }
     return { available: false, models: [...modelIds.keys()] };
+  }
+
+  private async readBundledModelSlugs(signal: AbortSignal): Promise<string[]> {
+    if (this.deps.readBundledModelSlugs) return this.deps.readBundledModelSlugs(signal);
+    const { command, args } = await resolveCodexLaunchPrefix(this.runtimeSettings);
+    const { stdout } = await execCommand(command, [...args, "debug", "models", "--bundled"], {
+      env: buildCodexAppServerEnv(this.runtimeSettings),
+      signal,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const output = z.object({ models: CodexModelSlugsSchema }).parse(JSON.parse(stdout));
+    return output.models.map((model) => model.slug);
   }
 
   private async fetchModelsFromAppServer(
@@ -8894,7 +8925,11 @@ function usesBuiltinCodexCatalog(config: Record<string, unknown>): boolean {
   return (
     (config.model_provider == null || config.model_provider === "openai") &&
     !config.model_catalog_json &&
-    !config.openai_base_url
+    !toObjectRecord(config.model_providers)?.openai &&
+    !config.openai_base_url &&
+    (config.chatgpt_base_url == null ||
+      config.chatgpt_base_url === "https://chatgpt.com/backend-api" ||
+      config.chatgpt_base_url === "https://chatgpt.com/backend-api/")
   );
 }
 

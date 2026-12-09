@@ -195,10 +195,12 @@ function createProviderWithFakeAppServer(
   options?: {
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
     customProvider?: { id: string; label: string; extends: string };
+    bundledModelSlugs?: string[];
   },
 ): CodexAppServerAgentClient {
   const provider = new CodexAppServerAgentClient(createTestLogger(), options?.runtimeSettings, {
     customProvider: options?.customProvider,
+    readBundledModelSlugs: async () => options?.bundledModelSlugs ?? ["bundled-model"],
     appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
   });
   const internals = castInternals<{
@@ -305,6 +307,7 @@ describe("Codex model availability", () => {
     { model: "missing", available: false, age: 0 },
     { model: "missing", available: undefined, age: 6 * 60_000 },
     { model: "fallback-miss", available: undefined, age: 0 },
+    { model: "other-account-miss", available: undefined, age: 0 },
   ])("checks $model against the ChatGPT catalog at age $age", async ({ model, available, age }) => {
     const codexHome = mkdtempSync(path.join(tmpdir(), "paseo-codex-catalog-test-"));
     try {
@@ -330,6 +333,8 @@ describe("Codex model availability", () => {
       });
       const provider = createProviderWithFakeAppServer(appServer, {
         runtimeSettings: { env: { CODEX_HOME: codexHome } },
+        bundledModelSlugs:
+          model === "other-account-miss" ? ["visible-id", "native-hidden"] : undefined,
       });
       const result = provider.checkModelAvailability(
         { cwd: "/workspace", model },
@@ -339,7 +344,11 @@ describe("Codex model availability", () => {
         },
       );
       if (available === undefined) {
-        await expect(result).rejects.toThrow("did not match a current provider catalog");
+        await expect(result).rejects.toThrow(
+          model === "other-account-miss"
+            ? "bundled fallback"
+            : "did not match a current provider catalog",
+        );
       } else {
         await expect(result).resolves.toEqual(
           available ? { available } : { available, models: ["visible-id", "hidden-id"] },

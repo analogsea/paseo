@@ -30,6 +30,7 @@ interface CreationRequest {
     workspace: WorkspaceDescriptorPayload;
     setupSkippedReason?: string;
     modelValidationWarning?: string;
+    launchModel?: CreationSnapshot["launchModel"];
   }>;
   createAgent?: (
     agentId: string,
@@ -125,6 +126,13 @@ export class CreationService {
     }
   }
 
+  async readCompletedWorkspaceLaunchModel(key: string, workspaceId: string) {
+    const record = await this.read(identityFor("workspace", key));
+    return record?.snapshot.phase === "completed" && record.snapshot.workspaceId === workspaceId
+      ? record.snapshot.launchModel
+      : undefined;
+  }
+
   async subscribe(
     kind: CreationSnapshot["kind"],
     key: string,
@@ -166,9 +174,8 @@ export class CreationService {
       if (input.provision && !record.snapshot.workspace) {
         record.inFlight = "workspace";
         await this.write(identity, record);
-        const { workspace, setupSkippedReason, modelValidationWarning } = await input.provision(
-          record.snapshot.workspaceId!,
-        );
+        const { workspace, setupSkippedReason, modelValidationWarning, launchModel } =
+          await input.provision(record.snapshot.workspaceId!);
         record.inFlight = null;
         await this.publish(identity, record, {
           phase: "workspace_ready",
@@ -176,6 +183,7 @@ export class CreationService {
           workspaceId: workspace.id,
           setupSkippedReason,
           modelValidationWarning,
+          launchModel,
         });
       }
       if (input.hasAgent && input.createAgent && !record.snapshot.agent) {

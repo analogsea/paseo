@@ -65,6 +65,7 @@ import type {
   ProjectPlacementPayload,
   AgentPermissionResolvedMessage,
   ArchiveWorkspaceRequest,
+  AgentCreateRequest,
   CreateAgentRequestMessage,
   CreatePaseoWorktreeRequest,
   FileDownloadTokenResponse,
@@ -558,6 +559,7 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   provider?: AgentProvider;
   cwd?: string;
   env?: CreateAgentRequestMessage["env"];
+  modelPreflightKey?: AgentCreateRequest["modelPreflightKey"];
   workspaceId?: string;
   callerAgentId?: string;
   relationship?: CreateAgentRequestMessage["relationship"];
