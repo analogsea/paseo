@@ -30,7 +30,15 @@ const PENDING_WORK_DESCRIPTIONS: Record<PendingWork, string> = {
 
 const FINISH_NOTIFICATION_MESSAGE_LIMIT = 4000;
 
+export interface FinishNotificationSurface {
+  cli?: boolean;
+  native?: boolean;
+  disabledTools?: readonly string[];
+}
+
 interface FinishNotificationBodyInput {
+  surface: FinishNotificationSurface;
+  remote?: boolean;
   childAgentId: string;
   serverId?: string;
   title: string;
@@ -41,6 +49,52 @@ interface FinishNotificationBodyInput {
   pendingWork?: readonly PendingWork[];
   /** The follow limit ended the subscription while the child still had pending work. */
   followLimit?: true;
+}
+
+function shellArg(value: string): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+function finishNotificationGuidance(params: FinishNotificationBodyInput) {
+  const { cli, native, disabledTools } = params.surface;
+  if (!cli && !native) return { fullResponse: "" };
+
+  const command = '"$PASEO_CLI"' + (params.remote ? " --host DAEMON_ENDPOINT" : "");
+  const endpointHelp = params.remote
+    ? " Replace `DAEMON_ENDPOINT` with an authorized direct endpoint for the server above."
+    : "";
+  const agent = shellArg(params.childAgentId);
+  const hasNative = (tool: string) => native && !disabledTools?.includes(tool);
+  const cliStatus = cli
+    ? `Check with \`${command} agent status ${agent} --json\`.${endpointHelp}`
+    : undefined;
+  const cliFullResponse = cli
+    ? `; use ${command} agent logs ${agent} --full for the full response.${endpointHelp}`
+    : "";
+  const status = hasNative("get_agent_status") ? "Check with `get_agent_status`." : cliStatus;
+  const fullResponse = hasNative("get_agent_activity")
+    ? "; use get_agent_activity for the full response"
+    : cliFullResponse;
+  let permission: string | undefined;
+  if (params.permissionRequest) {
+    if (hasNative("respond_to_permission") && !params.remote) {
+      permission =
+        "Respond with `respond_to_permission` using the `agentId` and `requestId` below.";
+    } else if (cli) {
+      const request = shellArg(params.permissionRequest.id);
+      const input =
+        params.permissionRequest.kind === "question"
+          ? ' --input \'{"answers":{"Question header":"answer"}}\''
+          : "";
+      permission = `To allow this request, use \`${command} permit allow ${agent} ${request}${input}\`.${endpointHelp}`;
+      if (params.permissionRequest.kind === "question") {
+        permission += " Use each question header as a key and supply its answer.";
+      } else if (params.permissionRequest.actions?.some((action) => action.behavior === "allow")) {
+        permission += " Include `--selected-action-id` with the chosen approval action ID.";
+      }
+    }
+  }
+  return { status, fullResponse, permission };
 }
 
 export function formatFinishNotificationBody(params: FinishNotificationBodyInput): string {
@@ -58,13 +112,14 @@ export function formatFinishNotificationBody(params: FinishNotificationBodyInput
     sections.push(
       `It still has ${params.pendingWork.map((work) => PENDING_WORK_DESCRIPTIONS[work]).join(", ")}. You will be notified again when it settles, errors, or needs permission.`,
     );
-  if (params.followLimit)
-    sections.push(
-      "Paseo stopped following it while it still had pending work. Check the agent with `get_agent_status`.",
-    );
+  const guidance = finishNotificationGuidance(params);
+  if (params.followLimit) {
+    sections.push("Paseo stopped following it while it still had pending work.");
+    if (guidance.status) sections.push(guidance.status);
+  }
   if (params.reason === "needs permission" && params.permissionRequest) {
+    if (guidance.permission) sections.push(guidance.permission);
     sections.push(
-      "Respond with `respond_to_permission` using the `agentId` and `requestId` below.",
       `<permission-request>\n${JSON.stringify(
         {
           agentId: params.childAgentId,
@@ -81,7 +136,7 @@ export function formatFinishNotificationBody(params: FinishNotificationBodyInput
   if (lastAssistantMessage) {
     if (lastAssistantMessage.length > FINISH_NOTIFICATION_MESSAGE_LIMIT) {
       const omitted = lastAssistantMessage.length - FINISH_NOTIFICATION_MESSAGE_LIMIT;
-      lastAssistantMessage = `${lastAssistantMessage.slice(0, FINISH_NOTIFICATION_MESSAGE_LIMIT)}\n[truncated ${omitted} chars; use get_agent_activity for the full response]`;
+      lastAssistantMessage = `${lastAssistantMessage.slice(0, FINISH_NOTIFICATION_MESSAGE_LIMIT)}\n[truncated ${omitted} chars${guidance.fullResponse}]`;
     }
     sections.push(`<agent-response>\n${lastAssistantMessage}\n</agent-response>`);
   }
