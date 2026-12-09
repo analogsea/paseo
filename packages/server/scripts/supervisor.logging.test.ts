@@ -468,17 +468,10 @@ describe("supervisor durable logging", { timeout: 30_000 }, () => {
           process.on("message", (message) => {
             if (message?.type === "paseo:graceful-shutdown") process.exit(0);
           });
-          const { appendFile } = await import("node:fs/promises");
-          const { rejects } = await import("node:assert/strict");
           process.stdout.write("before log limit\\n");
           await waitForFixtureFile("daemon.log", "before log limit");
-          // Fill the already-open log under the worker's inherited RLIMIT_FSIZE.
-          // A separate supervisor write at the limit must fail regardless of pipe chunking.
-          await rejects(
-            appendFile(new URL("daemon.log", import.meta.url), Buffer.alloc(256 * 1024)),
-            { code: "EFBIG" },
-          );
-          process.stdout.write("after log limit\\n");
+          // Fill the log through the supervisor's open stream and keep writing past the limit.
+          process.stdout.write(Buffer.alloc(256 * 1024, "x"));
           await waitForFixtureFile("log-release", "continue");
           process.send?.({ type: "paseo:shutdown", reason: "log_write_failure_probe" });
           setInterval(() => {}, 1000);
@@ -486,6 +479,7 @@ describe("supervisor durable logging", { timeout: 30_000 }, () => {
       });
 
       expect(result.stderr).not.toContain("Unhandled 'error' event");
+      expect(result.stderr).toContain("will retry on the next log line");
       expect(result.code).toBe(0);
       expect(result.signal).toBeNull();
     },

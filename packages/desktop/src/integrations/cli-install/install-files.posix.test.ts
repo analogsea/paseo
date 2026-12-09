@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   readlink,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -37,7 +38,7 @@ function installation(outputPath: string): Extract<DesktopInstallation, { mode: 
 }
 const cliPath = (output: string) => join(output, "share/paseo-desktop/packages/cli/bin/paseo");
 async function setup() {
-  root = await mkdtemp(join(tmpdir(), "paseo-cli-install-"));
+  root = await mkdtemp(join(await realpath(tmpdir()), "paseo-cli-install-"));
   const output = join(root, "old-output");
   const stateRoot = join(root, "state/paseo/nix-update");
   const profile = join(stateRoot, "profile");
