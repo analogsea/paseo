@@ -63,15 +63,15 @@ registerHooks({
 globalThis.fetch = async (input) => {
   const url = new URL(String(input));
   assert.equal(url.origin, "https://github.com", "Fixture forbids outgoing requests");
-  if (url.pathname === "/iExalt/paseo/releases/latest")
+  if (url.pathname === "/analogsea/paseo/releases/latest")
     return new Response(null, {
       status: 302,
       headers: {
-        location: `https://github.com/iExalt/paseo/releases/tag/paseo-v${process.env.PASEO_UPDATE_LATEST}`,
+        location: `https://github.com/analogsea/paseo/releases/tag/paseo-v${process.env.PASEO_UPDATE_LATEST}`,
       },
     });
   const match =
-    /^\/iExalt\/paseo\/releases\/download\/paseo-v([0-9]+\.[0-9]+\.[0-9]+)\/([A-Za-z0-9._-]+)$/.exec(
+    /^\/analogsea\/paseo\/releases\/download\/paseo-v([0-9]+\.[0-9]+\.[0-9]+)\/([A-Za-z0-9._-]+)$/.exec(
       url.pathname,
     );
   assert.ok(match, `Unknown fixture URL ${url}`);

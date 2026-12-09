@@ -13,7 +13,10 @@ import {
   type DesktopReleaseManifest,
   type DesktopReleaseArtifact,
 } from "@getpaseo/protocol/desktop-release-manifest";
-import { discoverVerifiedForkRelease } from "@getpaseo/protocol/fork-release-discovery";
+import {
+  discoverVerifiedForkRelease,
+  FORK_RELEASE_GITHUB_REPOSITORY,
+} from "@getpaseo/protocol/fork-release-discovery";
 import { verifyDesktopReleaseBytes } from "@getpaseo/protocol/desktop-release-verifier";
 import { Provider, type ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
 import { NsisUpdater, type AppUpdater } from "electron-updater";
@@ -59,7 +62,7 @@ export class ForkNsisUpdater extends NsisUpdater {
   }
 }
 import type { UpdateInfo, CustomPublishOptions } from "builder-util-runtime";
-const releases = "https://github.com/iExalt/paseo/releases";
+const releases = `https://github.com/${FORK_RELEASE_GITHUB_REPOSITORY}/releases`;
 const maxMetadata = 1024 * 1024;
 export const forkAssetUrl = (tag: string, name: string): string =>
   `${releases}/download/${tag}/${name}`;
@@ -91,7 +94,7 @@ async function latestWindowsTag(): Promise<string> {
     signal: AbortSignal.timeout(30_000),
   });
   const location = new URL(response.headers.get("location") ?? "", `${releases}/latest`);
-  const prefix = "/iExalt/paseo/releases/tag/";
+  const prefix = `/${FORK_RELEASE_GITHUB_REPOSITORY}/releases/tag/`;
   const tag = location.pathname.slice(prefix.length);
   if (
     ![301, 302, 303, 307, 308].includes(response.status) ||
