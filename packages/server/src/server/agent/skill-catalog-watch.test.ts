@@ -1,9 +1,12 @@
 import { cursorSkillRoots } from "./cursor-skill-catalog.js";
+import { EventEmitter } from "node:events";
+import { watch as watchDirectoryNative } from "node:fs";
 import { mkdtemp, mkdir, writeFile, rm, symlink, rename, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { watchSkillChanges, skillRoots } from "./skill-catalog-watch.js";
+import { createWatcherLivenessCanary } from "../watcher-liveness-canary.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -18,9 +21,17 @@ function observe(
   roots: Parameters<typeof watchSkillChanges>[0],
   changed = vi.fn(),
   schedule?: Parameters<typeof watchSkillChanges>[4],
+  watchDirectory?: Parameters<typeof watchSkillChanges>[5],
 ) {
   const errors: unknown[] = [];
-  const watch = watchSkillChanges(roots, changed, (err) => errors.push(err), 10, schedule);
+  const watch = watchSkillChanges(
+    roots,
+    changed,
+    (err) => errors.push(err),
+    10,
+    schedule,
+    watchDirectory,
+  );
   cleanups.push(() => watch.close());
   return { watch, changed, errors };
 }
@@ -58,6 +69,33 @@ async function mutation(observer: ReturnType<typeof observe>, change: () => Prom
     .poll(() => observer.changed.mock.calls.length, { timeout: 15_000 })
     .toBeGreaterThan(before);
   expect(observer.errors).toEqual([]);
+}
+
+async function observeScoped(
+  roots: Exclude<Parameters<typeof watchSkillChanges>[0], readonly string[]>,
+) {
+  const debounce = debounceControl();
+  const deliveries = new Map<string, Set<(name: string) => void>>();
+  const observer = observe(roots, vi.fn(), debounce.schedule, (directory, options, listener) => {
+    expect(options.recursive).toBe(false);
+    const listeners = deliveries.get(directory) ?? new Set();
+    const deliver = (name: string) => listener("rename", name);
+    listeners.add(deliver);
+    deliveries.set(directory, listeners);
+    return Object.assign(new EventEmitter(), { close: () => listeners.delete(deliver) });
+  });
+  await observer.watch.ready;
+  return {
+    ...observer,
+    async mutate(eventPath: string, change: () => Promise<unknown>) {
+      const before = observer.changed.mock.calls.length;
+      await change();
+      for (const deliver of deliveries.get(dirname(eventPath)) ?? []) deliver(basename(eventPath));
+      await debounce.flush();
+      expect(observer.changed).toHaveBeenCalledTimes(before + 1);
+      expect(observer.errors).toEqual([]);
+    },
+  };
 }
 
 test("watches creation, content edits, atomic saves, removal and recreated roots", async () => {
@@ -223,26 +261,50 @@ test("refreshes a scoped catalog through authorized root links and their replace
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, "first");
   await symlink(target, alias, "junction");
-  const observer = observe(async () => [{ path: alias, boundary, scope: "workspace" }]);
-  await observer.watch.ready;
+  const observer = await observeScoped(async () => [{ path: alias, boundary, scope: "workspace" }]);
 
-  await mutation(observer, () => writeFile(file, "edited"));
-  await mutation(observer, () => rm(target, { recursive: true }));
-  const before = observer.changed.mock.calls.length;
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, "restored");
-  await expect
-    .poll(() => observer.changed.mock.calls.length, { timeout: 15_000 })
-    .toBeGreaterThan(before);
-  await mutation(observer, async () => {
+  await observer.mutate(file, () => writeFile(file, "edited"));
+  await observer.mutate(target, () => rm(target, { recursive: true }));
+  await observer.mutate(target, async () => {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "restored");
+  });
+  await observer.mutate(alias, async () => {
     await rm(alias);
     await symlink(outside, alias, "junction");
   });
-  await mutation(observer, async () => {
+  await observer.mutate(alias, async () => {
     await rm(alias);
     await symlink(target, alias, "junction");
   });
-  await mutation(observer, () => writeFile(file, "edited after reapproval"));
+  await observer.mutate(file, () => writeFile(file, "edited after reapproval"));
+});
+
+test("receives native changes for a scoped skill through a directory link", async () => {
+  const boundary = await realpath(await fixture());
+  const target = join(boundary, "physical");
+  const alias = join(boundary, "skills");
+  const file = join(target, "SKILL.md");
+  await mkdir(target);
+  await writeFile(file, "first");
+  await symlink(target, alias, "junction");
+  const canary = createWatcherLivenessCanary(target);
+  const observer = observe(
+    async () => [{ path: alias, boundary, scope: "workspace" }],
+    vi.fn(),
+    undefined,
+    (directory, options, listener) =>
+      watchDirectoryNative(directory, options, (event, name) => {
+        if (directory === target && name) {
+          const events = canary.filterEvents([{ path: join(target, name), type: "update" }]);
+          if (events.length === 0) return;
+        }
+        listener(event, name);
+      }),
+  );
+  await observer.watch.ready;
+  await canary.verify();
+  await mutation(observer, () => replaceAtomically(file, "edited"));
 });
 
 test("refreshes a scoped catalog when a nested link target outside the root changes or is replaced", async () => {
@@ -258,11 +320,11 @@ test("refreshes a scoped catalog when a nested link target outside the root chan
   await writeFile(join(replacement, "SKILL.md"), "replacement");
   await mkdir(parent, { recursive: true });
   await symlink(target, join(parent, "visible"), "junction");
-  const observer = observe(async () => [{ path: root, boundary, scope: "workspace" }]);
-  await observer.watch.ready;
+  const observer = await observeScoped(async () => [{ path: root, boundary, scope: "workspace" }]);
 
-  await mutation(observer, () => writeFile(join(target, "SKILL.md"), "edited"));
-  await mutation(observer, async () => {
+  const file = join(target, "SKILL.md");
+  await observer.mutate(file, () => writeFile(file, "edited"));
+  await observer.mutate(target, async () => {
     await rename(target, join(hidden, "displaced"));
     await rename(replacement, target);
   });
@@ -274,22 +336,21 @@ test("refreshes a scoped catalog when Codex config or the active plugin installa
   const config = join(codex, "config.toml");
   await mkdir(codex);
   vi.stubEnv("CODEX_HOME", codex);
-  const observer = observe(() => cursorSkillRoots({ cwd: home }, undefined, home));
   try {
-    await observer.watch.ready;
-    await mutation(observer, () => writeFile(config, '[plugins."demo@fixture"]\n'));
+    const observer = await observeScoped(() => cursorSkillRoots({ cwd: home }, undefined, home));
+    await observer.mutate(config, () => writeFile(config, '[plugins."demo@fixture"]\n'));
     const root = join(codex, "plugins", "cache", "fixture", "demo", "1.0.0");
     const manifest = join(root, ".codex-plugin", "plugin.json");
-    await mutation(observer, async () => {
+    await observer.mutate(join(codex, "plugins"), async () => {
       await mkdir(dirname(manifest), { recursive: true });
       await writeFile(manifest, '{"name":"Demo"}');
     });
-    await mutation(observer, async () => {
+    await observer.mutate(dirname(manifest), async () => {
       await rename(dirname(manifest), join(root, "replaced-manifest"));
       await mkdir(dirname(manifest));
       await writeFile(manifest, '{"name":"Replacement"}');
     });
-    await mutation(observer, () => writeFile(manifest, '{"name":"Renamed"}'));
+    await observer.mutate(manifest, () => writeFile(manifest, '{"name":"Renamed"}'));
     const cache = join(codex, "plugins", "cache");
     const firstCache = join(home, "first-cache");
     const secondCache = join(home, "second-cache");
@@ -303,16 +364,18 @@ test("refreshes a scoped catalog when Codex config or the active plugin installa
     );
     await mkdir(dirname(secondManifest), { recursive: true });
     await writeFile(secondManifest, '{"name":"Second cache"}');
-    await mutation(observer, async () => {
+    await observer.mutate(cache, async () => {
       await rename(cache, firstCache);
       await symlink(firstCache, cache, "junction");
     });
-    await mutation(observer, async () => {
+    await observer.mutate(cache, async () => {
       await rm(cache);
       await symlink(secondCache, cache, "junction");
     });
-    await mutation(observer, () => writeFile(secondManifest, '{"name":"Renamed in second cache"}'));
-    await mutation(observer, () =>
+    await observer.mutate(secondManifest, () =>
+      writeFile(secondManifest, '{"name":"Renamed in second cache"}'),
+    );
+    await observer.mutate(config, () =>
       writeFile(config, '[plugins."demo@fixture"]\nenabled = false\n'),
     );
     expect(observer.errors).toEqual([]);

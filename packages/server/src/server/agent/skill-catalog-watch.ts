@@ -1,6 +1,6 @@
 import { createWatcherLivenessCanary } from "../watcher-liveness-canary.js";
 import { createHash } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
+import { watch, type FSWatcher, type WatchListener } from "node:fs";
 import { lstat, readFile, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -61,17 +61,27 @@ export interface SkillWatch {
   close(): void;
 }
 
-/** Shared between sessions watching the same directory, including symlink targets. */
-const watches = new Map<
+type DirectoryWatcher = (
+  directory: string,
+  options: { recursive: boolean; persistent: boolean },
+  listener: WatchListener<string>,
+) => Pick<FSWatcher, "on" | "close">;
+
+type DirectoryWatches = Map<
   string,
   {
-    watcher: FSWatcher;
+    watcher: ReturnType<DirectoryWatcher>;
     callbacks: Set<(filename: string | null) => void>;
     ready: Promise<void>;
     abort: AbortController;
   }
->();
+>;
+
+/** Shared between sessions watching the same directory, including symlink targets. */
+const sharedWatches: DirectoryWatches = new Map();
 function observe(
+  watches: DirectoryWatches,
+  watchDirectory: DirectoryWatcher,
   directory: string,
   recursive: boolean,
   callback: () => void,
@@ -87,14 +97,18 @@ function observe(
     const callbacks = new Set<(filename: string | null) => void>();
     const abort = new AbortController();
     const canary = probe ? createWatcherLivenessCanary(directory) : null;
-    const watcher = watch(directory, { recursive, persistent: false }, (_event, filename) => {
-      const name = filename?.toString() ?? null;
-      if (name) {
-        const events = canary?.filterEvents([{ path: resolve(directory, name), type: "update" }]);
-        if (events?.length === 0 || basename(name).startsWith(".paseo-watcher-canary-")) return;
-      }
-      for (const listener of callbacks) listener(name);
-    });
+    const watcher = watchDirectory(
+      directory,
+      { recursive, persistent: false },
+      (_event, filename) => {
+        const name = filename?.toString() ?? null;
+        if (name) {
+          const events = canary?.filterEvents([{ path: resolve(directory, name), type: "update" }]);
+          if (events?.length === 0 || basename(name).startsWith(".paseo-watcher-canary-")) return;
+        }
+        for (const listener of callbacks) listener(name);
+      },
+    );
     watcher.on("error", onError);
     const ready =
       canary?.verify(abort.signal).catch((error) => {
@@ -144,7 +158,9 @@ export function watchSkillChanges(
   onError: (error: unknown) => void,
   debounceMs = 150,
   schedule = scheduleSkillReconciliation,
+  watchDirectory: DirectoryWatcher = watch,
 ): SkillWatch {
+  const watches: DirectoryWatches = watchDirectory === watch ? sharedWatches : new Map();
   let closed = false;
   let cancelDebounce: (() => void) | undefined;
   let subscriptions: Array<() => void> = [];
@@ -188,7 +204,17 @@ export function watchSkillChanges(
         if (closed) return;
         const identity = `${dev}:${ino}:${birthtimeNs}`;
         if (filter === undefined) entries.push(`d ${directory} ${identity}`);
-        const observation = observe(directory, recursive, change, onError, identity, filter, probe);
+        const observation = observe(
+          watches,
+          watchDirectory,
+          directory,
+          recursive,
+          change,
+          onError,
+          identity,
+          filter,
+          probe,
+        );
         next.push(observation.close);
         readiness.push(observation.ready);
       } catch (error) {
