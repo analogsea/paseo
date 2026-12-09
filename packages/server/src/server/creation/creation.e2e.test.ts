@@ -19,6 +19,7 @@ import type { CreationSnapshot, SessionOutboundMessage } from "@getpaseo/protoco
 import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 import { readImageDimensions } from "../agent/image-dimensions.js";
+import { ClaudeAgentClient } from "../agent/providers/claude/agent.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import {
@@ -57,6 +58,19 @@ test("model preflight rejects both run commands without provisioning, and fails 
       : { available: false as const, models: ["known-model", "another-model"] };
   });
   clients.codex.checkModelAvailability = checkModelAvailability;
+
+  const claudeConfigDir = await mkdtemp(join(tmpdir(), "creation-claude-config-"));
+  const discoverModels = vi.fn(async () => [
+    { value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet", description: "" },
+  ]);
+  const claude = new ClaudeAgentClient({
+    logger: pino({ level: "silent" }),
+    runtimeSettings: { env: { CLAUDE_CONFIG_DIR: claudeConfigDir } },
+    resolveVersion: async () => "2.1.337",
+    discoverModels,
+  });
+  clients.claude.fetchCatalog = claude.fetchCatalog.bind(claude);
+  clients.claude.checkModelAvailability = claude.checkModelAvailability.bind(claude);
   const daemon = await createCreationDaemon({ agentClients: clients });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   const launch = (command: string[], model: string, provider = "codex", args: string[] = []) =>
@@ -106,6 +120,16 @@ test("model preflight rejects both run commands without provisioning, and fails 
         stderr: expect.stringMatching(/UNKNOWN_MODEL.*known-model/s),
       });
     }
+    for (const command of [["run"], ["agent", "run"]]) {
+      await expect(launch(command, "no-such-model[1m]", "claude")).rejects.toMatchObject({
+        code: 1,
+        stdout: "",
+        stderr: expect.stringMatching(/UNKNOWN_MODEL.*claude-opus-5-5/s),
+      });
+    }
+    await expect(
+      client.createAgent({ provider: "claude", cwd: daemon.staticDir, model: "claude-opus-999" }),
+    ).rejects.toMatchObject({ code: "UNKNOWN_MODEL" });
     expect((await client.fetchWorkspaces({})).entries).toEqual([]);
     expect((await client.fetchAgents({})).entries).toEqual([]);
 
@@ -137,6 +161,40 @@ test("model preflight rejects both run commands without provisioning, and fails 
     expect(JSON.parse(custom.stdout)).toMatchObject({ model: "my/custom-model" });
     expect(custom.stderr).not.toContain("Could not verify model");
 
+    for (const model of [
+      "claude-opus-5-5",
+      "claude-opus-4-8[1m]",
+      "claude-fable-5[1m]",
+      "claude-haiku-4-5-20251001",
+      "claude-opus-4-5-20251101",
+      "opus",
+      "sonnet",
+      "haiku",
+      "default",
+      "opusplan[1m]",
+    ]) {
+      await expect(
+        client.createAgent({ provider: "claude", cwd: daemon.staticDir, model }),
+      ).resolves.toMatchObject({ model: model === "default" ? "claude-opus-5-5" : model });
+    }
+
+    const projectConfigDir = join(daemon.staticDir, ".claude");
+    await mkdir(projectConfigDir);
+    const projectSettingsPath = join(projectConfigDir, "settings.local.json");
+    await writeFile(
+      projectSettingsPath,
+      JSON.stringify({ env: { ANTHROPIC_CUSTOM_MODEL_OPTION: "my/claude-model" } }),
+    );
+    const customClaude = await launch(["run"], "my/claude-model", "claude");
+    expect(JSON.parse(customClaude.stdout)).toMatchObject({ model: "my/claude-model" });
+    expect(customClaude.stderr).not.toContain("Could not verify model");
+    await rm(projectSettingsPath);
+
+    discoverModels.mockRejectedValue(new Error("Claude discovery offline"));
+    const offlineClaude = await launch(["run"], "catalog-offline", "claude");
+    expect(JSON.parse(offlineClaude.stdout)).toMatchObject({ model: "catalog-offline" });
+    expect(offlineClaude.stderr.match(/Could not verify model/g)).toHaveLength(1);
+
     await initializeSetupRepository(daemon.staticDir);
     const worktree = await launch(["run"], "missing", "codex", [
       "--new-workspace",
@@ -151,6 +209,7 @@ test("model preflight rejects both run commands without provisioning, and fails 
   } finally {
     await client.close();
     await daemon.close();
+    await rm(claudeConfigDir, { recursive: true, force: true });
   }
 }, 60_000);
 

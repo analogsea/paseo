@@ -105,6 +105,7 @@ import {
   cursorReasoningControl,
   cursorSdkModelId,
   defaultCursorModel,
+  findCursorModel,
   optionsForCursorControls,
   resolveCursorContextWindowMaxTokens,
   resolveCursorModel,
@@ -341,6 +342,18 @@ export class CursorSdkAgentClient implements AgentClient {
       modes: MODES,
       defaultModeId: MODE,
     };
+  }
+
+  async checkModelAvailability({ model }: { model: string }, context: ProviderRefreshContext) {
+    const models = await runProviderRefreshActivity(context, "cursor-sdk-models", () =>
+      this.fetchModels(context.signal),
+    );
+    if (models.length === 0) throw new CursorSdkAvailabilityError("catalog_unavailable");
+    const id = model.trim();
+    if (findCursorModel(models, id) || (id === "default" && defaultCursorModel(models))) {
+      return { available: true as const };
+    }
+    return { available: false as const, models: models.map((row) => row.id) };
   }
 
   private async resolveModel(id?: string | null, apiKey?: string): Promise<ResolvedCursorModel> {
