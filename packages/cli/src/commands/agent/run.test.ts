@@ -248,55 +248,72 @@ describe("runRunCommand option validation", () => {
 });
 
 describe("run feature values", () => {
-  it("passes parsed provider feature values to agent creation", async () => {
-    const originalCallerId = process.env.PASEO_AGENT_ID;
-    const originalWorkspaceId = process.env.PASEO_WORKSPACE_ID;
-    const client = new DaemonClient({
-      url: "ws://daemon.test",
-      clientId: "cli-run-feature-test",
-      reconnect: { enabled: false },
-    });
-    const parentAgent = createAgentSnapshot("parent-agent");
-    const createdAgent = createAgentSnapshot("created-agent");
-    vi.spyOn(client, "getLastServerInfoMessage").mockReturnValue({
-      status: "server_info",
-      serverId: "cli-run-feature-test",
-      features: { agentOrchestrationParity: true },
-    });
-    vi.spyOn(client, "fetchAgent").mockResolvedValue({ agent: parentAgent, project: null });
-    const createAgent = vi.spyOn(client, "createAgent").mockResolvedValue(createdAgent);
-    vi.spyOn(client, "close").mockResolvedValue();
-    vi.mocked(connectToDaemon).mockResolvedValueOnce(client);
-    process.env.PASEO_AGENT_ID = parentAgent.id;
-    delete process.env.PASEO_WORKSPACE_ID;
+  it.each([
+    { wait: undefined, notifyOnFinish: undefined, foreground: false },
+    { wait: true, notifyOnFinish: undefined, foreground: true },
+    { wait: undefined, notifyOnFinish: false, foreground: true },
+    { wait: false, notifyOnFinish: undefined, foreground: false },
+  ])(
+    "passes launch settings and applies waiting policy (%j)",
+    async ({ wait, notifyOnFinish, foreground }) => {
+      const originalCallerId = process.env.PASEO_AGENT_ID;
+      const originalWorkspaceId = process.env.PASEO_WORKSPACE_ID;
+      const client = new DaemonClient({
+        url: "ws://daemon.test",
+        clientId: "cli-run-feature-test",
+        reconnect: { enabled: false },
+      });
+      const parentAgent = createAgentSnapshot("parent-agent");
+      const createdAgent = createAgentSnapshot("created-agent");
+      vi.spyOn(client, "getLastServerInfoMessage").mockReturnValue({
+        status: "server_info",
+        serverId: "cli-run-feature-test",
+        features: { agentOrchestrationParity: true },
+      });
+      vi.spyOn(client, "fetchAgent").mockResolvedValue({ agent: parentAgent, project: null });
+      const createAgent = vi.spyOn(client, "createAgent").mockResolvedValue(createdAgent);
+      const waitForFinish = vi.spyOn(client, "waitForFinish").mockResolvedValue({
+        status: "idle",
+        final: createdAgent,
+        error: null,
+        lastMessage: null,
+      });
+      vi.spyOn(client, "close").mockResolvedValue();
+      vi.mocked(connectToDaemon).mockResolvedValueOnce(client);
+      process.env.PASEO_AGENT_ID = parentAgent.id;
+      delete process.env.PASEO_WORKSPACE_ID;
 
-    try {
-      await expect(
-        runRunCommand(
+      try {
+        const result = await runRunCommand(
           "do something",
           {
             provider: "codex/gpt-5.4",
             feature: ["fast_mode=true", "service_tier=flex"],
             attach: ["text:standard,context"],
-            wait: false,
+            wait,
+            notifyOnFinish,
             daemonTarget,
           },
           new Command("run"),
-        ),
-      ).resolves.toMatchObject({ data: { agentId: "created-agent" } });
-      expect(createAgent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          featureValues: { fast_mode: true, service_tier: "flex" },
-          attachments: [{ type: "text", mimeType: "text/plain", text: "standard,context" }],
-        }),
-      );
-    } finally {
-      if (originalCallerId === undefined) delete process.env.PASEO_AGENT_ID;
-      else process.env.PASEO_AGENT_ID = originalCallerId;
-      if (originalWorkspaceId === undefined) delete process.env.PASEO_WORKSPACE_ID;
-      else process.env.PASEO_WORKSPACE_ID = originalWorkspaceId;
-    }
-  });
+        );
+        expect(result.data.agentId).toBe("created-agent");
+        expect(waitForFinish).toHaveBeenCalledTimes(foreground ? 1 : 0);
+        if (!foreground) expect(result.data.guidance).toContain("Paseo will notify you");
+        else expect(result.data.guidance).toBeUndefined();
+        expect(createAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            featureValues: { fast_mode: true, service_tier: "flex" },
+            attachments: [{ type: "text", mimeType: "text/plain", text: "standard,context" }],
+          }),
+        );
+      } finally {
+        if (originalCallerId === undefined) delete process.env.PASEO_AGENT_ID;
+        else process.env.PASEO_AGENT_ID = originalCallerId;
+        if (originalWorkspaceId === undefined) delete process.env.PASEO_WORKSPACE_ID;
+        else process.env.PASEO_WORKSPACE_ID = originalWorkspaceId;
+      }
+    },
+  );
 });
 
 describe("structured run output", () => {

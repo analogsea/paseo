@@ -184,6 +184,7 @@ describe("canonical CLI surface", () => {
     const run = createCli().commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();
     expect(help).toContain("--no-wait");
+    expect(help).toContain("--wait ");
     expect(help).not.toContain("--background");
     expect(help).not.toContain("--background");
     expect(help).not.toContain("--detach");

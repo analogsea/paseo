@@ -3132,8 +3132,7 @@ export class Session {
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     const promise =
       this.dispatchDomainSessionMessage(msg) ??
-      this.dispatchSubscriptionMessage(msg, source) ??
-      this.dispatchVoiceAndControlMessage(msg) ??
+      this.dispatchPrimaryControlMessage(msg, source) ??
       this.dispatchAgentObservationMessage(msg, source) ??
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchCreationMessage(msg, source) ??
@@ -11229,7 +11228,7 @@ export class Session {
     }
   }
 
-  /** An agent sender's message steers by default (or queues if its provider cannot steer). */
+  /** Agent messages wait for the current turn by default. */
   private agentSenderBehavior(
     requested: AgentActiveTurnBehavior | undefined,
   ): AgentMessageBehavior {
@@ -11238,7 +11237,7 @@ export class Session {
     // meaning wait for the turn to end, so only their interrupt stays an interrupt.
     if (!this.supports(CLIENT_CAPS.agentActiveTurnBehaviors))
       return requested === "interrupt" ? "interrupt" : "queue";
-    return requested ?? "steer";
+    return requested ?? "queue";
   }
 
   private async handleAgentProviderSwitchRequest(
@@ -11536,7 +11535,8 @@ export class Session {
         },
         "agent.session.send_agent_message",
       );
-      const requested = msg.activeTurnBehavior;
+      const requested = msg.sourceAgentId ? this.agentSenderBehavior(msg.activeTurnBehavior) : msg.activeTurnBehavior ?? "interrupt";
+      let notificationRegistered = false;
       let disposition: PromptDispatchDisposition | undefined;
       const request = {
         prompt,
@@ -11545,7 +11545,7 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         notifyOnFinish: msg.notifyOnFinish,
         sessionMode: msg.sessionMode,
-        activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        activeTurnBehavior: requested,
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
       let queuedReceipt:
@@ -11584,7 +11584,7 @@ export class Session {
                 },
               }
             : {}),
-          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          activeTurnBehavior: requested,
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         }).catch(async (error: unknown) => {
@@ -11592,6 +11592,7 @@ export class Session {
           throw error;
         });
         queuedReceipt = receipt;
+        notificationRegistered = Boolean(notification);
         void receipt.dispatched.catch(async (error) => {
           await notification?.reject();
           if (error instanceof Error && error.name === "AbortError") return;
@@ -11661,6 +11662,7 @@ export class Session {
           requestId: msg.requestId,
           agentId,
           accepted: true,
+          ...(notificationRegistered ? { notifyOnFinish: true } : {}),
           ...(queuedReceipt
             ? {
                 deliveryStatus: "queued" as const,
