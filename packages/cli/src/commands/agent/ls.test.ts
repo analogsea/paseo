@@ -232,7 +232,16 @@ describe("agent usage output", () => {
       expect(listed.data[0]!.lastUsage).toEqual(usage ?? null);
       expect(listed.data[0]!.contextWindowPercent).toBe(percent);
       const inspected = await inspectAgent("3333333", { daemonTarget }, async () => client);
-      const serialized = inspected.schema.serialize!(inspected.data[0]!);
+      const serialized = inspected.schema.serialize!(inspected.data[0]!) as {
+        Id: string;
+        Name: string;
+        Cwd: string;
+      };
+      expect(serialized).toMatchObject({
+        id: serialized.Id,
+        name: serialized.Name,
+        cwd: serialized.Cwd,
+      });
       if (!usage) {
         expect(serialized).toMatchObject({ LastUsage: null });
       } else {
