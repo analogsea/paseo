@@ -8,6 +8,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
+import { userEvent } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
@@ -104,6 +105,20 @@ function activityHeader(pane: HTMLElement): HTMLElement {
 
 function checksRegionBottom(pane: HTMLElement): number {
   return within(pane).getByRole("separator").getBoundingClientRect().top;
+}
+
+async function dragMeasuredSeparator(pane: HTMLElement, deltaY: number) {
+  const separator = within(pane).getByRole("separator");
+  await expect.poll(() => separator.getAttribute("aria-disabled")).not.toBe("true");
+  const handle = separator.getBoundingClientRect();
+  const bounds = pane.getBoundingClientRect();
+  await userEvent.dragAndDrop(separator, pane, {
+    targetPosition: {
+      x: handle.left + handle.width / 2 - bounds.left,
+      y: handle.top + handle.height / 2 - bounds.top + deltaY,
+    },
+  });
+  return handle.top;
 }
 
 /** Whether a user sees the element: no scroll container clips it out of view. */
@@ -215,10 +230,7 @@ describe("pull request pane layout", () => {
 
   it("resizes the checks against Activity by dragging the separator between them", async () => {
     const pane = mountPane(pullRequest(successfulChecks(30)));
-    await settleLayout();
-    const before = checksRegionBottom(pane);
-
-    dragSeparator(pane, 120);
+    const before = await dragMeasuredSeparator(pane, 120);
 
     await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(120);
     expect(activityHeader(pane).getBoundingClientRect().top).toBeGreaterThan(before + 100);
@@ -226,10 +238,7 @@ describe("pull request pane layout", () => {
 
   it("keeps the separator under the pointer when the pane clears a bottom inset", async () => {
     const pane = mountPane(pullRequest(successfulChecks(30)), HOME_INDICATOR_INSETS);
-    await settleLayout();
-    const before = checksRegionBottom(pane);
-
-    dragSeparator(pane, 120);
+    const before = await dragMeasuredSeparator(pane, 120);
 
     await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(120);
   });
