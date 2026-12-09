@@ -43,10 +43,10 @@ Answer a question:
   paseo permit ls --json
   paseo permit allow <agent> <req_id> --input '{"answers":{"Question 1":"chosen label or free text"}}'
 
-Copy the headers from request.input.questions; include a string for every header,
-not the question IDs or Codex's raw answer objects. Answers must be nonblank unless
-the question explicitly allows an empty answer. For multi-select, join labels with
-commas. All selected questions are validated before any responses are sent.
+Answer every entry in request.input.questions. Use its header or ID as the key.
+Values can be strings or Codex answer objects such as {"answers":["Choice 1"]}.
+Answers must be nonblank unless the question explicitly allows an empty answer.
+For multi-select strings, join the labels with commas. All selected questions are validated before any responses are sent.
 ${batchResponseHelp}`,
       ),
   ).action(withOutput(runAllowCommand));

@@ -120,6 +120,8 @@ describe("permit allow question answers", () => {
     { answers: { "Question 1": "Green" } },
     { answers: { "Question 1": " ", Destination: "Here" } },
     { answers: { "Question 1": "Green", Destination: ["Here"] } },
+    { answers: { "0": "Green", "Question 1": "Green", Destination: "Here" } },
+    { answers: { "0": { answers: [" ", ""] }, "1": "Here" } },
     { answers: { "Question 1": "Green", Destination: "Here", Typo: "Oops" } },
   ])(
     "rejects malformed/incomplete answers before sending any selected response: %j",
@@ -166,7 +168,11 @@ describe("permit allow question answers", () => {
     expect(client.sentRequestIds).toEqual([]);
   });
 
-  it("submits complete answers keyed by headers and waits for confirmation", async () => {
+  it.each([
+    { "Question 1": "Green", Destination: "Free text, with punctuation" },
+    { "0": "Green", "1": "Free text, with punctuation" },
+    { "0": { answers: ["Green"] }, "1": { answers: ["Free text, with punctuation"] } },
+  ])("normalizes complete answers and waits for confirmation (%j)", async (answers) => {
     const client = new PermissionClient([question]);
     const input = {
       answers: { "Question 1": "Green", Destination: "Free text, with punctuation" },
@@ -176,7 +182,7 @@ describe("permit allow question answers", () => {
       question.id,
       {
         ...options,
-        input: JSON.stringify(input),
+        input: JSON.stringify({ answers }),
       },
       new Command(),
     );
@@ -186,6 +192,65 @@ describe("permit allow question answers", () => {
     client.confirm(question.id);
     expect((await command).data[0].result).toBe("allowed");
     expect(client.pending).toEqual([]);
+  });
+
+  it("uses IDs for Codex answer objects when IDs and headers overlap", async () => {
+    const overlapping = {
+      ...question,
+      input: {
+        questions: [
+          { id: "a", header: "b" },
+          { id: "b", header: "a" },
+        ],
+      },
+    };
+    const client = new PermissionClient([overlapping]);
+    const command = createAllowCommand(async () => client)(
+      agentId,
+      overlapping.id,
+      {
+        ...options,
+        input: JSON.stringify({
+          answers: {
+            a: { answers: ["First"] },
+            b: { answers: ["Second"] },
+          },
+        }),
+      },
+      new Command(),
+    );
+    await client.waitForResponses(1);
+    expect(client.responses.get(overlapping.id)).toEqual({
+      behavior: "allow",
+      updatedInput: { answers: { b: "First", a: "Second" } },
+    });
+    client.confirm(overlapping.id);
+    expect((await command).data[0].status).toBe("confirmed");
+  });
+
+  it("uses a complete ID mapping when strings match conflicting headers", async () => {
+    const overlapping = {
+      ...question,
+      input: {
+        questions: [
+          { id: "a", header: "b" },
+          { id: "b", header: "c" },
+        ],
+      },
+    };
+    const client = new PermissionClient([overlapping]);
+    const command = createAllowCommand(async () => client)(
+      agentId,
+      overlapping.id,
+      { ...options, input: JSON.stringify({ answers: { a: "First", b: "Second" } }) },
+      new Command(),
+    );
+    await client.waitForResponses(1);
+    expect(client.responses.get(overlapping.id)).toMatchObject({
+      updatedInput: { answers: { b: "First", c: "Second" } },
+    });
+    client.confirm(overlapping.id);
+    expect((await command).data[0].status).toBe("confirmed");
   });
 
   it("permits an empty answer only when the question explicitly allows it", async () => {

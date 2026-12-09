@@ -196,40 +196,67 @@ export type PermitClientConnector = (
   options: Parameters<typeof connectToDaemon>[0],
 ) => Promise<PermitClient>;
 
-function validateQuestionResponse(
+const questionSchema = z
+  .array(
+    z.object({
+      id: z.string().optional(),
+      header: z.string().min(1),
+      allowEmpty: z.boolean().optional(),
+    }),
+  )
+  .min(1);
+const answerSchema = z.record(
+  z.string(),
+  z.union([z.string(), z.object({ answers: z.array(z.string()) })]),
+);
+
+function tryNormalizeQuestionAnswers(
+  questions: z.infer<typeof questionSchema>,
+  answers: z.infer<typeof answerSchema>,
+  preferIds: boolean,
+): Record<string, string> | undefined {
+  const normalized = new Map<string, string>();
+  for (const [key, entry] of Object.entries(answers)) {
+    const byHeader = questions.find(({ header }) => header === key);
+    const byId = questions.find(({ id }) => id === key);
+    const idFirst = preferIds || typeof entry !== "string";
+    const question = idFirst ? (byId ?? byHeader) : (byHeader ?? byId);
+    if (!question || normalized.has(question.header)) return undefined;
+    const resolvedById = question === byId && (idFirst || question !== byHeader);
+    if (resolvedById && questions.filter(({ header }) => header === question.header).length > 1) {
+      return undefined;
+    }
+    const choices = typeof entry === "string" ? [entry] : entry.answers;
+    const answer = choices.join(", ");
+    if (choices.length > 1 && choices.some((choice) => !choice.trim())) return undefined;
+    if (!question.allowEmpty && !answer.trim()) return undefined;
+    normalized.set(question.header, answer);
+  }
+  if (!questions.every(({ header }) => normalized.has(header))) return undefined;
+  return Object.fromEntries(normalized);
+}
+
+function normalizeQuestionResponse(
   permission: AgentPermissionRequest,
   response: AgentPermissionResponse,
-): void {
-  if (permission.kind !== "question" || response.behavior !== "allow") return;
-  const questions = z
-    .array(
-      z.object({
-        header: z.string().min(1),
-        allowEmpty: z.boolean().optional(),
-      }),
-    )
-    .min(1)
-    .safeParse(permission.input?.questions);
-  const answers = z.record(z.string(), z.string()).safeParse(response.updatedInput?.answers);
-  if (
-    !questions.success ||
-    !answers.success ||
-    questions.data.some(
-      (question) =>
-        !Object.hasOwn(answers.data, question.header) ||
-        (!question.allowEmpty && !answers.data[question.header].trim()),
-    ) ||
-    Object.keys(answers.data).some(
-      (header) => !questions.data.some((question) => question.header === header),
-    )
-  ) {
-    throw {
-      code: "INVALID_QUESTION_ANSWERS",
-      message: `Invalid answers for question request ${permission.id}; no responses were sent.`,
-      details:
-        'Use --input \'{"answers":{"Question 1":"chosen label or free text"}}\'. Copy every header from request.input.questions in "paseo permit ls --json"; each answer must be a nonblank string unless that question allows an empty answer.',
-    } satisfies CommandError;
+): AgentPermissionResponse {
+  if (permission.kind !== "question" || response.behavior !== "allow") return response;
+  const questions = questionSchema.safeParse(permission.input?.questions);
+  const answers = answerSchema.safeParse(response.updatedInput?.answers);
+  if (questions.success && answers.success) {
+    const normalized =
+      tryNormalizeQuestionAnswers(questions.data, answers.data, false) ??
+      tryNormalizeQuestionAnswers(questions.data, answers.data, true);
+    if (normalized) {
+      return { ...response, updatedInput: { ...response.updatedInput, answers: normalized } };
+    }
   }
+  throw {
+    code: "INVALID_QUESTION_ANSWERS",
+    message: `Invalid answers for question request ${permission.id}; no responses were sent.`,
+    details:
+      'Use --input \'{"answers":{"Question 1":"chosen label or free text"}}\'. Supply every question once. Use its header or ID and a string or Codex answer object.',
+  } satisfies CommandError;
 }
 
 export function createAllowCommand(connect: PermitClientConnector = connectToDaemon) {
@@ -281,7 +308,7 @@ export function createAllowCommand(connect: PermitClientConnector = connectToDae
         agentId: resolvedAgentId,
         permissions: permissionsToAllow,
         response,
-        validate: validateQuestionResponse,
+        prepare: normalizeQuestionResponse,
       });
     } catch (err) {
       // Re-throw CommandErrors
