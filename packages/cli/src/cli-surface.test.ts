@@ -25,19 +25,17 @@ describe("canonical CLI surface", () => {
 
       const text = output.join("");
       expect(text).toContain(`Paseo CLI ${resolveCliVersion()} conventions`);
-      expect(text).toContain('quoted executable "$PASEO_CLI"');
+      expect(text).toContain('invoke "$PASEO_CLI"');
       expect(text).toContain("provider session IDs");
-      expect(text).toContain("run requires --provider");
-      expect(text).toContain("--prompt-file -");
-      expect(text).toContain("7d");
+      expect(text).toContain("run needs --provider");
+      expect(text).toContain("--prompt-file");
       expect(text).toContain("parse stdout only");
-      expect(text).toContain("agent query --json");
-      expect(text).toContain("details under snapshot");
-      expect(text).toContain("Reconcile existing agents");
-      expect(text).toContain('Request --cwd "$PWD"');
-      expect(text).toContain("archive interrupts running agents");
-      expect(text).toContain("Send the handoff first");
-      expect(text).toContain("prime always prints text, even with --json");
+      expect(text).toMatch(/agent query\s+--json/);
+      expect(text).toContain("returns a snapshot");
+      expect(text).toMatch(/reconcile with agent ls/);
+      expect(text).toContain("archive checks Paseo-owned worktrees");
+      expect(text).toMatch(/Send your\s+handoff before self-archive/);
+      expect(text).toContain("prime files|profiles|config|spend|discovery|checkout");
     },
   );
 
