@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.42.4](https://github.com/analogsea/paseo/compare/paseo-v0.42.3...paseo-v0.42.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* **app:** clear question previews when cached chats catch up ([#692](https://github.com/analogsea/paseo/issues/692)) ([e71f9bc](https://github.com/analogsea/paseo/commit/e71f9bcd023fe688a2e0320003529f0d2ab073e5))
+* **server:** exclude home sessions before project discovery ([#698](https://github.com/analogsea/paseo/issues/698)) ([73fd4f3](https://github.com/analogsea/paseo/commit/73fd4f38bbd2c84c5d24f6b19ff20ae42a21f3da))
+* **server:** preserve worktree manager decisions on restore ([#700](https://github.com/analogsea/paseo/issues/700)) ([180995e](https://github.com/analogsea/paseo/commit/180995e911f75f2dc79151474dab8797de39a68e))
+* **test:** align daemon integration fixtures with fork contracts ([#699](https://github.com/analogsea/paseo/issues/699)) ([29385a2](https://github.com/analogsea/paseo/commit/29385a2325097bd1fb0487e46e35c32ab9a3172b))
+* **test:** check worktree Git batching with actual argv ([#695](https://github.com/analogsea/paseo/issues/695)) ([1a880ac](https://github.com/analogsea/paseo/commit/1a880ac0fd514dec5200f53c787d9a7753e0128b))
+* **test:** exercise browser interactions after layout readiness ([#691](https://github.com/analogsea/paseo/issues/691)) ([50c6d7b](https://github.com/analogsea/paseo/commit/50c6d7bedbde3c4a97ebc829863e1d17b58e4994))
+* **test:** isolate CLI tools and daemon identities ([#693](https://github.com/analogsea/paseo/issues/693)) ([3d36bad](https://github.com/analogsea/paseo/commit/3d36bad95e8eb4c0e2f47808e62e429446bdeb76))
+* **test:** isolate macOS tests from host filesystem and shell details ([#689](https://github.com/analogsea/paseo/issues/689)) ([f5158b2](https://github.com/analogsea/paseo/commit/f5158b2c047cc72ba7ca43fd6a0f413cb1b84903))
+* **test:** run workspace tests with their registered runners ([#687](https://github.com/analogsea/paseo/issues/687)) ([608024c](https://github.com/analogsea/paseo/commit/608024ce0c6cb7859b36173bbea487abf35252fa))
+* **test:** synchronize filesystem observation fixtures ([#696](https://github.com/analogsea/paseo/issues/696)) ([6117ffc](https://github.com/analogsea/paseo/commit/6117ffc7b51a23d622a02c946bbc2ad3b1cd3b8e))
+* **test:** use a signed OpenCode v1 fixture on Apple Silicon ([#701](https://github.com/analogsea/paseo/issues/701)) ([812088d](https://github.com/analogsea/paseo/commit/812088dc0142db960a5e010bcf9ee0d92a39a6b1))
+* **test:** use portable loopback listener fixtures ([#690](https://github.com/analogsea/paseo/issues/690)) ([2e5edd3](https://github.com/analogsea/paseo/commit/2e5edd3f985cf951868e30937763f1923c380c3c))
+* **test:** wait for provider response and timeline events ([#697](https://github.com/analogsea/paseo/issues/697)) ([fa172b0](https://github.com/analogsea/paseo/commit/fa172b080a0bffae27f118079214833bb129bc56))
+
 ## [0.42.3](https://github.com/analogsea/paseo/compare/paseo-v0.42.2...paseo-v0.42.3) (2026-12-09)
 
 
