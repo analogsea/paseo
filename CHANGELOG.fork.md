@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.41.0](https://github.com/analogsea/paseo/compare/paseo-v0.40.0...paseo-v0.41.0) (2026-12-09)
+
+
+### Features
+
+* **cli:** return early when Paseo will notify the caller ([#667](https://github.com/analogsea/paseo/issues/667)) ([141908b](https://github.com/analogsea/paseo/commit/141908b03d0582308e4bb26f3a8de15698017a7b))
+* **cli:** verify agent launch settings and workspace placement ([#672](https://github.com/analogsea/paseo/issues/672)) ([4fac35f](https://github.com/analogsea/paseo/commit/4fac35fc890f9956a552b7d91ccf6814812f186b))
+* **workspace:** protect worktree changes during CLI archive ([#671](https://github.com/analogsea/paseo/issues/671)) ([f408a7e](https://github.com/analogsea/paseo/commit/f408a7e5e5759930065d0fbc225bbe28611975f1))
+
+
+### Bug Fixes
+
+* **agents:** use available tools in finish notifications ([#670](https://github.com/analogsea/paseo/issues/670)) ([a8d117c](https://github.com/analogsea/paseo/commit/a8d117cc91729fc83e5961623103b20279757cd2))
+* **cli:** normalize question answers and add inspect aliases ([#668](https://github.com/analogsea/paseo/issues/668)) ([e6f7783](https://github.com/analogsea/paseo/commit/e6f77833f3c69c9d2ab793c77494e910e866d0e6))
+
 ## [0.40.0](https://github.com/analogsea/paseo/compare/paseo-v0.39.2...paseo-v0.40.0) (2026-12-08)
 
 
