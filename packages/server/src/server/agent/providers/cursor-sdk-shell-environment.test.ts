@@ -1,11 +1,14 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { findTestBash } from "../../../test-utils/bash.js";
 import {
   prepareCursorShellEnvironment,
   canRequestCursorShellEnvironment,
   withCursorShellEnvironment,
 } from "./cursor-sdk-shell-environment.js";
+
+afterEach(() => vi.unstubAllEnvs());
 
 test("rejects unsafe names and settings overwritten by Cursor or the shell", async () => {
   for (const name of [
@@ -26,12 +29,15 @@ test("rejects unsafe names and settings overwritten by Cursor or the shell", asy
 });
 
 test("isolates the restore slot across overlapping launches and ordinary subprocesses", async () => {
+  const bash = findTestBash();
+  vi.stubEnv("SHELL", bash);
   if (!canRequestCursorShellEnvironment()) {
     await expect(prepareCursorShellEnvironment({ CUSTOM: "fixture" })).rejects.toThrow(
       "cannot apply agent-local shell environment",
     );
     return;
   }
+  if (!bash) throw new Error("Expected an installed Bash");
   const script = [
     "export CUSTOM=login PASEO_AGENT_ID=stale CURSOR_API_KEY=synthetic;",
     'eval "${__CURSOR_SANDBOX_TEMP_RESTORE:-}";',
@@ -43,9 +49,9 @@ test("isolates the restore slot across overlapping launches and ordinary subproc
       : undefined;
     // Bash supplies the same builtin export/unset commands used by SDK 1.4.2.
     const child = withCursorShellEnvironment(env, () =>
-      spawn("bash", ["-c", script], {
+      spawn(bash, ["-c", script], {
         detached,
-        env: { PATH: process.env.PATH },
+        env: { PATH: "/usr/bin:/bin" },
         stdio: ["ignore", "pipe", "ignore"],
       }),
     );

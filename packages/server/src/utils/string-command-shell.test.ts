@@ -1,18 +1,17 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { findTestBash } from "../test-utils/bash.js";
 
 import {
   buildStringCommandShellInvocation,
   createStringCommandShellEnv,
 } from "./string-command-shell.js";
 
-function hasBashOnPath(): boolean {
-  const result = spawnSync("bash", ["-c", "true"], { stdio: "ignore" });
-  return !result.error && result.status === 0;
-}
+const systemPath = "/usr/bin:/bin";
+const bash = process.platform === "win32" ? undefined : findTestBash();
 
 describe("buildStringCommandShellInvocation", () => {
   const tempDirs: string[] = [];
@@ -36,39 +35,36 @@ describe("buildStringCommandShellInvocation", () => {
     });
   });
 
-  it.skipIf(process.platform === "win32" || !hasBashOnPath())(
-    "preserves the supplied PATH when login profiles rewrite it",
-    () => {
-      const home = mkdtempSync(join(tmpdir(), "paseo-shell-home-"));
-      tempDirs.push(home);
-      const binDir = join(home, "bin");
-      mkdirSync(binDir);
+  it.skipIf(!bash)("preserves the supplied PATH when login profiles rewrite it", () => {
+    const home = mkdtempSync(join(tmpdir(), "paseo-shell-home-"));
+    tempDirs.push(home);
+    const binDir = join(home, "bin");
+    mkdirSync(binDir);
 
-      const shimPath = join(binDir, "paseo-shim");
-      writeFileSync(shimPath, "#!/bin/sh\nprintf 'shim:%s\\n' \"$1\"\n");
-      chmodSync(shimPath, 0o755);
-      writeFileSync(join(home, ".bash_profile"), "export PATH=/usr/bin:/bin\n");
-      const bashEnvPath = join(home, "bash-env");
-      writeFileSync(bashEnvPath, "export PATH=/usr/bin:/bin\n");
+    const shimPath = join(binDir, "paseo-shim");
+    writeFileSync(shimPath, "#!/bin/sh\nprintf 'shim:%s\\n' \"$1\"\n");
+    chmodSync(shimPath, 0o755);
+    writeFileSync(join(home, ".bash_profile"), `export PATH=${systemPath}\n`);
+    const bashEnvPath = join(home, "bash-env");
+    writeFileSync(bashEnvPath, `export PATH=${systemPath}\n`);
 
-      const invocation = buildStringCommandShellInvocation({
-        command: "command -v paseo-shim >/dev/null && paseo-shim ok",
-      });
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        HOME: home,
-        PATH: `${binDir}${delimiter}${process.env.PATH ?? "/usr/bin:/bin"}`,
-        BASH_ENV: bashEnvPath,
-      };
+    const invocation = buildStringCommandShellInvocation({
+      command: "command -v paseo-shim >/dev/null && paseo-shim ok",
+    });
+    if (!bash) throw new Error("Expected an installed Bash");
+    const env: NodeJS.ProcessEnv = {
+      HOME: home,
+      PATH: [binDir, dirname(bash), systemPath].join(delimiter),
+      BASH_ENV: bashEnvPath,
+    };
 
-      const stdout = execFileSync(invocation.shell, invocation.args, {
-        encoding: "utf8",
-        env: createStringCommandShellEnv(env),
-      });
+    const stdout = execFileSync(invocation.shell, invocation.args, {
+      encoding: "utf8",
+      env: createStringCommandShellEnv(env),
+    });
 
-      expect(stdout.trim()).toBe("shim:ok");
-    },
-  );
+    expect(stdout.trim()).toBe("shim:ok");
+  });
 
   it("uses powershell command semantics on windows by default", () => {
     expect(
