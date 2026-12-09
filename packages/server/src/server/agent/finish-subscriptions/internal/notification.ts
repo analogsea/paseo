@@ -82,6 +82,12 @@ function finishNotificationGuidance(params: FinishNotificationBodyInput) {
     ? `; use ${command} agent logs ${agent} --full for the full response.${endpointHelp}`
     : "";
   const status = hasNative("get_agent_status") ? "Check with `get_agent_status`." : cliStatus;
+  const cliActivity = cli
+    ? `Use \`${command} agent logs ${agent} --full\` to inspect its activity.${endpointHelp}`
+    : undefined;
+  const activity = hasNative("get_agent_activity")
+    ? "Use `get_agent_activity` to inspect its activity."
+    : cliActivity;
   const fullResponse = hasNative("get_agent_activity")
     ? "; use get_agent_activity for the full response"
     : cliFullResponse;
@@ -104,7 +110,7 @@ function finishNotificationGuidance(params: FinishNotificationBodyInput) {
       }
     }
   }
-  return { status, fullResponse, permission };
+  return { status, fullResponse, activity, permission };
 }
 
 export function formatFinishNotificationBody(params: FinishNotificationBodyInput): string {
@@ -152,6 +158,9 @@ export function formatFinishNotificationBody(params: FinishNotificationBodyInput
       lastAssistantMessage = `${lastAssistantMessage.slice(0, FINISH_NOTIFICATION_MESSAGE_LIMIT)}\n[truncated ${omitted} chars${guidance.fullResponse}]`;
     }
     sections.push(`<agent-response>\n${lastAssistantMessage}\n</agent-response>`);
+  } else if (params.reason === "finished") {
+    sections.push("The agent finished without a final assistant message.");
+    if (guidance.activity) sections.push(guidance.activity);
   }
   return sections.join("\n\n");
 }

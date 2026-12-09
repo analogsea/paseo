@@ -823,6 +823,21 @@ describe("finish notification guidance", () => {
     for (const [index, hint] of hints.entries()) expect(notices[index]).toContain(hint);
   });
 
+  test.each([
+    [{ cli: true }, "agent logs 'worker' --full"],
+    [{ native: true }, "get_agent_activity"],
+  ] as const)("explains a finish without a final message (%j)", (surface, hint) => {
+    const message = formatFinishNotificationBody({
+      ...child,
+      reason: "finished",
+      lastAssistantMessage: " ",
+      surface,
+    });
+    expect(message).toContain("finished without a final assistant message");
+    expect(message).toContain(hint);
+    expect(message).not.toContain("<agent-response>");
+  });
+
   test("explains how to select an approval and reach a remote daemon", () => {
     const message = formatFinishNotificationBody({
       ...child,
