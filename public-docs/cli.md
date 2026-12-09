@@ -126,7 +126,7 @@ With `--new-workspace`, use `--project <id>` to choose the project and `--no-bac
 
 Worktree creation accepts `--worktree-mode branch-off|checkout-branch|checkout-pr` plus the matching `--new-branch`/`--base`, `--branch`, or `--pr-number`/`--forge` options. Use `--worktree-slug` to choose the managed directory slug.
 
-When an existing Paseo agent runs the same command, Paseo recognizes it through `PASEO_AGENT_ID`. Without explicit placement, the new agent becomes its subagent in the same workspace. `--workspace` can place that subagent elsewhere without changing its parent.
+[Asynchronous delegation](#asynchronous-delegation) explains how workspace placement affects parentage in an agent-launched run.
 
 Use `--output-schema` to return only matching JSON output. You can pass a schema file path or an inline JSON schema object. This mode cannot be used with `--no-wait`.
 
@@ -494,7 +494,7 @@ Combined updates apply mode, model, thinking, each feature, then metadata. This 
 
 ## Asynchronous delegation
 
-`run` and `send` return after startup or acceptance when Paseo will notify the caller. Other calls wait by default. Use `--wait` for a foreground result or `--no-wait` to return immediately. Parentage is independent: in a managed caller, `run` defaults to a subagent, even in a different `--workspace`. `--relationship detached` creates independent work; `--relationship subagent` requires caller context.
+`run` and `send` return after startup or acceptance when Paseo will notify the caller. Other calls wait by default. Use `--wait` for a foreground result or `--no-wait` to return immediately. When a Paseo agent calls `run`, it creates a subagent in the caller's workspace by default. A different `--workspace` or `--new-workspace` creates a detached agent by default. Use `--relationship detached` or `--relationship subagent` to override either default. The subagent override requires an agent caller.
 
 For a resolved caller, `run` defaults to finish, error, and permission notifications. `send` enables these notifications by default only for direct children of the caller. Use `--notify-on-finish` to subscribe for any recipient or `--no-notify-on-finish` to opt out. A human shell has no parent callback. Use `wait`, `agent status`, or `agent activity` when no callback is available; avoid repeated polling when notifications are enabled.
 
@@ -669,7 +669,7 @@ agent_id=$("$PASEO_CLI" run --provider codex --no-wait --quiet --title api-agent
 "$PASEO_CLI" logs "$agent_id" --tail 5
 ```
 
-Agent B defaults to Agent A's workspace. A different `--workspace` changes placement; use `--relationship detached` to change parentage. See [Asynchronous delegation](#asynchronous-delegation).
+Agent B defaults to Agent A's workspace. See [Asynchronous delegation](#asynchronous-delegation) for how to choose a different workspace or relationship.
 
 Simple implement + verify loop:
 

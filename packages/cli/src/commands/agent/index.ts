@@ -56,7 +56,7 @@ export function createAgentCommand(): Command {
     withOutput(runRewindCommand),
   );
   addJsonAndDaemonHostOptions(
-    addRunOptions(agent.command("fork").argument("<id>", "Source agent ID"))
+    addRunOptions(agent.command("fork").argument("<id>", "Source agent ID"), { fork: true })
       .description("Fork chat history into a new agent and send a prompt")
       .option("--at <message-id>", "Include history through this assistant message"),
   ).action(

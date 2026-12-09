@@ -61,7 +61,7 @@ Invoke `"$PASEO_CLI"` and preserve this context. Do not manufacture another agen
 
 ## Mental model
 
-Workspaces decide where work happens; parentage decides who owns the work. A managed agent's `paseo run` defaults to a subagent in its own workspace. `--workspace <id>` changes placement without changing parentage. `--relationship detached` explicitly creates an independent agent. `--no-wait` only returns after startup or dispatch; it does not detach the worker. See [asynchronous delegation](/docs/cli#asynchronous-delegation).
+Workspaces decide where work happens. Parentage decides who owns the work. See [asynchronous delegation](/docs/cli#asynchronous-delegation) for how workspaces and `--relationship` affect parentage. `--no-wait` returns after startup or dispatch and leaves the launch relationship in effect.
 
 ## Replacing external MCP clients
 
