@@ -272,6 +272,7 @@ function createServer(options?: {
       onStop: () => () => {},
       setAgentAttentionCallback: vi.fn(),
       getAgent: vi.fn(() => null),
+      getNativeStructuredOutputProviders: () => ["claude", "custom-claude"],
       getMetricsSnapshot: vi.fn(() => ({
         totalAgents: 0,
         idleAgents: 0,
@@ -1157,6 +1158,7 @@ describe("relay external socket reconnect behavior", () => {
       stableProjectIdentity: true,
       canonicalSubmittedPrompts: true,
       providersSnapshotCwd: true,
+      nativeStructuredOutputProviders: ["claude", "custom-claude"],
       hopliteProvider: false,
       fxProvider: false,
       pluginLogs: true,

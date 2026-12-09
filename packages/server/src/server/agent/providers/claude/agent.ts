@@ -396,6 +396,7 @@ interface PersistedTimelineEntry {
 interface ClaudeRewindTurnAnchor {
   userMessageId: string;
   assistantMessageId: string | null;
+  structuredOutput?: { attachmentId?: string };
 }
 
 type ClaudeConversationRewindTarget =
@@ -3542,7 +3543,9 @@ class ClaudeAgentSession implements AgentSession {
 
   async revertConversation(input: { messageId: string }): Promise<void> {
     await this.ensureHistoryReady();
-    if (await this.rewindConversationInPlace(input.messageId)) {
+    const keptTurn = this.getRewindKeptTurn(input.messageId);
+    // The in-place control reports the preceding assistant UUID, before the output attachment.
+    if (!keptTurn?.structuredOutput && (await this.rewindConversationInPlace(input.messageId))) {
       return;
     }
     const target = await this.resolveConversationRewindTarget(input.messageId);
@@ -3963,14 +3966,50 @@ class ClaudeAgentSession implements AgentSession {
     return messageId;
   }
 
+  private getRewindKeptTurn(messageId: string): ClaudeRewindTurnAnchor | undefined {
+    const target = this.resolveClaudeMessageId(messageId);
+    const index = this.rewindTurnAnchors.findIndex((anchor) => anchor.userMessageId === target);
+    // A turn interrupted before the first reply has no assistant entry to preserve.
+    for (let previous = index - 1; previous >= 0; previous -= 1) {
+      const anchor = this.rewindTurnAnchors[previous];
+      if (anchor.assistantMessageId || anchor.structuredOutput) return anchor;
+    }
+    return undefined;
+  }
+
+  private async resolveStructuredOutputRewindAnchor(userMessageId: string): Promise<string | null> {
+    const transcriptPath = this.claudeSessionId
+      ? await this.resolveHistoryPath(this.claudeSessionId)
+      : null;
+    if (!transcriptPath) return null;
+    return withClaudeReplayHistory(transcriptPath, async ({ parentEntries }) => {
+      let inTurn = false;
+      let attachmentId: string | undefined;
+      for await (const entry of parentEntries) {
+        if (
+          entry.type === "user" &&
+          !isSyntheticHistoryUserEntry(entry) &&
+          !isToolResultUserEntry(entry)
+        ) {
+          if (inTurn) break;
+          inTurn = entry.uuid === userMessageId;
+        }
+        if (inTurn && readStructuredOutputAttachment(entry)) {
+          attachmentId = readTrimmedString(entry.uuid);
+        }
+      }
+      return attachmentId ?? null;
+    });
+  }
+
   private async resolveConversationRewindTarget(
     messageId: string,
   ): Promise<ClaudeConversationRewindTarget> {
     const targetUserMessageId = this.resolveClaudeMessageId(messageId);
-    const index = this.rewindTurnAnchors.findIndex(
+    const hasTarget = this.rewindTurnAnchors.some(
       (anchor) => anchor.userMessageId === targetUserMessageId,
     );
-    if (index < 0) {
+    if (!hasTarget) {
       // A message steered into a running turn opens no turn of its own.
       const transcriptPath = this.claudeSessionId
         ? await this.resolveHistoryPath(this.claudeSessionId)
@@ -3984,17 +4023,16 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error(`Claude rewind target ${messageId} is not in the tracked conversation`);
     }
 
-    // A turn the model never answered — an instant gateway error, or an abort before the first
-    // token — leaves its anchor without an assistant id, and carries no conversation state worth
-    // preserving. Fork at the most recent turn before the target that did answer. Reading only
-    // the immediately preceding anchor let one such turn fail every later rewind in the
-    // conversation.
-    for (let previous = index - 1; previous >= 0; previous -= 1) {
-      const assistantMessageId = this.rewindTurnAnchors[previous]?.assistantMessageId;
-      if (assistantMessageId) {
-        return { kind: "fork", messageId: assistantMessageId };
-      }
+    const kept = this.getRewindKeptTurn(messageId);
+    if (kept?.structuredOutput) {
+      const attachmentId =
+        kept.structuredOutput.attachmentId ??
+        (await this.resolveStructuredOutputRewindAnchor(kept.userMessageId));
+      if (!attachmentId)
+        throw new Error("Claude's structured reply is missing from its transcript");
+      return { kind: "fork", messageId: attachmentId };
     }
+    if (kept?.assistantMessageId) return { kind: "fork", messageId: kept.assistantMessageId };
     return { kind: "fresh-session" };
   }
 
@@ -5685,6 +5723,8 @@ class ClaudeAgentSession implements AgentSession {
     events: AgentStreamEvent[],
   ): void {
     if (message.structured_output !== undefined) {
+      const anchor = this.rewindTurnAnchors.at(-1);
+      if (anchor && this.activeForegroundTurnId) anchor.structuredOutput = {};
       events.push({
         type: "timeline",
         provider: "claude",
@@ -6280,6 +6320,19 @@ class ClaudeAgentSession implements AgentSession {
         labelReplayedSubagentCard(item, replay.subagentToolCalls),
       ),
     ];
+    this.rememberReplayRewindAnchor(entry);
+
+    if (items.length > 0) {
+      for (const item of items) {
+        timeline.push({
+          item,
+          timestamp: historyTimestamp ?? undefined,
+        });
+      }
+    }
+  }
+
+  private rememberReplayRewindAnchor(entry: ClaudeHistoryEntry): void {
     const isVisibleUserEntry =
       entry.type === "user" &&
       typeof entry.uuid === "string" &&
@@ -6292,14 +6345,9 @@ class ClaudeAgentSession implements AgentSession {
     if (entry.type === "assistant" && typeof entry.uuid === "string") {
       this.rememberRewindAssistantAnchor(entry.uuid);
     }
-
-    if (items.length > 0) {
-      for (const item of items) {
-        timeline.push({
-          item,
-          timestamp: historyTimestamp ?? undefined,
-        });
-      }
+    const anchor = this.rewindTurnAnchors.at(-1);
+    if (anchor && readStructuredOutputAttachment(entry)) {
+      anchor.structuredOutput = { attachmentId: readTrimmedString(entry.uuid) ?? undefined };
     }
   }
 
@@ -7236,6 +7284,25 @@ async function mapAssistantHistoryBlocksWithMessageId(
   return items;
 }
 
+function readStructuredOutputAttachment(entry: ClaudeHistoryEntry) {
+  if (entry.type !== "attachment") return undefined;
+  const attachment = toObjectRecord(entry.attachment);
+  return attachment?.type === "structured_output" && attachment.data !== undefined
+    ? attachment
+    : undefined;
+}
+
+function readStructuredOutputHistoryItem(entry: ClaudeHistoryEntry): AgentTimelineItem | null {
+  const attachment = readStructuredOutputAttachment(entry);
+  if (!attachment) return null;
+  const messageId = readTrimmedString(entry.uuid);
+  return {
+    type: "assistant_message",
+    text: JSON.stringify(attachment.data),
+    ...(messageId ? { messageId } : {}),
+  };
+}
+
 function convertClaudeHistoryEntryPreamble(
   entry: ClaudeHistoryEntry,
 ): { shortCircuit: AgentTimelineItem[] } | { proceed: { content: unknown } } {
@@ -7264,9 +7331,10 @@ function convertClaudeHistoryEntryPreamble(
   if (entry.type === "user" && isSyntheticHistoryUserEntry(entry)) {
     return { shortCircuit: [] };
   }
-  const steeredPrompt = readSteeredPromptHistoryItem(entry);
-  if (steeredPrompt) {
-    return { shortCircuit: [steeredPrompt] };
+  const attachmentItem =
+    readStructuredOutputHistoryItem(entry) ?? readSteeredPromptHistoryItem(entry);
+  if (attachmentItem) {
+    return { shortCircuit: [attachmentItem] };
   }
   // Only user and assistant records are conversation turns. Claude Code 2.1.x also journals each
   // API request as `api-request-blob` records whose message replays the system context.
