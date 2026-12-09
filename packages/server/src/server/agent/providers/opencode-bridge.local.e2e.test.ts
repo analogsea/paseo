@@ -398,7 +398,15 @@ test("v2 native tool bridge preserves caller identity", async () => {
 }, 120_000);
 
 test.concurrent.each([
-  { major: 1, package: "opencode-ai@1.14.46", windowsPackage: "opencode-windows" },
+  {
+    major: 1,
+    // The published 1.14.46 arm64 macOS binary fails code signature verification.
+    package:
+      process.platform === "darwin" && process.arch === "arm64"
+        ? "opencode-ai@1.19.6"
+        : "opencode-ai@1.14.46",
+    windowsPackage: "opencode-windows",
+  },
   { major: 2, package: "@opencode/cli@2.0.10", windowsPackage: "@opencode/cli-windows" },
 ])(
   "versioned runtime v$major discovers models and preserves a native session handle",
