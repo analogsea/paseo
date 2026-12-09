@@ -17,6 +17,10 @@ import {
   type FinishSubscriptions,
   type PendingWork,
 } from "./index.js";
+import {
+  formatFinishNotificationBody,
+  type FinishNotificationSurface,
+} from "./internal/notification.js";
 import type { FinishObservationResult } from "./internal/observation-buffer.js";
 
 function deferred<T>() {
@@ -97,6 +101,7 @@ async function scenario(
   removalFailures = 0,
   retryDelayMs = 1,
   followLimitMs?: number,
+  surface: FinishNotificationSurface = { native: true },
 ) {
   const home = directory ?? (await mkdtemp(join(tmpdir(), "finish-recovery-")));
   if (!directory) homes.push(home);
@@ -120,6 +125,7 @@ async function scenario(
     open: observation.open.bind(observation),
     pendingWork: observation.pendingWork.bind(observation),
     callerIsActive: async () => active,
+    callerSurface: async () => surface,
     serverId: "origin",
     logger: createTestLogger(),
     retryDelayMs,
@@ -536,7 +542,7 @@ test("finish recovery protects callers before durable intent has loaded", async 
 });
 
 test("an undispatched follow-up does not block the running child's permission notification", async () => {
-  const state = await scenario();
+  const state = await scenario(undefined, 0, 1, undefined, { cli: true });
   await state.service.register(intent);
   await until(() => state.observation.waits.length === 1);
   await state.service.register(intent, true);
@@ -554,7 +560,7 @@ test("an undispatched follow-up does not block the running child's permission no
   state.observation.waits[0]!.result.resolve(result);
   await until(() => state.delivery.prompts.length === 1);
   expect(state.delivery.prompts[0]).toContain("needs permission");
-  expect(state.delivery.prompts[0]).toContain("approval");
+  expect(state.delivery.prompts[0]).toContain(`"$PASEO_CLI" permit allow 'child' 'approval'`);
   expect(await state.store.list()).toHaveLength(2);
 });
 
@@ -776,5 +782,80 @@ describe("a child that ends its turn while it is still working", () => {
     expect(state.delivery.prompts[1]).toContain("errored");
     state.delivery.acknowledgments[1]!.resolve("steered");
     await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  });
+});
+
+describe("finish notification guidance", () => {
+  const child = { childAgentId: "worker", title: "Worker", lastAssistantMessage: null };
+  const request = {
+    id: "approval",
+    provider: "codex",
+    name: "AskUserQuestion",
+    kind: "question",
+  } as const;
+
+  test.each([
+    [
+      { cli: true },
+      [
+        `"$PASEO_CLI" permit allow 'worker' 'approval' --input '{"answers":{"Question header":"answer"}}'`,
+        `"$PASEO_CLI" agent logs 'worker' --full`,
+        `"$PASEO_CLI" agent status 'worker' --json`,
+      ],
+    ],
+    [{ native: true }, ["respond_to_permission", "get_agent_activity", "get_agent_status"]],
+  ] as const)("identifies the caller's tools for each action (%j)", (surface, hints) => {
+    const notices = [
+      formatFinishNotificationBody({
+        ...child,
+        surface,
+        reason: "needs permission",
+        permissionRequest: request,
+      }),
+      formatFinishNotificationBody({
+        ...child,
+        surface,
+        reason: "finished",
+        lastAssistantMessage: "a".repeat(4001),
+      }),
+      formatFinishNotificationBody({ ...child, surface, reason: "is still working" }),
+    ];
+    for (const [index, hint] of hints.entries()) expect(notices[index]).toContain(hint);
+  });
+
+  test("explains how to select an approval and reach a remote daemon", () => {
+    const message = formatFinishNotificationBody({
+      ...child,
+      remote: true,
+      surface: { cli: true },
+      reason: "needs permission",
+      permissionRequest: {
+        ...request,
+        kind: "tool",
+        actions: [{ id: "second-choice", label: "Second choice", behavior: "allow" }],
+      },
+    });
+    expect(message).toContain(
+      `"$PASEO_CLI" --host DAEMON_ENDPOINT permit allow 'worker' 'approval'`,
+    );
+    expect(message).toContain("authorized direct endpoint");
+    expect(message).toContain("--selected-action-id");
+  });
+
+  test("falls back to CLI for disabled native tools when available", () => {
+    const permission = {
+      ...child,
+      reason: "needs permission" as const,
+      permissionRequest: request,
+    };
+    expect(formatFinishNotificationBody({ ...permission, surface: {} })).not.toContain(
+      "Respond with",
+    );
+    expect(
+      formatFinishNotificationBody({
+        ...permission,
+        surface: { native: true, cli: true, disabledTools: ["respond_to_permission"] },
+      }),
+    ).toContain("permit allow");
   });
 });
