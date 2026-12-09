@@ -1,6 +1,7 @@
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { HostObservationError } from "../host-operations/index.js";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -227,6 +228,13 @@ async function until(check: () => boolean) {
   await expect.poll(check, { timeout: 10_000 }).toBe(true);
 }
 
+async function expectSettled(state: Awaited<ReturnType<typeof scenario>>) {
+  const signal = state.observation.openedSignals[0]!;
+  // Remote retries close an observation without settling its subscription.
+  if (!signal.aborted) await once(signal, "abort");
+  expect(await state.store.list()).toEqual([]);
+}
+
 test("retains intent until parent dispatch acknowledgment, then restart sends nothing", async () => {
   const first = await scenario();
   await first.service.register(intent);
@@ -237,7 +245,7 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   expect(first.delivery.prompts[0]).toContain("Partial work saved");
   expect(await first.store.list()).toHaveLength(1);
   first.delivery.acknowledgments[0]!.resolve("steered");
-  await expect.poll(async () => (await first.store.list()).length).toBe(0);
+  await expectSettled(first);
   await first.service.close();
   const restarted = await scenario(first.home);
   expect(restarted.observation.waits).toHaveLength(0);
@@ -254,7 +262,7 @@ test("restart coalesces predecessor and queued candidate into one settled notifi
   restarted.observation.waits[0]!.result.resolve(outcome());
   await until(() => restarted.delivery.prompts.length === 1);
   restarted.delivery.acknowledgments[0]!.resolve("steered");
-  await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+  await expectSettled(restarted);
   expect(restarted.delivery.prompts).toHaveLength(1);
 });
 
@@ -321,7 +329,7 @@ test("archived parent suppresses delivery and removes obsolete intent", async ()
   await until(() => state.observation.waits.length === 1);
   state.archive();
   state.observation.waits[0]!.result.resolve(outcome());
-  await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  await expectSettled(state);
   expect(state.delivery.prompts).toHaveLength(0);
 });
 
@@ -370,7 +378,7 @@ test("detached child suppresses a parent-owned creation subscription", async () 
   const detached = outcome();
   detached.final!.labels = {};
   state.observation.waits[0]!.result.resolve(detached);
-  await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  await expectSettled(state);
   expect(state.delivery.prompts).toHaveLength(0);
 });
 
@@ -385,7 +393,7 @@ test("dispatch failure retains intent and retries the ordinary finish notificati
   expect(await state.store.list()).toHaveLength(1);
   expect(state.observation.waits).toHaveLength(1);
   state.delivery.acknowledgments[1]!.resolve("steered");
-  await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  await expectSettled(state);
 });
 
 test("error and missing-child notifications never claim successful completion", async () => {
@@ -438,7 +446,7 @@ test("three failed remote observations consume intent only after unavailable-not
   expect(await state.store.list()).toHaveLength(1);
   expect(state.observation.waits).toHaveLength(3);
   state.delivery.acknowledgments[0]!.resolve("steered");
-  await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  await expectSettled(state);
   await state.service.close();
   const restarted = await scenario(state.home);
   expect(restarted.observation.waits).toEqual([]);
@@ -479,7 +487,7 @@ test("removed-host notice retries parent dispatch without observing again or del
   expect(state.observation.waits).toHaveLength(1);
   expect(await state.store.list()).toHaveLength(1);
   state.delivery.acknowledgments[1]!.resolve("steered");
-  await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  await expectSettled(state);
 });
 
 test("failed removal after dispatch acknowledgment retries only storage, preserving the accepted outcome", async () => {
@@ -489,7 +497,7 @@ test("failed removal after dispatch acknowledgment retries only storage, preserv
   state.observation.waits[0]!.result.resolve(outcome("idle"));
   await until(() => state.delivery.prompts.length === 1);
   state.delivery.acknowledgments[0]!.resolve("steered");
-  await expect.poll(async () => (await state.store.list()).length, { timeout: 10000 }).toBe(0);
+  await expectSettled(state);
   expect(state.delivery.prompts).toHaveLength(1);
   expect(state.delivery.prompts[0]).toContain("finished.");
   expect(state.observation.waits).toHaveLength(1);
@@ -661,7 +669,7 @@ describe("a child that ends its turn with work pending", () => {
       source: { kind: "agent-notification", event: "finished" },
     });
     state.delivery.acknowledgments[1]!.resolve("steered");
-    await expect.poll(async () => (await state.store.list()).length).toBe(0);
+    await expectSettled(state);
     // A turn a person starts after the child settled has no observer left to report it.
     expect(state.observation.waits).toHaveLength(2);
     expect(state.service.hasPendingForCaller("parent")).toBe(false);
@@ -854,7 +862,7 @@ describe("a child that ends its turn with work pending", () => {
     expect(state.delivery.prompts[1]).toContain("Paseo stopped following it");
     expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
     state.delivery.acknowledgments[1]!.resolve("steered");
-    await expect.poll(async () => (await state.store.list()).length).toBe(0);
+    await expectSettled(state);
   });
 
   test("errors while following end the subscription as they do today", async () => {
@@ -864,7 +872,7 @@ describe("a child that ends its turn with work pending", () => {
     await until(() => state.delivery.prompts.length === 2);
     expect(state.delivery.prompts[1]).toContain("errored");
     state.delivery.acknowledgments[1]!.resolve("steered");
-    await expect.poll(async () => (await state.store.list()).length).toBe(0);
+    await expectSettled(state);
   });
 });
 
