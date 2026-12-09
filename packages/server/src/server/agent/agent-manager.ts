@@ -185,6 +185,7 @@ import { PASEO_MCP_SERVER_NAME, stripLegacyInternalPaseoMcpServer } from "./runt
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
+import { stripVoiceModeSystemPrompt } from "../voice-config.js";
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
@@ -407,13 +408,6 @@ async function resolveResumePurpose(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "history";
     throw error;
   }
-}
-
-function shouldAttachCursorVoice(
-  adapter: AgentProvider,
-  purpose: PluginSessionOpenRequest["purpose"] | undefined,
-): boolean {
-  return adapter === "cursor-sdk" && purpose === "interactive";
 }
 
 function restoredProviderState(
@@ -1092,6 +1086,11 @@ function normalizePersistenceForConfig(
     daemonAppendSystemPrompt: _daemonAppendSystemPrompt,
     ...metadata
   } = handle.metadata ?? {};
+  if (typeof metadata.systemPrompt === "string") {
+    const systemPrompt = stripVoiceModeSystemPrompt(metadata.systemPrompt);
+    if (systemPrompt === undefined) delete metadata.systemPrompt;
+    else metadata.systemPrompt = systemPrompt;
+  }
   return {
     ...handle,
     metadata: {
@@ -1527,6 +1526,7 @@ export class AgentManager {
   private readonly paseoCliPath: string | null;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
+  private voiceToolsEnabled = false;
   private readonly paseoToolPolicies = new Map<string, ProviderPaseoToolsPolicy | undefined>();
   private readonly resolveWorkspaceProjectId: AgentManagerOptions["resolveWorkspaceProjectId"];
   private readonly resolvePaseoToolPolicy: (
@@ -1846,8 +1846,12 @@ export class AgentManager {
     return this.agentToolsEnabled;
   }
 
-  setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
+  setPaseoToolCatalogFactory(
+    factory: PaseoToolCatalogFactory | null,
+    voiceToolsEnabled = false,
+  ): void {
     this.paseoToolCatalogFactory = factory;
+    this.voiceToolsEnabled = voiceToolsEnabled;
   }
 
   /**
@@ -3221,11 +3225,12 @@ export class AgentManager {
     }
   }
 
-  /**
-   * Hot-reloads an active agent session, optionally with config overrides (voice-mode toggles and
-   * similar config swaps). The timeline is kept as it is. Reload agent then brings in what the
-   * provider's history adds with `reconcileProviderHistory`.
-   */
+  // Hot-reload an active agent session with config overrides. By default the
+  // in-memory timeline is preserved (used for explicit launch changes and similar
+  // config swaps). When `rehydrateFromDisk` is set, the timeline is wiped so a
+  // new epoch is minted and provider history is re-streamed — this is what the
+  // user-facing "Reload agent" action wants when the on-disk session was
+  // mutated outside Paseo.
   reloadAgentSession(
     agentId: string,
     overrides?: Partial<AgentSessionConfig>,
@@ -9903,6 +9908,8 @@ export class AgentManager {
     options: NormalizeConfigOptions = {},
   ): Promise<AgentSessionConfig> {
     const normalized: AgentSessionConfig = { ...this.withConvertedOptions(config) };
+    // Older daemons saved voice guidance into the prompt. Drop it before opening the provider.
+    normalized.systemPrompt = stripVoiceModeSystemPrompt(normalized.systemPrompt);
 
     // Always resolve cwd to absolute path for consistent history file lookup
     if (normalized.cwd) {
@@ -10284,7 +10291,7 @@ export class AgentManager {
       mcpServerOwners,
       env: launchEnv,
     };
-    await this.attachLaunchPaseoTools({ context, agentId, paseoToolPolicy, toolSupport, useCursorVoice:this.isGeneralPaseoToolsEnabled(paseoToolPolicy) && shouldAttachCursorVoice(this.adapterOf(client.provider),opening?.purpose) });
+    await this.attachLaunchPaseoTools({ context, agentId, paseoToolPolicy, toolSupport, voiceOnly: this.shouldAttachVoiceOnlyCatalog(client, toolSupport.generalEnabled, opening?.purpose) });
     await this.attachProjectResourceApproval(context, cwd, opening);
     return context;
   }
@@ -10314,25 +10321,35 @@ export class AgentManager {
     context: AgentLaunchContext;
     agentId: string;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
-    useCursorVoice:boolean;
+    voiceOnly:boolean;
     toolSupport: ReturnType<AgentManager["resolveSessionToolSupport"]>;
   }): Promise<void> {
-    const { context, agentId, paseoToolPolicy, toolSupport,useCursorVoice } = options;
-    const { voiceActive, generalEnabled, useNativeTools } = toolSupport;
+    const { context, agentId, paseoToolPolicy, toolSupport,voiceOnly } = options;
+    const useNativeTools = toolSupport.useNativeTools && toolSupport.generalEnabled;
     if (
       this.paseoToolCatalogFactory &&
-      (useNativeTools || useCursorVoice || this.getPluginTools(agentId).length > 0)
+      (useNativeTools || voiceOnly || this.getPluginTools(agentId).length > 0)
     ) {
       // Building the catalog checks the plugin tools against Paseo's own names.
       const catalog = await this.paseoToolCatalogFactory({
         callerAgentId: agentId,
         paseoToolPolicy,
-        ...(useCursorVoice || useNativeTools && voiceActive && !generalEnabled ? { voiceOnly: true } : {}),
+        ...(voiceOnly ? { voiceOnly: true } : {}),
       });
-      if (useNativeTools || (useCursorVoice && catalog.getTool("speak"))) {
+      if (useNativeTools || (voiceOnly && catalog.getTool("speak"))) {
         context.paseoTools = catalog;
       }
     }
+  }
+
+  private shouldAttachVoiceOnlyCatalog(
+    client: AgentClient,
+    allowPaseoTools: boolean,
+    purpose: PluginSessionOpenRequest["purpose"] | undefined,
+  ): boolean {
+    if (!this.voiceToolsEnabled) return false;
+    if (client.capabilities.supportsNativePaseoTools && !allowPaseoTools) return true;
+    return this.adapterOf(client.provider) === "cursor-sdk" && purpose === "interactive";
   }
 
   private resolveProviderLaunchConfig(

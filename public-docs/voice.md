@@ -20,8 +20,10 @@ This keeps credentials and execution in your environment and avoids introducing 
 
 - Speech I/O: STT and TTS providers per feature (`local` or `openai`)
 - Local speech runtime: ONNX models executed on CPU by default
-- Voice LLM orchestration: hidden agent session using your configured provider (`claude`, `codex`, or `opencode`)
+- Voice LLM orchestration: your active agent answers spoken messages through the voice tool.
 - Tooling path: provider-native tools and the Paseo CLI for voice output and agent control. Use [`paseo speech speak`](/docs/cli#speech) for caller-scoped output.
+
+Voice guidance travels with each spoken message so toggling voice mode keeps the agent's system prompt stable. Typed messages and child completion notifications follow their usual chat behavior while voice mode is active.
 
 ## Local Speech
 

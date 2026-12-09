@@ -3153,6 +3153,7 @@ function appendOpenCodePermissionAsked(
       name: event.properties.permission,
       ...(mcp ? { mcp } : {}),
       kind: "tool",
+      ...(metadata?.paseoNativeTool === "speak" ? { metadata: { paseoNativeTool: "speak" } } : {}),
       title: toHumanReadablePermissionTitle(event.properties.permission),
       ...(description ? { description } : {}),
       input,
