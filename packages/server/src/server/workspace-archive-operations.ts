@@ -17,7 +17,7 @@ interface PendingArchive {
 }
 
 type LaneEntry =
-  | ({ kind: "archiving"; force: boolean } & PendingArchive)
+  | ({ kind: "archiving"; force: boolean; guardKey?: string } & PendingArchive)
   | {
       kind: "restoring";
       pendingArchive: PendingArchive | null;
@@ -76,10 +76,14 @@ export class WorkspaceArchiveOperations {
     workspaceId: string,
     run: (signal: AbortSignal) => Promise<ArchiveResult>,
     force = false,
+    guardKey?: string,
   ): Promise<WorkspaceArchiveOutcome> {
     const current = this.lanes.get(workspaceId);
     if (current?.kind === "archiving") {
-      if (current.force === force) return current.done;
+      if (current.force === force) {
+        if (current.guardKey === guardKey) return current.done;
+        return Promise.reject(new Error("An archive with different safety options is already in progress."));
+      }
       return Promise.reject(
         new Error("An archive with different force settings is already running."),
       );
@@ -95,7 +99,7 @@ export class WorkspaceArchiveOperations {
         return { kind: "canceled", archivedAt: error.archivedAt };
       }
     })();
-    this.claim(workspaceId, { kind: "archiving", force, controller, done });
+    this.claim(workspaceId, { kind: "archiving", force, guardKey, controller, done });
     return done;
   }
 

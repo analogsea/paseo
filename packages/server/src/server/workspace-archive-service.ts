@@ -1,6 +1,7 @@
 import { commandRunHook } from "./command-run-hook.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { lstat, stat } from "node:fs/promises";
 import { withWorkspaceLifecycleLock } from "./workspace-lifecycle-lock.js";
 
 import type { Logger } from "pino";
@@ -24,7 +25,7 @@ import type {
   WorkspaceRegistry,
 } from "./workspace-registry.js";
 import { createRealpathAwarePathMatcher, isRealpathInsideRoot } from "../utils/path.js";
-import { runWithGitCommandPriority } from "../utils/run-git-command.js";
+import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
 import {
   readPaseoWorktreeMetadata,
   setPaseoWorktreeUntrustedSource,
@@ -52,7 +53,8 @@ export interface ArchiveDependencies {
   workspaceArchiveOperations?: Pick<WorkspaceArchiveOperations, "withCheckout">;
   github: ForgeService;
   workspaceGitService: Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">;
-  agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot">;
+  agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot"> &
+    Partial<Pick<AgentManager, "hasInFlightRun" | "whileGuardingArchive">>;
   agentStorage: Pick<AgentStorage, "listByWorkspace">;
   // Resolves the worktree at a path to its workspaceId for archive-by-path. The
   // path uniquely identifies a worktree workspace; this is a directory lookup for
@@ -102,6 +104,7 @@ export interface ArchiveByScopeRequest {
   // Aborting cancels the archive at its next checkpoint. Removing the worktree directory is the
   // point of no return: once it starts the archive completes.
   signal?: AbortSignal;
+  guard?: { force?: boolean; callerAgentId?: string };
   // Internal lifecycle cascade, never a user-selectable archive mode.
   onlyIfEmpty?: boolean;
 }
@@ -211,6 +214,98 @@ export async function archiveByScope(
     : run();
 }
 
+async function assertWorktreeChangesPublished(path: string): Promise<void> {
+  const exists = await stat(path).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    },
+  );
+  if (!exists) return;
+
+  const options = { cwd: path, envOverlay: { GIT_OPTIONAL_LOCKS: "0" } };
+  const root = await runGitCommand(["rev-parse", "--show-toplevel"], options);
+  if (!createRealpathAwarePathMatcher(path)(root.stdout.trim())) {
+    throw new Error(`Cannot verify the Git worktree at ${path}.`);
+  }
+  const status = await runGitCommand(
+    ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+    options,
+  );
+  const unpushed = await runGitCommand(
+    ["rev-list", "--max-count=10", "--abbrev-commit", "HEAD", "--not", "--remotes"],
+    options,
+  );
+  const indexed = await runGitCommand(["ls-files", "-v", "-z", "--sparse"], options);
+  if ([root, status, unpushed, indexed].some((result) => result.truncated)) {
+    throw new Error(`Cannot verify the Git worktree at ${path}: Git output was incomplete.`);
+  }
+  const unchecked = await unverifiedIndexPaths(path, indexed.stdout);
+  const changes = status.stdout.trimEnd();
+  const commits = unpushed.stdout.trim();
+  if (changes || commits || unchecked.length) {
+    throw new Error(
+      [
+        `Refusing to archive worktree ${path}.`,
+        ...(changes ? [`Uncommitted or untracked paths:\n${changes}`] : []),
+        ...(commits ? [`Commits absent from remote-tracking refs:\n${commits}`] : []),
+        ...(unchecked.length
+          ? [`Paths marked assume-unchanged or skip-worktree:\n${unchecked.join("\n")}`]
+          : []),
+        "Use --force to archive anyway.",
+      ].join("\n"),
+    );
+  }
+}
+
+async function unverifiedIndexPaths(cwd: string, entries: string): Promise<string[]> {
+  const paths: string[] = [];
+  for (const entry of entries.split("\0")) {
+    if (!/^[a-zS] /.test(entry)) continue;
+    const path = entry.slice(2);
+    // A replacement character can represent an undecodable path byte. Keep that checkout.
+    if (entry.startsWith("S ") && !path.includes("\uFFFD")) {
+      // Absent sparse entries have no contents to lose. A present path may hide edits.
+      try {
+        await lstat(join(cwd, path));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+    }
+    paths.push(JSON.stringify(path));
+  }
+  return paths;
+}
+
+async function assertArchiveAllowed(
+  dependencies: ArchiveDependencies,
+  target: ArchiveTarget,
+  guard: NonNullable<ArchiveByScopeRequest["guard"]>,
+): Promise<void> {
+  const backing = target.backing;
+  if (guard.force || !backing?.isPaseoOwnedWorktree) return;
+  const running = dependencies.agentManager
+    .listAgents({ includeInternal: true })
+    .filter(
+      (agent) =>
+        agent.id !== guard.callerAgentId &&
+        (agent.lifecycle === "running" ||
+          agent.activeTurnId ||
+          dependencies.agentManager.hasInFlightRun?.(agent.id)) &&
+        (target.checkoutWorkspaceIds.includes(agent.workspaceId ?? "") ||
+          isRealpathInsideRoot(backing.path, agent.cwd)),
+    );
+  if (running.length) {
+    const agents = running.map((agent) => `${agent.id} (${agent.cwd})`);
+    throw new Error(
+      `Refusing to archive worktree ${backing.path} with running agents:\n${agents.join("\n")}\nUse --force to archive anyway.`,
+    );
+  }
+  await assertWorktreeChangesPublished(backing.path);
+}
+
 async function archiveByScopeWithPriority(
   dependencies: ArchiveDependencies,
   request: ArchiveByScopeRequest,
@@ -246,6 +341,7 @@ async function archiveByScopeWithPriority(
       }
     }
 
+    if (request.guard) await assertArchiveAllowed(dependencies, target, request.guard);
     await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
     checkpoint();
 
@@ -286,7 +382,7 @@ async function archiveByScopeWithPriority(
       if (target.backing !== null) {
         const removal = await maybeRemoveDirectory(
           dependencies,
-          { requestId: request.requestId, checkpoint, force: request.force ?? false, onlyIfEmpty: request.onlyIfEmpty },
+          { requestId: request.requestId, checkpoint, force: request.guard ? request.guard.force === true : request.force ?? false, protectChanges: !!request.guard && !request.guard.force, onlyIfEmpty: request.onlyIfEmpty },
           target,
           archivedWorkspaceIds,
         );
@@ -308,7 +404,17 @@ async function archiveByScopeWithPriority(
     }
   };
 
-  return runArchive();
+  const protectedPath =
+    request.guard && !request.guard.force && target.backing?.isPaseoOwnedWorktree
+      ? target.backing.path
+      : null;
+  return protectedPath && dependencies.agentManager.whileGuardingArchive
+    ? dependencies.agentManager.whileGuardingArchive(
+        protectedPath,
+        target.checkoutWorkspaceIds,
+        runArchive,
+      )
+    : runArchive();
 }
 
 async function resolveArchiveCheckoutPath(
@@ -588,7 +694,7 @@ async function archiveTargetRecords(
 
 async function maybeRemoveDirectory(
   dependencies: ArchiveDependencies,
-  request: { requestId:string; force:boolean; checkpoint: () => void; onlyIfEmpty?: boolean },
+  request: { requestId:string; force:boolean; protectChanges: boolean; checkpoint: () => void; onlyIfEmpty?: boolean },
   target: ArchiveTarget,
   archivedWorkspaceIds: string[],
 ): Promise<{
@@ -690,6 +796,8 @@ async function maybeRemoveDirectory(
   // a workspace whose teardown hooks fired; that beats deleting what the user asked to keep.
   request.checkpoint();
   try {
+    if (request.protectChanges) await assertWorktreeChangesPublished(backing.path);
+    request.checkpoint();
     await deletePaseoWorktree({
       cwd: backing.mainRepoRoot,
       worktreePath: backing.path,
@@ -708,6 +816,7 @@ async function maybeRemoveDirectory(
     dependencies.github.invalidate({ cwd: backing.path });
     return { removedDirectory: true };
   } catch (error) {
+    if (error instanceof WorkspaceArchiveCanceledError) throw error;
     dependencies.sessionLogger?.warn(
       { err: error, targetPath: backing.path, requestId: request.requestId },
       "Worktree disk removal failed during archive; workspace already archived",
