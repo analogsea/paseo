@@ -1,6 +1,7 @@
-import { isAbsolute as isPosixAbsolute } from "node:path/posix";
-import { isAbsolute as isWindowsAbsolute } from "node:path/win32";
+import { isAbsolute as isPosixAbsolute, normalize as normalizePosix } from "node:path/posix";
+import { isAbsolute as isWindowsAbsolute, normalize as normalizeWindows } from "node:path/win32";
 import { resolve } from "node:path";
+import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import type { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
 import { resolveCallerAgentId } from "../../utils/caller-agent.js";
@@ -152,6 +153,54 @@ export function buildWorkspaceSource(options: WorkspaceCreateOptions) {
   throw new Error(`Unsupported workspace isolation: ${String(options.isolation)}`);
 }
 
+export function assertWorkspacePlacement(
+  workspace: WorkspaceDescriptorPayload,
+  requested: Pick<WorkspaceCreateOptions, "isolation" | "project" | "background">,
+  sourcePath?: string,
+): void {
+  const actual = toWorkspaceRow(workspace);
+  const comparePath =
+    sourcePath &&
+    requested.isolation === "local" &&
+    (isPosixAbsolute(sourcePath) || isWindowsAbsolute(sourcePath));
+  const compareAsWindows = [sourcePath, actual.cwd].some(
+    (value) => value && isWindowsAbsolute(value) && !isPosixAbsolute(value),
+  );
+  const normalizedPath = (value: string) =>
+    compareAsWindows
+      ? normalizeWindows(value).replace(/\\+$/, "").toLowerCase()
+      : normalizePosix(value).replace(/\/+$/, "");
+  const mismatches = [
+    ["project", requested.project, workspace.projectId],
+    ["background", requested.background, actual.background],
+    [
+      "directory",
+      comparePath ? normalizedPath(sourcePath!) : undefined,
+      normalizedPath(actual.cwd),
+    ],
+    // A local registration can point at an existing Git worktree.
+    ["isolation", requested.isolation === "worktree" ? "worktree" : undefined, actual.isolation],
+  ].filter(([, expected, resolved]) => expected !== undefined && expected !== resolved);
+  if (!mismatches.length) return;
+  throw {
+    code: "WORKSPACE_PLACEMENT_MISMATCH",
+    message: `Workspace ${workspace.id} did not match the request.`,
+    details: mismatches
+      .map(([name, expected, resolved]) => `${name}: requested ${expected}, got ${resolved}`)
+      .join("; "),
+  } satisfies CommandError;
+}
+
+export function guardWorktreeAction(
+  client: Pick<Awaited<ReturnType<typeof connectToDaemon>>, "getLastServerInfoMessage">,
+  source: ReturnType<typeof buildWorkspaceSource>,
+): { verifyWorktreeAction?: true } {
+  return source.kind === "worktree" &&
+    client.getLastServerInfoMessage()?.features?.verifyAgentLaunchSettings
+    ? { verifyWorktreeAction: true }
+    : {};
+}
+
 export async function runCreateCommand(
   options: WorkspaceCreateOptions,
   _command: Command,
@@ -160,8 +209,10 @@ export async function runCreateCommand(
 
   try {
     const callerAgentId = await resolveCallerAgentId(client);
+    const source = buildWorkspaceSource(options);
     const payload = await client.createWorkspace({
-      source: buildWorkspaceSource(options),
+      source,
+      ...guardWorktreeAction(client, source),
       ...(options.title ? { title: options.title } : {}),
       ...(options.background !== undefined ? { background: options.background } : {}),
       ...(callerAgentId ? { callerAgentId } : {}),
@@ -178,6 +229,11 @@ export async function runCreateCommand(
     if (!payload.workspace) {
       throw new Error(payload.error ?? "Workspace creation failed");
     }
+    assertWorkspacePlacement(
+      payload.workspace,
+      options,
+      options.path && source.kind === "directory" ? source.path : undefined,
+    );
     // An explicit --project is a deliberate choice; only a path-derived project can be a stray.
     if (!options.project) {
       await warnAboutAliasedProject({

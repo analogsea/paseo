@@ -567,6 +567,7 @@ export async function createPaseoDaemon(
   delete process.env.PASEO_AGENT_ID;
   delete process.env.PASEO_AGENT_CWD;
   delete process.env.PASEO_WORKSPACE_ID;
+  delete process.env.PASEO_PROJECT_ID;
 
   configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
   const logger = rootLogger.child({ module: "bootstrap" });
@@ -1053,6 +1054,8 @@ export async function createPaseoDaemon(
       ),
   });
   const agentManager = new AgentManager({
+    resolveWorkspaceProjectId: async (workspaceId) =>
+      (await workspaceRegistry?.get(workspaceId))?.projectId,
     resolveCursorSkillRoots: (target) =>
       cursorSkillRoots(target, workspaceRegistry ?? undefined, undefined, logger),
     pluginLifecycle: pluginRuntime,

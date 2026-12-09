@@ -264,11 +264,11 @@ describe("run feature values", () => {
         reconnect: { enabled: false },
       });
       const parentAgent = createAgentSnapshot("parent-agent");
-      const createdAgent = createAgentSnapshot("created-agent");
+      const createdAgent = { ...createAgentSnapshot("created-agent"), model: "gpt-5.4" };
       vi.spyOn(client, "getLastServerInfoMessage").mockReturnValue({
         status: "server_info",
         serverId: "cli-run-feature-test",
-        features: { agentOrchestrationParity: true },
+        features: { agentOrchestrationParity: true, verifyAgentLaunchSettings: true },
       });
       vi.spyOn(client, "fetchAgent").mockResolvedValue({ agent: parentAgent, project: null });
       const createAgent = vi.spyOn(client, "createAgent").mockResolvedValue(createdAgent);
@@ -335,7 +335,11 @@ describe("structured run output", () => {
     vi.spyOn(client, "getLastServerInfoMessage").mockReturnValue({
       status: "server_info",
       serverId: "cli-structured-run-test",
-      features: { agentOrchestrationParity: true, agentForkContext: true },
+      features: {
+        agentOrchestrationParity: true,
+        verifyAgentLaunchSettings: true,
+        agentForkContext: true,
+      },
     });
     vi.spyOn(client, "fetchAgent").mockResolvedValue({
       agent: createAgentSnapshot("parent-agent"),
@@ -450,7 +454,7 @@ describe("mode check before workspace creation", () => {
     vi.spyOn(client, "getLastServerInfoMessage").mockReturnValue({
       status: "server_info",
       serverId: "cli-run-mode-test",
-      features: { agentOrchestrationParity: true },
+      features: { agentOrchestrationParity: true, verifyAgentLaunchSettings: true },
     });
     if (callerAgentId) {
       vi.spyOn(client, "fetchAgent").mockResolvedValue({
@@ -468,10 +472,18 @@ describe("mode check before workspace creation", () => {
       entries: [{ id: "ws-existing", workspaceDirectory: "/workspace/existing" }],
       pageInfo: { nextCursor: null },
     } as never);
-    vi.spyOn(client, "createAgent").mockResolvedValue(createAgentSnapshot("created-agent"));
+    const createAgent = vi.spyOn(client, "createAgent").mockImplementation(async (request) => ({
+      ...createAgentSnapshot("created-agent"),
+      workspaceId: request.workspaceId,
+      model: request.model ?? null,
+      thinkingOptionId: request.thinkingOptionId,
+      currentModeId: request.modeId ?? null,
+      projectId: "prj",
+      background: request.background ?? true,
+    }));
     vi.spyOn(client, "close").mockResolvedValue();
     vi.mocked(connectToDaemon).mockResolvedValueOnce(client);
-    return { getProvidersSnapshot, createWorkspace, fetchWorkspaces };
+    return { getProvidersSnapshot, createWorkspace, fetchWorkspaces, createAgent };
   }
 
   beforeEach(() => {
@@ -514,6 +526,60 @@ describe("mode check before workspace creation", () => {
       data: { agentId: "created-agent" },
     });
     expect(offline.createWorkspace).toHaveBeenCalledOnce();
+  });
+
+  it("checks and reports resolved workspace and agent settings", async () => {
+    const { createWorkspace } = setup();
+    await expect(
+      run({
+        newWorkspace: "local",
+        project: "prj",
+        background: false,
+        model: "gpt-5.4",
+        mode: "full-access",
+        thinking: "high",
+      }),
+    ).resolves.toMatchObject({
+      data: {
+        projectId: "prj",
+        workspaceId: "ws-new",
+        isolation: "local",
+        background: false,
+        model: "gpt-5.4",
+        thinkingOptionId: "high",
+        currentModeId: "full-access",
+      },
+    });
+    expect(createWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        background: false,
+        source: expect.objectContaining({ projectId: "prj" }),
+      }),
+    );
+  });
+
+  it("fails when the provider returns different explicit settings", async () => {
+    const { createAgent } = setup();
+    createAgent.mockResolvedValueOnce({
+      ...createAgentSnapshot("created-agent"),
+      workspaceId: "ws-existing",
+      model: "gpt-5.4",
+      runtimeInfo: { provider: "codex", model: "fallback" } as AgentSnapshotPayload["runtimeInfo"],
+      thinkingOptionId: "high",
+      effectiveThinkingOptionId: "low",
+      currentModeId: "plan",
+    });
+    await expect(
+      run({
+        workspace: "ws-existing",
+        model: "gpt-5.4",
+        thinking: "high",
+        mode: "full-access",
+      }),
+    ).rejects.toMatchObject({
+      code: "AGENT_SETTINGS_MISMATCH",
+      details: expect.stringMatching(/model:.*fallback.*thinking:.*low.*mode:.*plan/),
+    });
   });
 
   it("skips the check when the run reuses a workspace", async () => {

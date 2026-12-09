@@ -838,6 +838,9 @@ export const AgentSnapshotPayloadSchema = z.object({
   provider: AgentProviderSchema,
   cwd: z.string(),
   workspaceId: z.string().optional(),
+  projectId: z.string().optional(),
+  workspaceKind: z.enum(["directory", "local_checkout", "worktree"]).optional(),
+  workspaceBackground: z.boolean().optional(),
   model: z.string().nullable(),
   // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Built from controls + options.
   features: z.array(AgentFeatureSchema).optional(),
@@ -2122,6 +2125,7 @@ export type CreateAgentWorktreeTarget = z.infer<typeof CreateAgentWorktreeTarget
 
 export const CreateAgentRequestMessageSchema = z.object({
   type: z.literal("create_agent_request"),
+  verifyLaunchSettings: z.boolean().optional(),
   // Legacy create_agent_request uses a separate initial-message receipt when keyed.
   idempotencyKey: z.string().min(1).max(512).optional(),
   config: AgentSessionConfigSchema,
@@ -3272,6 +3276,7 @@ export const ArchiveWorkspaceRequestSchema = z.object({
 // between an existing local directory and a newly created paseo worktree.
 export const WorkspaceCreateRequestSchema = z.object({
   type: z.literal("workspace.create.request"),
+  verifyWorktreeAction: z.boolean().optional(),
   workspaceId: z
     .string()
     .regex(/^wks_[a-f0-9]{16}$/)
@@ -4544,6 +4549,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentActivity: z.boolean().optional(),
         // COMPAT(agentOrchestrationParity): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         agentOrchestrationParity: z.boolean().optional(),
+        verifyAgentLaunchSettings: z.boolean().optional(),
         // COMPAT(scheduleCliParity): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         scheduleCliParity: z.boolean().optional(),
         // COMPAT(scheduleCallerArchiveOnFinish): added in v0.27.0, remove after 2027-11-14.

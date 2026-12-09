@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -246,6 +246,32 @@ test("workspace parentage survives reload and parent archive without changing pl
     parentWorkspaceId: child.workspaceId,
     archivedAt: null,
   });
+});
+
+test("worktree workspace creation prefers the exact workspace across symlink aliases", async () => {
+  const repo = path.join(tmpDir, "repo");
+  const alias = path.join(tmpDir, "alias");
+  const worktree = path.join(tmpDir, "worktree");
+  mkdirSync(repo);
+  symlinkSync(repo, alias, directorySymlinkType);
+  const aliasProject = await provisioning.findOrCreateProjectForDirectory(
+    path.join(tmpDir, "project-a"),
+  );
+  const exactProject = await provisioning.findOrCreateProjectForDirectory(
+    path.join(tmpDir, "project-b"),
+  );
+  await provisioning.createWorkspaceForDirectory(alias, null, aliasProject.projectId);
+  await provisioning.createWorkspaceForDirectory(repo, null, exactProject.projectId);
+  const result = await provisioning.createWorkspaceForWorktree({
+    sourceCwd: repo,
+    repoRoot: repo,
+    cwd: worktree,
+    worktreeRoot: worktree,
+    branch: "child",
+    baseBranch: "main",
+    title: null,
+  });
+  expect(result.projectId).toBe(exactProject.projectId);
 });
 
 test("worktree workspace creation records its caller independently of its source project", async () => {
@@ -843,15 +869,47 @@ test("createWorkspaceForDirectory classifies unknown and archived explicit proje
 
 test("findOrCreateProjectForDirectory keeps nested selected roots independent", async () => {
   const repo = path.join(tmpDir, "repo");
-  gitRoots.add(repo);
+  mkdirSync(path.join(repo, "sub"), { recursive: true });
+  gitRoots.add(realpathSync(repo));
 
   const first = await provisioning.findOrCreateProjectForDirectory(repo);
+  const alias = path.join(path.dirname(repo), "repo-alias");
+  symlinkSync(repo, alias, directorySymlinkType);
+  expect((await provisioning.findOrCreateProjectForDirectory(alias)).projectId).toBe(
+    first.projectId,
+  );
   const second = await provisioning.findOrCreateProjectForDirectory(path.join(repo, "sub"));
 
   expect(second.projectId).not.toBe(first.projectId);
-  expect(first.rootPath).toBe(repo);
-  expect(second.rootPath).toBe(path.join(repo, "sub"));
+  expect(first.rootPath).toBe(realpathSync(repo));
+  expect(second.rootPath).toBe(realpathSync(path.join(repo, "sub")));
   expect(await projectRegistry.list()).toHaveLength(2);
+});
+
+test("canonical path matching respects an exact legacy project path", async () => {
+  const repo = path.join(tmpDir, "actual");
+  const alias = path.join(tmpDir, "alias");
+  mkdirSync(repo);
+  symlinkSync(repo, alias, directorySymlinkType);
+  const previous = await projectRegistry.getOrCreateActiveByRoot({
+    rootPath: alias,
+    displayName: "Legacy alias",
+    kind: "non_git",
+    timestamp: "2026-01-01T00:00:00Z",
+  });
+  const exact = await projectRegistry.getOrCreateActiveByRoot({
+    rootPath: repo,
+    displayName: "Real path",
+    kind: "non_git",
+    timestamp: "2026-02-01T00:00:00Z",
+  });
+
+  expect((await provisioning.findOrCreateProjectForDirectory(repo)).projectId).toBe(
+    exact.projectId,
+  );
+  expect((await provisioning.findOrCreateProjectForDirectory(alias)).projectId).toBe(
+    previous.projectId,
+  );
 });
 
 test("runInImportWorkspace uses an active requested workspace without creating another", async () => {

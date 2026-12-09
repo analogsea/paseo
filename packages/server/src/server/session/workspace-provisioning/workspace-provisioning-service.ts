@@ -2,7 +2,7 @@ import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-ser
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { withWorkspaceLifecycleLock } from "../../workspace-lifecycle-lock.js";
 import { withWorktreePathLock } from "../../../utils/worktree-path-lock.js";
@@ -213,8 +213,27 @@ export function createWorkspaceProvisioningService(deps: {
     }
   }
 
+  async function findExistingProjectForDirectory(
+    cwd: string,
+  ): Promise<PersistedProjectRecord | undefined> {
+    const projects = (await projectRegistry.list())
+      .filter((project) => !project.archivedAt)
+      .sort(
+        (left, right) =>
+          left.createdAt.localeCompare(right.createdAt) ||
+          left.projectId.localeCompare(right.projectId),
+      );
+    const matches = createRealpathAwarePathMatcher(cwd);
+    return (
+      projects.find((project) => areEquivalentPaths(project.rootPath, cwd)) ??
+      projects.find((project) => matches(project.rootPath))
+    );
+  }
+
   async function findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord> {
-    const rootPath = resolve(cwd);
+    const existing = await findExistingProjectForDirectory(cwd);
+    if (existing) return refreshProjectKind(existing);
+    const rootPath = await realpath(cwd).catch(() => resolve(cwd));
     const checkout = await workspaceGitService.getCheckout(rootPath);
     const timestamp = new Date().toISOString();
     return projectRegistry.getOrCreateActiveByRoot({
@@ -379,35 +398,28 @@ export function createWorkspaceProvisioningService(deps: {
     }
 
     const workspaces = await workspaceRegistry.listActive();
-    const sourceWorkspace =
-      workspaces.find(
-        (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.sourceCwd),
-      ) ??
-      workspaces.find(
-        (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.repoRoot),
+    const findWorkspace = (cwd: string) => {
+      const matches = createRealpathAwarePathMatcher(cwd);
+      return (
+        workspaces.find((workspace) => areEquivalentPaths(workspace.cwd, cwd)) ??
+        workspaces.find((workspace) => matches(workspace.cwd))
       );
+    };
+    const sourceWorkspace = findWorkspace(input.sourceCwd);
     if (sourceWorkspace) {
       const project = await projectRegistry.get(sourceWorkspace.projectId);
-      if (project) return refreshProjectKind(project);
-      // COMPAT(worktreeMissingSourceProject): added in v0.1.107, remove after 2027-01-15.
-      // Orphaned legacy workspace FKs fall through to exact-root allocation.
+      if (project && !project.archivedAt) return refreshProjectKind(project);
     }
 
-    const checkout = await workspaceGitService.getCheckout(input.repoRoot);
-    const project = await projectRegistry.getOrCreateActiveByRoot({
-      rootPath: input.repoRoot,
-      kind: "git",
-      displayName: basename(input.repoRoot) || input.repoRoot,
-      projectKey: deriveProjectKey({
-        rootPath: input.repoRoot,
-        remoteUrl: checkout.remoteUrl,
-        worktreeRoot: checkout.worktreeRoot,
-        mainRepoRoot: checkout.mainRepoRoot,
-        serverId,
-      }),
-      timestamp: new Date().toISOString(),
-    });
-    return refreshProjectKind(project);
+    const sourceProject = await findExistingProjectForDirectory(input.sourceCwd);
+    if (sourceProject) return refreshProjectKind(sourceProject);
+    const repoWorkspace = findWorkspace(input.repoRoot);
+    if (repoWorkspace) {
+      const project = await projectRegistry.get(repoWorkspace.projectId);
+      if (project && !project.archivedAt) return refreshProjectKind(project);
+    }
+
+    return findOrCreateProjectForDirectory(input.repoRoot);
   }
 
   async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
