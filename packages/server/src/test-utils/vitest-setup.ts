@@ -2,6 +2,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
+// A managed agent shell carries its daemon's identity. Test daemons own separate identities.
+delete process.env.PASEO_SERVER_ID;
+delete process.env.PASEO_AGENT_ID;
+delete process.env.PASEO_AGENT_CWD;
+
 // Load package-local .env.test first for integration/E2E credentials, then repo-root .env fallback.
 const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 dotenv.config({ path: path.resolve(serverRoot, ".env.test"), override: true });

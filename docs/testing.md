@@ -1,4 +1,35 @@
-# Test clocks
+# Testing
+
+## Full workspace run on macOS
+
+Use the locked workspace dependencies and install Chromium for the app's Vitest
+browser project. Have a working OpenCode CLI on `PATH` for the provider catalog
+and bridge tests. The version used in CI is recorded in
+[`check-provider-versions.mjs`](../.github/scripts/check-provider-versions.mjs).
+
+If you use Mise, put the directory containing your installed Git executable
+ahead of the shims on `PATH`. On macOS, `/usr/bin/git` is the system Git.
+Use a real Bash executable on `PATH` as well. CLI tests replace `HOME` and
+remove the Mise shim directory from their child `PATH`, so executables must
+remain reachable after that change.
+
+From the repository root, with the required tools on `PATH`, run:
+
+```bash
+npm run build:server
+npm run build:app-deps
+npm test
+```
+
+From a managed agent shell, give the test command a separate `PASEO_HOME`
+from any running daemon. The server and CLI harnesses clear inherited
+daemon and agent identities so the fixtures can start independent daemons.
+
+The workspace run includes the app's Chromium component tests. The separate
+Playwright end-to-end and real-provider lanes are listed in
+[upstream testing](upstream/testing.md#running-tests-locally).
+
+## Test clocks
 
 When the code under test owns a timer, control its clock. For a debounce test,
 call `vi.useFakeTimers()`, trigger the debounce, then advance through its

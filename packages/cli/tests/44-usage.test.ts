@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createE2ETestContext } from "./helpers/test-daemon.ts";
 import { connectToDaemon } from "../src/utils/client.ts";
-import { resolveCliVersion } from "../src/version.ts";
+import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 
 // Built-in usage sources discover accounts from the daemon's environment.
 const context = await createE2ETestContext({
@@ -23,7 +23,7 @@ try {
     join(directory, "paseo-plugin.json"),
     JSON.stringify({
       id: "cli-usage",
-      requirements: { paseo: `>=${resolveCliVersion()}` },
+      requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` },
     }),
   );
   await writeFile(
@@ -144,7 +144,10 @@ export default function contribute(server) {
   const agentFailure = await context.paseo(["usage", "ls", "--agent", "missing-agent", "--json"]);
   assert.equal(agentFailure.exitCode, 1);
   assert.equal(agentFailure.stdout, "");
-  assert.match(JSON.parse(agentFailure.stderr).error.message, /Unknown agent/);
+  const agentError = JSON.parse(agentFailure.stderr).error;
+  assert.equal(agentError.code, "AGENT_NOT_FOUND");
+  assert.equal(agentError.message, "No agent found matching: missing-agent");
+  assert.match(agentError.details, /paseo agent ls --all --global/);
   const remove = await context.paseo(["plugin", "remove", "cli-usage", "--json"]);
   assert.equal(remove.exitCode, 0, remove.stderr);
   assert.equal((await ok(["usage", "ls", "--json"])).trim(), "[]");
