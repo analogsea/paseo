@@ -91,7 +91,7 @@ export interface WorkspaceProvisioningService {
   findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord>;
   ensureWorkspaceRecordUnarchived(
     workspace: PersistedWorkspaceRecord,
-    archivedAt?: string | null,
+    options?: { archivedAt?: string | null; restoredWorktreeManagerPluginId?: string | null },
   ): Promise<PersistedWorkspaceRecord>;
 }
 
@@ -565,12 +565,21 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function ensureWorkspaceRecordUnarchived(
     workspace: PersistedWorkspaceRecord,
-    archivedAt = workspace.archivedAt,
+    {
+      archivedAt = workspace.archivedAt,
+      restoredWorktreeManagerPluginId,
+    }: { archivedAt?: string | null; restoredWorktreeManagerPluginId?: string | null } = {},
   ): Promise<PersistedWorkspaceRecord> {
     // Recovery and path discovery hold this workspace's lifecycle lock.
     const current = await workspaceRegistry.get(workspace.workspaceId);
     if (!current) throw new Error(`Unknown workspace: ${workspace.workspaceId}`);
     workspace = current;
+    if (restoredWorktreeManagerPluginId !== undefined) {
+      const { worktreeManagerPluginId: _previous, ...withoutManager } = current;
+      workspace = restoredWorktreeManagerPluginId
+        ? { ...withoutManager, worktreeManagerPluginId: restoredWorktreeManagerPluginId }
+        : withoutManager;
+    }
     const project = await projectRegistry.get(workspace.projectId);
     if (!project) throw new Error(`Unknown project: ${workspace.projectId}`);
     const timestamp = new Date().toISOString();

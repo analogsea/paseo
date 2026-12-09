@@ -6,7 +6,10 @@ import { resolveRepositoryDefaultBranch } from "../../../utils/checkout-git.js";
 import { runWithRepositoryRoot } from "../../../utils/git-repository-discovery.js";
 import { createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
-import { setPaseoWorktreeUntrustedSource } from "../../../utils/worktree-metadata.js";
+import {
+  readPaseoWorktreeMetadata,
+  setPaseoWorktreeUntrustedSource,
+} from "../../../utils/worktree-metadata.js";
 import {
   createWorktree,
   isPaseoOwnedWorktreeCwd,
@@ -77,7 +80,10 @@ export function createWorkspaceRecoveryService(deps: {
   getWorkspace: (workspaceId: string) => Promise<PersistedWorkspaceRecord | null>;
   getProject: (projectId: string) => Promise<PersistedProjectRecord | null>;
   isDirectory: (path: string) => Promise<boolean>;
-  unarchiveWorkspace: (workspace: PersistedWorkspaceRecord) => Promise<void>;
+  unarchiveWorkspace: (
+    workspace: PersistedWorkspaceRecord,
+    restoredWorktreeManagerPluginId?: string | null,
+  ) => Promise<void>;
   waitForDeferredPublication?: (workspaceId: string) => Promise<boolean>;
   isCheckoutUntrusted?: (checkoutPath: string) => Promise<boolean>;
   syncCheckoutWorktreeManager?: (input: {
@@ -171,21 +177,20 @@ export function createWorkspaceRecoveryService(deps: {
       throw new Error(resolved.message);
     }
 
-    let workspaceToUnarchive = resolved.workspace;
     let recreated: { worktreePath: string; pluginId: string | null } | null = null;
     if (resolved.kind === "restore") {
       const { workspace, sourceRepoRoot } = resolved;
       recreated = await runWithRepositoryRoot(sourceRepoRoot, () =>
         recreateArchivedWorktree(workspace, sourceRepoRoot),
       );
-      if ((resolved.workspace.worktreeManagerPluginId ?? null) !== recreated.pluginId) {
-        const { worktreeManagerPluginId: _previous, ...withoutManager } = resolved.workspace;
-        workspaceToUnarchive = recreated.pluginId
-          ? { ...withoutManager, worktreeManagerPluginId: recreated.pluginId }
-          : withoutManager;
-      }
+    } else if (resolved.workspace.worktreeManagerPluginId && resolved.workspace.worktreeRoot) {
+      // A previous restore may have created the checkout before the registry write failed.
+      const worktreePath = resolved.workspace.worktreeRoot;
+      const metadata = await readPaseoWorktreeMetadata(worktreePath).catch(() => null);
+      if (metadata)
+        recreated = { worktreePath, pluginId: metadata.worktreeManagerPluginId ?? null };
     }
-    await deps.unarchiveWorkspace(workspaceToUnarchive);
+    await deps.unarchiveWorkspace(resolved.workspace, recreated?.pluginId);
     if (recreated) {
       await deps.syncCheckoutWorktreeManager?.({
         worktreeRoot: recreated.worktreePath,

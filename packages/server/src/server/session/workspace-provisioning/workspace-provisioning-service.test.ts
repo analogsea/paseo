@@ -1515,7 +1515,7 @@ describe("checkout approval state on open and unarchive", () => {
       logger,
     });
 
-    await customProvisioning.ensureWorkspaceRecordUnarchived(active, ARCHIVED_AT);
+    await customProvisioning.ensureWorkspaceRecordUnarchived(active, { archivedAt: ARCHIVED_AT });
 
     expect(observedStates).toEqual([{ publicationDeferred: false, broadcastDeferred: true }]);
     expect(workspaceRegistry.isPublicationDeferred(active.workspaceId)).toBe(false);
