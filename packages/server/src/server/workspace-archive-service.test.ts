@@ -262,6 +262,129 @@ describe("archiveByScope", () => {
     },
   );
 
+  test("guarded archive lists unsaved work and refuses before changing workspace state", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const worktree = await createPaseoOwnedWorktree(repoDir, paseoHome, "guarded");
+    const cwd = worktree.worktreePath;
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", "refs/heads/main"], { cwd });
+    execFileSync(
+      "git",
+      ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Unpushed"],
+      { cwd, stdio: "pipe" },
+    );
+    writeFileSync(path.join(cwd, "tracked-draft.txt"), "staged");
+    execFileSync("git", ["add", "tracked-draft.txt"], { cwd });
+    execFileSync("git", ["config", "status.showUntrackedFiles", "no"], { cwd });
+    writeFileSync(path.join(cwd, "draft.txt"), "retained");
+    const workspaceId = "ws-guarded";
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId, cwd, kind: "worktree" }],
+    });
+    const request = { scope: { kind: "workspace" as const, workspaceId }, requestId: "guarded" };
+
+    await expect(archiveByScope(deps, { ...request, guard: {} })).rejects.toThrow(
+      /Uncommitted or untracked paths:[\s\S]*tracked-draft\.txt[\s\S]*\?\? draft\.txt[\s\S]*Commits absent from remote-tracking refs/,
+    );
+    expect(deps.activeWorkspaces).toHaveLength(1);
+    expect(deps.killTerminalsForWorkspace).not.toHaveBeenCalled();
+    expect(readFileSync(path.join(cwd, "draft.txt"), "utf8")).toBe("retained");
+    expect(
+      (await archiveByScope(deps, { ...request, guard: { force: true } })).removedDirectory,
+    ).toBe(true);
+  });
+
+  test("guards a modified file hidden by the skip-worktree index flag", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const { worktreePath: cwd } = await createPaseoOwnedWorktree(repoDir, paseoHome, "skip-index");
+    const file = path.join(cwd, "hidden.txt");
+    writeFileSync(file, "original");
+    execFileSync("git", ["add", "hidden.txt"], { cwd });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "Track hidden file"], {
+      cwd,
+      stdio: "pipe",
+    });
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd });
+    execFileSync("git", ["update-index", "--skip-worktree", "hidden.txt"], { cwd });
+    writeFileSync(file, "unsaved");
+    const workspaceId = "ws-skip-index";
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId, cwd, kind: "worktree" }],
+    });
+
+    await expect(
+      archiveByScope(deps, {
+        scope: { kind: "workspace", workspaceId },
+        requestId: "skip-index",
+        guard: {},
+      }),
+    ).rejects.toThrow(/skip-worktree:[\s\S]*hidden\.txt/);
+    expect(readFileSync(file, "utf8")).toBe("unsaved");
+  });
+
+  test("reports the archived record and retained worktree if a new file appears during archive", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const { worktreePath: cwd } = await createPaseoOwnedWorktree(repoDir, paseoHome, "late-write");
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd });
+    const workspaceId = "ws-late-write";
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId, cwd, kind: "worktree" }],
+    });
+    const archiveRecord = deps.archiveWorkspaceRecord;
+    deps.archiveWorkspaceRecord = async (id, stamp) => {
+      await archiveRecord(id, stamp);
+      writeFileSync(path.join(cwd, "late.txt"), "new work");
+    };
+    const result = await archiveByScope(deps, {
+      scope: { kind: "workspace", workspaceId },
+      requestId: "late-write",
+      guard: {},
+    });
+    expect(result).toMatchObject({
+      archivedWorkspaceIds: [workspaceId],
+      removedDirectory: false,
+      directoryLeftBehind: { path: cwd, reason: expect.stringContaining("late.txt") },
+    });
+    expect(readFileSync(path.join(cwd, "late.txt"), "utf8")).toBe("new work");
+  });
+
+  test("guarded archive protects other running agents and allows clean self-archive", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const worktree = await createPaseoOwnedWorktree(repoDir, paseoHome, "self");
+    const cwd = worktree.worktreePath;
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd });
+    const excludes = path.join(tempDir, "excludes");
+    writeFileSync(excludes, "ignored-build-output\n");
+    execFileSync("git", ["config", "core.excludesFile", excludes], { cwd });
+    writeFileSync(path.join(cwd, "ignored-build-output"), "ignored");
+
+    const workspaceId = "ws-self";
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId, cwd, kind: "worktree" }],
+    });
+    deps.agentManager.listAgents = () => [
+      { id: "running-caller", cwd, workspaceId, lifecycle: "running" } as ManagedAgent,
+    ];
+    const request = { scope: { kind: "workspace" as const, workspaceId }, requestId: "self" };
+
+    await expect(archiveByScope(deps, { ...request, guard: {} })).rejects.toThrow(
+      /running agents:[\s\S]*running-caller/,
+    );
+    expect(deps.activeWorkspaces).toHaveLength(1);
+    const result = await archiveByScope(deps, {
+      ...request,
+      guard: { callerAgentId: "running-caller" },
+    });
+    expect(result.removedDirectory).toBe(true);
+  });
+
   test("workspace scope archives the record and removes the directory on last reference", async () => {
     const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");

@@ -9416,9 +9416,13 @@ export class Session {
               scope: { kind: "workspace", workspaceId: existing.workspaceId },
               requestId: request.requestId,
               signal,
+              guard: request.guard,
             },
           );
         },
+        request.guard
+          ? JSON.stringify([request.guard.force === true, request.guard.callerAgentId])
+          : undefined,
       );
 
       if (outcome.kind === "canceled") {
@@ -9446,6 +9450,7 @@ export class Session {
           error: null,
           archivedAgentIds: outcome.result.archivedAgentIds,
           removedDirectory: outcome.result.removedDirectory,
+          directoryLeftBehind: outcome.result.directoryLeftBehind,
         },
       });
     } catch (error) {
