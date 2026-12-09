@@ -48,7 +48,7 @@ import { importSessionFromPersistence } from "../provider-session-import.js";
 import { runProviderRefreshActivity } from "../provider-refresh-deadline.js";
 import type { Logger } from "pino";
 
-import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
+import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Dirent } from "node:fs";
 import fs from "node:fs/promises";
@@ -90,7 +90,7 @@ import {
   probeExecutable,
 } from "../../../executable-resolution/executable-resolution.js";
 import { createPathEquivalenceMatcher } from "../../../utils/path.js";
-import { spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
+import { execCommand, spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
 import { extractCodexTerminalSessionId, nonEmptyString } from "./tool-call-mapper-utils.js";
 import {
   buildCodexControls,
@@ -349,6 +349,7 @@ interface CodexAppServerProcessPort {
 
 interface CodexAppServerAgentDeps {
   appServerProcess?: CodexAppServerProcessPort;
+  readBundledModelSlugs?: (signal: AbortSignal) => Promise<string[]>;
   environment?: Record<string, string>;
   /** Where update checks learn the newest release; defaults to Codex's own release sources. */
   lookupLatestRelease?: LatestReleaseLookup;
@@ -1042,7 +1043,18 @@ interface CodexModel {
   serviceTiers?: CodexServiceTier[];
 }
 
+// Codex reuses a provider catalog for up to five minutes.
+const CODEX_MODEL_CACHE_TTL_MS = 5 * 60_000;
+const CodexModelSlugsSchema = z.array(z.object({ slug: z.string() }));
+const CodexModelsCacheSchema = z.object({
+  fetched_at: z.string(),
+  identity: z.string().min(1),
+  client_version: z.string().min(1),
+  models: CodexModelSlugsSchema,
+});
+
 const CodexModelListResponseSchema = z.object({
+  nextCursor: z.string().nullish(),
   data: z
     .array(
       z.object({
@@ -4090,8 +4102,13 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error("Update Codex to 0.121.0 or newer to apply agent instruction updates.");
       }
 
-      this.speedModels =
-        CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
+      try {
+        this.speedModels =
+          CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
+      } catch (error) {
+        this.logger.debug({ err: error }, "Codex model catalog unavailable for speed discovery");
+        this.speedModels = [];
+      }
       this.normalizeSpeed();
       await this.loadResolvedConfig();
       await this.loadCollaborationModes();
@@ -8421,6 +8438,7 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   private async prepareAppServerSpawn(options: {
     environment: Record<string, string>;
+    cwd?: string;
     goalsEnabled?: boolean;
     agentId?: string;
     wrap?: AgentLaunchContext["wrap"];
@@ -8450,6 +8468,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           wrap: options.wrap,
           detached: process.platform !== "win32",
           stdio: ["pipe", "pipe", "pipe"],
+          cwd: options.cwd,
           baseEnv: options.environment,
         },
       });
@@ -8459,11 +8478,15 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   private async startAppServer(
-    options: { signal?: AbortSignal } = {},
+    options: {
+      cwd?: string;
+      signal?: AbortSignal;
+      onInitialized?: (initialized: unknown) => void;
+    } = {},
   ): Promise<CodexAppServerClient> {
     const environment = buildCodexAppServerEnv(this.runtimeSettings);
-    const spawn = await this.prepareAppServerSpawn({ environment });
-    const { client } = await codexAppServerStartup.start({
+    const spawn = await this.prepareAppServerSpawn({ environment, cwd: options.cwd });
+    const { client, initialized } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(environment),
       spawn,
       createClient: (child) => new CodexAppServerClient(child, this.logger),
@@ -8471,6 +8494,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       logger: this.logger,
       signal: options.signal,
     });
+    options.onInitialized?.(initialized);
     return client;
   }
 
@@ -8652,6 +8676,132 @@ export class CodexAppServerAgentClient implements AgentClient {
       : DEFAULT_CODEX_MODE_ID;
   }
 
+  async checkModelAvailability(
+    input: { cwd: string; model: string },
+    context: ProviderRefreshContext,
+  ): Promise<{ available: true } | { available: false; models: string[] } | undefined> {
+    const environment = buildCodexAppServerEnv(this.runtimeSettings);
+    if (
+      this.customProviderConfig() ||
+      environment.OPENAI_BASE_URL ||
+      environment.CODEX_OSS_BASE_URL
+    ) {
+      return;
+    }
+    let version: string | undefined;
+    const client = await runProviderRefreshActivity(context, "app-server.start", () =>
+      this.startAppServer({
+        cwd: input.cwd,
+        signal: context.signal,
+        onInitialized: (initialized) => {
+          const agent = toObjectRecord(initialized)?.userAgent;
+          if (typeof agent === "string") version = parseCodexVersion(agent)?.join(".");
+        },
+      }),
+    );
+    let disposePromise: Promise<void> | undefined;
+    const dispose = () => (disposePromise ??= client.dispose());
+    const handleAbort = () => void dispose().catch(() => undefined);
+    context.signal.addEventListener("abort", handleAbort, { once: true });
+    try {
+      context.signal.throwIfAborted();
+      const [accountResult, configResult] = await runProviderRefreshActivity(
+        context,
+        "account and config",
+        () =>
+          Promise.all([
+            client.request("account/read", { refreshToken: false }),
+            client.request("config/read", { cwd: input.cwd }),
+          ]),
+      );
+      const account = toObjectRecord(toObjectRecord(accountResult)?.account);
+      const config = toObjectRecord(toObjectRecord(configResult)?.config);
+      if (!config) throw new Error("Codex config/read returned no configuration");
+      if (!account) throw new Error("Codex account/read returned no authenticated account");
+      // API keys and custom gateways can serve IDs absent from Codex's list.
+      if (account.type !== "chatgpt" || !usesBuiltinCodexCatalog(config)) return;
+      if (config.model === input.model) return { available: true };
+
+      return await this.findCatalogModel(
+        client,
+        input.model,
+        { home: resolveCodexHomeDir(environment), version },
+        context,
+      );
+    } finally {
+      context.signal.removeEventListener("abort", handleAbort);
+      await dispose();
+    }
+  }
+
+  private async findCatalogModel(
+    client: CodexAppServerClient,
+    modelId: string,
+    state: { home: string; version?: string },
+    context: ProviderRefreshContext,
+  ): Promise<{ available: true } | { available: false; models: string[] }> {
+    const modelIds = new Map<string, string>();
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const response = await runProviderRefreshActivity(context, "model/list", () =>
+        client.request("model/list", { includeHidden: true, cursor }),
+      );
+      const page = CodexModelListResponseSchema.parse(response);
+      if (!page.data) throw new Error("Codex model/list returned no catalog");
+      for (const model of page.data) {
+        if (model.id === modelId || model.model === modelId) return { available: true };
+        modelIds.set(model.id, model.model ?? model.id);
+      }
+      cursor = page.nextCursor ?? undefined;
+      if (cursor && cursors.has(cursor)) throw new Error("Codex model/list repeated a cursor");
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    if (!modelIds.size) throw new Error("Codex model/list returned an empty catalog");
+
+    // model/list can return bundled or stale rows after a discovery failure. Codex's
+    // disk cache carries the provider catalog and the time its endpoint last verified it.
+    const cached = CodexModelsCacheSchema.parse(
+      JSON.parse(await fs.readFile(path.join(state.home, "models_cache.json"), "utf8")),
+    );
+    const age = Date.now() - Date.parse(cached.fetched_at);
+    const providerSlugs = new Set(cached.models.map((model) => model.slug));
+    const listedSlugs = new Set(modelIds.values());
+    const matchesCatalog =
+      listedSlugs.size === providerSlugs.size &&
+      [...listedSlugs].every((slug) => providerSlugs.has(slug));
+    if (
+      cached.client_version !== state.version ||
+      !matchesCatalog ||
+      !(age >= 0 && age <= CODEX_MODEL_CACHE_TTL_MS)
+    ) {
+      throw new Error("Codex model/list did not match a current provider catalog");
+    }
+    const bundledSlugs = new Set(
+      await runProviderRefreshActivity(context, "bundled model catalog", () =>
+        this.readBundledModelSlugs(context.signal),
+      ),
+    );
+    // An account switch can leave another account's fresh cache on disk. Only rows
+    // the built-in fallback cannot produce can establish that Codex accepted this cache.
+    if (!bundledSlugs.size || [...listedSlugs].every((slug) => bundledSlugs.has(slug))) {
+      throw new Error("Codex model/list could be using the bundled fallback");
+    }
+    return { available: false, models: [...modelIds.keys()] };
+  }
+
+  private async readBundledModelSlugs(signal: AbortSignal): Promise<string[]> {
+    if (this.deps.readBundledModelSlugs) return this.deps.readBundledModelSlugs(signal);
+    const { command, args } = await resolveCodexLaunchPrefix(this.runtimeSettings);
+    const { stdout } = await execCommand(command, [...args, "debug", "models", "--bundled"], {
+      env: buildCodexAppServerEnv(this.runtimeSettings),
+      signal,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const output = z.object({ models: CodexModelSlugsSchema }).parse(JSON.parse(stdout));
+    return output.models.map((model) => model.slug);
+  }
+
   private async fetchModelsFromAppServer(
     context?: ProviderRefreshContext,
   ): Promise<AgentModelDefinition[]> {
@@ -8769,6 +8919,18 @@ interface CodexModelBuildContext {
   configuredDefaultModelId: string | undefined;
   configuredDefaultThinkingOptionId: string | undefined;
   hasConfiguredDefaultModel: boolean;
+}
+
+function usesBuiltinCodexCatalog(config: Record<string, unknown>): boolean {
+  return (
+    (config.model_provider == null || config.model_provider === "openai") &&
+    !config.model_catalog_json &&
+    !toObjectRecord(config.model_providers)?.openai &&
+    !config.openai_base_url &&
+    (config.chatgpt_base_url == null ||
+      config.chatgpt_base_url === "https://chatgpt.com/backend-api" ||
+      config.chatgpt_base_url === "https://chatgpt.com/backend-api/")
+  );
 }
 
 function buildCodexModelDefinition(

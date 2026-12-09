@@ -542,6 +542,7 @@ function bindClientDirectMethods(inner: AgentClient) {
   return {
     shutdown: inner.shutdown?.bind(inner),
     resolveCreateConfig: inner.resolveCreateConfig?.bind(inner),
+    checkModelAvailability: inner.checkModelAvailability?.bind(inner),
     resolveConfiguredModel: inner.resolveConfiguredModel?.bind(inner),
     isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
     resolveUsageLaunch: inner.resolveUsageLaunch?.bind(inner),

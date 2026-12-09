@@ -25,9 +25,13 @@ interface CreationRequest {
   hasAgent: boolean;
   hasPrompt: boolean;
   exists: (kind: "workspace" | "agent", id: string) => Promise<boolean>;
-  provision?: (
-    workspaceId: string,
-  ) => Promise<{ workspace: WorkspaceDescriptorPayload; setupSkippedReason?: string }>;
+  validateModel?: () => Promise<string | undefined>;
+  provision?: (workspaceId: string) => Promise<{
+    workspace: WorkspaceDescriptorPayload;
+    setupSkippedReason?: string;
+    modelValidationWarning?: string;
+    launchModel?: CreationSnapshot["launchModel"];
+  }>;
   createAgent?: (
     agentId: string,
     workspace: WorkspaceDescriptorPayload | undefined,
@@ -122,6 +126,13 @@ export class CreationService {
     }
   }
 
+  async readCompletedWorkspaceLaunchModel(key: string, workspaceId: string) {
+    const record = await this.read(identityFor("workspace", key));
+    return record?.snapshot.phase === "completed" && record.snapshot.workspaceId === workspaceId
+      ? record.snapshot.launchModel
+      : undefined;
+  }
+
   async subscribe(
     kind: CreationSnapshot["kind"],
     key: string,
@@ -154,18 +165,25 @@ export class CreationService {
     input: CreationInput,
   ): Promise<CreationSnapshot> {
     try {
+      if (input.validateModel && !record.snapshot.agent) {
+        record.snapshot = {
+          ...record.snapshot,
+          modelValidationWarning: await input.validateModel(),
+        };
+      }
       if (input.provision && !record.snapshot.workspace) {
         record.inFlight = "workspace";
         await this.write(identity, record);
-        const { workspace, setupSkippedReason } = await input.provision(
-          record.snapshot.workspaceId!,
-        );
+        const { workspace, setupSkippedReason, modelValidationWarning, launchModel } =
+          await input.provision(record.snapshot.workspaceId!);
         record.inFlight = null;
         await this.publish(identity, record, {
           phase: "workspace_ready",
           workspace,
           workspaceId: workspace.id,
           setupSkippedReason,
+          modelValidationWarning,
+          launchModel,
         });
       }
       if (input.hasAgent && input.createAgent && !record.snapshot.agent) {
@@ -191,30 +209,40 @@ export class CreationService {
       record.inFlight = null;
       await this.publish(identity, record, { phase: "completed" });
     } catch (error) {
-      const stage = record.inFlight ?? "agent";
-      const resourceId =
-        stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
-      const code =
-        error instanceof Error && "code" in error && typeof error.code === "string"
-          ? error.code
-          : undefined;
-      const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
-      const unknown =
-        stage === "prompt" ||
-        (stage === "workspace" && !rejectedBeforeProvision) ||
-        (resourceId !== null && (await input.exists(stage, resourceId)));
-      // A failed provider startup with no registered resource can retry under the same ID.
-      // A partially provisioned resource or an attempted prompt needs reconciliation.
-      if (!unknown) record.inFlight = null;
-      await this.publish(identity, record, {
-        phase: "failed",
-        error: error instanceof Error ? error.message : String(error),
-        errorCode: code,
-        failedStage: stage,
-        outcomeUnknown: unknown,
-      });
+      await this.failCreation(identity, record, input, error);
     }
     return record.snapshot;
+  }
+
+  private async failCreation(
+    identity: string,
+    record: Record,
+    input: CreationInput,
+    error: unknown,
+  ): Promise<void> {
+    const stage = record.inFlight ?? "agent";
+    const resourceId =
+      stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
+    const code =
+      error instanceof Error && "code" in error && typeof error.code === "string"
+        ? error.code
+        : undefined;
+    const rejectedBeforeProvision =
+      code === "directory_not_found" || code === "source_required" || code === "UNKNOWN_MODEL";
+    const unknown =
+      stage === "prompt" ||
+      (stage === "workspace" && !rejectedBeforeProvision) ||
+      (resourceId !== null && (await input.exists(stage, resourceId)));
+    // A failed provider startup with no registered resource can retry under the same ID.
+    // A partially provisioned resource or an attempted prompt needs reconciliation.
+    if (!unknown) record.inFlight = null;
+    await this.publish(identity, record, {
+      phase: "failed",
+      error: error instanceof Error ? error.message : String(error),
+      errorCode: code,
+      failedStage: stage,
+      outcomeUnknown: unknown,
+    });
   }
 
   // COMPAT(agentRequestReceipts): added in v0.8.0, remove after 2027-03-11 once old creation receipts can expire.

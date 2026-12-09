@@ -69,6 +69,7 @@ import {
   type ProjectPlacementPayload,
   type WorkspaceSetupSnapshot,
   type WorkspaceDescriptorPayload,
+  type WorkspaceInitialAgent,
 } from "./messages.js";
 import type {
   TerminalManager,
@@ -612,7 +613,10 @@ export interface SessionOptions {
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
   finishSubscriptions?: () => FinishSubscriptions;
-  creationService: Pick<CreationService, "create" | "subscribe">;
+  creationService: Pick<
+    CreationService,
+    "create" | "subscribe" | "readCompletedWorkspaceLaunchModel"
+  >;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
   workspaceBaseBranch?: WorkspaceBaseBranchService;
@@ -1030,7 +1034,10 @@ export class Session {
   private readonly serverId: string | undefined;
   private readonly finishSubscriptions: (() => FinishSubscriptions) | undefined;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
-  private readonly creationService: Pick<CreationService, "create" | "subscribe">;
+  private readonly creationService: Pick<
+    CreationService,
+    "create" | "subscribe" | "readCompletedWorkspaceLaunchModel"
+  >;
 
   constructor(options: SessionOptions) {
     const {
@@ -5657,6 +5664,10 @@ export class Session {
           const record = await this.agentStorage.get(id);
           return record ? this.buildStoredAgentPayload(record) : null;
         },
+        validateModel: async () => {
+          if (await this.matchesWorkspaceModelPreflight(request)) return;
+          return this.validateSessionLaunchModel({ ...request, type: "create_agent_request" });
+        },
         createAgent: async (id, _workspace, onReady) => {
           try {
             return await this.createSessionAgent(
@@ -5711,6 +5722,43 @@ export class Session {
     }
   }
 
+  private async validateWorkspaceLaunchModel(
+    request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
+    launch: Pick<
+      Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
+      "agent" | "launchModel"
+    >,
+  ): Promise<string | undefined> {
+    const { agent } = launch;
+    const launchModel = agent
+      ? { provider: agent.config.provider, model: agent.config.model, env: agent.env }
+      : launch.launchModel;
+    if (!launchModel?.model || this.agentManager.hasAgentLaunchHooks?.()) return;
+    const source = request.source;
+    const cwd =
+      source.kind === "directory"
+        ? source.path
+        : await resolveWorktreeSourceCwd(source, this.projectRegistry);
+    return this.providerSnapshotManager.validateLaunchModel({
+      ...launchModel,
+      cwd,
+      placementPending: source.kind === "worktree",
+    });
+  }
+
+  private assertWorkspaceAgentCreateAllowed(request: {
+    agent?: WorkspaceInitialAgent;
+    launchModel?: { model: string };
+  }): void {
+    if (
+      (request.agent || request.launchModel) &&
+      !this.authorization.allowsPermission("workspace.write") &&
+      !this.authorization.allowsPermission("hub.execute")
+    ) {
+      throw new Error("Session is not authorized to create an agent");
+    }
+  }
+
   private async handleWorkspaceCreation(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     source?: object,
@@ -5724,13 +5772,7 @@ export class Session {
         )
       : undefined;
     try {
-      if (
-        request.agent &&
-        !this.authorization.allowsPermission("workspace.write") &&
-        !this.authorization.allowsPermission("hub.execute")
-      ) {
-        throw new Error("Session is not authorized to create an agent");
-      }
+      this.assertWorkspaceAgentCreateAllowed(request);
       const agentInput = request.agent;
       assertCursorSkillTarget(
         agentInput?.attachments,
@@ -5753,7 +5795,7 @@ export class Session {
           hasPrompt: hasInitialCreationPrompt(agentInput),
           exists: this.creationResourceExists,
           provision: async (id) => {
-            const descriptor = await this.createRequestedWorkspace(
+            const { descriptor, modelValidationWarning } = await this.createRequestedWorkspace(
               {
                 ...request,
                 firstAgentContext: agentInput
@@ -5768,6 +5810,8 @@ export class Session {
             const workspace = await this.workspaceRegistry.get(descriptor.id);
             return {
               workspace: descriptor,
+              modelValidationWarning,
+              launchModel: request.agent ? undefined : request.launchModel,
               setupSkippedReason: workspace?.untrustedSource
                 ? formatWorkspaceAutomationBlockedMessage(workspace.untrustedSource)
                 : undefined,
@@ -5864,6 +5908,8 @@ export class Session {
         if (!record) throw new Error("Previously created agent no longer exists");
         agent = this.buildStoredAgentPayload(record);
       } else {
+        const warning = await this.validateSessionLaunchModel(msg);
+        if (warning) this.sessionLogger.warn(warning);
         ({ agent } = await this.createSessionAgent(msg));
       }
       this.emit({
@@ -5876,7 +5922,11 @@ export class Session {
         },
       });
     } catch (error) {
-      const wireError = error instanceof SessionRequestError ? error : toWorktreeWireError(error);
+      const wireError =
+        error instanceof SessionRequestError ||
+        (error instanceof Error && "code" in error && error.code === "UNKNOWN_MODEL")
+          ? { message: error.message, code: String(error.code) }
+          : toWorktreeWireError(error);
       this.sessionLogger.error({ err: error }, "Failed to create agent");
       this.emit({
         type: "status",
@@ -5897,6 +5947,42 @@ export class Session {
         },
       });
     }
+  }
+
+  private async matchesWorkspaceModelPreflight(request: AgentCreateRequest): Promise<boolean> {
+    const { agentId, modelPreflightKey, workspaceId, config } = request;
+    if (!agentId || !modelPreflightKey || !workspaceId || request.env || request.runtimeCwd) {
+      return false;
+    }
+    const preflight = await this.creationService.readCompletedWorkspaceLaunchModel(
+      modelPreflightKey,
+      workspaceId,
+    );
+    return (
+      preflight?.agentId === agentId &&
+      preflight.provider === config.provider &&
+      preflight.model === config.model
+    );
+  }
+
+  private async validateSessionLaunchModel(
+    request: CreateAgentRequestMessage,
+  ): Promise<string | undefined> {
+    if (!request.config.model || this.agentManager.hasAgentLaunchHooks?.()) return;
+    this.validatePublicAgentWorkspaceIntent(request);
+    const caller = await this.resolveCreationCaller(request.callerAgentId);
+    const runtimeCwd = await this.resolveSessionRuntimeCwd(request);
+    const workspace = request.workspaceId
+      ? await this.workspaceRegistry.get(request.workspaceId)
+      : null;
+    if (request.workspaceId && (!workspace || workspace.archivedAt)) return;
+    return this.providerSnapshotManager.validateLaunchModel({
+      provider: request.config.provider,
+      model: request.config.model,
+      cwd: runtimeCwd ?? workspace?.cwd ?? caller?.cwd ?? request.config.cwd,
+      env: request.env,
+      placementPending: Boolean(request.worktree),
+    });
   }
 
   private validatePublicAgentWorkspaceIntent(request: CreateAgentRequestMessage): void {
@@ -8647,7 +8733,7 @@ export class Session {
   private async createRequestedWorkspace(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     workspaceId?: string,
-  ): Promise<WorkspaceDescriptorPayload> {
+  ): Promise<{ descriptor: WorkspaceDescriptorPayload; modelValidationWarning?: string }> {
     if (request.internal)
       throw new Error(
         "Public internal workspaces were removed; use background workspace creation.",
@@ -8692,9 +8778,14 @@ export class Session {
         };
       }
     }
-    return creationRequest.source.kind === "directory"
+    const modelValidationWarning = await this.validateWorkspaceLaunchModel(
+      creationRequest,
+      request,
+    );
+    const descriptor = await (creationRequest.source.kind === "directory"
       ? this.handleWorkspaceCreateLocal(creationRequest, workspaceId)
-      : this.handleWorkspaceCreateWorktree(creationRequest, workspaceId);
+      : this.handleWorkspaceCreateWorktree(creationRequest, workspaceId));
+    return { descriptor, modelValidationWarning };
   }
 
   private async handleWorkspaceCreateLocal(

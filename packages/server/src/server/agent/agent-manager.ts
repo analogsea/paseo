@@ -1953,6 +1953,10 @@ export class AgentManager {
     return agent?.session?.usageSession?.() ?? null;
   }
 
+  hasAgentLaunchHooks(): boolean {
+    return this.pluginLifecycle?.hasAgentLaunchHooks?.() ?? false;
+  }
+
   getAgent(id: string): ManagedAgent | null {
     const agent = this.agents.get(id);
     return agent ? { ...agent } : null;

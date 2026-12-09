@@ -2164,6 +2164,7 @@ export const CreateAgentRequestMessageSchema = z.object({
 /** Resource IDs are optional on creation; supplied IDs retain their identity on replay. */
 export const AgentCreateRequestSchema = CreateAgentRequestMessageSchema.extend({
   type: z.literal("agent.create.request"),
+  modelPreflightKey: z.string().min(1).max(512).optional(),
   agentId: z.uuid().optional(),
   attachments: z.array(AgentAttachmentSchema).optional(),
   subscribe: z.boolean().optional(),
@@ -3278,6 +3279,12 @@ export const ArchiveWorkspaceRequestSchema = z.object({
 // Create a new workspace record. Unlike open_project, this never deduplicates by
 // directory: it always produces a fresh workspace. The source discriminates
 // between an existing local directory and a newly created paseo worktree.
+const WorkspaceLaunchModelSchema = z.object({
+  provider: AgentProviderSchema,
+  model: z.string().min(1),
+  agentId: z.uuid().optional(),
+});
+
 export const WorkspaceCreateRequestSchema = z.object({
   type: z.literal("workspace.create.request"),
   verifyWorktreeAction: z.boolean().optional(),
@@ -3286,6 +3293,8 @@ export const WorkspaceCreateRequestSchema = z.object({
     .regex(/^wks_[a-f0-9]{16}$/)
     .optional(),
   agent: WorkspaceInitialAgentSchema.optional(),
+  // A two-step launcher can validate its model before provisioning the workspace.
+  launchModel: WorkspaceLaunchModelSchema.optional(),
   subscribe: z.boolean().optional(),
   requestId: z.string(),
   idempotencyKey: z.string().min(1).max(512).optional(),
@@ -5934,6 +5943,8 @@ export const CreationSnapshotSchema = z.object({
   agent: AgentSnapshotPayloadSchema.optional(),
   error: z.string().nullable(),
   setupSkippedReason: z.string().optional(),
+  modelValidationWarning: z.string().optional(),
+  launchModel: WorkspaceLaunchModelSchema.optional(),
   errorCode: z.string().optional(),
   failedStage: z.enum(["workspace", "agent", "prompt"]).optional(),
   outcomeUnknown: z.boolean().optional(),

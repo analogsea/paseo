@@ -40,6 +40,113 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+test("model preflight rejects both run commands without provisioning, and fails open on catalog errors", async () => {
+  const clients = createTestAgentClients();
+  const checkModelAvailability = vi.fn(async ({ model, cwd }: { model: string; cwd: string }) => {
+    if (model === "catalog-offline") throw new Error("model/list unavailable");
+    const correctlyPlaced = model === "nested-model" && cwd.endsWith("/nested");
+    return model === "known-model" || correctlyPlaced
+      ? { available: true as const }
+      : { available: false as const, models: ["known-model", "another-model"] };
+  });
+  clients.codex.checkModelAvailability = checkModelAvailability;
+  const daemon = await createCreationDaemon({ agentClients: clients });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const launch = (command: string[], model: string, provider = "codex", args: string[] = []) =>
+    promisify(execFile)(
+      process.execPath,
+      [
+        "--conditions=source",
+        "--import",
+        "tsx",
+        fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
+        "--host",
+        `127.0.0.1:${daemon.port}`,
+        ...command,
+        "--provider",
+        `${provider}/${model}`,
+        "--cwd",
+        daemon.staticDir,
+        "--no-wait",
+        "--json",
+        ...args,
+        "model preflight test",
+      ],
+      {
+        env: {
+          ...process.env,
+          PASEO_HOME: daemon.paseoHome,
+          PASEO_AGENT_ID: "",
+          PASEO_WORKSPACE_ID: "",
+        },
+        timeout: 20_000,
+      },
+    );
+  try {
+    await client.connect();
+    const source = { kind: "directory" as const, path: daemon.staticDir };
+    const agent = { provider: "codex", cwd: daemon.staticDir, model: "missing" };
+    await expect(client.createWorkspace({ source, agent })).resolves.toMatchObject({
+      workspace: null,
+      errorCode: "UNKNOWN_MODEL",
+      creation: { phase: "failed", outcomeUnknown: false },
+    });
+    await expect(client.createAgent(agent)).rejects.toMatchObject({ code: "UNKNOWN_MODEL" });
+    for (const command of [["run"], ["agent", "run"]]) {
+      await expect(launch(command, "missing")).rejects.toMatchObject({
+        code: 1,
+        stdout: "",
+        stderr: expect.stringMatching(/UNKNOWN_MODEL.*known-model/s),
+      });
+    }
+    expect((await client.fetchWorkspaces({})).entries).toEqual([]);
+    expect((await client.fetchAgents({})).entries).toEqual([]);
+
+    const known = await launch(["run"], "known-model");
+    expect(JSON.parse(known.stdout)).toMatchObject({ model: "known-model" });
+    expect(known.stderr).not.toContain("Could not verify model");
+
+    const nested = join(daemon.staticDir, "nested");
+    await mkdir(nested);
+    const parent = await daemon.daemon.agentManager.createAgent(
+      { provider: "codex", cwd: nested },
+      undefined,
+      { workspaceId: JSON.parse(known.stdout).workspaceId },
+    );
+    await expect(
+      client.createAgent({
+        provider: "codex",
+        model: "nested-model",
+        cwd: daemon.staticDir,
+        callerAgentId: parent.id,
+      }),
+    ).resolves.toMatchObject({ cwd: nested, model: "nested-model" });
+
+    const offline = await launch(["agent", "run"], "catalog-offline");
+    expect(JSON.parse(offline.stdout)).toMatchObject({ model: "catalog-offline" });
+    expect(offline.stderr.match(/Could not verify model/g)).toHaveLength(1);
+
+    const custom = await launch(["run"], "my/custom-model", "opencode");
+    expect(JSON.parse(custom.stdout)).toMatchObject({ model: "my/custom-model" });
+    expect(custom.stderr).not.toContain("Could not verify model");
+
+    await initializeSetupRepository(daemon.staticDir);
+    const worktree = await launch(["run"], "missing", "codex", [
+      "--new-workspace",
+      "worktree",
+      "--base",
+      "main",
+    ]);
+    expect(JSON.parse(worktree.stdout)).toMatchObject({ model: "missing", isolation: "worktree" });
+    expect(worktree.stderr).toContain(
+      "Could not verify model 'missing' before creating the worktree",
+    );
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
 test("creation progresses before agent readiness and continues after the disconnected Session is cleaned up", async () => {
   const provider = deferred<void>();
   const ready = deferred<CreationSnapshot>();

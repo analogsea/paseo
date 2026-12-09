@@ -993,6 +993,11 @@ export interface AgentClient {
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog>;
+  /** Confirm a missing catalog model only when the provider can establish an exhaustive list. */
+  checkModelAvailability?(
+    input: { cwd: string; model: string },
+    context: ProviderRefreshContext,
+  ): Promise<{ available: true } | { available: false; models: string[] } | undefined>;
   /** Apply provider-owned defaults to a model supplied through provider configuration. */
   resolveConfiguredModel?(model: AgentModelDefinition): AgentModelDefinition;
   resolveDefaultModeId?(input: ResolveAgentDefaultModeInput): Promise<string | undefined>;
