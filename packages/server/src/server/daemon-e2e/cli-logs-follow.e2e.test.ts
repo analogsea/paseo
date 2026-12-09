@@ -145,13 +145,13 @@ test("omitted after limit pages forward while explicit zero preserves complete C
 }, 60_000);
 
 test.each([
-  { label: "--json", flags: ["--json"] },
-  { label: "--format json", flags: ["--format", "json"] },
+  { command: ["logs"], label: "logs" },
+  { command: ["agent", "logs"], label: "agent logs" },
 ])(
-  "logs --follow $label keeps history, live items and notices on their channels",
-  async ({ flags }) => {
+  "$label --follow writes saved and live history",
+  async ({ command }) => {
     await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-json-"));
+    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-history-"));
     const staticDir = join(paseoHomeRoot, "static");
     await mkdir(staticDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, staticDir });
@@ -177,10 +177,9 @@ test.each([
           fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
           "--host",
           `127.0.0.1:${daemon.port}`,
-          "logs",
+          ...command,
           agent.id,
           "--follow",
-          ...flags,
         ],
         {
           env: { ...process.env, PASEO_HOME: daemon.paseoHome },
@@ -206,21 +205,20 @@ test.each([
         .toContain("Following logs");
       const live = {
         type: "assistant_message" as const,
-        text: "Live JSON reply",
+        text: "Live reply",
         messageId: "live",
       };
       await daemon.daemon.agentManager.appendTimelineItem(agent.id, live);
       await expect.poll(() => stdout, { timeout: 10_000 }).toContain(live.text);
       follow.kill("SIGINT");
       await exited;
-      expect(
-        stdout
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line)),
-      ).toEqual([...history, live]);
-      expect(stderr).toContain("Following logs");
-      expect(stdout).not.toContain("Following logs");
+      expect(stdout).toContain("Following logs");
+      expect(stderr).not.toContain("Following logs");
+      const expected = [...history, live].map((item) => item.text);
+      const positions = expected.map((text) => stdout.indexOf(text));
+      expect(positions.every((position) => position >= 0)).toBe(true);
+      expect(positions).toEqual([...positions].sort((a, b) => a - b));
+      for (const text of expected) expect(stdout.lastIndexOf(text)).toBe(stdout.indexOf(text));
     } finally {
       follow?.kill("SIGTERM");
       await client.close();
@@ -231,11 +229,11 @@ test.each([
 );
 
 test.each([
-  { label: "--json", command: ["logs"], flags: ["--json"] },
-  { label: "--format json", command: ["agent", "logs"], flags: ["--format", "json"] },
+  { command: ["logs"], label: "logs" },
+  { command: ["agent", "logs"], label: "agent logs" },
 ])(
-  "logs --follow $label exits when stdout closes before saved history is written",
-  async ({ command, flags }) => {
+  "$label --follow exits when stdout closes before saved history is written",
+  async ({ command }) => {
     await mkdir(".artifacts", { recursive: true });
     const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-closed-"));
     const staticDir = join(paseoHomeRoot, "static");
@@ -265,7 +263,6 @@ test.each([
           ...command,
           agent.id,
           "--follow",
-          ...flags,
         ],
         {
           env: { ...process.env, PASEO_HOME: daemon.paseoHome },
@@ -287,6 +284,30 @@ test.each([
   },
   30_000,
 );
+
+test.each([
+  { command: ["logs"], flags: ["--json"] },
+  { command: ["agent", "logs"], flags: ["--format", "json"] },
+])("rejects live follow with $flags before contacting a daemon", async ({ command, flags }) => {
+  await expect(
+    promisify(execFile)(process.execPath, [
+      "--conditions=source",
+      "--import",
+      "tsx",
+      fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
+      "--host",
+      "127.0.0.1:1",
+      ...command,
+      "fixture-agent",
+      "--follow",
+      ...flags,
+    ]),
+  ).rejects.toMatchObject({
+    code: 1,
+    stdout: "",
+    stderr: expect.stringContaining("--follow cannot combine with --json"),
+  });
+});
 
 // Windows kill("SIGINT") force-terminates rather than delivering a console interrupt.
 test.skipIf(process.platform === "win32")(
@@ -337,7 +358,6 @@ test.skipIf(process.platform === "win32")(
           "logs",
           agent.id,
           "--follow",
-          "--json",
         ],
         {
           env: { ...process.env, PASEO_HOME: daemon.paseoHome },

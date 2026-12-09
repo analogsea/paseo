@@ -2192,7 +2192,8 @@ test(
     const childId = (response.structuredContent as { agentId: string }).agentId;
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain('event="permission-required"');
-    expect(parentPrompts[0]).toContain("respond_to_permission");
+    expect(parentPrompts[0]).toContain("--host DAEMON_ENDPOINT permit allow");
+    expect(parentPrompts[0]).toContain(childId);
     const child = (await destination.client.fetchAgent(childId))!.agent;
     expect(child.pendingPermissions).toHaveLength(1);
     expect(

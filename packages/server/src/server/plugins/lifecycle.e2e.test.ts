@@ -548,7 +548,7 @@ test("agent creation hooks change the provider and environment before the sessio
       `export default function contribute(server) { server.addHook("agent.open.before", async ({ request }) => ({ ...request, appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ${JSON.stringify(prompt)}] })); return () => {}; }`,
     );
   await writePrompt("First plugin");
-  const daemon = await createTestPaseoDaemon();
+  const daemon = await createTestPaseoDaemon({ agentToolsEnabled: false });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await client.connect();
