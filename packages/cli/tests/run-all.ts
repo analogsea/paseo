@@ -11,7 +11,7 @@
 import { spawn } from "child_process";
 import { $ } from "zx";
 import { mkdtemp, readdir, rm, writeFile } from "fs/promises";
-import { tmpdir } from "os";
+import { homedir, tmpdir } from "os";
 import { join, dirname, delimiter } from "path";
 import { fileURLToPath } from "url";
 
@@ -21,6 +21,17 @@ const repoRoot = join(__dirname, "..", "..", "..");
 // npm workspace scripts only add the local node_modules/.bin to PATH; hoisted
 // packages live in the root. Prepend it so `npx paseo` resolves locally.
 const rootNodeModulesBin = join(repoRoot, "node_modules", ".bin");
+const tsxEntry = fileURLToPath(import.meta.resolve("tsx/cli"));
+// Test subprocesses replace HOME, so Mise shims would resolve tools against another install.
+const dataHome = process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share");
+const miseShims = join(process.env.MISE_DATA_DIR ?? join(dataHome, "mise"), "shims");
+const testSearchPath = [
+  dirname(process.execPath),
+  rootNodeModulesBin,
+  ...(process.env.PATH ?? "").split(delimiter),
+]
+  .filter((entry) => entry && entry !== miseShims)
+  .join(delimiter);
 const args = process.argv.slice(2);
 const testEnvDefaults = {
   PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: process.env.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD ?? "0",
@@ -72,12 +83,13 @@ interface Failure {
   error: string;
 }
 
-async function runCommand(label: string, command: string): Promise<void> {
+async function buildServerStack(): Promise<void> {
+  const label = "Building server stack";
   console.log(`\n${"─".repeat(50)}`);
   console.log(`🔧 ${label}...`);
   console.log("─".repeat(50));
 
-  const result = await $`bash -lc ${command}`.nothrow();
+  const result = await $`npm --prefix ${repoRoot} run build:server`.nothrow();
   if (result.exitCode !== 0) {
     const error = result.stderr || result.stdout || `Exit code: ${result.exitCode}`;
     console.error(`\n❌ ${label} failed`);
@@ -177,10 +189,7 @@ let passed = 0;
 let failed = 0;
 const failures: Failure[] = [];
 
-await runCommand(
-  "Building server stack",
-  `npm --prefix ${JSON.stringify(repoRoot)} run build:server`,
-);
+await buildServerStack();
 
 type TestOutcome =
   | { status: "passed"; durationMs: number }
@@ -200,14 +209,14 @@ async function runSingleTest(testFile: string): Promise<TestOutcome> {
 
   try {
     return await new Promise<TestOutcome>((resolve) => {
-      const proc = spawn("npx", ["tsx", testPath], {
+      const proc = spawn(process.execPath, [tsxEntry, testPath], {
         env: {
           ...Object.fromEntries(
             Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
           ),
           HOME: osHome,
           USERPROFILE: osHome,
-          PATH: [rootNodeModulesBin, process.env.PATH].filter(Boolean).join(delimiter),
+          PATH: testSearchPath,
           npm_config_cache: npmCache,
           PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: testEnvDefaults.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD,
           PASEO_DICTATION_ENABLED: testEnvDefaults.PASEO_DICTATION_ENABLED,

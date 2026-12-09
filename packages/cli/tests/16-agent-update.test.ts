@@ -115,18 +115,17 @@ try {
     console.log("✓ agent update accepts thinking as an update field\n");
   }
 
-  // Test 8: thinking cannot be combined with metadata updates
+  // Test 8: a thinking option conflicts with explicitly clearing the option.
   {
-    console.log("Test 8: thinking cannot be combined with metadata updates");
+    console.log("Test 8: thinking cannot be combined with clearing the option");
     const result =
-      await $`PASEO_HOME=${paseoHome} npx paseo --host localhost:${port} agent update abc123 --name renamed --thinking high`.nothrow();
-    assert.notStrictEqual(result.exitCode, 0, "should reject a combined update");
-    const output = result.stdout + result.stderr;
-    assert(
-      output.includes("--thinking cannot be combined with --name or --label"),
-      "should explain that thinking and metadata updates are separate operations",
-    );
-    console.log("✓ thinking cannot be combined with metadata updates\n");
+      await $`PASEO_HOME=${paseoHome} npx paseo --host localhost:${port} agent update abc123 --thinking high --clear-thinking --json`.nothrow();
+    assert.notStrictEqual(result.exitCode, 0, "should reject conflicting options");
+    assert.deepStrictEqual(JSON.parse(result.stderr).error, {
+      code: "INVALID_OPTIONS",
+      message: "--clear-thinking cannot be combined with --thinking",
+    });
+    console.log("✓ thinking cannot be combined with clearing the option\n");
   }
 } finally {
   // Clean up temp directory

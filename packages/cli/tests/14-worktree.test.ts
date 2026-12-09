@@ -24,7 +24,7 @@ import { $ } from "zx";
 import { mkdtemp, rm, mkdir } from "fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { runPaseoCli, startTestDaemon } from "./helpers/test-daemon.ts";
+import { createTempDirs, runPaseoCli, startTestDaemon } from "./helpers/test-daemon.ts";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -174,10 +174,11 @@ try {
 
 // Exercise repository selection through the real CLI and daemon. An empty
 // request used to fail before Git could inspect even a valid repository.
-const daemon = await startTestDaemon();
+const dirs = await createTempDirs();
+const repo = join(dirs.workDir, "repository");
+let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
 const git = promisify(execFile);
 try {
-  const repo = join(daemon.workDir, "repository");
   await mkdir(repo);
   await git("git", ["init", repo]);
   await git("git", [
@@ -192,6 +193,7 @@ try {
     "-m",
     "Initial commit",
   ]);
+  daemon = await startTestDaemon({ ...dirs, daemonCwd: repo });
 
   for (const args of [
     ["worktree", "ls", "--json"],
@@ -231,7 +233,11 @@ try {
     assert.strictEqual(JSON.parse(result.stderr).error.code, "WORKTREE_NOT_FOUND", result.stderr);
   }
 } finally {
-  await daemon.stop();
+  if (daemon) await daemon.stop();
+  else
+    await Promise.all(
+      [dirs.paseoHome, dirs.workDir].map((dir) => rm(dir, { recursive: true, force: true })),
+    );
 }
 
 console.log("=== All worktree tests passed ===");
