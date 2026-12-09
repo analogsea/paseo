@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.42.3](https://github.com/analogsea/paseo/compare/paseo-v0.42.2...paseo-v0.42.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **updater:** wait for macOS app helpers before relaunch ([#684](https://github.com/analogsea/paseo/issues/684)) ([24780ba](https://github.com/analogsea/paseo/commit/24780ba8453d2ab7cbb4ef78986e66c9d8caa10f))
+* **workspace:** preflight worktree launch models and ignore patch staging ([#686](https://github.com/analogsea/paseo/issues/686)) ([ad5aa45](https://github.com/analogsea/paseo/commit/ad5aa45b5daae1e04d14befa9fc3fdfadd3449af))
+
 ## [0.42.2](https://github.com/analogsea/paseo/compare/paseo-v0.42.1...paseo-v0.42.2) (2026-12-09)
 
 
