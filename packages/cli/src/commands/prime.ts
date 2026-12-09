@@ -118,8 +118,8 @@ returns provider rows and cursor metadata; native IDs belong to their parent, no
 
 Questions: inspect request.input.questions in permit ls --json, then answer with
 permit allow <agent> <req_id> --input '{"answers":{"Question 1":"chosen label or free text"}}'.
-Use every question's header as the key, not its id; values are strings, not Codex
-answer objects. Use comma-separated labels for multi-select. Answers must be
+Use the header or ID for each question, and a string or Codex answer object.
+For multi-select strings, separate labels with commas. Answers must be
 nonblank unless the question allows empty answers. Invalid question answers are
 rejected before any selected response is sent. If a request disappeared, inspect
 the agent state: another client may have answered it concurrently.

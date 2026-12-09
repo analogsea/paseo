@@ -86,7 +86,12 @@ function createInspectSchema(agent: AgentInspect): OutputSchema<InspectRow> {
       },
     ],
     // For JSON/YAML, return the structured agent object
-    serialize: (_item) => agent,
+    serialize: (_item) => ({
+      ...agent,
+      id: agent.Id,
+      name: agent.Name,
+      cwd: agent.Cwd,
+    }),
   };
 }
 

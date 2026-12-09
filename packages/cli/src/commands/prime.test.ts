@@ -18,6 +18,6 @@ describe("prime", () => {
     expect(text).toContain(
       'permit allow <agent> <req_id> --input \'{"answers":{"Question 1":"chosen label or free text"}}\'',
     );
-    expect(text).toContain("Use every question's header as the key");
+    expect(text).toContain("Use the header or ID for each question");
   });
 });

@@ -20,24 +20,26 @@ export async function settlePermissionResponses({
   agentId,
   permissions,
   response,
-  validate,
+  prepare,
 }: {
   client: PermitClient;
   agentId: string;
   permissions: AgentPermissionRequest[];
   response: AgentPermissionResponse;
-  validate?: (permission: AgentPermissionRequest, response: AgentPermissionResponse) => void;
+  prepare?: (
+    permission: AgentPermissionRequest,
+    response: AgentPermissionResponse,
+  ) => AgentPermissionResponse;
 }): Promise<ListResult<PermissionResponseItem>> {
   // Validate the entire selection before dispatch; one invalid question must not partially allow it.
-  const errors = permissions.map((permission) => {
+  const prepared = permissions.map((permission) => {
     try {
-      validate?.(permission, response);
-      return undefined;
+      return { response: prepare ? prepare(permission, response) : response };
     } catch (error) {
-      return messageOf(error);
+      return { error: messageOf(error) };
     }
   });
-  const invalid = errors.some((error) => error !== undefined);
+  const invalid = prepared.some((entry) => entry.error !== undefined);
   const data = await Promise.all(
     permissions.map(async (permission, index): Promise<PermissionResponseItem> => {
       const item = toPermissionResponseItem(
@@ -50,11 +52,13 @@ export async function settlePermissionResponses({
           ...item,
           result: "failed",
           status: "failed",
-          error: errors[index] ?? "Batch validation failed; response not sent.",
+          error: prepared[index]?.error ?? "Batch validation failed; response not sent.",
         };
       try {
         // The SDK bounds each confirmation by its existing 15-second request deadline.
-        await client.respondToPermissionAndWait(agentId, permission.id, { ...response });
+        await client.respondToPermissionAndWait(agentId, permission.id, {
+          ...prepared[index]!.response!,
+        });
         return item;
       } catch (error) {
         // An opaque rejection may follow dispatch or provider side effects. Never infer that it was unapplied.
