@@ -9,7 +9,7 @@ import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { WebSocket } from "ws";
 import { SessionInboundMessageSchema, WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile, readFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -20,6 +20,7 @@ import { ClaudeAgentClient } from "../agent/providers/claude/agent.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { canRejectModelBeforeWorktreeCheckout } from "../workspace-source.js";
 
 function createCreationDaemon(options: Parameters<typeof createTestPaseoDaemon>[0] = {}) {
   const agentClients = options.agentClients ?? createTestAgentClients();
@@ -83,6 +84,8 @@ test("model preflight rejects both run commands without provisioning, and fails 
         daemon.staticDir,
         "--no-wait",
         "--json",
+        "--notifications",
+        "off",
         ...args,
         "model preflight test",
       ],
@@ -126,6 +129,28 @@ test("model preflight rejects both run commands without provisioning, and fails 
     expect((await client.fetchWorkspaces({})).entries).toEqual([]);
     expect((await client.fetchAgents({})).entries).toEqual([]);
 
+    await initializeSetupRepository(daemon.staticDir, []);
+    const worktreeArgs = ["--new-workspace", "worktree", "--base", "main"];
+    const gitWorktrees = () =>
+      execFileSync("git", ["worktree", "list", "--porcelain"], {
+        cwd: daemon.staticDir,
+        encoding: "utf8",
+      });
+    const before = gitWorktrees();
+    for (const [command, provider, model] of [
+      [["run"], "codex", "missing"],
+      [["agent", "run"], "claude", "no-such-model[1m]"],
+    ] as const) {
+      await expect(launch([...command], model, provider, worktreeArgs)).rejects.toMatchObject({
+        code: 1,
+        stdout: "",
+        stderr: expect.stringContaining("UNKNOWN_MODEL"),
+      });
+    }
+    expect((await client.fetchWorkspaces({})).entries).toEqual([]);
+    expect((await client.fetchAgents({})).entries).toEqual([]);
+    expect(gitWorktrees()).toBe(before);
+
     const known = await launch(["run"], "known-model");
     expect(JSON.parse(known.stdout)).toMatchObject({ model: "known-model" });
     expect(known.stderr).not.toContain("Could not verify model");
@@ -146,8 +171,18 @@ test("model preflight rejects both run commands without provisioning, and fails 
       }),
     ).resolves.toMatchObject({ cwd: nested, model: "nested-model" });
 
-    const offline = await launch(["agent", "run"], "catalog-offline");
-    expect(JSON.parse(offline.stdout)).toMatchObject({ model: "catalog-offline" });
+    async function archiveWorktree(stdout: string) {
+      const { agentId, workspaceId } = JSON.parse(stdout);
+      await client.waitForFinish(agentId, 5_000);
+      expect((await client.archiveWorkspace(workspaceId)).error).toBeNull();
+    }
+
+    const offline = await launch(["agent", "run"], "catalog-offline", "codex", worktreeArgs);
+    await archiveWorktree(offline.stdout);
+    expect(JSON.parse(offline.stdout)).toMatchObject({
+      model: "catalog-offline",
+      isolation: "worktree",
+    });
     expect(offline.stderr.match(/Could not verify model/g)).toHaveLength(1);
 
     const custom = await launch(["run"], "my/custom-model", "opencode");
@@ -181,30 +216,82 @@ test("model preflight rejects both run commands without provisioning, and fails 
     const customClaude = await launch(["run"], "my/claude-model", "claude");
     expect(JSON.parse(customClaude.stdout)).toMatchObject({ model: "my/claude-model" });
     expect(customClaude.stderr).not.toContain("Could not verify model");
+    const git = (...args: string[]) =>
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "-c",
+          "commit.gpgsign=false",
+          ...args,
+        ],
+        { cwd: daemon.staticDir, stdio: "pipe" },
+      );
+    git("switch", "-c", "custom-settings");
+    git("add", "-f", ".claude/settings.local.json");
+    git("commit", "-m", "test: configure worktree-only model");
+    git("switch", "main");
+
+    const worktreeClaude = await launch(["run"], "my/claude-model", "claude", [
+      "--new-workspace",
+      "worktree",
+      "--base",
+      "custom-settings",
+    ]);
+    await archiveWorktree(worktreeClaude.stdout);
+    expect(JSON.parse(worktreeClaude.stdout)).toMatchObject({
+      model: "my/claude-model",
+      isolation: "worktree",
+    });
+    expect(worktreeClaude.stderr).toContain("provider settings may differ");
+
+    git("switch", "custom-settings");
+    git("update-index", "--skip-worktree", ".claude/settings.local.json");
     await rm(projectSettingsPath);
+    const sparseClaude = await launch(["run"], "my/claude-model", "claude", [
+      "--new-workspace",
+      "worktree",
+      "--base",
+      "custom-settings",
+    ]);
+    await archiveWorktree(sparseClaude.stdout);
+    expect(sparseClaude.stderr).toContain("provider settings may differ");
 
     discoverModels.mockRejectedValue(new Error("Claude discovery offline"));
     const offlineClaude = await launch(["run"], "catalog-offline", "claude");
     expect(JSON.parse(offlineClaude.stdout)).toMatchObject({ model: "catalog-offline" });
     expect(offlineClaude.stderr.match(/Could not verify model/g)).toHaveLength(1);
-
-    await initializeSetupRepository(daemon.staticDir);
-    const worktree = await launch(["run"], "missing", "codex", [
-      "--new-workspace",
-      "worktree",
-      "--base",
-      "main",
-    ]);
-    expect(JSON.parse(worktree.stdout)).toMatchObject({ model: "missing", isolation: "worktree" });
-    expect(worktree.stderr).toContain(
-      "Could not verify model 'missing' before creating the worktree",
-    );
   } finally {
     await client.close();
     await daemon.close();
     await rm(claudeConfigDir, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("model preflight checks settings above the physical worktree destination", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "creation-worktree-parent-"));
+  try {
+    const repoRoot = join(fixture, "repo");
+    const physicalRoot = join(fixture, "physical");
+    const worktrees = join(physicalRoot, "worktrees");
+    const alias = join(fixture, "alias");
+    await mkdir(worktrees, { recursive: true });
+    await mkdir(join(physicalRoot, ".claude"));
+    await writeFile(join(physicalRoot, ".claude", "settings.json"), "{}");
+    await symlink(worktrees, alias, "junction");
+    await initializeSetupRepository(repoRoot, []);
+
+    const checkout = { repoRoot, path: join(alias, "project", "worktree"), ref: "main" };
+    await expect(canRejectModelBeforeWorktreeCheckout("claude", repoRoot, checkout)).resolves.toBe(
+      false,
+    );
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
 
 test("creation progresses before agent readiness and continues after the disconnected Session is cleaned up", async () => {
   const provider = deferred<void>();
@@ -624,15 +711,22 @@ test.each(["agent", "workspace"] as const)(
 
 test("combined worktree and agent creation owns setup on the workspace and replays one identity", async () => {
   const directory = await mkdtemp(join(tmpdir(), "workspace-owned-setup-"));
-  const daemon = await createCreationDaemon();
+  const clients = createTestAgentClients();
+  clients.codex.checkModelAvailability = vi.fn(async ({ cwd }) =>
+    cwd === directory ? { available: true } : { available: false, models: ["workspace-model"] },
+  );
+  const daemon = await createCreationDaemon({ agentClients: clients });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await initializeSetupRepository(directory);
+    const nested = join(directory, "nested");
+    await mkdir(nested);
     await client.connect();
     const input = {
       idempotencyKey: "combined-workspace-setup",
       source: { kind: "worktree" as const, cwd: directory, worktreeSlug: "combined-setup" },
-      agent: { config: { provider: "codex", cwd: directory } },
+      agent: { config: { provider: "codex", cwd: nested, model: "workspace-model" } },
+      notifications: "off" as const,
     };
     const first = await client.createWorkspace(input);
     const replay = await client.createWorkspace(input);
@@ -668,6 +762,13 @@ test("combined worktree and agent creation owns setup on the workspace and repla
       timeline.entries.map((entry) => entry.item).filter((item) => item.type === "tool_call"),
     ).toEqual([]);
     expect(first.agent.workspaceId).toBe(first.workspace.id);
+    expect(first.agent.cwd).toBe(first.workspace.workspaceDirectory);
+    expect(clients.codex.checkModelAvailability).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cwd: directory, model: "workspace-model" }),
+      expect.anything(),
+    );
+    await rm(join(first.workspace.workspaceDirectory!, "setup-runs"));
+    expect((await client.archiveWorkspace(first.workspace.id)).error).toBeNull();
     const conflict = await client.createWorkspace({
       ...input,
       source: { ...input.source, worktreeSlug: "different-intent" },
@@ -707,18 +808,14 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
   },
 );
 
-async function initializeSetupRepository(directory: string): Promise<void> {
+async function initializeSetupRepository(
+  directory: string,
+  setup = [
+    "node -e \"require('fs').appendFileSync('setup-runs', 'once\\n'); console.log('workspace setup output')\"",
+  ],
+): Promise<void> {
   execFileSync("git", ["init", "-b", "main", directory], { stdio: "pipe" });
-  await writeFile(
-    join(directory, "paseo.json"),
-    JSON.stringify({
-      worktree: {
-        setup: [
-          "node -e \"require('fs').appendFileSync('setup-runs', 'once\\n'); console.log('workspace setup output')\"",
-        ],
-      },
-    }),
-  );
+  await writeFile(join(directory, "paseo.json"), JSON.stringify({ worktree: { setup } }));
   execFileSync("git", ["add", "paseo.json"], { cwd: directory });
   execFileSync(
     "git",

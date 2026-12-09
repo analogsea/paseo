@@ -12,6 +12,7 @@ import {
   fetchFirstAvailableRef,
   prepareWorktreeBranchOff,
   type PreparedWorktreeBranchOff,
+  type PlannedWorktreeCheckout,
   resolveDefaultWorktreePath,
   runPluginWorktreeManagerCheckout,
   slugify,
@@ -45,6 +46,7 @@ export interface CreateWorktreeCoreInput {
   firstAgentContext?: FirstAgentContext;
   paseoHome?: string;
   worktreesRoot?: string;
+  beforeCheckout?: (checkout: PlannedWorktreeCheckout) => Promise<void>;
 }
 
 export interface CreateWorktreeCoreDeps {
@@ -195,6 +197,7 @@ async function createWorktreeAtRepositoryRoot(
       worktreePath: transformed.path,
       source: intent,
       preparedBranchOff,
+      beforeCheckout: input.beforeCheckout,
       paseoHome: input.paseoHome,
       worktreesRoot: input.worktreesRoot,
     }));
@@ -229,7 +232,7 @@ async function tryCreateWithWorktreeManager(options: {
   transformed: PluginWorktreeCreateRequest;
   intent: WorktreeCreationIntent;
   untrusted: boolean;
-  input: Pick<CreateWorktreeCoreInput, "paseoHome" | "worktreesRoot">;
+  input: Pick<CreateWorktreeCoreInput, "paseoHome" | "worktreesRoot" | "beforeCheckout">;
   deps: Pick<CreateWorktreeCoreDeps, "worktreeManagers">;
 }): Promise<{ worktree: CreatedWorktree | null; preparedBranchOff?: PreparedWorktreeBranchOff }> {
   const { repoRoot, transformed, intent, untrusted, input, deps } = options;
@@ -252,6 +255,7 @@ async function tryCreateWithWorktreeManager(options: {
         preparedBranchOff = await prepareWorktreeBranchOff(repoRoot, intent);
         request = { ...request, baseRef: preparedBranchOff.baseRef };
       }
+      await input.beforeCheckout?.({ repoRoot, path: transformed.path, ref: null });
       return deps.worktreeManagers!.createWorktree(request);
     },
   });
