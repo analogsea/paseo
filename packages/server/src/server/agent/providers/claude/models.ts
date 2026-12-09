@@ -11,6 +11,8 @@ import {
 } from "./model-manifest.js";
 
 const CLAUDE_SETTINGS_MODEL_ENV_KEYS = [
+  "ANTHROPIC_CUSTOM_MODEL_OPTION",
+  "ANTHROPIC_DEFAULT_MODEL",
   "ANTHROPIC_MODEL",
   "ANTHROPIC_SMALL_FAST_MODEL",
   "ANTHROPIC_DEFAULT_FABLE_MODEL",
@@ -97,8 +99,7 @@ async function readClaudeSettingsModels(
 
   let parsed: unknown;
   try {
-    const rawSettings = await fs.readFile(settingsPath, "utf8");
-    parsed = JSON.parse(rawSettings);
+    parsed = await readClaudeSettings(settingsPath);
   } catch (error) {
     logger.debug({ err: error, settingsPath }, "Failed to read Claude settings models");
     return [];
@@ -126,6 +127,92 @@ async function readClaudeSettingsModels(
   }
 
   return models;
+}
+
+async function readClaudeSettings(settingsPath: string): Promise<unknown> {
+  try {
+    return JSON.parse(await fs.readFile(settingsPath, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+const CLAUDE_LAUNCH_MODEL_IDS = new Set([
+  "default",
+  "best",
+  "fable",
+  "opus",
+  "sonnet",
+  "haiku",
+  "opusplan",
+  "opus[1m]",
+  "sonnet[1m]",
+  "opusplan[1m]",
+  // Claude's picker can omit these API IDs while Claude Code can still pass them through.
+  // https://platform.claude.com/docs/en/about-claude/model-deprecations#model-status
+  "claude-haiku-4-5-20251001",
+  "claude-opus-4-5",
+  "claude-opus-4-5-20251101",
+  "claude-mythos-5",
+  "claude-mythos-preview",
+]);
+
+export function isKnownClaudeLaunchModel(model: string): boolean {
+  return CLAUDE_LAUNCH_MODEL_IDS.has(model.replace(/\[1m\]$/i, "[1m]"));
+}
+
+export function matchesClaudeLaunchModel(model: string, id: string): boolean {
+  const suffix = /\[1m\]$/i;
+  return (
+    model === id ||
+    model.replace(suffix, "[1m]") === id.replace(suffix, "[1m]") ||
+    model.replace(suffix, "") === id
+  );
+}
+
+function hasCustomModelRouting(env: Record<string, unknown>): boolean {
+  return [
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+  ].some((key) => env[key]);
+}
+
+export async function hasClaudeCustomModelConfig(
+  model: string,
+  env: NodeJS.ProcessEnv,
+  configDir: string,
+  cwd: string,
+): Promise<boolean> {
+  const acceptsEnvModel = (values: Record<string, unknown>) =>
+    hasCustomModelRouting(values) ||
+    CLAUDE_SETTINGS_MODEL_ENV_KEYS.some((key) => {
+      const id = values[key];
+      return typeof id === "string" && matchesClaudeLaunchModel(model, id.trim());
+    });
+  if (acceptsEnvModel(env)) return true;
+
+  const settingsPaths = [path.join(configDir, "settings.json")];
+  // Claude can load project settings from above the directory passed to the SDK.
+  for (let directory = path.resolve(cwd); ; directory = path.dirname(directory)) {
+    settingsPaths.push(
+      path.join(directory, ".claude", "settings.json"),
+      path.join(directory, ".claude", "settings.local.json"),
+    );
+    if (path.dirname(directory) === directory) break;
+  }
+
+  const settings = await Promise.all(settingsPaths.map(readClaudeSettings));
+  return settings.some(
+    (entry) =>
+      isRecord(entry) &&
+      (entry.modelOverrides !== undefined ||
+        entry.modelPicker !== undefined ||
+        (typeof entry.model === "string" && matchesClaudeLaunchModel(model, entry.model.trim())) ||
+        (isRecord(entry.env) && acceptsEnvModel(entry.env))),
+  );
 }
 
 function addSettingsModel(
