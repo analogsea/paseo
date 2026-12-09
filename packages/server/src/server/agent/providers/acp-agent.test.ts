@@ -959,24 +959,43 @@ describe("ACPAgentSession terminal tools", () => {
   });
 
   test("trims large terminal output without rescanning the retained suffix", async () => {
+    const child = createTerminalChildStub();
+    vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
     const session = createSession();
+    const limit = 1024;
     const terminal = await session.createTerminal({
       sessionId: "session-1",
-      command: process.execPath,
-      args: ["-e", 'process.stdout.write("x".repeat(1024 * 1024))'],
-      cwd: process.cwd(),
-      outputByteLimit: 1024,
+      command: "test-terminal",
+      args: ["--fixture"],
+      outputByteLimit: limit,
     });
+
+    const first = "x".repeat(4 * limit);
+    const second = "y".repeat(4 * limit);
+    const encode = vi.spyOn(Buffer, "from");
+    const measure = vi.spyOn(Buffer, "byteLength");
+    child.stdout!.emit("data", first);
+    child.stdout!.emit("data", second);
+    const scanned = [...encode.mock.calls, ...measure.mock.calls].reduce(
+      (total, [input]) => total + (typeof input === "string" ? input.length : 0),
+      0,
+    );
+    encode.mockRestore();
+    measure.mockRestore();
+    // Each chunk and the previously retained suffix need at most one scan.
+    expect(scanned).toBeLessThanOrEqual(first.length + second.length + limit);
+
+    child.emit("exit", 0, null);
     await session.waitForTerminalExit({ sessionId: "session-1", terminalId: terminal.terminalId });
 
     await expect(
       session.terminalOutput({ sessionId: "session-1", terminalId: terminal.terminalId }),
     ).resolves.toEqual({
-      output: "x".repeat(1024),
+      output: "y".repeat(limit),
       truncated: true,
       exitStatus: { exitCode: 0, signal: null },
     });
-  }, 1000);
+  });
 
   test("trims terminal output at a UTF-8 character boundary", async () => {
     const session = createSession();
