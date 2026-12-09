@@ -4855,6 +4855,27 @@ test("applies the global native tools gate before provider policy", async () => 
   expect(catalogFactoryCalls).toBe(0);
   expect(disabledManager.getPaseoToolPolicy(disabledAgent.id)).toEqual({ enabled: false });
 
+  const speak = {
+    name: "speak",
+    description: "Play audio",
+    handler: async () => ({ content: [] }),
+  };
+  const voiceCatalog = { ...paseoTools, tools: new Map([["speak", speak]]), getTool: () => speak };
+  const createVoiceCatalog = vi.fn(() => voiceCatalog);
+  disabledManager.setPaseoToolCatalogFactory(createVoiceCatalog, true);
+  const voiceAgent = await disabledManager.createAgent(
+    { provider: "codex", cwd: workdir },
+    "00000000-0000-4000-8000-000000000114",
+    { workspaceId: undefined },
+  );
+  expect(createVoiceCatalog).toHaveBeenCalledExactlyOnceWith({
+    callerAgentId: voiceAgent.id,
+    paseoToolPolicy: { enabled: false },
+    voiceOnly: true,
+  });
+  expect(disabledClient.lastLaunchContext?.paseoTools).toBe(voiceCatalog);
+  expect(disabledClient.lastLaunchContext?.env.PASEO_CLI).toBeUndefined();
+
   rmSync(workdir, { recursive: true, force: true });
 });
 

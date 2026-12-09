@@ -1,49 +1,28 @@
 import { describe, expect, test } from "vitest";
-
 import type { AgentPermissionRequest } from "./agent/agent-sdk-types.js";
 import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 
-function buildRequest(partial: Partial<AgentPermissionRequest>): AgentPermissionRequest {
-  return {
-    id: "req-1",
-    provider: "codex",
-    name: "unknown",
-    kind: "tool",
-    ...partial,
-  };
-}
+const nativePlayback: AgentPermissionRequest = {
+  id: "req-1",
+  provider: "opencode",
+  name: "paseo_speak",
+  kind: "tool",
+  metadata: { paseoNativeTool: "speak" },
+};
 
 describe("isVoicePermissionAllowed", () => {
-  test("allows direct speak tool names across provider conventions", () => {
-    const result = isVoicePermissionAllowed(buildRequest({ name: "speak" }));
-    expect(result).toBe(true);
-    expect(isVoicePermissionAllowed(buildRequest({ name: "paseo_voice.speak" }))).toBe(true);
-    expect(isVoicePermissionAllowed(buildRequest({ name: "mcp__paseo_voice__speak" }))).toBe(true);
+  test("allows the native OpenCode bridge's playback request", () => {
+    expect(isVoicePermissionAllowed(nativePlayback)).toBe(true);
   });
 
-  test("denies non-speak tool names", () => {
-    expect(isVoicePermissionAllowed(buildRequest({ name: "mcp__paseo__create_agent" }))).toBe(
-      false,
-    );
-    expect(isVoicePermissionAllowed(buildRequest({ name: "paseo_create_agent" }))).toBe(false);
-  });
-
-  test("denies non-tool permission kinds", () => {
-    const result = isVoicePermissionAllowed(
-      buildRequest({ kind: "mode", name: "mcp__paseo__create_agent" }),
-    );
-    expect(result).toBe(false);
-  });
-
-  test("denies wrapper tools even when metadata references speak", () => {
-    const denied = isVoicePermissionAllowed(
-      buildRequest({
-        name: "codextool",
-        metadata: {
-          questions: [{ question: "Allow codextool to call paseo_voice.speak for user feedback?" }],
-        },
-      }),
-    );
-    expect(denied).toBe(false);
+  test.each<Partial<AgentPermissionRequest>>([
+    { metadata: undefined },
+    { name: "paseo_voice.speak" },
+    { name: "mcp__external__speak", provider: "claude" },
+    { name: "paseo_speak", provider: "codex" },
+    { kind: "mode" },
+    { name: "paseo_create_agent" },
+  ])("keeps normal permission for %j", (request) => {
+    expect(isVoicePermissionAllowed({ ...nativePlayback, ...request })).toBe(false);
   });
 });

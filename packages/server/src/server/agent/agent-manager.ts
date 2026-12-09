@@ -287,13 +287,6 @@ async function resolveResumePurpose(
   }
 }
 
-function shouldAttachCursorVoice(
-  adapter: AgentProvider,
-  purpose: PluginSessionOpenRequest["purpose"] | undefined,
-): boolean {
-  return adapter === "cursor-sdk" && purpose === "interactive";
-}
-
 function restoredProviderState(
   client: AgentClient,
   record: StoredAgentRecord | null,
@@ -1150,6 +1143,7 @@ export class AgentManager {
   private readonly paseoHome?: string;
   private readonly paseoCliPath: string | null;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
+  private voiceToolsEnabled = false;
   private readonly paseoToolPolicies = new Map<string, ProviderPaseoToolsPolicy | undefined>();
   private readonly resolveWorkspaceProjectId: AgentManagerOptions["resolveWorkspaceProjectId"];
   private readonly resolvePaseoToolPolicy: (
@@ -1427,8 +1421,12 @@ export class AgentManager {
     this.agentToolsEnabled = enabled;
   }
 
-  setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
+  setPaseoToolCatalogFactory(
+    factory: PaseoToolCatalogFactory | null,
+    voiceToolsEnabled = false,
+  ): void {
     this.paseoToolCatalogFactory = factory;
+    this.voiceToolsEnabled = voiceToolsEnabled;
   }
 
   /**
@@ -7952,23 +7950,32 @@ export class AgentManager {
     };
     const allowPaseoTools = isPaseoToolPolicyEnabled(paseoToolPolicy);
     const useNativeTools = allowPaseoTools && client.capabilities.supportsNativePaseoTools;
-    const useCursorVoice =
-      allowPaseoTools && shouldAttachCursorVoice(this.adapterOf(client.provider), opening?.purpose);
+    const voiceOnly = this.shouldAttachVoiceOnlyCatalog(client, allowPaseoTools, opening?.purpose);
     if (
       this.paseoToolCatalogFactory &&
-      (useNativeTools || useCursorVoice || this.getPluginTools(agentId).length > 0)
+      (useNativeTools || voiceOnly || this.getPluginTools(agentId).length > 0)
     ) {
       // Building the catalog checks the plugin tools against Paseo's own names.
       const catalog = await this.paseoToolCatalogFactory({
         callerAgentId: agentId,
         paseoToolPolicy,
-        ...(useCursorVoice ? { voiceOnly: true } : {}),
+        ...(voiceOnly ? { voiceOnly: true } : {}),
       });
-      if (useNativeTools || (useCursorVoice && catalog.getTool("speak"))) {
+      if (useNativeTools || (voiceOnly && catalog.getTool("speak"))) {
         context.paseoTools = catalog;
       }
     }
     return context;
+  }
+
+  private shouldAttachVoiceOnlyCatalog(
+    client: AgentClient,
+    allowPaseoTools: boolean,
+    purpose: PluginSessionOpenRequest["purpose"] | undefined,
+  ): boolean {
+    if (!this.voiceToolsEnabled) return false;
+    if (client.capabilities.supportsNativePaseoTools && !allowPaseoTools) return true;
+    return this.adapterOf(client.provider) === "cursor-sdk" && purpose === "interactive";
   }
 
   private resolveProviderLaunchConfig(

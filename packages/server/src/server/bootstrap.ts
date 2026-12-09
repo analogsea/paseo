@@ -1635,6 +1635,8 @@ export async function createPaseoDaemon(
     idleRuntimeCleanup,
   );
 
+  // Speech settings can change live, so declaration depends on host configuration.
+  const voiceToolsEnabled = Boolean(config.speech);
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
     hostAuthorization?: SessionAuthorization,
@@ -1734,9 +1736,7 @@ export async function createPaseoDaemon(
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
     callerAgentId: runtime.callerAgentId,
-    // Speech settings can change at runtime. Keep the tool available on hosts
-    // with a speech configuration even while playback is disabled.
-    enableVoiceTools: Boolean(config.speech),
+    enableVoiceTools: voiceToolsEnabled,
     voiceOnly: runtime.voiceOnly,
     resolveSpeakHandler: (agentId) => wsServer?.resolveVoiceSpeakHandler(agentId) ?? null,
     resolveCallerContext: (agentId) => wsServer?.resolveVoiceCallerContext(agentId) ?? null,
@@ -1746,10 +1746,12 @@ export async function createPaseoDaemon(
     createPaseoToolCatalog(createAgentToolHostDependencies(runtime));
   const setAgentProviderToolsEnabled = (enabled: boolean) => {
     agentProviderRuntime.setPaseoToolCatalog(
-      enabled ? createPaseoAgentToolManifest(createAgentToolHostDependencies({})) : null,
+      enabled || voiceToolsEnabled
+        ? createPaseoAgentToolManifest(createAgentToolHostDependencies({ voiceOnly: !enabled }))
+        : null,
     );
   };
-  agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog);
+  agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog, voiceToolsEnabled);
   dependencies.onAgentToolCatalog?.(createAgentToolCatalog);
   agentManager.setAgentToolsEnabled(config.agentToolsEnabled !== false);
   setAgentProviderToolsEnabled(config.agentToolsEnabled !== false);

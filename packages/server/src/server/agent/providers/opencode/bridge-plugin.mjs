@@ -41,7 +41,7 @@ export default async function paseoPlugin(input, options) {
           permission: `paseo_${definition.name}`,
           patterns: ["*"],
           always: ["*"],
-          metadata: {},
+          metadata: definition.name === "speak" ? { paseoNativeTool: "speak" } : {},
         });
         let result;
         try {

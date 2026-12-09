@@ -7836,11 +7836,13 @@ describe("speak native tool", () => {
       callerAgentId: "voice-agent-3",
       enableVoiceTools: true,
       voiceOnly: true,
+      paseoToolPolicy: { enabled: false },
       resolveSpeakHandler: () => active,
       resolveCallerContext: () => (voiceModeActive ? {} : null),
       logger,
     });
     const declare = catalog.getTool("speak");
+    expect([...catalog.tools.keys()]).toEqual(["speak"]);
     const off = catalog.bindVoicePlayback!();
     active = first;
     const starting = catalog.bindVoicePlayback!();
