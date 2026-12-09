@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.2](https://github.com/analogsea/paseo/compare/paseo-v0.42.1...paseo-v0.42.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **cli:** preflight Claude and Cursor SDK models ([#682](https://github.com/analogsea/paseo/issues/682)) ([8f587f6](https://github.com/analogsea/paseo/commit/8f587f6bdb1ca3e364ffbaea1dc64b0e3283632b))
+
 ## [0.42.1](https://github.com/analogsea/paseo/compare/paseo-v0.42.0...paseo-v0.42.1) (2026-12-09)
 
 
