@@ -12,7 +12,6 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { access } from "node:fs/promises";
-import { watch } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -214,17 +213,6 @@ async function backupArtifacts(targets: TestSkillTargets): Promise<string[][]> {
       },
     ),
   );
-}
-
-async function waitForTransactionDirectory(parent: string): Promise<void> {
-  const events = watch(parent);
-  try {
-    for await (const event of events) {
-      if (event.filename?.startsWith(".paseo-skills-transaction-")) return;
-    }
-  } finally {
-    await events.return?.();
-  }
 }
 
 /** Puts a regular file where the agents skills tree goes, so convergence fails with ENOTDIR. */
@@ -1214,12 +1202,16 @@ describe("skills controller", () => {
     await harness.controller.save(selection);
     await writeFile(path.join(harness.targets.sourceDir, "paseo", "SKILL.md"), "paseo-v2");
 
-    const transactionStarted = waitForTransactionDirectory(path.dirname(harness.targets.agentsDir));
-    const save = harness.controller.save(selection);
-    await transactionStarted;
-    await writeUserFile(harness.targets, "paseo-chat", "notes/mine.md", "hand written");
-
-    const result = await save;
+    const controller = createSkillsController({
+      resolveTargets: () => harness.targets,
+      selectionStore: harness.selectionStore,
+      async beginTransaction(...args) {
+        const transaction = await beginSkillsTransaction(...args);
+        await writeUserFile(harness.targets, "paseo-chat", "notes/mine.md", "hand written");
+        return transaction;
+      },
+    });
+    const result = await controller.save(selection);
 
     expect(result.confirmationRequired).toEqual({ removals: ["paseo-chat"] });
     expect(result.selection).toEqual(selection);

@@ -102,17 +102,19 @@ test("re-admits an excluded directory without replacing the subscription", async
   const root = await createRoot();
   const ignored = join(root, "ignored");
   await mkdir(ignored);
+  const canary = createWatcherLivenessCanary(ignored);
   const events: FileChange[] = [];
   const subscription = await subscribeToFileChanges(
     root,
     (error, batch) => {
       expect(error).toBeNull();
-      events.push(...batch);
+      events.push(...canary.filterEvents(batch));
     },
     { ignore: [ignored] },
   );
 
   await subscription.updateIgnore([]);
+  await canary.verify();
   const observedPath = join(ignored, "observed.txt");
   await writeFile(observedPath, "observed");
   await expect.poll(() => events.map((event) => event.path)).toContain(observedPath);
@@ -168,15 +170,12 @@ test("survives atomic replacement and remains observable", async () => {
   const root = await createRoot();
   const target = join(root, "target.txt");
   await writeFile(target, "before");
-  const canary = createWatcherLivenessCanary(root);
   const events: FileChange[] = [];
   const subscription = await subscribeToFileChanges(root, (error, batch) => {
     expect(error).toBeNull();
-    events.push(...canary.filterEvents(batch));
+    events.push(...batch);
   });
 
-  // macOS starts delivering native events asynchronously after subscription.
-  await canary.verify();
   events.length = 0;
 
   const replacement = join(root, "replacement.txt");
@@ -217,15 +216,12 @@ test("observes files moved into the tree with their directory", async () => {
   await mkdir(movedFrom);
   const movedFile = join(movedFrom, "already-written.txt");
   await writeFile(movedFile, "ready");
-  const canary = createWatcherLivenessCanary(root);
   const events: FileChange[] = [];
   const subscription = await subscribeToFileChanges(root, (error, batch) => {
     expect(error).toBeNull();
-    events.push(...canary.filterEvents(batch));
+    events.push(...batch);
   });
 
-  // macOS starts delivering native events asynchronously after subscription.
-  await canary.verify();
   events.length = 0;
 
   const movedTo = join(root, "prepared");
@@ -239,12 +235,21 @@ test("observes files moved into the tree with their directory", async () => {
 
 test("delivers no callbacks after unsubscribe resolves", async () => {
   const root = await createRoot();
+  const observer = createObserver();
   const callback = vi.fn();
-  const subscription = await subscribeToFileChanges(root, callback);
+  const subscription = await subscribeAndWaitForNativeEvents(observer, root, callback);
+  const sentinel = join(root, "after-close.txt");
+  const delivery = expectFileChanges([sentinel]);
+  const active = await observer.subscribe(root, (error, events) => {
+    expect(error).toBeNull();
+    for (const event of events) delivery.record(event);
+  });
   await subscription.unsubscribe();
-  await writeFile(join(root, "after-close.txt"), "closed");
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(callback).not.toHaveBeenCalled();
+  const callsAtClose = callback.mock.calls.length;
+  await writeFile(sentinel, "closed");
+  await delivery.complete;
+  expect(callback).toHaveBeenCalledTimes(callsAtClose);
+  await active.unsubscribe();
 });
 
 test("deleting a watched root cannot wedge idempotent unsubscription", async () => {
@@ -299,7 +304,7 @@ test("observes a thousand concurrent writes and remains healthy after delete and
     });
   });
   const observer = createObserver();
-  const subscription = await observer.subscribe(root, (error, events) => {
+  const subscription = await subscribeAndWaitForNativeEvents(observer, root, (error, events) => {
     expect(error).toBeNull();
     for (const event of events) {
       population.record(event);
@@ -517,7 +522,12 @@ async function subscribeToFileChanges(
   options?: FileObserverOptions,
 ): Promise<FileObserverSubscription> {
   const observer = createObserver();
-  const subscription = await observer.subscribe(directory, callback, options);
+  const subscription = await subscribeAndWaitForNativeEvents(
+    observer,
+    directory,
+    callback,
+    options,
+  );
   return {
     updateIgnore: (paths) => subscription.updateIgnore(paths),
     unsubscribe: async () => {
@@ -525,6 +535,26 @@ async function subscribeToFileChanges(
       await observer.close();
     },
   };
+}
+
+async function subscribeAndWaitForNativeEvents(
+  observer: FileObserver,
+  directory: string,
+  callback: FileObserverCallback,
+  options?: FileObserverOptions,
+): Promise<FileObserverSubscription> {
+  const canary = createWatcherLivenessCanary(directory);
+  const subscription = await observer.subscribe(
+    directory,
+    (error, events) => {
+      const observed = canary.filterEvents(events);
+      if (error || observed.length > 0) callback(error, observed);
+    },
+    options,
+  );
+  // Native registration can resolve before the macOS event stream starts.
+  await canary.verify();
+  return subscription;
 }
 
 function createObserver(): FileObserver {
