@@ -200,6 +200,7 @@ export interface ProviderSnapshotManagerSpies {
   validateAgentConfiguration: ReturnType<
     typeof vi.fn<ProviderSnapshotManager["validateAgentConfiguration"]>
   >;
+  validateLaunchModel: ReturnType<typeof vi.fn<ProviderSnapshotManager["validateLaunchModel"]>>;
   listModels: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModels"]>>;
   listModes: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModes"]>>;
   classifyMode: ReturnType<typeof vi.fn<ProviderSnapshotManager["classifyMode"]>>;
@@ -250,6 +251,9 @@ export function createProviderSnapshotManagerStub(): {
   });
   const validateAgentConfiguration = vi.fn<ProviderSnapshotManager["validateAgentConfiguration"]>(
     async () => [],
+  );
+  const validateLaunchModel = vi.fn<ProviderSnapshotManager["validateLaunchModel"]>(
+    async () => undefined,
   );
   const listModels = vi.fn<ProviderSnapshotManager["listModels"]>(async () => []);
   const listModes = vi.fn<ProviderSnapshotManager["listModes"]>(async () => []);
@@ -309,6 +313,7 @@ export function createProviderSnapshotManagerStub(): {
     listProviders,
     getProvider,
     validateAgentConfiguration,
+    validateLaunchModel,
     listModels,
     listModes,
     classifyMode,
@@ -336,6 +341,7 @@ export function createProviderSnapshotManagerStub(): {
     listProviders,
     getProvider,
     validateAgentConfiguration,
+    validateLaunchModel,
     listModels,
     listModes,
     classifyMode,
