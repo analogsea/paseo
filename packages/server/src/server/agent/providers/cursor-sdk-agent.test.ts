@@ -22,6 +22,7 @@ import { supportsExecutionOwner } from "../execution-owner/execution-owner.js";
 import { hasHeldMessages } from "../held-messages.js";
 import { startAgentRun } from "../agent-prompt.js";
 import { AgentManager } from "../agent-manager.js";
+import { runProviderRefreshWithDeadline } from "../provider-refresh-deadline.js";
 import type {
   AgentSessionConfig,
   AgentStreamEvent,
@@ -134,6 +135,23 @@ function fixture(initialReservation?: string, options: CursorSdkClientOptions = 
   const config: AgentSessionConfig = { provider, cwd: process.cwd(), model: "model" };
   return { client, config, sdk, load, send, modelList, storePath, agent };
 }
+
+it("checks explicit launch models against the account catalog", async () => {
+  const { client, modelList } = fixture();
+  modelList.mockResolvedValue([{ ...model, aliases: ["known-alias"] }]);
+  const check = (requestedModel: string) =>
+    runProviderRefreshWithDeadline({
+      label: "Cursor SDK",
+      timeoutMs: 5_000,
+      operation: (context) => client.checkModelAvailability({ model: requestedModel }, context),
+    });
+
+  await expect(check("unknown")).resolves.toEqual({ available: false, models: ["model"] });
+  await expect(check("known-alias")).resolves.toEqual({ available: true });
+  await expect(check("default")).resolves.toEqual({ available: true });
+  modelList.mockResolvedValue([]);
+  await expect(check("unknown")).rejects.toMatchObject({ code: "catalog_unavailable" });
+});
 
 const replayError = "Agent turn stopped after repeated resume attempts made no progress";
 const reconnect = "reconnect";

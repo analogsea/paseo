@@ -47,6 +47,9 @@ import { isClaudeInterruptPlaceholderText } from "./interrupt-placeholder.js";
 import {
   getClaudeContextWindowMaxTokens,
   getClaudeModelsWithSettings,
+  hasClaudeCustomModelConfig,
+  isKnownClaudeLaunchModel,
+  matchesClaudeLaunchModel,
   normalizeClaudeRuntimeModelId,
   resolveConfiguredClaudeModel,
 } from "./models.js";
@@ -1836,6 +1839,44 @@ export class ClaudeAgentClient implements AgentClient {
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd/force are intentionally irrelevant.
+    return (await this.loadModelCatalog(context)).catalog;
+  }
+
+  async checkModelAvailability(
+    { cwd, model }: { cwd: string; model: string },
+    context: ProviderRefreshContext,
+  ): Promise<{ available: true } | { available: false; models: string[] } | undefined> {
+    if (isKnownClaudeLaunchModel(model)) return { available: true };
+    const env = this.buildProviderEnv();
+    if (
+      this.runtimeSettings?.command ||
+      (await hasClaudeCustomModelConfig(model, env, claudeConfigDir(env), cwd))
+    ) {
+      return;
+    }
+
+    const { catalog, advertisedIds } = await this.loadModelCatalog(context);
+    if (
+      catalog.models.some(
+        ({ id, aliases }) => matchesClaudeLaunchModel(model, id) || aliases?.includes(model),
+      ) ||
+      advertisedIds.some((id) => matchesClaudeLaunchModel(model, id))
+    ) {
+      return { available: true };
+    }
+    if (catalog.incomplete || advertisedIds.length === 0) {
+      throw new Error("Claude Code model discovery did not return a catalog");
+    }
+    return {
+      available: false,
+      models: catalog.models.filter((row) => row.isSelectable !== false).map((row) => row.id),
+    };
+  }
+
+  private async loadModelCatalog(context?: ProviderRefreshContext): Promise<{
+    catalog: ProviderCatalog;
+    advertisedIds: string[];
+  }> {
     let claudeCodeVersion: string | undefined;
     try {
       claudeCodeVersion = await runProviderRefreshActivity(context, "version", () =>
@@ -1847,6 +1888,7 @@ export class ClaudeAgentClient implements AgentClient {
     this.version = Promise.resolve(claudeCodeVersion);
     const env = this.buildProviderEnv();
     let discoveredModelIds = new Set<string>();
+    let advertisedIds: string[] = [];
     let incomplete = false;
     try {
       const advertisedModels = await runProviderRefreshActivity(context, "models", () =>
@@ -1856,6 +1898,9 @@ export class ClaudeAgentClient implements AgentClient {
           env,
           signal: context?.signal,
         }),
+      );
+      advertisedIds = advertisedModels.flatMap(({ value, resolvedModel }) =>
+        resolvedModel ? [value, resolvedModel] : [value],
       );
       discoveredModelIds = new Set(
         advertisedModels
@@ -1879,10 +1924,13 @@ export class ClaudeAgentClient implements AgentClient {
       ),
     );
     return {
-      models,
-      modes: DEFAULT_MODES,
-      defaultModeId: claudeDefaultMode(env),
-      ...(incomplete ? { incomplete } : {}),
+      catalog: {
+        models,
+        modes: DEFAULT_MODES,
+        defaultModeId: claudeDefaultMode(env),
+        ...(incomplete ? { incomplete } : {}),
+      },
+      advertisedIds,
     };
   }
 
