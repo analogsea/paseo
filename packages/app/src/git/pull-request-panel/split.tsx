@@ -100,7 +100,7 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
             groupId={SPLIT_GROUP_ID}
             index={0}
             sizes={separatorSizes}
-            containerSize={splitHeight}
+            containerSize={overviewHeight > 0 ? splitHeight : 0}
             onPreviewResizeSplit={handlePreviewResize}
             onResizeSplit={handleResize}
           />
