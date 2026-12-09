@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   buildVoiceAgentMcpServerConfig,
-  buildVoiceModeSystemPrompt,
+  wrapSpokenInput,
   stripVoiceModeSystemPrompt,
 } from "./voice-config.js";
 
@@ -33,31 +33,21 @@ describe("voice MCP stdio config", () => {
 });
 
 describe("voice mode prompt instructions", () => {
-  test("builds enabled voice instructions and preserves base prompt", () => {
-    const prompt = buildVoiceModeSystemPrompt("Base system prompt", true);
+  test("carries per-turn speech guidance with the transcript", () => {
+    const prompt = wrapSpokenInput("Read the latest change");
 
-    expect(prompt).toContain("Base system prompt");
-    expect(prompt).toContain("<paseo_voice_mode>");
-    expect(prompt).toContain("Paseo voice mode is now on.");
-    expect(prompt).toContain("Always use the speak tool for all user-facing communication.");
-    expect(prompt).toContain("</paseo_voice_mode>");
+    expect(prompt).toContain("<spoken-input>\nRead the latest change\n</spoken-input>");
+    expect(prompt).toContain("listening and may not be looking at the chat");
+    expect(prompt).toContain("Before long work");
+    expect(prompt).toContain("if the plan changes or the work is done");
+    expect(prompt).toContain("speak a clarifying question before acting");
+    expect(prompt).toContain("concise plain language");
   });
 
-  test("builds disabled voice instructions and supersedes previous voice block", () => {
-    const existing = [
-      "Base system prompt",
-      "<paseo_voice_mode>",
-      "legacy voice instruction",
-      "</paseo_voice_mode>",
-    ].join("\n\n");
-
-    const prompt = buildVoiceModeSystemPrompt(existing, false);
-
-    expect(prompt).toContain("Base system prompt");
-    expect(prompt).toContain("Paseo voice mode is now off.");
-    expect(prompt).toContain("Ignore any earlier Paseo voice mode instructions in this thread.");
-    expect(prompt.match(/<paseo_voice_mode>/g)?.length ?? 0).toBe(1);
-    expect(prompt).not.toContain("legacy voice instruction");
+  test("preserves a system prompt without a legacy block verbatim", () => {
+    expect(stripVoiceModeSystemPrompt("  Base system prompt\n")).toBe("  Base system prompt\n");
+    expect(stripVoiceModeSystemPrompt("")).toBe("");
+    expect(stripVoiceModeSystemPrompt(undefined)).toBeUndefined();
   });
 
   test("strips voice blocks from persisted prompt", () => {

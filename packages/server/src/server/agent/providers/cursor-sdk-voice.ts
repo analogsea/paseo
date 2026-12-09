@@ -1,7 +1,7 @@
 import type { SDKCustomTool, SDKCustomToolResult } from "@cursor/sdk";
 import { MAX_SPEAK_TEXT_LENGTH } from "@getpaseo/protocol/speech/speak-text";
 import { z } from "zod";
-import type { PaseoToolCatalog } from "../tools/types.js";
+import type { BoundVoicePlayback } from "../tools/types.js";
 
 export const cursorSpeakToolName = "speak";
 
@@ -11,7 +11,7 @@ const input = z.strictObject({
 
 export const cursorSpeakToolDescriptor = {
   description:
-    "Speak to the user through this agent's active voice conversation. Waits for playback.",
+    "Speak to the user. Plays audio only in voice mode and waits until playback completes.",
   inputSchema: z.toJSONSchema(input, { io: "input" }) as NonNullable<SDKCustomTool["inputSchema"]>,
 } satisfies Omit<SDKCustomTool, "execute">;
 
@@ -21,7 +21,7 @@ function errorResult(text: string): SDKCustomToolResult {
 
 export function cursorSpeakTool(
   nativeAgentId: string,
-  catalog: PaseoToolCatalog,
+  playback: BoundVoicePlayback,
   signal: AbortSignal,
 ): SDKCustomTool {
   const calls = new Map<string, { text: string; result: Promise<SDKCustomToolResult> }>();
@@ -29,7 +29,7 @@ export function cursorSpeakTool(
     ...cursorSpeakToolDescriptor,
     execute: (args, context) => {
       if (signal.aborted) return errorResult("Voice playback was canceled.");
-      if (!catalog.getTool("speak")) return errorResult("Voice playback is no longer active.");
+      if (!playback.isActive()) return errorResult("Voice playback is no longer active.");
       if (context?.sessionId !== nativeAgentId || !context.toolCallId) {
         return errorResult("Voice playback is available only to the active Cursor SDK chat.");
       }
@@ -42,14 +42,10 @@ export function cursorSpeakTool(
           ? previous.result
           : errorResult("The text changed while retrying. Speak it as a new call.");
       }
-      const result = catalog
-        .executeTool("speak", { text }, { signal })
-        .then((played): SDKCustomToolResult =>
-          played.isError
-            ? errorResult("The active voice conversation could not play this text.")
-            : { content: [{ type: "text", text: "Spoken." }] },
-        )
-        .catch(() => errorResult("The active voice conversation could not play this text."));
+      const result = playback.play(text, signal).then(
+        (): SDKCustomToolResult => ({ content: [{ type: "text", text: "Spoken." }] }),
+        () => errorResult("The active voice conversation could not play this text."),
+      );
       calls.set(context.toolCallId, { text, result });
       return result;
     },
