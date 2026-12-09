@@ -53,15 +53,20 @@ export async function listProjectSuggestions(
     scanLimit: SESSION_SCAN_LIMIT,
     providerFilter: input.request.providers ? new Set(input.request.providers) : undefined,
   });
+  const home = homedir();
+  const homeKey = normalizePathForIdentity(home);
   const sessions = listing.sessions.filter(
-    (session) => session.lastActivityAt.getTime() >= since && !isMetadataGenerationSession(session),
+    (session) =>
+      session.lastActivityAt.getTime() >= since &&
+      !isMetadataGenerationSession(session) &&
+      normalizePathForIdentity(session.cwd) !== homeKey,
   );
 
   const rootByCwd = await resolveProjectRoots(
     new Set(sessions.map((session) => resolve(session.cwd))),
     input.workspaceGitService,
   );
-  const excludedRoots = await collectExcludedRoots(input.projectRegistry);
+  const excludedRoots = await collectExcludedRoots(input.projectRegistry, home);
   const groups = new Map<string, SuggestionGroup>();
   for (const session of sessions) {
     const rootPath = rootByCwd.get(resolve(session.cwd));
@@ -129,8 +134,8 @@ async function resolveProjectRoot(
 /** Active projects are already added; the home directory and filesystem root are not projects. */
 async function collectExcludedRoots(
   projectRegistry: Pick<ProjectRegistry, "list">,
+  home: string,
 ): Promise<Set<string>> {
-  const home = homedir();
   const excluded = new Set([home, parse(home).root].map(normalizePathForIdentity));
   for (const project of await projectRegistry.list()) {
     if (!project.archivedAt) {
