@@ -13,6 +13,7 @@ import {
   formatFinishNotificationBody,
   finishNotificationEvents,
   type FinishNotificationReason,
+  type FinishNotificationSurface,
 } from "./internal/notification.js";
 import {
   createFollowing,
@@ -67,6 +68,7 @@ interface Dependencies extends FinishObservation {
   store: FinishSubscriptionStore;
   messages(): AgentMessageDelivery;
   callerIsActive(agentId: string): Promise<boolean>;
+  callerSurface?(agentId: string): Promise<FinishNotificationSurface>;
   serverId: string;
   logger: Logger;
   retryDelayMs?: number;
@@ -224,6 +226,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     const requests = result?.final?.pendingPermissions ?? [];
     for (const id of permissions)
       if (!requests.some((request) => request.id === id)) permissions.delete(id);
+    const surface = (await deps.callerSurface?.(record.callerAgentId)) ?? {};
     const acknowledgments: Promise<unknown>[] = [];
     for (const request of reason === "needs permission" ? requests : [undefined]) {
       if (signal.aborted) return;
@@ -232,6 +235,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       const receipt = deps.messages().enqueue({
         recipientId: record.callerAgentId,
         prompt: formatFinishNotificationBody({
+          surface,
+          remote: record.serverId !== undefined,
           childAgentId: record.childAgentId,
           serverId: record.serverId ?? deps.serverId,
           title,

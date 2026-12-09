@@ -7793,13 +7793,30 @@ export class AgentManager {
       : next;
   }
 
+  getFinishNotificationSurface(agentId: string, provider: AgentProvider) {
+    const configuredPolicy = this.agentToolsEnabled
+      ? this.resolvePaseoToolPolicy(provider)
+      : { enabled: false };
+    const policy = this.getAgent(agentId)?.session
+      ? this.getPaseoToolPolicy(agentId)
+      : configuredPolicy;
+    if (!isPaseoToolPolicyEnabled(policy)) return {};
+    return {
+      cli: this.shouldExposePaseoCli(provider, policy),
+      native: Boolean(
+        this.clients.get(provider)?.capabilities.supportsNativePaseoTools &&
+        this.paseoToolCatalogFactory,
+      ),
+      disabledTools: policy?.disabledTools,
+    };
+  }
+
   private shouldExposePaseoCli(
     provider: AgentProvider,
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
   ): boolean {
     return (
       this.clients.get(provider)?.capabilities.supportsPaseoCli !== false &&
-      this.agentToolsEnabled &&
       this.paseoCliPath !== null &&
       isPaseoToolPolicyEnabled(paseoToolPolicy)
     );
@@ -7883,7 +7900,7 @@ export class AgentManager {
       mcpServerOwners,
       env: launchEnv,
     };
-    const allowPaseoTools = this.agentToolsEnabled && isPaseoToolPolicyEnabled(paseoToolPolicy);
+    const allowPaseoTools = isPaseoToolPolicyEnabled(paseoToolPolicy);
     const useNativeTools = allowPaseoTools && client.capabilities.supportsNativePaseoTools;
     const useCursorVoice =
       allowPaseoTools && shouldAttachCursorVoice(this.adapterOf(client.provider), opening?.purpose);

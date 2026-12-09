@@ -1597,6 +1597,10 @@ export async function createPaseoDaemon(
       const record = await agentStorage.get(agentId);
       return record ? !record.archivedAt : Boolean(agentManager.getAgent(agentId));
     },
+    callerSurface: async (agentId) => {
+      const caller = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
+      return caller ? agentManager.getFinishNotificationSurface(agentId, caller.provider) : {};
+    },
     ...createFinishObservation({
       agentManager,
       agentStorage,
