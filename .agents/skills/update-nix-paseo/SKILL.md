@@ -51,7 +51,16 @@ this exact temporary directory on success or failure with
 
 ## 2. Check, stage and activate
 
-Run `upd status --json` and `upd check --json`. Report active, staged, latest and
+Capture the active output before activation so section 3 can find the old app
+if it runs from the Nix store.
+
+```zsh
+before_status=$(upd status --json)
+store_output=$(jq -r '.active.outputPath // empty' <<< "$before_status")
+print -r -- "$before_status"
+```
+
+Run `upd check --json`. Report active, staged, latest and
 high-water versions. Stop on a missing latest release or `latestError`. If the latest
 release is already active, skip staging/activation and inspect whether the desktop
 itself needs a restart. Otherwise require `canStage: true`, then run:
@@ -97,7 +106,14 @@ needs no macOS Automation permission. Never use broad process-name matching or
 `paseo daemon stop` here.
 
 ```zsh
-app_pid=$(ps -axo pid=,args= | awk '$2 == "/Applications/Paseo.app/Contents/MacOS/Paseo" && NF == 2 { print $1 }')
+app_suffix=/Applications/Paseo.app/Contents/MacOS/Paseo
+app_pid=$(ps -axww -o pid=,args= | awk -v app="$app_suffix" -v store="$store_output" '
+  {
+    pid = $1
+    if (sub(/^[[:blank:]]*[0-9]+[[:blank:]]+/, "") &&
+        ($0 == app || (store != "" && $0 == store app))) print pid
+  }
+')
 [[ "$app_pid" == <-> ]] || { print -u2 'Expected exactly one desktop app PID'; return 1; }
 kill -TERM "$app_pid"
 "$HOME/Library/Application Support/Paseo/nix-update/profile/bin/paseo-nix-update" install-app --after-exit "$app_pid"

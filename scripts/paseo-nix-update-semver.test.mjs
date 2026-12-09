@@ -1059,7 +1059,7 @@ test("real Linux CLI verifies dual receipts, imports both roots, recovers interr
       PASEO_NIX_OUTPUT_PATH: output("0.1.0", "paseo-desktop"),
       PASEO_UPDATE_LATEST: "0.1.0",
     };
-    const run = (command, additions = {}) =>
+    const run = (command, additions = {}, args = ["--json"]) =>
       spawnSync(
         process.execPath,
         [
@@ -1067,7 +1067,7 @@ test("real Linux CLI verifies dual receipts, imports both roots, recovers interr
           new URL("./test-fixtures/linux-update-hooks.mjs", import.meta.url).pathname,
           new URL("./paseo-nix-update.mjs", import.meta.url).pathname,
           command,
-          "--json",
+          ...args,
         ],
         { env: { ...env, PASEO_UPDATE_FAIL: "", ...additions }, encoding: "utf8", timeout: 15_000 },
       );
@@ -1159,6 +1159,9 @@ test("real Linux CLI verifies dual receipts, imports both roots, recovers interr
     assert.equal(result("activate", macEnv).active.version, "0.2.0");
     assert.equal(result("rollback", macEnv).active.version, "0.1.0");
     assert.equal(result("reactivate-high-water", macEnv).active.version, "0.2.0");
+    const relaunch = run("install-app", macEnv, ["--after-exit", "42"]);
+    assert.equal(relaunch.status, 0, relaunch.stderr);
+    assert.equal(relaunch.stdout.trim(), INSTALLED_APP);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
