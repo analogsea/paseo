@@ -178,12 +178,18 @@ describe("QuestionFormCard explicit navigation", () => {
     expect(card.submittedAnswers()).toEqual({ Provider: "Codex", Fruits: "Apple" });
   });
 
-  it("selects an option when its description is clicked without submitting", () => {
+  it("leaves a description click unselected and selects the option from its label", () => {
     const card = mountCard({
       ...singleSelectQuestion,
       options: [{ label: "Codex", description: "Use this provider" }],
     });
     act(() => card.view.getByText("Use this provider").click());
+    expect(card.view.getByRole("radio", { name: "Codex" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(card.onRespond).not.toHaveBeenCalled();
+
+    act(() => card.view.getByText("Codex").click());
     expect(card.view.getByRole("radio", { name: "Codex" }).getAttribute("aria-checked")).toBe(
       "true",
     );
