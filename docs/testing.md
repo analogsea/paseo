@@ -3,9 +3,16 @@
 ## Full workspace run on macOS
 
 Use the locked workspace dependencies and install Chromium for the app's Vitest
-browser project. Have a working OpenCode CLI on `PATH` for the provider catalog
-and bridge tests. The version used in CI is recorded in
-[`check-provider-versions.mjs`](../.github/scripts/check-provider-versions.mjs).
+browser project. The full run also needs working `claude`, `codex`, and
+`opencode` executables on `PATH`. The CLI tests exercise provider catalogs and
+create agents through a real daemon. To use the same pinned executables as CI,
+run these commands from the repository root:
+
+```bash
+(cd .github/deep-providers && npm ci)
+export PATH="$PWD/.github/deep-providers/node_modules/.bin:$PATH"
+node .github/scripts/check-provider-versions.mjs
+```
 
 If you use Mise, put the directory containing your installed Git executable
 ahead of the shims on `PATH`. On macOS, `/usr/bin/git` is the system Git.
