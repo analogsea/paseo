@@ -58,11 +58,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createSkillsController({
   resolveTargets,
   selectionStore,
+  beginTransaction = beginSkillsTransaction,
 }: {
   // Resolved per operation, not at wiring time: the bundle path depends on how
   // the app was packaged, which is not knowable when the controller is built.
   resolveTargets: () => SkillTargets;
   selectionStore: SkillSelectionStore;
+  beginTransaction?: typeof beginSkillsTransaction;
 }): SkillsController {
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -107,7 +109,7 @@ export function createSkillsController({
       // Capture only paths this frozen plan can mutate. Capturing every managed
       // path would make rollback delete a new external directory that appeared
       // after the scan merely because it was absent from the snapshot.
-      const transaction = await beginSkillsTransaction(targets, previous, next, plan.ops);
+      const transaction = await beginTransaction(targets, previous, next, plan.ops);
       let status: SkillsStatus;
       try {
         status = await installSkills(targets, next, {
