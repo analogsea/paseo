@@ -324,11 +324,10 @@ export function parseTimelineOptions(options: AgentLogsOptions) {
     cursor = { epoch, seq };
   }
   const json = options.json === true || options.format === "json";
-  const detailed = json || options.full;
-  if (options.follow && (detailed || options.limit !== undefined || cursor)) {
+  if (options.follow && (options.full || options.limit !== undefined || cursor)) {
     throw {
       code: "INVALID_ARGUMENT",
-      message: "--follow cannot combine with --json, --full, --limit or --before.",
+      message: "--follow cannot combine with --full, --limit or --before.",
     };
   }
   const searchModifiers = [
@@ -412,7 +411,7 @@ export async function runLogsCommand(
       console.log(pageOptions.json ? JSON.stringify(result) : JSON.stringify(result, null, 2));
       return;
     }
-    if (requestsTimelinePage(options, pageOptions.json)) {
+    if (!options.follow && requestsTimelinePage(options, pageOptions.json)) {
       await printTimelinePage(client, resolvedId, options, pageOptions, sinceTimestampMs);
       return;
     }
