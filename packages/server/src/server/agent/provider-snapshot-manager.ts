@@ -766,6 +766,13 @@ export class ProviderSnapshotManager {
     const client = this.ensureClient(input.provider, definition);
     const checkModelAvailability = client.checkModelAvailability?.bind(client);
     if (!checkModelAvailability) return;
+    const configured = definition.configuration;
+    if (
+      configured?.profileModels.some((row) => row.id === model) ||
+      configured?.additionalModels.some((row) => row.id === model)
+    ) {
+      return;
+    }
 
     const warning = `Could not verify model '${model}' for provider '${input.provider}' because its model catalog was unavailable. Continuing with the requested model.`;
     let result;
