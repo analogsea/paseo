@@ -326,8 +326,16 @@ export interface CreateWorktreeOptions {
   paseoHome?: string;
   worktreesRoot?: string;
   worktreePath?: string;
+  beforeCheckout?: (checkout: PlannedWorktreeCheckout) => Promise<void>;
   /** Overrides how long a branch-off waits on the remote before using the cached base ref. */
   remoteBaseRefreshTimeoutMs?: number;
+}
+
+export interface PlannedWorktreeCheckout {
+  repoRoot: string;
+  path: string;
+  // A worktree manager plugin can choose its own checkout.
+  ref: string | null;
 }
 
 export class BranchAlreadyCheckedOutError extends Error {
@@ -1932,6 +1940,7 @@ async function createWorktreeAtRepositoryRoot({
   paseoHome,
   worktreesRoot,
   worktreePath: explicitWorktreePath,
+  beforeCheckout,
   remoteBaseRefreshTimeoutMs,
 }: CreateWorktreeOptions): Promise<
   Omit<CreatedWorktree, "branchName"> & { branchName: string | null }
@@ -1958,6 +1967,14 @@ async function createWorktreeAtRepositoryRoot({
     let worktreePath =
       explicitWorktreePath ??
       (await resolveDefaultWorktreePath({ cwd, paseoHome, worktreesRoot, worktreeSlug }));
+    if (beforeCheckout) {
+      // Every source plan ends its worktree-add arguments with the checkout ref.
+      await beforeCheckout({
+        repoRoot: cwd,
+        path: worktreePath,
+        ref: sourcePlan.addArguments.at(-1) ?? null,
+      });
+    }
     await mkdir(dirname(worktreePath), { recursive: true });
 
     // Primitive owner for `git worktree add`; callers route through createWorktreeCore.
