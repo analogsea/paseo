@@ -614,24 +614,6 @@ export function createPaseoAgentToolManifest(
   return { tools: createToolCatalog(options, "agent").tools };
 }
 
-function bindCatalogSpeak(
-  options: PaseoToolHostDependencies,
-  callerContext: VoiceCallerContext | null,
-) {
-  const { callerAgentId, resolveSpeakHandler } = options;
-  const resolve = resolveSpeakHandler ?? (() => null);
-  if (!options.voiceOnly) {
-    return { available: options.enableVoiceTools || callerContext?.enableVoiceTools, resolve };
-  }
-
-  // A scoped SDK catalog can speak only through the activation it opened with.
-  const handler = callerAgentId && callerContext?.enableVoiceTools ? resolve(callerAgentId) : null;
-  return {
-    available: Boolean(handler),
-    resolve: (agentId: string) => (resolve(agentId) === handler ? handler : null),
-  };
-}
-
 function createToolCatalog(
   options: PaseoToolHostDependencies,
   scope: "agent" | "top-level",
@@ -663,8 +645,9 @@ function createToolCatalog(
   };
   const workspaceNotificationsEnabled = options.workspaceNotificationsEnabled === true;
   const childLogger = logger.child({ module: "agent", component: "paseo-tool-catalog" });
-  const callerContext = callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
-  const speak = bindCatalogSpeak(options, callerContext);
+  const getCallerContext = () =>
+    callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
+  const resolveSpeakHandler = options.resolveSpeakHandler ?? (() => null);
 
   const parseToolInput = async (tool: PaseoToolDefinition, input: unknown): Promise<unknown> => {
     const inputSchema = tool.inputSchema;
@@ -752,7 +735,7 @@ function createToolCatalog(
     serverId: options.serverId ?? "self",
     callerAgentId,
     caller: () => resolveCallerAgent(),
-    lockedCwd: callerContext?.lockedCwd,
+    lockedCwd: () => getCallerContext()?.lockedCwd,
     hosts: () => {
       if (!options.hosts) throw new Error("Connected hosts are not configured");
       return options.hosts();
@@ -839,9 +822,27 @@ function createToolCatalog(
   const toCatalog = (): PaseoToolCatalog => ({
     tools,
     getTool(name: string): PaseoToolDefinition | undefined {
-      if (options.voiceOnly && !speak.resolve(callerAgentId ?? "")) return undefined;
       return tools.get(name);
     },
+    ...(options.voiceOnly && callerAgentId && tools.has("speak")
+      ? {
+          bindVoicePlayback() {
+            const activation = getCallerContext() ? resolveSpeakHandler(callerAgentId) : null;
+            const isActive = () =>
+              activation !== null && resolveSpeakHandler(callerAgentId) === activation;
+            return {
+              isActive,
+              play: (text: string, signal: AbortSignal) =>
+                speakWithHandler({
+                  text,
+                  callerAgentId,
+                  signal,
+                  resolveSpeakHandler: () => (isActive() ? activation : null),
+                }),
+            };
+          },
+        }
+      : {}),
     async executeTool(
       name: string,
       input: unknown,
@@ -927,7 +928,7 @@ function createToolCatalog(
     return resolveScopedAgentCwd({
       requestedCwd,
       callerAgent: resolveCallerAgent(),
-      callerContext,
+      callerContext: getCallerContext(),
       required: opts?.required,
     });
   };
@@ -1286,13 +1287,13 @@ function createToolCatalog(
   type TopLevelCreateAgentArgs = z.infer<typeof canonicalTopLevelCreateAgentArgsSchema>;
   type LegacyTopLevelCreateAgentArgs = z.infer<typeof legacyTopLevelCreateAgentArgsSchema>;
 
-  if (speak.available) {
+  if (scope === "agent" && options.enableVoiceTools) {
     registerTool(
       "speak",
       {
         title: "Speak",
         description:
-          "Speak text to the user via daemon-managed voice output. Blocks until playback completes.",
+          "Speak text to the user. Plays audio only in voice mode and waits until playback completes.",
         inputSchema: {
           text: z
             .string()
@@ -1308,7 +1309,7 @@ function createToolCatalog(
         await speakWithHandler({
           text: args.text,
           callerAgentId,
-          resolveSpeakHandler: speak.resolve,
+          resolveSpeakHandler,
           signal: context?.signal,
         });
         return {
@@ -1723,7 +1724,7 @@ function createToolCatalog(
           detached: resolvedArgs.detached,
           notifications: resolvedArgs.notifications,
           callerAgentId,
-          callerContext,
+          callerContext: getCallerContext(),
         },
       );
 
@@ -2021,7 +2022,7 @@ function createToolCatalog(
       const cwd = workspace.cwd
         ? resolveScopedCwd(workspace.cwd, { required: true })
         : existingWorkspace.cwd;
-      const lockedCwd = callerContext?.lockedCwd?.trim();
+      const lockedCwd = getCallerContext()?.lockedCwd?.trim();
       if (lockedCwd && !isSameOrDescendantPath(expandUserPath(lockedCwd), cwd)) {
         throw new PaseoToolInputError(
           `Workspace ${workspace.workspaceId} is outside the allowed cwd`,

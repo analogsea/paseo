@@ -93,6 +93,7 @@ import { openCursorSdkStore } from "./cursor-sdk-store.js";
 import { loadCursorSdk } from "./cursor-sdk-loader.js";
 import { CursorRunController, type CursorTurnExecution } from "./cursor-sdk-run-controller.js";
 import { CursorQuestions, cursorQuestionToolName } from "./cursor-sdk-questions.js";
+import type { BoundVoicePlayback } from "../tools/types.js";
 import { cursorSpeakTool, cursorSpeakToolName } from "./cursor-sdk-voice.js";
 import { CursorTurnJournal, cursorInstructionsHash } from "./cursor-sdk-turn-journal.js";
 import { mapCursorUsage } from "./cursor-sdk-telemetry.js";
@@ -705,6 +706,7 @@ class CursorSdkAgent implements AgentSession {
     }
     const input = makePrompt(prompt);
     const requested = { model: this.model, options: this.options };
+    const voicePlayback = this.voiceTools?.bindVoicePlayback?.();
     return this.runs.start(
       prompt,
       input,
@@ -718,6 +720,7 @@ class CursorSdkAgent implements AgentSession {
           resolveInstructions,
           execution,
           isCursorCompactPrompt(prompt),
+          voicePlayback,
         ),
       options?.clientMessageId,
     );
@@ -732,6 +735,7 @@ class CursorSdkAgent implements AgentSession {
     resolveInstructions: AgentRunOptions["resolveCursorWorkspaceInstructions"],
     execution: CursorTurnExecution,
     compact: boolean,
+    voicePlayback: BoundVoicePlayback | undefined,
   ): Promise<Run> {
     throwIfStopped();
     assertNoInheritedAgentIdentity();
@@ -786,8 +790,8 @@ class CursorSdkAgent implements AgentSession {
     };
     const owned = await this.tryOwnedExecution(execution, throwIfStopped);
     const question = this.questions.tool(execution.interactionSignal);
-    const speak = this.voiceTools?.getTool("speak")
-      ? cursorSpeakTool(this.id, this.voiceTools, execution.interactionSignal)
+    const speak = voicePlayback
+      ? cursorSpeakTool(this.id, voicePlayback, execution.interactionSignal)
       : undefined;
     if (owned) {
       owned.attachQuestionHandler(question.execute, execution.abortInteractions);

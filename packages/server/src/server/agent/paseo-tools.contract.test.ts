@@ -3394,7 +3394,7 @@ describe("create_agent native tool", () => {
     expect(parsed.success).toBe(true);
   });
 
-  it("allows caller agents to override cwd and applies caller context labels", async () => {
+  it("resolves caller cwd and labels from the current voice context for each call", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const baseDir = await mkdtemp(join(tmpdir(), "paseo-mcp-test-"));
     const subdir = join(baseDir, "subdir");
@@ -3420,6 +3420,7 @@ describe("create_agent native tool", () => {
       }),
     );
 
+    let voiceModeActive = false;
     const server = await createAgentToolCatalog({
       agentManager,
       agentStorage,
@@ -3427,18 +3428,19 @@ describe("create_agent native tool", () => {
       callerAgentId: "voice-agent",
       resolveCallerContext: () => ({
         childAgentDefaultLabels: { source: "voice" },
-        allowCustomCwd: true,
+        allowCustomCwd: !voiceModeActive,
       }),
       logger,
     });
 
     const tool = registeredTool(server, "create_agent");
-    await tool.handler({
+    const args = {
       ...subagentCurrentWorkspace("subdir"),
       title: "Child",
       provider: "codex/gpt-5.4",
       initialPrompt: "Do work",
-    });
+    };
+    await tool.handler(args);
 
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -3456,6 +3458,13 @@ describe("create_agent native tool", () => {
         workspaceId: "wks_voice",
       },
     );
+    voiceModeActive = true;
+    await tool.handler(args);
+    expect(spies.agentManager.createAgent.mock.calls.at(-1)?.[0].cwd).toBe(baseDir);
+
+    voiceModeActive = false;
+    await tool.handler(args);
+    expect(spies.agentManager.createAgent.mock.calls.at(-1)?.[0].cwd).toBe(subdir);
     await rm(baseDir, { recursive: true, force: true });
   });
 
@@ -7788,21 +7797,68 @@ describe("speak native tool", () => {
     );
   });
 
-  it("fails when no speak handler exists", async () => {
+  it("keeps the declaration while playback follows the active voice mode", async () => {
     const { agentManager, agentStorage } = createTestDeps();
-    const server = await createAgentToolCatalog({
+    const play = vi.fn(async () => {});
+    let active = false;
+    const catalog = await createAgentToolCatalog({
       agentManager,
       agentStorage,
       providerSnapshotManager: createOpenCodeManager().manager,
       callerAgentId: "voice-agent-2",
       enableVoiceTools: true,
-      resolveSpeakHandler: () => null,
+      resolveSpeakHandler: () => (active ? play : null),
       logger,
     });
-    const tool = registeredTool(server, "speak");
+    const tool = registeredTool(catalog, "speak");
     await expect(tool.handler({ text: "Hello." })).rejects.toThrow(
       "No speak handler registered for your session",
     );
+    active = true;
+    await tool.handler({ text: "Hello." });
+    active = false;
+    await expect(tool.handler({ text: "Hello again." })).rejects.toThrow(
+      "No speak handler registered for your session",
+    );
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("binds a Cursor turn to the voice activation it started with", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const first = vi.fn(async () => {});
+    const second = vi.fn(async () => {});
+    let active: typeof first | null = null;
+    let voiceModeActive = false;
+    const catalog = await createAgentToolCatalog({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      callerAgentId: "voice-agent-3",
+      enableVoiceTools: true,
+      voiceOnly: true,
+      paseoToolPolicy: { enabled: false },
+      resolveSpeakHandler: () => active,
+      resolveCallerContext: () => (voiceModeActive ? {} : null),
+      logger,
+    });
+    const declare = catalog.getTool("speak");
+    expect([...catalog.tools.keys()]).toEqual(["speak"]);
+    const off = catalog.bindVoicePlayback!();
+    active = first;
+    const starting = catalog.bindVoicePlayback!();
+    voiceModeActive = true;
+    const on = catalog.bindVoicePlayback!();
+    const signal = new AbortController().signal;
+    await on.play("Hello.", signal);
+    active = second;
+    expect(catalog.getTool("speak")).toBe(declare);
+    expect(on.isActive()).toBe(false);
+    expect(off.isActive()).toBe(false);
+    expect(starting.isActive()).toBe(false);
+    await expect(on.play("Stale", signal)).rejects.toThrow("No speak handler");
+    await expect(off.play("Started off", signal)).rejects.toThrow("No speak handler");
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).not.toHaveBeenCalled();
   });
 
   it("does not register speak tool unless voice tools are enabled", async () => {

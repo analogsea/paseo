@@ -206,7 +206,7 @@ export function createHostResolver(input: {
   callerAgentId?: string;
   /** The destination can't see the caller, so its background and mode defaults resolve before routing. */
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
-  lockedCwd?: string;
+  lockedCwd?: () => string | undefined;
   prepareRemoteSendNotification: (
     agent: AgentSnapshotPayload,
     destination: string,
@@ -221,7 +221,7 @@ export function createHostResolver(input: {
     ): Promise<T> {
       const destination = serverId ?? input.serverId;
       if (destination === input.serverId) return action(input.local);
-      if (input.lockedCwd)
+      if (input.lockedCwd?.())
         throw new Error("This caller is restricted to its local working directory");
       return input.hosts().use(destination, async (client) =>
         action({

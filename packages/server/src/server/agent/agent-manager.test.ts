@@ -4855,6 +4855,27 @@ test("applies the global native tools gate before provider policy", async () => 
   expect(catalogFactoryCalls).toBe(0);
   expect(disabledManager.getPaseoToolPolicy(disabledAgent.id)).toEqual({ enabled: false });
 
+  const speak = {
+    name: "speak",
+    description: "Play audio",
+    handler: async () => ({ content: [] }),
+  };
+  const voiceCatalog = { ...paseoTools, tools: new Map([["speak", speak]]), getTool: () => speak };
+  const createVoiceCatalog = vi.fn(() => voiceCatalog);
+  disabledManager.setPaseoToolCatalogFactory(createVoiceCatalog, true);
+  const voiceAgent = await disabledManager.createAgent(
+    { provider: "codex", cwd: workdir },
+    "00000000-0000-4000-8000-000000000114",
+    { workspaceId: undefined },
+  );
+  expect(createVoiceCatalog).toHaveBeenCalledExactlyOnceWith({
+    callerAgentId: voiceAgent.id,
+    paseoToolPolicy: { enabled: false },
+    voiceOnly: true,
+  });
+  expect(disabledClient.lastLaunchContext?.paseoTools).toBe(voiceCatalog);
+  expect(disabledClient.lastLaunchContext?.env.PASEO_CLI).toBeUndefined();
+
   rmSync(workdir, { recursive: true, force: true });
 });
 
@@ -16711,6 +16732,38 @@ test("an idle-only prompt waits for idle and checks admission before handoff", a
   } finally {
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["Base prompt\n\n", "Base prompt"],
+  ["", undefined],
+])("strips stored voice instructions before resume (%j)", async (basePrompt, expected) => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-legacy-voice-prompt-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const client = new TestAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const systemPrompt = `${basePrompt}<paseo_voice_mode>Legacy voice guidance</paseo_voice_mode>`;
+  const handle: AgentPersistenceHandle = {
+    provider: "codex",
+    sessionId: "legacy-voice-prompt-test",
+    metadata: { cwd, systemPrompt },
+  };
+  try {
+    const agent = await manager.resumeAgentFromPersistence(handle, { cwd, systemPrompt });
+    expect(client.resumeOverrides.at(-1)?.systemPrompt).toBe(expected);
+    const stored = await storage.get(agent.id);
+    expect(stored?.config.systemPrompt).toBe(expected);
+    const persisted = stored?.persistence;
+    if (!persisted) throw new Error("Expected a persisted conversation");
+    expect(persisted.metadata?.systemPrompt).toBe(expected);
+    await manager.closeAgent(agent.id);
+
+    await manager.resumeAgentFromPersistence(persisted, { cwd }, agent.id);
+    expect(client.resumeOverrides.at(-1)?.systemPrompt).toBe(expected);
+    await manager.closeAgent(agent.id);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 

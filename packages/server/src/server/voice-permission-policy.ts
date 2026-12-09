@@ -1,16 +1,11 @@
 import type { AgentPermissionRequest } from "./agent/agent-sdk-types.js";
-import { isSpeakToolName } from "@getpaseo/protocol/tool-name-normalization";
 
-/** Voice assistant policy: only allow the speak tool. */
+/** Only OpenCode's native bridge asks Paseo to approve playback. */
 export function isVoicePermissionAllowed(request: AgentPermissionRequest): boolean {
-  if (request.kind !== "tool") {
-    return false;
-  }
-
-  const normalizedName = request.name.trim().toLowerCase();
-  if (!normalizedName) {
-    return false;
-  }
-
-  return isSpeakToolName(normalizedName);
+  return (
+    request.kind === "tool" &&
+    request.provider === "opencode" &&
+    request.name === "paseo_speak" &&
+    request.metadata?.paseoNativeTool === "speak"
+  );
 }

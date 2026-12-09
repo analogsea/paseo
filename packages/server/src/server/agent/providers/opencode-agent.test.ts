@@ -5775,6 +5775,33 @@ describe("OpenCode provider subagent contract", () => {
     });
   });
 
+  test("preserves the native voice bridge marker on playback permission", () => {
+    const state = createOpenCodeTranslationState("ses_voice");
+    const events = translateOpenCodeEvent(
+      {
+        type: "permission.asked",
+        properties: {
+          id: "voice-permission",
+          sessionID: "ses_voice",
+          permission: "paseo_speak",
+          patterns: ["*"],
+          metadata: { paseoNativeTool: "speak" },
+        },
+      } as OpenCodeEvent,
+      state,
+    );
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "permission_requested",
+        request: expect.objectContaining({
+          name: "paseo_speak",
+          metadata: { paseoNativeTool: "speak" },
+        }),
+      }),
+    );
+  });
+
   test("translates plugin child sessions without a waiting sub_agent tool call", () => {
     const state = createOpenCodeTranslationState("ses_parent");
 

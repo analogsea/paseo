@@ -73,7 +73,6 @@ function createFakeHost(): FakeVoiceHost {
     },
     loadAgent: async (agentId) =>
       ({ id: agentId, config: { systemPrompt: undefined } }) as unknown as ManagedAgent,
-    reloadAgentSession: async (agentId) => ({ id: agentId }) as unknown as ManagedAgent,
     sendSpokenInput: async (agentId, text) => {
       spokenInput.push({ agentId, text });
     },
@@ -334,7 +333,30 @@ describe("VoiceSession streaming transcription", () => {
   });
 });
 
-test("serializes toggles and reserves the voice agent until old config restoration finishes", async () => {
+test("serializes toggles without reloading the provider or interrupting active work", async () => {
+  const { voiceSession, host } = createVoiceSession();
+  const originalLoad = host.loadAgent;
+  const loading = Promise.withResolvers<void>();
+  host.loadAgent = vi.fn(async (agentId) => {
+    await loading.promise;
+    return originalLoad(agentId);
+  });
+  host.interruptAgentIfRunning = vi.fn(host.interruptAgentIfRunning);
+  host.hasActiveAgentRun = () => true;
+
+  try {
+    const enable = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    const disable = voiceSession.handleSetVoiceMode(false);
+    loading.resolve();
+    await Promise.all([enable, disable]);
+    expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
+    expect(host.interruptAgentIfRunning).not.toHaveBeenCalled();
+  } finally {
+    await voiceSession.cleanup();
+  }
+});
+
+test("only one connected source can own an agent's voice bridge", async () => {
   const registrations = new Map<string, VoiceSpeakHandler>();
   const bridge = {
     registerVoiceSpeakHandler(id: string, handler: VoiceSpeakHandler) {
@@ -347,41 +369,15 @@ test("serializes toggles and reserves the voice agent until old config restorati
   };
   const first = createVoiceSession(null, bridge);
   const second = createVoiceSession(null, bridge);
-  const enabled = Promise.withResolvers<void>();
-  const restore = Promise.withResolvers<void>();
-  const loading = Promise.withResolvers<void>();
-  const originalReload = first.host.reloadAgentSession;
-  first.host.reloadAgentSession = vi
-    .fn(originalReload)
-    .mockImplementationOnce(async (id, overrides) => {
-      await enabled.promise;
-      return originalReload(id, overrides);
-    })
-    .mockImplementationOnce(async (id, overrides) => {
-      loading.resolve();
-      await restore.promise;
-      return originalReload(id, overrides);
-    });
   try {
-    const enable = first.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
-    const disable = first.voiceSession.handleSetVoiceMode(false);
-    enabled.resolve();
-    await enable;
-    await loading.promise;
+    await first.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
     await expect(second.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID)).rejects.toThrow(
       "already speaking",
     );
-    await expect(first.speak({ text: "stale", callerAgentId: VOICE_AGENT_ID })).rejects.toThrow(
-      "unavailable",
-    );
-    restore.resolve();
-    await disable;
+    await first.voiceSession.handleSetVoiceMode(false);
     await second.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
     expect(second.voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(true);
-    expect(first.voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
   } finally {
-    enabled.resolve();
-    restore.resolve();
     await Promise.all([first.voiceSession.cleanup(), second.voiceSession.cleanup()]);
   }
 });
