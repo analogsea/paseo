@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type {
   AgentManager,
@@ -95,6 +95,7 @@ describe("listProjectSuggestions", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await gitService.dispose();
     rmSync(root, { recursive: true, force: true });
   });
@@ -136,6 +137,9 @@ describe("listProjectSuggestions", () => {
     const removed = createRepo(root, "removed-project");
     const notes = path.join(root, "notes");
     mkdirSync(notes);
+    const home = path.join(createRepo(root, "enclosing-repo"), "home");
+    mkdirSync(home);
+    vi.stubEnv(process.platform === "win32" ? "USERPROFILE" : "HOME", home);
 
     const result = await listProjectSuggestions({
       request: {},
@@ -145,7 +149,7 @@ describe("listProjectSuggestions", () => {
         session("claude", notes, daysAgo(4)),
         session("claude", path.join(root, "deleted"), daysAgo(1)),
         session("claude", createRepo(root, "stale"), daysAgo(45)),
-        session("claude", homedir(), daysAgo(1)),
+        session("claude", home, daysAgo(1)),
       ]),
       projectRegistry: projects({ rootPath: added }, { rootPath: removed, archived: true }),
       workspaceGitService: gitService,
