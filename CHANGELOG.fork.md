@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.42.1](https://github.com/analogsea/paseo/compare/paseo-v0.42.0...paseo-v0.42.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **agents:** use provider-native structured output ([#680](https://github.com/analogsea/paseo/issues/680)) ([48032a0](https://github.com/analogsea/paseo/commit/48032a07ea2618193868ab75046c1e8fe288edbf))
+* **cli:** validate explicit models before provisioning ([#677](https://github.com/analogsea/paseo/issues/677)) ([18cf267](https://github.com/analogsea/paseo/commit/18cf267e17f3eca83cb40d97d15092d25c9a019b))
+* **server:** explain child finishes without a final message ([#679](https://github.com/analogsea/paseo/issues/679)) ([55a01de](https://github.com/analogsea/paseo/commit/55a01dec5012a5fbab2dccf1ff9e5ea164e63f27))
+* **voice:** keep provider sessions stable across toggles ([#681](https://github.com/analogsea/paseo/issues/681)) ([d26b6f8](https://github.com/analogsea/paseo/commit/d26b6f84f4ba80849b11485711c6a63ca2c98bfe))
+
 ## [0.42.0](https://github.com/analogsea/paseo/compare/paseo-v0.41.0...paseo-v0.42.0) (2026-12-09)
 
 
