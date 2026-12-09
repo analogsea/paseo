@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.42.0](https://github.com/analogsea/paseo/compare/paseo-v0.41.0...paseo-v0.42.0) (2026-12-09)
+
+
+### Features
+
+* **cli:** detach agent runs across workspaces by default ([#674](https://github.com/analogsea/paseo/issues/674)) ([ca98b66](https://github.com/analogsea/paseo/commit/ca98b66fbd66e84cf278c4af282d959a25ff0a0f))
+
+
+### Bug Fixes
+
+* **cli:** archive empty workspaces after failed launches ([#676](https://github.com/analogsea/paseo/issues/676)) ([4d15257](https://github.com/analogsea/paseo/commit/4d152575c527a4c6eae7b3da9ccc360086a03996))
+
 ## [0.41.0](https://github.com/analogsea/paseo/compare/paseo-v0.40.0...paseo-v0.41.0) (2026-12-09)
 
 
