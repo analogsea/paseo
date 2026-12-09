@@ -11,7 +11,14 @@ const mac = new URL("../paseo-nix-update-macos.mjs", import.meta.url).href;
 const macProxy = pathToFileURL(join(directory, "mac-proxy.mjs")).href;
 writeFileSync(
   new URL(macProxy),
-  `export * from ${JSON.stringify(mac + "?fixture-original")}; export async function syncDesktopApp(output) { return output; }`,
+  `
+    export * from ${JSON.stringify(mac + "?fixture-original")};
+    export async function waitForExit() { return true; }
+    export async function syncDesktopApp(output, { waitForQuitMs = 0 } = {}) {
+      return waitForQuitMs === 30_000 ? "/Applications/Paseo.app" : output;
+    }
+    export function launchDesktopApp(bundle) { process.stdout.write(bundle + "\\n"); }
+  `,
 );
 const legacy = new URL("../paseo-nix-update-legacy.mjs", import.meta.url).href;
 const proxy = pathToFileURL(join(directory, "legacy-proxy.mjs")).href;

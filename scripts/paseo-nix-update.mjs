@@ -754,7 +754,7 @@ async function installApp(args) {
   let bundle = appBundle(active.outputPath);
   try {
     await withOperationLock(join(DATA_ROOT, "operation.lock"), async () => {
-      bundle = await syncDesktopApp(active.outputPath, {
+      bundle = await syncMacDesktopApp(active.outputPath, {
         waitForQuitMs: pid === null ? 0 : 30_000,
       });
     });
