@@ -1531,6 +1531,28 @@ test("a chat the daemon reports current finishes catching up without a fetch", a
   world.sync.dispose();
 });
 
+test("a notification arriving during an older freshness check requires a post-tap fetch", async () => {
+  const world = freshnessWorld();
+  world.cursors.set("target", { epoch: "epoch-target", endSeq: 42 });
+  world.sync.setConnected(true);
+  world.show("pane", ["target"]);
+  const membership = await world.nextMembership();
+
+  const release = world.sync.prepareAgentOpen("target");
+  membership.succeed({ target: "current" });
+  await vi.waitFor(() => expect(world.pendingFetchCount).toBe(1));
+  expect(world.appliedCurrent).toEqual([]);
+  const fetch = await world.nextFetch("target");
+  expect(fetch.request).toMatchObject({
+    direction: "after",
+    cursor: { epoch: "epoch-target", seq: 42 },
+  });
+  fetch.respond({ hasNewer: false });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("target")).toBe("ready"));
+  release();
+  world.sync.dispose();
+});
+
 test("a chat the daemon reports behind fetches from its cursor and reports pending", async () => {
   const world = freshnessWorld();
   world.cursors.set("agent-a", { epoch: "epoch-a", endSeq: 42 });

@@ -403,6 +403,7 @@ export interface ViewedTimelineSyncPorts {
     agentIds: string[],
     cursors?: Record<string, { epoch: string; seq: number }>,
   ): {
+    confirmCurrent?(agentId: string): void;
     ready: Promise<{
       timelines?: Record<string, TimelineFreshness>;
       agents?: Record<string, AgentSnapshotPayload>;
@@ -1092,12 +1093,14 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const applyFreshnessAnswer = (
     checked: string[],
     timelines: Record<string, TimelineFreshness> | undefined,
+    confirmCurrent: ((agentId: string) => void) | undefined,
   ) => {
     for (const agentId of checked) {
       endFreshnessCheck(agentId);
       // A gap found during the check still needs its fetch; "current" only speaks for the cursor.
       if (timelines?.[agentId] === "current" && !pendingCatchUps.has(agentId)) {
         completeCurrentCatchUp(agentId);
+        confirmCurrent?.(agentId);
       }
     }
     if (checked.length > 0) notifyListeners();
@@ -1135,6 +1138,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     askDaemonAboutFreshness(checked);
     notifyListeners();
     let timelines: Record<string, TimelineFreshness> | undefined;
+    let confirmCurrent: ((agentId: string) => void) | undefined;
     try {
       const previous = observation;
       const handle = ports.observe(requested, cursors);
@@ -1144,6 +1148,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         void previous?.handle.release().catch(ports.reportError);
       });
       timelines = answer ? answer.timelines : undefined;
+      confirmCurrent = handle.confirmCurrent;
     } catch (error) {
       if (isReconcileSuperseded(generation)) return;
       membershipNeedsRetry = true;
@@ -1156,7 +1161,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
     if (isReconcileSuperseded(generation)) return;
     acknowledged = requested;
-    applyFreshnessAnswer(checked, timelines);
+    applyFreshnessAnswer(checked, timelines, confirmCurrent);
     startAcknowledgedCatchUps();
   };
 
@@ -1267,7 +1272,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       opening.set(source, agentId);
       // A new tap needs post-tap authority even when this chat is already subscribed.
       const current = catchUps.get(agentId);
-      if (current) {
+      if (current || (freshnessChecks.has(agentId) && !pendingCatchUps.has(agentId))) {
         pendingCatchUps.set(agentId, planCatchUpRequest(undefined, ports.readCursor(agentId)));
       }
       publishVisibleMembership();

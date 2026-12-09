@@ -38,7 +38,10 @@ import { utf8ByteLength } from "./replica-cache/utf8-byte-length";
 import { subscriptionFixture } from "./subscription-fixture";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import { TimelineRequestSupersededError } from "@/timeline/timeline-request";
-import type { TimelineResponsePayload } from "@/timeline/viewed-timeline-sync";
+import type {
+  TimelineResponsePayload,
+  ViewedTimelineOwnerPorts,
+} from "@/timeline/viewed-timeline-sync";
 import { useNotificationReceipt } from "@/notification-open/preview";
 import {
   createInitDeferred,
@@ -6391,7 +6394,13 @@ function timelinePage(overrides: Partial<TimelineResponsePayload> = {}): Timelin
 }
 
 describe("timeline response publication ownership", () => {
-  async function setup() {
+  async function setup(
+    observe: ViewedTimelineOwnerPorts["observe"] = () => ({
+      ready: Promise.resolve(),
+      release: async () => {},
+    }),
+    readCursor: ViewedTimelineOwnerPorts["readCursor"] = () => undefined,
+  ) {
     vi.useFakeTimers({
       toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
     });
@@ -6416,8 +6425,8 @@ describe("timeline response publication ownership", () => {
     await waitForHostOnline(store, host.serverId);
     const makeOwner = () =>
       store.createViewedTimelineOwner(host.serverId, {
-        observe: () => ({ ready: Promise.resolve(), release: async () => {} }),
-        readCursor: () => undefined,
+        observe,
+        readCursor,
         fetchPage: async () => ({ hasNewer: false, endCursor: null }),
         fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
         canCheckFreshness: () => true,
@@ -6544,6 +6553,55 @@ describe("timeline response publication ownership", () => {
       owner.dispose();
       store.syncHosts([]);
       useSessionStore.getState().clearSession(host.serverId);
+    },
+  );
+
+  it.each([false, true])(
+    "reconciles the notification receipt on a current cached chat (newer tap: %s)",
+    async (newerTap) => {
+      const request = createDeferred<Parameters<ViewedTimelineOwnerPorts["observe"]>[1]>();
+      const ready = createDeferred<{ timelines: Record<string, "current"> }>();
+      const observe: ViewedTimelineOwnerPorts["observe"] = (_agentIds, cursors) => {
+        request.resolve(cursors);
+        return { ready: ready.promise, release: async () => {} };
+      };
+      const { host, store, owner } = await setup(observe, () => ({
+        epoch: "epoch-1",
+        endSeq: 10,
+      }));
+      const receipt = {
+        serverId: host.serverId,
+        agentId: "target",
+        tapId: "question-tap",
+        preview: {
+          v: 1 as const,
+          kind: "permission" as const,
+          requestId: "permission",
+          text: "Question",
+          truncated: false,
+        },
+      };
+      const latestReceipt = newerTap ? { ...receipt, tapId: "newer-tap" } : receipt;
+      useNotificationReceipt.setState({ receipt });
+      try {
+        owner.setConnected(true);
+        const release = owner.prepareAgentOpen("target");
+        owner.replaceVisibleAgentIds("pane", ["target"]);
+        release();
+        expect(await request.promise).toEqual({ target: { epoch: "epoch-1", seq: 10 } });
+        useNotificationReceipt.setState({ receipt: latestReceipt });
+        ready.resolve({ timelines: { target: "current" } });
+        await vi.waitFor(() => expect(owner.getAgentTimelineStatus("target")).toBe("ready"));
+
+        expect(useNotificationReceipt.getState().receipt).toEqual(
+          newerTap ? latestReceipt : { ...receipt, synchronized: true },
+        );
+      } finally {
+        useNotificationReceipt.setState({ receipt: null });
+        owner.dispose();
+        store.syncHosts([]);
+        useSessionStore.getState().clearSession(host.serverId);
+      }
     },
   );
 
