@@ -285,6 +285,7 @@ function createVoiceAssistantWebSocketServer(params: {
     onStop: () => () => {},
     setQueuedFollowUpHook() {},
     releasePendingTurnClaim() {},
+    getNativeStructuredOutputProviders: () => [],
     getMetricsSnapshot: () => ({
       total: 0,
       byLifecycle: {},

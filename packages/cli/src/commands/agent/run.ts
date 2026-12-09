@@ -346,6 +346,7 @@ async function fetchStructuredOutput(
   caller: (structuredPrompt: string) => Promise<string>,
   prompt: string,
   outputSchema: ReturnType<typeof loadOutputSchema>,
+  native: boolean,
 ): Promise<Record<string, unknown>> {
   const { getStructuredAgentResponse, StructuredAgentResponseError } =
     await import("@getpaseo/server/agent-response");
@@ -355,7 +356,7 @@ async function fetchStructuredOutput(
       prompt,
       schema: outputSchema,
       schemaName: "RunOutput",
-      maxRetries: 2,
+      native,
     });
   } catch (err) {
     if (err instanceof StructuredRunStatusError) {
@@ -844,7 +845,7 @@ interface StructuredRunRequest {
   attachments?: CreateAgentRequestOptions["attachments"];
   prompt: string;
   outputSchema: ReturnType<typeof loadOutputSchema>;
-  provider: AgentRunOptions["provider"];
+  provider: string;
   model: string | undefined;
   mode: string | undefined;
   title: string | undefined;
@@ -1001,6 +1002,9 @@ async function runStructuredAgent(
     callStructuredTurn,
     request.prompt,
     request.outputSchema,
+    request.client
+      .getLastServerInfoMessage()
+      ?.features?.nativeStructuredOutputProviders?.includes(request.provider) === true,
   );
   if (!structuredAgent) {
     throw {

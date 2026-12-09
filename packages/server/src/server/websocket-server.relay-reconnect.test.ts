@@ -274,6 +274,7 @@ function createServer(options?: {
       releasePendingTurnClaim: vi.fn(),
       setAgentAttentionCallback: vi.fn(),
       getAgent: vi.fn(() => null),
+      getNativeStructuredOutputProviders: () => ["claude", "custom-claude"],
       getMetricsSnapshot: vi.fn(() => ({
         totalAgents: 0,
         idleAgents: 0,
@@ -1243,6 +1244,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.["terminal-palette-ownership"]).toBe(true);
     expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
     expect(serverInfo.features?.agentMessageQueue).toBe(true);
+    expect(serverInfo.features?.nativeStructuredOutputProviders).toEqual(["claude", "custom-claude"]);
     expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
     expect(serverInfo.features?.relayKeepAwake).toBeUndefined();
     expect(serverInfo.permissions).toEqual(DAEMON_PERMISSIONS);
