@@ -1,3 +1,4 @@
+import { agentLaunchSettingsMismatches } from "@getpaseo/protocol/agent-launch-settings";
 import type { CursorSkillTarget } from "./agent/cursor-skill-catalog.js";
 import { DiffSession } from "./diff/index.js";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
@@ -146,6 +147,7 @@ import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { inspectProviderCapabilities } from "./agent/provider-inspection-service.js";
 import { resolveScopedAgentCwd } from "./agent/scoped-cwd.js";
 import {
+  attachWorkspacePlacement,
   getAgentActivity,
   getAgentStatus,
   queryAgentDirectory,
@@ -380,6 +382,25 @@ type ProviderSubagentManagerEvent = Extract<
 const LEGACY_PROVIDER_IDS = new Set(["claude", "codex", "opencode"]);
 const MIN_VERSION_ALL_PROVIDERS = "0.1.45";
 const MIN_VERSION_EXPLICIT_WORKSPACE_RECOVERY = "0.1.105";
+function verifyWorkspaceHookAction(
+  requested: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
+  applied: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
+): void {
+  if (!requested.verifyWorktreeAction) return;
+  const source = requested.source;
+  const next = applied.source;
+  if (
+    source.kind !== "worktree" ||
+    next.kind !== "worktree" ||
+    source.action !== next.action ||
+    Boolean(source.checkoutSource ?? source.githubPrNumber) !==
+      Boolean(next.checkoutSource ?? next.githubPrNumber)
+  ) {
+    throw new Error("A workspace create hook changed the requested worktree action.");
+  }
+  applied.verifyWorktreeAction = true;
+}
+
 function errorToFriendlyMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -5981,7 +6002,16 @@ export class Session {
           notifyOnFinish: msg.notifyOnFinish,
           onAgentReady: async (agent) => {
             createdAgentId = agent.id;
-            await onAgentReady?.(await this.buildAgentPayload(agent));
+            const readyAgent = await this.buildAgentPayload(agent);
+            if (msg.verifyLaunchSettings) {
+              const mismatches = agentLaunchSettingsMismatches(config, readyAgent);
+              if (mismatches.length) {
+                throw new Error(
+                  `Agent ${agent.id} did not apply launch settings: ${mismatches.join("; ")}. The prompt was not sent.`,
+                );
+              }
+            }
+            await onAgentReady?.(readyAgent);
           },
           agentId,
           config: resolvedIntent.config,
@@ -6027,7 +6057,13 @@ export class Session {
         { agentId: snapshot.id, provider: snapshot.provider },
         "Created agent",
       );
-      return { agent: await this.buildAgentPayload(liveSnapshot), initialPromptStarted };
+      return {
+        agent: await attachWorkspacePlacement(
+          { workspaceRegistry: this.workspaceRegistry },
+          await this.buildAgentPayload(liveSnapshot),
+        ),
+        initialPromptStarted,
+      };
     } catch (error) {
       await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
         createdWorktree: createdWorktreeForCleanup,
@@ -8625,6 +8661,7 @@ export class Session {
       const { type, requestId, ...input } = request;
       const transformed = await this.pluginRuntime.before("workspace.create.before", input);
       creationRequest = { ...transformed, type, requestId };
+      verifyWorkspaceHookAction(request, creationRequest);
     }
     const callerContext = creationRequest.callerContext;
     if (callerContext !== undefined) {
@@ -8743,6 +8780,7 @@ export class Session {
     const result = await this.createPaseoWorktreeWorkflow(
       {
         cwd: sourceCwd,
+        verifyWorktreeAction: request.verifyWorktreeAction,
         workspaceId,
         projectId: source.projectId,
         worktreeSlug: source.worktreeSlug,

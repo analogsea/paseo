@@ -4281,7 +4281,7 @@ test.each([
   },
 );
 
-test("createAgent and resume give the agent its workspace id", async () => {
+test("createAgent and resume give the agent its workspace and project ids", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-workspace-env-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
@@ -4315,6 +4315,8 @@ test("createAgent and resume give the agent its workspace id", async () => {
       codex: client,
     },
     registry: storage,
+    resolveWorkspaceProjectId: async (id) =>
+      id === "ws-agent-home" ? "prj-agent-home" : undefined,
     logger,
     idFactory: () => "00000000-0000-4000-8000-000000000140",
   });
@@ -4326,6 +4328,7 @@ test("createAgent and resume give the agent its workspace id", async () => {
     PASEO_AGENT_ID: snapshot.id,
     PASEO_AGENT_CWD: workdir,
     PASEO_WORKSPACE_ID: "ws-agent-home",
+    PASEO_PROJECT_ID: "prj-agent-home",
     PASEO_CLI: resolvePaseoCliExecutablePath(),
   });
 
@@ -4339,6 +4342,7 @@ test("createAgent and resume give the agent its workspace id", async () => {
     PASEO_AGENT_ID: snapshot.id,
     PASEO_AGENT_CWD: workdir,
     PASEO_WORKSPACE_ID: "ws-agent-home",
+    PASEO_PROJECT_ID: "prj-agent-home",
     PASEO_CLI: resolvePaseoCliExecutablePath(),
   };
 

@@ -1,3 +1,7 @@
+import {
+  agentLaunchSettingsMismatches,
+  resolvedAgentLaunchSettings,
+} from "@getpaseo/protocol/agent-launch-settings";
 import { readAgentProfile, withProfileDefaults } from "../../utils/agent-profile.js";
 import {
   mergeAttachments,
@@ -8,7 +12,7 @@ import {
 import { prepareAgentFork, validateAgentForkBoundary } from "./fork.js";
 import type { CreateAgentRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import { Command, Option } from "commander";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import { finishNotificationGuidance } from "../../utils/finish-notification.js";
 import { resolveCallerAgentId } from "../../utils/caller-agent.js";
 import { connectToDaemon } from "../../utils/client.js";
@@ -26,7 +30,11 @@ import { collectMultiple } from "../../utils/command-options.js";
 import { resolveProviderAndModel } from "../../utils/provider-model.js";
 import { parseFeatureValues } from "../../utils/feature-values.js";
 import { resolvePromptInput } from "../../utils/prompt-input.js";
-import { buildWorkspaceSource } from "../workspace/create.js";
+import {
+  assertWorkspacePlacement,
+  buildWorkspaceSource,
+  guardWorktreeAction,
+} from "../workspace/create.js";
 import { warnAboutAliasedProject } from "../workspace/alias-warning.js";
 import { assertModeBeforeWorkspaceCreate } from "./run-mode-check.js";
 
@@ -88,6 +96,8 @@ export function addRunOptions(cmd: Command): Command {
         ).choices(["on", "off"]),
       )
       .option("--new-workspace <local|worktree>", "Create a separate local or worktree workspace")
+      .option("--project <id>", "Place a new workspace in this project")
+      .option("--no-background", "Create a visible workspace instead of inheriting background")
       .addOption(new Option("--worktree <name>", "Legacy workspace isolation alias").hideHelp())
       .option(
         "--worktree-mode <mode>",
@@ -141,6 +151,13 @@ export interface AgentRunResult {
   cwd: string;
   title: string | null;
   guidance?: string;
+  workspaceId?: string;
+  projectId?: string;
+  isolation?: "local" | "worktree";
+  background?: boolean;
+  model?: string | null;
+  thinkingOptionId?: string | null;
+  currentModeId?: string | null;
 }
 
 /** Schema for agent run output */
@@ -174,6 +191,7 @@ export interface AgentRunOptions extends CommandOptions {
   notifyOnFinish?: boolean;
   notifications?: "on" | "off";
   newWorkspace?: string;
+  project?: string;
   worktree?: string;
   worktreeMode?: string;
   worktreeSlug?: string;
@@ -213,7 +231,9 @@ function buildRunWorkspaceSource(options: AgentRunOptions, cwd: string) {
   return buildWorkspaceSource({
     daemonTarget: options.daemonTarget,
     isolation: newWorkspace,
-    path: cwd,
+    path:
+      newWorkspace === "worktree" && options.project && options.cwd === undefined ? undefined : cwd,
+    project: options.project,
     mode: options.worktreeMode,
     worktreeSlug: options.worktreeSlug ?? options.worktree,
     newBranch: options.newBranch,
@@ -224,16 +244,32 @@ function buildRunWorkspaceSource(options: AgentRunOptions, cwd: string) {
   });
 }
 
+function workspaceIsolation(
+  kind: WorkspaceDescriptorPayload["workspaceKind"] | undefined,
+): AgentRunResult["isolation"] {
+  if (!kind) return undefined;
+  return kind === "worktree" ? "worktree" : "local";
+}
+
 function toRunResult(
   agent: AgentSnapshotPayload,
   statusOverride?: AgentRunResult["status"],
+  workspace?: Pick<RunWorkspace, "isolation" | "background">,
 ): AgentRunResult {
+  const settings = resolvedAgentLaunchSettings(agent);
   return {
     agentId: agent.id,
     status: statusOverride ?? (agent.status === "running" ? "running" : "created"),
     provider: agent.provider,
     cwd: agent.cwd,
     title: agent.title,
+    workspaceId: agent.workspaceId,
+    projectId: agent.projectId,
+    isolation: workspace?.isolation ?? workspaceIsolation(agent.workspaceKind),
+    background: workspace?.background ?? agent.workspaceBackground ?? agent.background ?? false,
+    model: settings.model,
+    thinkingOptionId: settings.thinkingOptionId,
+    currentModeId: settings.modeId,
   };
 }
 
@@ -399,6 +435,13 @@ function validateRunWorkspaceOptions(options: AgentRunOptions): void {
       code: "INVALID_OPTIONS",
       message: "--new-workspace and --worktree cannot be combined",
       details: "Use --new-workspace worktree and the supported worktree options",
+    } satisfies CommandError;
+  }
+
+  if ((options.project !== undefined || options.background === false) && !newWorkspace) {
+    throw {
+      code: "INVALID_OPTIONS",
+      message: "--project and --no-background require --new-workspace",
     } satisfies CommandError;
   }
 
@@ -603,13 +646,20 @@ function parseKeyValueFlags(
 // runs in. The CLI resolves one before creating any agent, so no run leans on
 // createAgent's legacy cwd->workspace fallback.
 interface RunWorkspace {
+  background?: boolean;
+  isolation?: AgentRunResult["isolation"];
   id?: string;
   cwd: string;
 }
 
 export interface RunWorkspaceLookupClient {
   fetchWorkspaces(options: { filter: { query: string }; page: { limit: number } }): Promise<{
-    entries: Array<{ id: string; workspaceDirectory: string }>;
+    entries: Array<{
+      id: string;
+      workspaceDirectory: string;
+      workspaceKind?: WorkspaceDescriptorPayload["workspaceKind"];
+      background?: boolean;
+    }>;
     pageInfo: { nextCursor: string | null };
   }>;
 }
@@ -624,7 +674,14 @@ export async function resolveExistingRunWorkspace(
   });
   const workspace = result.entries.find((entry) => entry.id === workspaceId);
   if (workspace) {
-    return { id: workspace.id, cwd: workspace.workspaceDirectory };
+    return {
+      id: workspace.id,
+      cwd: workspace.workspaceDirectory,
+      ...(workspace.background === undefined ? {} : { background: workspace.background }),
+      ...(workspace.workspaceKind
+        ? { isolation: workspace.workspaceKind === "worktree" ? "worktree" : "local" }
+        : {}),
+    };
   }
 
   throw {
@@ -647,24 +704,28 @@ async function resolveRunWorkspace(
   notifications: "on" | "off" | undefined,
 ): Promise<RunWorkspace> {
   const newWorkspace = resolveNewWorkspaceKind(options);
-  const explicit = newWorkspace ? undefined : options.workspace?.trim();
-  if (explicit) {
-    console.error(`Using workspace ${explicit}`);
-    const workspace = await resolveExistingRunWorkspace(client, explicit);
-    return options.cwd !== undefined ? { ...workspace, cwd: resolve(cwd) } : workspace;
+  if (!newWorkspace) {
+    // An explicit ID always wins; a managed caller otherwise uses its daemon workspace.
+    const explicit = options.workspace?.trim();
+    if (!explicit && callerAgentId) return { cwd: options.cwd !== undefined ? resolve(cwd) : cwd };
+    const workspaceId = explicit || process.env.PASEO_WORKSPACE_ID?.trim();
+    if (workspaceId) {
+      console.error(`Using workspace ${workspaceId}`);
+      const workspace = await resolveExistingRunWorkspace(client, workspaceId);
+      return options.cwd !== undefined ? { ...workspace, cwd: resolve(cwd) } : workspace;
+    }
   }
 
-  if (!newWorkspace && callerAgentId) {
-    return { cwd: options.cwd !== undefined ? resolve(cwd) : cwd };
-  }
+  return createRunWorkspace(client, options, cwd, callerAgentId, notifications);
+}
 
-  const ambientWorkspaceId = newWorkspace ? undefined : process.env.PASEO_WORKSPACE_ID?.trim();
-  if (ambientWorkspaceId) {
-    console.error(`Using workspace ${ambientWorkspaceId}`);
-    const workspace = await resolveExistingRunWorkspace(client, ambientWorkspaceId);
-    return options.cwd !== undefined ? { ...workspace, cwd: resolve(cwd) } : workspace;
-  }
-
+async function createRunWorkspace(
+  client: ConnectedDaemonClient,
+  options: AgentRunOptions,
+  cwd: string,
+  callerAgentId: string | undefined,
+  notifications: "on" | "off" | undefined,
+): Promise<RunWorkspace> {
   await assertModeBeforeWorkspaceCreate(
     client,
     resolveProviderAndModel(options).provider,
@@ -676,8 +737,10 @@ async function resolveRunWorkspace(
   const source = buildRunWorkspaceSource(options, cwd);
   const result = await client.createWorkspace({
     source,
+    ...guardWorktreeAction(client, source),
     ...(callerAgentId ? { callerAgentId } : {}),
     ...(notifications !== undefined ? { notifications } : {}),
+    ...(options.background === false ? { background: false } : {}),
   });
 
   if (!result.workspace) {
@@ -687,6 +750,15 @@ async function resolveRunWorkspace(
     } satisfies CommandError;
   }
 
+  assertWorkspacePlacement(
+    result.workspace,
+    {
+      isolation: resolveNewWorkspaceKind(options),
+      project: options.project,
+      background: options.background === false ? false : undefined,
+    },
+    options.cwd !== undefined && source.kind === "directory" ? source.path : undefined,
+  );
   const branch = result.workspace.gitRuntime?.currentBranch;
   const label = branch ? `${result.workspace.name} (${branch})` : result.workspace.name;
   console.error(`Created workspace ${result.workspace.id} - ${label}`);
@@ -700,7 +772,12 @@ async function resolveRunWorkspace(
   console.error(
     "Tip: pass --workspace <id> (or set PASEO_WORKSPACE_ID) to run in an existing workspace.",
   );
-  return { id: result.workspace.id, cwd: result.workspace.workspaceDirectory ?? cwd };
+  return {
+    id: result.workspace.id,
+    cwd: result.workspace.workspaceDirectory ?? cwd,
+    isolation: result.workspace.workspaceKind === "worktree" ? "worktree" : "local",
+    background: result.workspace.background ?? false,
+  };
 }
 
 interface StructuredRunRequest {
@@ -719,6 +796,9 @@ interface StructuredRunRequest {
   labels: Record<string, string>;
   images: Array<{ data: string; mimeType: string }> | undefined;
   workspaceId: string | undefined;
+  workspace: RunWorkspace;
+  verifyLaunchSettings: boolean;
+  visible: boolean;
   cwd: string;
   callerAgentId: string | undefined;
   relationship: AgentRunOptions["relationship"];
@@ -728,6 +808,57 @@ interface StructuredRunRequest {
   runOptions: Pick<AgentRunOptions, "wait" | "background" | "detach" | "forkSource">;
 }
 
+function assertAgentSettings(
+  request: Omit<StructuredRunRequest, "outputSchema">,
+  agent: AgentSnapshotPayload,
+): void {
+  const mismatches = agentLaunchSettingsMismatches(
+    { model: request.model, thinkingOptionId: request.thinkingOptionId, modeId: request.mode },
+    agent,
+  );
+  if (request.workspaceId && request.workspaceId !== agent.workspaceId) {
+    mismatches.unshift(
+      `workspace: requested ${request.workspaceId}, got ${agent.workspaceId ?? "unset"}`,
+    );
+  }
+  if (request.visible && agent.background) mismatches.push("background: requested false, got true");
+  if (!mismatches.length) return;
+  throw {
+    code: "AGENT_SETTINGS_MISMATCH",
+    message: `Agent ${agent.id} was created with different settings.`,
+    details: mismatches.join("; "),
+  } satisfies CommandError;
+}
+
+function agentCreateOptions(
+  request: Omit<StructuredRunRequest, "outputSchema">,
+  initialPrompt: string,
+): CreateAgentRequestOptions {
+  return {
+    provider: request.provider,
+    cwd: request.cwd,
+    workspaceId: request.workspaceId,
+    callerAgentId: request.callerAgentId,
+    relationship: request.relationship,
+    ...(request.notifyOnFinish !== undefined || request.callerAgentId
+      ? { notifyOnFinish: request.notifyOnFinish ?? true }
+      : {}),
+    ...(request.runtimeCwd !== undefined ? { runtimeCwd: request.runtimeCwd } : {}),
+    title: request.title,
+    modeId: request.mode,
+    model: request.model,
+    thinkingOptionId: request.thinkingOptionId,
+    ...(request.verifyLaunchSettings ? { verifyLaunchSettings: true } : {}),
+    ...(request.visible ? { background: false } : {}),
+    ...(request.hasFeatureValues ? { featureValues: request.featureValues } : {}),
+    initialPrompt,
+    images: request.images,
+    attachments: request.attachments,
+    env: request.env,
+    labels: Object.keys(request.labels).length > 0 ? request.labels : undefined,
+  };
+}
+
 async function runStructuredAgent(
   request: StructuredRunRequest,
 ): Promise<SingleResult<AgentRunResult>> {
@@ -735,31 +866,14 @@ async function runStructuredAgent(
   const callStructuredTurn = async (structuredPrompt: string): Promise<string> => {
     if (!structuredAgent) {
       structuredAgent = await request.client.createAgent({
-        provider: request.provider,
-        cwd: request.cwd,
-        workspaceId: request.workspaceId,
-        callerAgentId: request.callerAgentId,
-        relationship: request.relationship,
-        ...(request.notifyOnFinish !== undefined || request.callerAgentId
-          ? { notifyOnFinish: request.notifyOnFinish ?? true }
-          : {}),
-        ...(request.runtimeCwd !== undefined ? { runtimeCwd: request.runtimeCwd } : {}),
-        title: request.title,
-        modeId: request.mode,
-        model: request.model,
-        thinkingOptionId: request.thinkingOptionId,
-        ...(request.hasFeatureValues ? { featureValues: request.featureValues } : {}),
-        initialPrompt: structuredPrompt,
+        ...agentCreateOptions(request, structuredPrompt),
         outputSchema: request.outputSchema,
-        images: request.images,
-        attachments: request.attachments,
-        env: request.env,
-        labels: Object.keys(request.labels).length > 0 ? request.labels : undefined,
       });
     } else {
       await request.client.sendMessage(structuredAgent.id, structuredPrompt);
     }
 
+    assertAgentSettings(request, structuredAgent);
     const state = await request.client.waitForFinish(structuredAgent.id, request.waitTimeoutMs);
     if (state.status === "timeout") {
       throw new StructuredRunStatusError("timeout", "Timed out waiting for structured output");
@@ -807,7 +921,7 @@ async function runStructuredAgent(
   await request.client.close();
   return {
     type: "single",
-    data: toRunResult(structuredAgent, "completed"),
+    data: toRunResult(structuredAgent, "completed", request.workspace),
     schema: structuredRunSchema(output),
   };
 }
@@ -815,28 +929,9 @@ async function runStructuredAgent(
 async function runStandardAgent(
   request: Omit<StructuredRunRequest, "outputSchema">,
 ): Promise<SingleResult<AgentRunResult>> {
-  const agent = await request.client.createAgent({
-    provider: request.provider,
-    cwd: request.cwd,
-    workspaceId: request.workspaceId,
-    callerAgentId: request.callerAgentId,
-    relationship: request.relationship,
-    ...(request.notifyOnFinish !== undefined || request.callerAgentId
-      ? { notifyOnFinish: request.notifyOnFinish ?? true }
-      : {}),
-    ...(request.runtimeCwd !== undefined ? { runtimeCwd: request.runtimeCwd } : {}),
-    title: request.title,
-    modeId: request.mode,
-    model: request.model,
-    thinkingOptionId: request.thinkingOptionId,
-    ...(request.hasFeatureValues ? { featureValues: request.featureValues } : {}),
-    initialPrompt: request.prompt,
-    images: request.images,
-    attachments: request.attachments,
-    env: request.env,
-    labels: Object.keys(request.labels).length > 0 ? request.labels : undefined,
-  });
+  const agent = await request.client.createAgent(agentCreateOptions(request, request.prompt));
 
+  assertAgentSettings(request, agent);
   const willNotify = Boolean(
     request.callerAgentId &&
     request.notifyOnFinish !== false &&
@@ -850,7 +945,16 @@ async function runStandardAgent(
     const status: AgentRunResult["status"] = state.status === "idle" ? "completed" : state.status;
     return {
       type: "single",
-      data: toRunResult(finalAgent, status),
+      data: toRunResult(
+        {
+          ...finalAgent,
+          projectId: finalAgent.projectId ?? agent.projectId,
+          workspaceKind: finalAgent.workspaceKind ?? agent.workspaceKind,
+          workspaceBackground: finalAgent.workspaceBackground ?? agent.workspaceBackground,
+        },
+        status,
+        request.workspace,
+      ),
       schema: agentRunSchema,
     };
   }
@@ -859,7 +963,7 @@ async function runStandardAgent(
   return {
     type: "single",
     data: {
-      ...toRunResult(agent),
+      ...toRunResult(agent, undefined, request.workspace),
       ...(willNotify ? { guidance: finishNotificationGuidance } : {}),
     },
     schema: willNotify
@@ -869,6 +973,16 @@ async function runStandardAgent(
         }
       : agentRunSchema,
   };
+}
+
+function shouldVerifyLaunchSettings(
+  client: ConnectedDaemonClient,
+  settings: Array<string | undefined>,
+): boolean {
+  return (
+    settings.some((value) => value !== undefined) &&
+    client.getLastServerInfoMessage()?.features?.verifyAgentLaunchSettings === true
+  );
 }
 
 export async function runRunCommand(
@@ -920,6 +1034,11 @@ export async function runRunCommand(
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
 
     const callerAgentId = await resolveCallerAgentId(client);
+    const verifyLaunchSettings = shouldVerifyLaunchSettings(client, [
+      resolvedProviderModel.model,
+      thinkingOptionId,
+      options.mode,
+    ]);
     const runtimeCwdRequested = shouldUseExplicitRuntimeCwd(options, callerAgentId);
     validateRunCreateIntent(
       options,
@@ -940,34 +1059,7 @@ export async function runRunCommand(
     const attachments = mergeAttachments(explicitAttachments, forkAttachments);
     const runtimeCwd = runtimeCwdRequested ? runCwd : undefined;
 
-    if (outputSchema) {
-      return await runStructuredAgent({
-        client,
-        attachments,
-        prompt,
-        outputSchema,
-        provider: resolvedProviderModel.provider,
-        model: resolvedProviderModel.model,
-        mode: options.mode,
-        title: resolvedTitle,
-        thinkingOptionId,
-        featureValues,
-        hasFeatureValues,
-        env: requestEnv,
-        labels,
-        images,
-        workspaceId,
-        cwd: runCwd,
-        callerAgentId,
-        relationship: options.relationship,
-        notifyOnFinish: options.notifyOnFinish,
-        runtimeCwd,
-        waitTimeoutMs,
-        runOptions: options,
-      });
-    }
-
-    return await runStandardAgent({
+    const request = {
       client,
       attachments,
       prompt,
@@ -982,6 +1074,9 @@ export async function runRunCommand(
       labels,
       images,
       workspaceId,
+      workspace,
+      verifyLaunchSettings,
+      visible: options.background === false,
       cwd: runCwd,
       callerAgentId,
       relationship: options.relationship,
@@ -989,7 +1084,10 @@ export async function runRunCommand(
       runtimeCwd,
       waitTimeoutMs,
       runOptions: options,
-    });
+    };
+    return outputSchema
+      ? await runStructuredAgent({ ...request, outputSchema })
+      : await runStandardAgent(request);
   } catch (err) {
     await client.close().catch(() => {});
 

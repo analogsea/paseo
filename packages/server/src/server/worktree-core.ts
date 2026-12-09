@@ -35,6 +35,7 @@ import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
 
 export interface CreateWorktreeCoreInput {
   cwd: string;
+  verifyWorktreeAction?: boolean;
   worktreeSlug?: string;
   branchName?: string;
   refName?: string;
@@ -175,7 +176,7 @@ async function createWorktreeAtRepositoryRoot(
     : request;
   const originalUntrustedSource = worktreeUntrustedSource(intent);
   normalizedSlug = validateWorktreeSlug(transformed.slug);
-  intent = creationIntentFromRequest(transformed, intent);
+  intent = applyWorktreeCreateHook(transformed, intent, input.verifyWorktreeAction);
   const untrustedSource = originalUntrustedSource ?? worktreeUntrustedSource(intent);
 
   const { worktree: managedWorktree, preparedBranchOff } = await tryCreateWithWorktreeManager({
@@ -207,6 +208,20 @@ async function createWorktreeAtRepositoryRoot(
     repoRoot,
     created: true,
   };
+}
+
+function applyWorktreeCreateHook(
+  transformed: PluginWorktreeCreateRequest,
+  requested: WorktreeCreationIntent,
+  verifyAction: boolean | undefined,
+): WorktreeCreationIntent {
+  const applied = creationIntentFromRequest(transformed, requested);
+  if (verifyAction && requested.kind !== applied.kind) {
+    throw new Error(
+      `The worktree create hook changed the requested action from ${requested.kind} to ${applied.kind}.`,
+    );
+  }
+  return applied;
 }
 
 async function tryCreateWithWorktreeManager(options: {

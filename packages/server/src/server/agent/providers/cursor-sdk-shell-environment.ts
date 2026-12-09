@@ -11,6 +11,7 @@ const identityKeys = [
   "PASEO_AGENT_ID",
   "PASEO_AGENT_CWD",
   "PASEO_WORKSPACE_ID",
+  "PASEO_PROJECT_ID",
   "PASEO_HOME",
   "PASEO_HOST",
   "PASEO_CLI",

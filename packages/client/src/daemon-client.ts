@@ -550,6 +550,7 @@ export interface AgentAttentionRequiredNotification {
 type AgentConfigOverrides = Partial<Omit<AgentSessionConfig, "provider" | "cwd">>;
 
 export interface CreateAgentRequestOptions extends AgentConfigOverrides {
+  verifyLaunchSettings?: boolean;
   agentId?: string;
   onEvent?: (snapshot: CreationSnapshot) => void;
   config?: AgentSessionConfig;
@@ -607,6 +608,7 @@ function sendAgentMessageOptions(
 }
 
 export interface CreateWorkspaceRequestOptions {
+  verifyWorktreeAction?: boolean;
   source: WorkspaceCreateRequest["source"];
   title?: string;
   /** Plugin-owned data stored on the workspace. Needs a host with `entityMetadata`. */
@@ -3826,6 +3828,12 @@ export class DaemonClient {
     }
     if (options.background !== undefined) this.requireBackgroundCreation(options);
     if (options.metadata !== undefined) this.requireEntityMetadata();
+    if (
+      options.verifyLaunchSettings &&
+      !this.lastServerInfoMessage?.features?.verifyAgentLaunchSettings
+    ) {
+      throw new Error("Update the daemon to verify agent launch settings before sending a prompt.");
+    }
     const config = resolveAgentConfig(options);
     this.requireCursorSdkSkillSelection(options.attachments);
     if (
@@ -3887,6 +3895,7 @@ export class DaemonClient {
       ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
       ...(options.callerAgentId !== undefined ? { callerAgentId: options.callerAgentId } : {}),
       ...legacyCreateAgentParityFields(options),
+      ...(options.verifyLaunchSettings ? { verifyLaunchSettings: true } : {}),
       ...(options.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
       idempotencyKey: options.idempotencyKey,
       ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
