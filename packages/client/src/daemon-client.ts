@@ -64,6 +64,7 @@ import type {
   AgentSnapshotPayload,
   ProjectPlacementPayload,
   AgentPermissionResolvedMessage,
+  ArchiveWorkspaceRequest,
   CreateAgentRequestMessage,
   CreatePaseoWorktreeRequest,
   FileDownloadTokenResponse,
@@ -3628,8 +3629,15 @@ export class DaemonClient {
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
-    guard?: { force?: boolean; callerAgentId?: string },
+    guard?: ArchiveWorkspaceRequest["guard"],
   ): Promise<ArchiveWorkspacePayload> {
+    if (guard?.onlyIfEmpty && !this.lastServerInfoMessage?.features?.emptyWorkspaceArchive) {
+      throw new Error(
+        this.lastServerInfoMessage
+          ? "Update the daemon to archive a workspace only when it is empty."
+          : "No daemon connection for empty-workspace cleanup.",
+      );
+    }
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -3735,6 +3743,9 @@ export class DaemonClient {
   // ============================================================================
 
   private readonly creations = new CreationClient({
+    // One-shot CLI commands do not manually reconnect to recover creation receipts.
+    recoverOnDisconnect: () =>
+      this.config.clientType !== "cli" || this.config.reconnect?.enabled !== false,
     supports: (feature) => {
       return this.lastServerInfoMessage?.features?.[feature] === true;
     },

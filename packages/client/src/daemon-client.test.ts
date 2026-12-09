@@ -2000,6 +2000,53 @@ test("defaults session RPC waiters to sixty seconds", async () => {
   await expect(responsePromise).rejects.toThrow("No response to fetch_agent_request after 60000ms");
 });
 
+test.each([false, true])(
+  "gates empty-only workspace archive on host support (%s)",
+  async (supported) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "empty-workspace-archive-test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({ features: supported ? { emptyWorkspaceArchive: true } : {} });
+    await connecting;
+
+    const pending = client.archiveWorkspace("workspace-1", "archive", {
+      onlyIfEmpty: { preserveCheckout: true },
+    });
+    if (!supported) {
+      await expect(pending).rejects.toThrow(
+        "Update the daemon to archive a workspace only when it is empty.",
+      );
+      expect(mock.sent).toEqual([]);
+      return;
+    }
+    expect(parseSentFrame(mock.sent[0])).toEqual({
+      type: "archive_workspace_request",
+      requestId: "archive",
+      workspaceId: "workspace-1",
+      guard: { onlyIfEmpty: { preserveCheckout: true } },
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "archive_workspace_response",
+        payload: {
+          requestId: "archive",
+          workspaceId: "workspace-1",
+          archivedAt: "2026-10-10T00:00:00.000Z",
+          error: null,
+        },
+      }),
+    );
+    await expect(pending).resolves.toMatchObject({ error: null });
+  },
+);
+
 test.each([
   [
     "archive_workspace_request",
@@ -9326,6 +9373,37 @@ test("creation lifecycle acknowledgement reaches the observer before the final r
   );
   await expect(creation).rejects.toThrow("provider unavailable");
 });
+
+test.each(["workspace", "agent"] as const)(
+  "settles a CLI %s create when its transport drops",
+  async (kind) => {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "cli-creation-disconnect",
+      clientType: "cli",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    transport.triggerOpen({ features: { creationLifecycle: true } });
+    await connecting;
+
+    const creation =
+      kind === "workspace"
+        ? client.createWorkspace({ source: { kind: "directory", path: "/project" } })
+        : client.createAgent({ provider: "codex", cwd: "/project", workspaceId: "workspace-1" });
+    expect(parseSentFrame(transport.sent[0]).type).toBe(`${kind}.create.request`);
+    const rejected = expect(creation).rejects.toMatchObject({
+      code: "DAEMON_CONNECTION_LOST",
+      outcome: "unknown",
+    });
+
+    transport.triggerClose({ code: 1001, reason: "lost connection" });
+    await rejected;
+  },
+);
 
 test("creation reconnect observation uses connection-owned subscriptions and releases on completion", async () => {
   const transport = createMockTransport();

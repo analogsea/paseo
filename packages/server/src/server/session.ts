@@ -9455,11 +9455,17 @@ export class Session {
               requestId: request.requestId,
               signal,
               guard: request.guard,
+              onlyIfEmpty: request.guard?.onlyIfEmpty !== undefined,
+              preserveCheckout: request.guard?.onlyIfEmpty?.preserveCheckout,
             },
           );
         },
         request.guard
-          ? JSON.stringify([request.guard.force === true, request.guard.callerAgentId])
+          ? JSON.stringify([
+              request.guard.force === true,
+              request.guard.callerAgentId,
+              request.guard.onlyIfEmpty,
+            ])
           : undefined,
       );
 
@@ -9478,6 +9484,9 @@ export class Session {
       }
 
       const archivedWorkspace = await this.workspaceRegistry.get(request.workspaceId);
+      if (request.guard?.onlyIfEmpty && !archivedWorkspace?.archivedAt) {
+        throw new Error("The workspace is still active after the empty-workspace archive request.");
+      }
       const archivedAt = archivedWorkspace?.archivedAt ?? new Date().toISOString();
       this.emit({
         type: "archive_workspace_response",

@@ -64,6 +64,7 @@ function fixture(modern: boolean, workspaceNotifications = true) {
       return true;
     },
     requestId: () => "generated-key",
+    recoverOnDisconnect: () => true,
     request: async (kind, input) => {
       requests.push({ kind, input });
       return result;

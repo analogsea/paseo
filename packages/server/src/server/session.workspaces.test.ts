@@ -6095,45 +6095,62 @@ test("legacy editor RPC requests return daemon unsupported errors", async () => 
   );
 });
 
-test("archive_workspace_request hides non-destructive workspace records", async () => {
-  const emitted: SessionOutboundMessage[] = [];
-  const session = createSessionForWorkspaceTests();
-  const workspace = createPersistedWorkspaceRecord({
-    workspaceId: "ws-repo-archive",
-    projectId: "proj-repo-archive",
-    cwd: REPO_CWD,
-    kind: "directory",
-    displayName: "repo",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
-  });
+test.each([
+  { onlyIfEmpty: false, hasAgent: false },
+  { onlyIfEmpty: true, hasAgent: false },
+  { onlyIfEmpty: true, hasAgent: true },
+])(
+  "archive_workspace_request for a local workspace ($onlyIfEmpty, $hasAgent)",
+  async ({ onlyIfEmpty, hasAgent }) => {
+    const emitted: SessionOutboundMessage[] = [];
+    const session = createSessionForWorkspaceTests({
+      agentStorage: { listByWorkspace: async () => (hasAgent ? [{ id: "stored-agent" }] : []) },
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "ws-repo-archive",
+      projectId: "proj-repo-archive",
+      cwd: REPO_CWD,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
 
-  session.emit = (message) => {
-    if (isSessionOutboundMessage(message)) emitted.push(message);
-  };
-  session.workspaceRegistry.get = async () => workspace;
-  session.workspaceRegistry.archive = async (_workspaceId: string, archivedAt: string) => {
-    workspace.archivedAt = archivedAt;
-  };
-  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
-    workspace,
-  ];
-  session.projectRegistry.archive = async () => {};
+    session.emit = (message) => {
+      if (isSessionOutboundMessage(message)) emitted.push(message);
+    };
+    session.workspaceRegistry.get = async () => workspace;
+    session.workspaceRegistry.archive = async (_workspaceId: string, archivedAt: string) => {
+      workspace.archivedAt = archivedAt;
+    };
+    session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+      workspace,
+    ];
+    session.projectRegistry.archive = async () => {};
 
-  await session.handleMessage({
-    type: "archive_workspace_request",
-    workspaceId: "ws-repo-archive",
-    requestId: "req-archive",
-  });
+    await session.handleMessage({
+      type: "archive_workspace_request",
+      workspaceId: "ws-repo-archive",
+      requestId: "req-archive",
+      ...(onlyIfEmpty ? { guard: { onlyIfEmpty: { preserveCheckout: true } } } : {}),
+    });
 
-  expect(workspace.archivedAt).toBeTruthy();
-  const response = emitted.find((message) => message.type === "archive_workspace_response") as
-    | { payload: Record<string, unknown> }
-    | undefined;
-  expect(response?.payload.error).toBeNull();
-});
+    const response = findByType(emitted, "archive_workspace_response");
+    if (hasAgent) {
+      expect(workspace.archivedAt).toBeFalsy();
+      expect(response?.payload).toMatchObject({
+        archivedAt: null,
+        error: expect.stringContaining("still active"),
+      });
+    } else {
+      expect(workspace.archivedAt).toBeTruthy();
+      expect(response?.payload).toMatchObject({ archivedAt: workspace.archivedAt, error: null });
+    }
+  },
+);
 
-test("archive_workspace_request archives a worktree-kind workspace and removes the directory on last reference", async () => {
+const archiveWorktreeCases = ["unguarded", "guarded", "guarded-dirty", "record-only"];
+test.each(archiveWorktreeCases)("archives a managed worktree (%s)", async (archiveKind) => {
   const tempDir = mkdtempSync(path.join(tmpdir(), "session-worktree-kind-archive-"));
   const repoDir = path.join(tempDir, "repo");
   mkdirSync(repoDir, { recursive: true });
@@ -6161,6 +6178,12 @@ test("archive_workspace_request archives a worktree-kind workspace and removes t
     paseoHome,
   });
 
+  execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repoDir });
+  const dirty = archiveKind === "guarded-dirty";
+  const recordOnly = archiveKind === "record-only";
+  const localChange = path.join(worktree.worktreePath, "local-change");
+  if (dirty || recordOnly) writeFileSync(localChange, "keep me");
+
   const workspaceId = "ws-worktree-kind-archive";
   const projectId = "proj-worktree-kind-archive";
   const workspace = createPersistedWorkspaceRecord({
@@ -6186,6 +6209,11 @@ test("archive_workspace_request archives a worktree-kind workspace and removes t
 
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests({
+    agentManager: {
+      whileGuardingArchive: <T>(_path: string, _workspaceIds: string[], work: () => Promise<T>) =>
+        work(),
+    },
+    agentStorage: { listByWorkspace: async () => [] },
     workspaceGitService: createNoopWorkspaceGitService({
       getSnapshot: async (): Promise<WorkspaceGitRuntimeSnapshot> => ({
         cwd: worktree.worktreePath,
@@ -6230,14 +6258,22 @@ test("archive_workspace_request archives a worktree-kind workspace and removes t
       type: "archive_workspace_request",
       workspaceId,
       requestId: "req-worktree-kind-archive",
+      ...(archiveKind === "unguarded"
+        ? {}
+        : { guard: { onlyIfEmpty: { preserveCheckout: recordOnly } } }),
     });
 
-    expect(workspace.archivedAt).toBeTruthy();
-    expect(existsSync(worktree.worktreePath)).toBe(false);
-    const response = emitted.find((message) => message.type === "archive_workspace_response") as
-      | { payload: Record<string, unknown> }
-      | undefined;
-    expect(response?.payload.error).toBeNull();
+    const response = findByType(emitted, "archive_workspace_response");
+    if (dirty) {
+      expect(existsSync(worktree.worktreePath)).toBe(true);
+      expect(workspace.archivedAt).toBeFalsy();
+      expect(response?.payload.error).toContain("local-change");
+    } else {
+      expect(response?.payload).toMatchObject({ error: null, removedDirectory: !recordOnly });
+      expect(workspace.archivedAt).toBeTruthy();
+      expect(existsSync(worktree.worktreePath)).toBe(recordOnly);
+      if (recordOnly) expect(existsSync(localChange)).toBe(true);
+    }
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

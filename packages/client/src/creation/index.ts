@@ -22,6 +22,7 @@ interface Dependencies {
     feature: "creationLifecycle" | "agentRequestReceipts" | "workspaceNotifications",
   ) => boolean;
   requestId: () => string;
+  recoverOnDisconnect: () => boolean;
   request: (kind: Kind, input: Record<string, unknown>) => Promise<CreationResult>;
   observe: (
     kind: Kind,
@@ -177,7 +178,10 @@ export class CreationClient {
     } catch (error) {
       if (
         operation.settled ||
-        (error instanceof Error && "code" in error && error.code === "DAEMON_CONNECTION_LOST")
+        (error instanceof Error &&
+          "code" in error &&
+          error.code === "DAEMON_CONNECTION_LOST" &&
+          this.deps.recoverOnDisconnect())
       )
         return;
       this.fail(operation, error);
