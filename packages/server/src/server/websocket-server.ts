@@ -2208,6 +2208,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(agentOrchestrationParity): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         agentOrchestrationParity: true,
         verifyAgentLaunchSettings: true,
+        nativeStructuredOutputProviders: this.agentManager.getNativeStructuredOutputProviders(),
         // COMPAT(browserCommandCli): added in v0.11.2; remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         browserCommandCli: true,
         browserCommandHostSelection: true,

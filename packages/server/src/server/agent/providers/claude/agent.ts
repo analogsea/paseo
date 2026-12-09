@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { ClaudeSkillContent } from "./skill-tool-call.js";
 import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
@@ -82,7 +83,11 @@ import {
   formatProviderDiagnostic,
   formatProviderDiagnosticError,
 } from "../diagnostic-utils.js";
-import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "../provider-runner.js";
+import {
+  appendOrReplaceGrowingAssistantMessage,
+  replaceFinalTextWithAssistantMessage,
+  runProviderTurn,
+} from "../provider-runner.js";
 import {
   applyClaudeToolPolicy,
   ClaudeProviderOptionsSchema,
@@ -2635,6 +2640,7 @@ class ClaudeAgentSession implements AgentSession {
   private compactionMarkerOpen = false;
   private queryPumpPromise: Promise<void> | null = null;
   private queryRestartNeeded = false;
+  private queryOutputFormat: ClaudeOptions["outputFormat"];
   /** True from the moment a query's launch options are copied until the query exists. */
   private queryStarting = false;
   private pendingInterruptAbort = false;
@@ -2773,7 +2779,10 @@ class ClaudeAgentSession implements AgentSession {
       startTurn: (p, o) => this.startTurn(p, o),
       subscribe: (callback) => this.subscribe(callback),
       getSessionId: () => this.claudeSessionId ?? "",
-      reduceFinalText: appendOrReplaceGrowingAssistantMessage,
+      reduceFinalText:
+        options?.outputSchema === undefined
+          ? appendOrReplaceGrowingAssistantMessage
+          : replaceFinalTextWithAssistantMessage,
     });
 
     this.cachedRuntimeInfo = null;
@@ -2809,6 +2818,8 @@ class ClaudeAgentSession implements AgentSession {
     if (this.autonomousTurn) {
       this.completeAutonomousTurn();
     }
+
+    this.setQueryOutputSchema(options?.outputSchema);
 
     const sdkMessage = this.toSdkUserMessage(prompt);
     const sdkUserMessageId =
@@ -4023,6 +4034,18 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  private setQueryOutputSchema(outputSchema: unknown): void {
+    const schema = toObjectRecord(outputSchema);
+    if (outputSchema !== undefined && !schema) {
+      throw new Error("Claude output schema must be a JSON Schema object");
+    }
+    if (!isDeepStrictEqual(schema, this.queryOutputFormat?.schema)) {
+      // Output format belongs to the SDK query, so changing it requires resuming the session.
+      this.queryOutputFormat = schema ? { type: "json_schema", schema } : undefined;
+      if (this.query || this.queryStarting) this.queryRestartNeeded = true;
+    }
+  }
+
   private async ensureQuery(launchMode: PermissionMode = this.currentMode): Promise<Query> {
     await this.ensureHistoryReady();
     // Controls use the running turn's query. Pending launch settings take effect
@@ -4195,6 +4218,7 @@ class ClaudeAgentSession implements AgentSession {
 
   private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
     const { thinking, effort } = this.resolveThinkingConfig();
+    const outputFormat = this.queryOutputFormat;
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const {
       fast_mode: _fastMode,
@@ -4255,6 +4279,7 @@ class ClaudeAgentSession implements AgentSession {
       ...(effort ? { effort } : {}),
       ...providerOptions,
       ...settingsOptions,
+      outputFormat,
       // Provider subagent panes render the child's nested transcript.
       forwardSubagentText: true,
       // Stop and replace abort only the main turn, like Esc in Claude Code, and background
@@ -5630,30 +5655,18 @@ class ClaudeAgentSession implements AgentSession {
     const releasedErrorReply = this.withheldErrorReply.length > 0;
     this.releaseWithheldErrorReply(events);
     if (message.subtype === "success") {
-      events.push(...this.sidechainTracker.finishAll("completed"));
-      // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
-      // run client-side in the Claude CLI with no model turn — output_tokens
-      // is 0 and the user-visible text is carried in `result`. Surface it only
-      // when the turn has not already emitted assistant text so zero-token
-      // accounting from provider gateways does not duplicate streamed output.
-      const resultText = typeof message.result === "string" ? message.result.trim() : "";
-      const outputTokens = message.usage?.output_tokens;
       if (
-        resultText.length > 0 &&
-        outputTokens === 0 &&
-        !this.activeTurnHasAssistantText &&
-        !releasedErrorReply
+        this.queryOutputFormat &&
+        this.activeForegroundTurnId &&
+        message.structured_output === undefined
       ) {
-        events.push({
-          type: "timeline",
-          provider: "claude",
-          item: {
-            type: "assistant_message",
-            text: resultText,
-            messageId: message.uuid,
-          },
-        });
+        if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
+        events.push(...this.sidechainTracker.finishAll("failed"));
+        events.push(this.buildTurnFailedEvent("Claude finished without structured output"));
+        return;
       }
+      events.push(...this.sidechainTracker.finishAll("completed"));
+      this.appendSuccessfulResultText(message, releasedErrorReply, events);
       events.push({ type: "turn_completed", provider: "claude", usage, metrics: turnMetrics });
       return;
     }
@@ -5664,6 +5677,48 @@ class ClaudeAgentSession implements AgentSession {
     if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
     events.push(...this.sidechainTracker.finishAll("failed"));
     events.push(this.buildTurnFailedEvent(errorMessage));
+  }
+
+  private appendSuccessfulResultText(
+    message: Extract<SDKResultMessage, { subtype: "success" }>,
+    releasedErrorReply: boolean,
+    events: AgentStreamEvent[],
+  ): void {
+    if (message.structured_output !== undefined) {
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "assistant_message",
+          text: JSON.stringify(message.structured_output),
+          messageId: message.uuid,
+        },
+      });
+      return;
+    }
+    // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
+    // run client-side in the Claude CLI with no model turn — output_tokens
+    // is 0 and the user-visible text is carried in `result`. Surface it only
+    // when the turn has not already emitted assistant text so zero-token
+    // accounting from provider gateways does not duplicate streamed output.
+    const resultText = typeof message.result === "string" ? message.result.trim() : "";
+    const outputTokens = message.usage?.output_tokens;
+    if (
+      resultText.length > 0 &&
+      outputTokens === 0 &&
+      !this.activeTurnHasAssistantText &&
+      !releasedErrorReply
+    ) {
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "assistant_message",
+          text: resultText,
+          messageId: message.uuid,
+        },
+      });
+    }
   }
 
   private releaseWithheldErrorReply(events: AgentStreamEvent[]): void {

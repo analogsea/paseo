@@ -51,6 +51,63 @@ describe("Claude spawn override", () => {
     vi.restoreAllMocks();
   });
 
+  test("uses the SDK structured output and clears its format on the next ordinary turn", async () => {
+    const schema = {
+      type: "object",
+      properties: { answer: { type: "string" } },
+      required: ["answer"],
+      additionalProperties: false,
+    };
+    const queryFactory = vi.fn(({ options }: ClaudeQueryInput) =>
+      createQueryMock([
+        {
+          type: "system",
+          subtype: "init",
+          session_id: "claude-structured-output-test",
+          permissionMode: "default",
+          model: "opus",
+        },
+        {
+          type: "assistant",
+          message: { content: [{ type: "text", text: "Working on your answer." }] },
+        },
+        {
+          type: "result",
+          subtype: "success",
+          uuid: "claude-result-test",
+          is_error: false,
+          usage: { input_tokens: 1, output_tokens: 1 },
+          total_cost_usd: 0,
+          ...(options.outputFormat ? { structured_output: { answer: "hello" } } : {}),
+        },
+      ]),
+    );
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    try {
+      const result = await session.run("Answer the question", { outputSchema: schema });
+      expect(queryFactory.mock.calls[0]?.[0].options.outputFormat).toEqual({
+        type: "json_schema",
+        schema,
+      });
+      expect(result.finalText).toBe('{"answer":"hello"}');
+      expect(result.timeline.at(-1)).toMatchObject({
+        type: "assistant_message",
+        text: '{"answer":"hello"}',
+      });
+
+      await session.run("Answer normally");
+      expect(queryFactory.mock.calls[1]?.[0].options.outputFormat).toBeUndefined();
+      expect(queryFactory.mock.calls[1]?.[0].options.resume).toBe("claude-structured-output-test");
+    } finally {
+      await session.close();
+    }
+  });
+
   test("bypasses the shell when spawning Claude Code", async () => {
     let capturedOptions: Options | undefined;
     const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
