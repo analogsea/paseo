@@ -1840,7 +1840,7 @@ test("tracks session cost across turns and preserves ancestor cost after rewind 
   const realSdk = await import("@cursor/sdk");
   const storePath = await mkdtemp(join(tmpdir(), "paseo-cursor-cost-agent-"));
   stores.push(storePath);
-  const cwd = await mkdtemp(join(tmpdir(), "paseo-cursor-cost-agent-cwd-"));
+  const cwd = await mkdtemp(join(await realpath(tmpdir()), "paseo-cursor-cost-agent-cwd-"));
   stores.push(cwd);
 
   const costAgentId = "agent-cost-root";

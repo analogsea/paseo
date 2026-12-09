@@ -1140,7 +1140,7 @@ function tokenLookup(accessToken: string) {
   const directory = mkdtempSync(join(tmpdir(), "claude-profile-token-"));
   tokenDirectories.push(directory);
   writeClaudeCredentials(directory, accessToken);
-  return { claudeHome: directory, home: directory, env: {} };
+  return { claudeHome: directory, home: directory, env: {}, platform: "linux" as const };
 }
 
 it("discovers a Pi OAuth login independently of the CLI login", async () => {
