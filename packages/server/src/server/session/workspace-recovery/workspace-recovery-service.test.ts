@@ -301,7 +301,7 @@ function createGitRepository(): { tempDir: string; repoDir: string } {
 
 async function createBaseRecoveryFixture(
   baseBranch: string | null,
-  options: { bareSource?: boolean } = {},
+  options: { bareSource?: boolean; beforeUnarchive?: () => void } = {},
 ) {
   const { tempDir, repoDir: checkoutDir } = createGitRepository();
   const repoDir = options.bareSource ? join(realpathSync(tempDir), "repo.git") : checkoutDir;
@@ -349,8 +349,15 @@ async function createBaseRecoveryFixture(
     getWorkspace: (id) => registry.get(id),
     getProject: async () => project,
     isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
-    unarchiveWorkspace: async (record) => {
-      await registry.update(record.workspaceId, (value) => ({ ...value, archivedAt: null }));
+    unarchiveWorkspace: async (record, restoredWorktreeManagerPluginId) => {
+      options.beforeUnarchive?.();
+      await registry.update(record.workspaceId, (value) => ({
+        ...value,
+        archivedAt: null,
+        ...(restoredWorktreeManagerPluginId === undefined
+          ? {}
+          : { worktreeManagerPluginId: restoredWorktreeManagerPluginId ?? undefined }),
+      }));
     },
   });
   async function archiveAndRemove(legacy = false) {
@@ -367,6 +374,59 @@ async function createBaseRecoveryFixture(
   }
   return { workspace, registry, service, paseoHome, repoDir, tempDir, archiveAndRemove };
 }
+
+test("restores Git ownership on retry after the first unarchive write fails", async () => {
+  let firstAttempt = true;
+  const fixture = await createBaseRecoveryFixture("main", {
+    beforeUnarchive() {
+      if (!firstAttempt) return;
+      firstAttempt = false;
+      throw new Error("registry write failed");
+    },
+  });
+  const { workspaceId } = fixture.workspace;
+  await fixture.registry.update(workspaceId, (workspace) => ({
+    ...workspace,
+    worktreeManagerPluginId: "disabled-manager",
+  }));
+  await fixture.archiveAndRemove();
+
+  await expect(fixture.service.restore(workspaceId)).rejects.toThrow("registry write failed");
+  expect(existsSync(fixture.workspace.cwd)).toBe(true);
+  expect((await fixture.registry.get(workspaceId))?.worktreeManagerPluginId).toBe(
+    "disabled-manager",
+  );
+
+  await expect(fixture.service.restore(workspaceId)).resolves.toEqual({
+    workspaceId,
+    action: "unarchive",
+  });
+  const restored = await fixture.registry.get(workspaceId);
+  expect(restored).toMatchObject({ archivedAt: null });
+  expect(restored?.worktreeManagerPluginId).toBeUndefined();
+});
+
+test("unarchives an existing directory without a readable worktree marker", async () => {
+  const fixture = await createBaseRecoveryFixture("main");
+  const { workspaceId, cwd } = fixture.workspace;
+  await fixture.registry.update(workspaceId, (workspace) => ({
+    ...workspace,
+    worktreeManagerPluginId: "original-manager",
+  }));
+  await fixture.archiveAndRemove();
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(cwd, "kept.txt"), "existing directory");
+
+  await expect(fixture.service.restore(workspaceId)).resolves.toEqual({
+    workspaceId,
+    action: "unarchive",
+  });
+  expect(await fixture.registry.get(workspaceId)).toMatchObject({
+    archivedAt: null,
+    worktreeManagerPluginId: "original-manager",
+  });
+  expect(readFileSync(join(cwd, "kept.txt"), "utf8")).toBe("existing directory");
+});
 
 test("preserves ordinary checkout behavior when no separate base was recorded", async () => {
   const fixture = await createBaseRecoveryFixture(null);
@@ -814,8 +874,10 @@ describe("recovery approval ownership for shared archived history", () => {
       getWorkspace: (id) => workspaceRegistry.get(id),
       getProject: (id) => projectRegistry.get(id),
       isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
-      unarchiveWorkspace: async (workspace) => {
-        await provisioning.ensureWorkspaceRecordUnarchived(workspace);
+      unarchiveWorkspace: async (workspace, restoredWorktreeManagerPluginId) => {
+        await provisioning.ensureWorkspaceRecordUnarchived(workspace, {
+          restoredWorktreeManagerPluginId,
+        });
       },
     });
 
