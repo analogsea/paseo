@@ -6523,6 +6523,8 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     deliveryStatus: z.literal("queued").optional(),
     /** The queued message ID when admitted to the daemon queue. */
     messageId: z.string().optional(),
+    /** The daemon registered a finish notification for this send. */
+    notifyOnFinish: z.boolean().optional(),
     /** The behavior applied to a queued agent message. */
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
     /** What happens to a queued agent message, and how the sender can change it. */
