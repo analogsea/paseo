@@ -1545,8 +1545,6 @@ export class Session {
               agentStorage: this.agentStorage,
               logger: this.sessionLogger,
             }),
-          reloadAgentSession: (agentId, overrides) =>
-            this.agentManager.reloadAgentSession(agentId, overrides),
           sendSpokenInput: async (agentId, text) => {
             await this.handleSendAgentMessage(
               agentId,

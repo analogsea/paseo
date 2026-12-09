@@ -37,9 +37,15 @@ export interface PaseoToolDefinition extends PaseoToolConfig {
   handler: (input: unknown, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>;
 }
 
+export interface BoundVoicePlayback {
+  isActive(): boolean;
+  play(text: string, signal: AbortSignal): Promise<void>;
+}
+
 export interface PaseoToolCatalog {
   tools: ReadonlyMap<string, PaseoToolDefinition>;
   getTool(name: string): PaseoToolDefinition | undefined;
+  bindVoicePlayback?(): BoundVoicePlayback;
   executeTool(
     name: string,
     input: unknown,
@@ -50,7 +56,6 @@ export interface PaseoToolCatalog {
 export interface PaseoToolRuntimeContext {
   callerAgentId?: string;
   paseoToolPolicy?: ProviderPaseoToolsPolicy;
-  enableVoiceTools?: boolean;
   voiceOnly?: boolean;
 }
 

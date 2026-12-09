@@ -14,10 +14,8 @@ import {
   type DictationStreamOutboundMessage,
 } from "../../dictation/dictation-stream-manager.js";
 import { createVoiceTurnController, type VoiceTurnController } from "./voice-turn-controller.js";
-import { buildVoiceModeSystemPrompt, stripVoiceModeSystemPrompt } from "../../voice-config.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "../../voice-types.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
-import type { AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import type { LocalSpeechModelId } from "../../speech/providers/local/models.js";
 import { toResolver, type Resolvable } from "../../speech/provider-resolver.js";
 import type { SpeechReadinessSnapshot, SpeechReadinessState } from "../../speech/speech-runtime.js";
@@ -33,10 +31,6 @@ const MIN_STREAMING_SEGMENT_BYTES = Math.round(
 const AgentIdSchema = z.guid();
 
 type ProcessingPhase = "idle" | "transcribing";
-
-interface VoiceModeBaseConfig {
-  systemPrompt?: string;
-}
 
 interface AudioBufferState {
   chunks: Buffer[];
@@ -122,10 +116,6 @@ function convertPCMToWavBuffer(
 export interface VoiceSessionHost {
   emit(msg: SessionOutboundMessage): void;
   loadAgent(agentId: string): Promise<ManagedAgent>;
-  reloadAgentSession(
-    agentId: string,
-    overrides: Partial<AgentSessionConfig>,
-  ): Promise<ManagedAgent>;
   sendSpokenInput(agentId: string, text: string): Promise<void>;
   interruptAgentIfRunning(agentId: string): Promise<void>;
   hasActiveAgentRun(agentId: string | null): boolean;
@@ -210,7 +200,6 @@ export class VoiceSession {
   private voiceModeAgentId: string | null = null;
   private voiceModeChange: Promise<void> = Promise.resolve();
   private voiceActivation: AbortController | null = null;
-  private voiceModeBaseConfig: VoiceModeBaseConfig | null = null;
 
   constructor(options: VoiceSessionOptions) {
     const { host, logger, sessionId, sttLanguage, tts, stt, voice, voiceBridge, dictation } =
@@ -393,7 +382,7 @@ export class VoiceSession {
             },
             "set_voice_mode disabling previous active voice agent",
           );
-          await this.disableVoiceModeForActiveAgent(true);
+          await this.disableVoiceModeForActiveAgent();
         }
 
         if (!this.isVoiceMode || this.voiceModeAgentId !== normalizedAgentId) {
@@ -404,7 +393,7 @@ export class VoiceSession {
           const refreshedAgentId = await this.enableVoiceModeForAgent(normalizedAgentId);
           this.voiceModeAgentId = refreshedAgentId;
           if (this.closed) {
-            await this.disableVoiceModeForActiveAgent(true);
+            await this.disableVoiceModeForActiveAgent();
             return;
           }
           this.sessionLogger.info(
@@ -423,6 +412,7 @@ export class VoiceSession {
           "set_voice_mode voice turn controller started",
         );
         this.isVoiceMode = !this.closed;
+        this.publishVoiceCallerContext();
         this.sessionLogger.info(
           {
             agentId: this.voiceModeAgentId,
@@ -449,7 +439,7 @@ export class VoiceSession {
         { agentId: this.voiceModeAgentId, elapsedMs: Date.now() - startedAt },
         "set_voice_mode disabling active voice mode",
       );
-      await this.disableVoiceModeForActiveAgent(true);
+      await this.disableVoiceModeForActiveAgent();
       this.isVoiceMode = false;
       this.sessionLogger.info({ elapsedMs: Date.now() - startedAt }, "Voice mode disabled");
       if (requestId) {
@@ -495,9 +485,17 @@ export class VoiceSession {
     }
   }
 
+  private publishVoiceCallerContext(): void {
+    if (!this.isVoiceMode || !this.voiceModeAgentId) return;
+    this.registerVoiceCallerContext?.(this.voiceModeAgentId, {
+      childAgentDefaultLabels: {},
+      allowCustomCwd: false,
+    });
+  }
+
   private async rollbackFailedVoiceActivation(enabled: boolean): Promise<void> {
     if (enabled && !this.isVoiceMode && this.voiceModeAgentId) {
-      await this.disableVoiceModeForActiveAgent(true);
+      await this.disableVoiceModeForActiveAgent();
     }
   }
 
@@ -519,72 +517,30 @@ export class VoiceSession {
       "enableVoiceModeForAgent.ensureAgentLoaded.done",
     );
 
-    this.registerVoiceBridgeForAgent(agentId);
-
-    const baseConfig: VoiceModeBaseConfig = {
-      systemPrompt: stripVoiceModeSystemPrompt(existing.config.systemPrompt),
-    };
-    this.voiceModeBaseConfig = baseConfig;
-    const refreshOverrides: Partial<AgentSessionConfig> = {
-      systemPrompt: buildVoiceModeSystemPrompt(baseConfig.systemPrompt, true),
-    };
-
-    try {
-      this.sessionLogger.info(
-        { agentId, elapsedMs: Date.now() - startedAt },
-        "enableVoiceModeForAgent.reloadAgentSession.start",
-      );
-      const refreshed = await this.host.reloadAgentSession(agentId, refreshOverrides);
-      this.sessionLogger.info(
-        { agentId, refreshedAgentId: refreshed.id, elapsedMs: Date.now() - startedAt },
-        "enableVoiceModeForAgent.reloadAgentSession.done",
-      );
-      if (
-        existing.provider === "cursor-sdk" &&
-        !refreshed.session?.capabilities.supportsVoicePlayback
-      ) {
-        await this.disableVoiceModeForActiveAgent(true, agentId);
-        throw new Error("Voice playback is unavailable for this Cursor SDK session.");
-      }
-      return refreshed.id;
-    } catch (error) {
-      if (this.voiceActivation) await this.disableVoiceModeForActiveAgent(false, agentId);
-      throw error;
+    if (
+      existing.provider === "cursor-sdk" &&
+      !existing.session?.capabilities.supportsVoicePlayback
+    ) {
+      throw new Error("Voice playback is unavailable for this Cursor SDK session.");
     }
+    this.registerVoiceBridgeForAgent(agentId);
+    return existing.id;
   }
 
-  private async disableVoiceModeForActiveAgent(
-    restoreAgentConfig: boolean,
-    agentId = this.voiceModeAgentId,
-  ): Promise<void> {
+  private async disableVoiceModeForActiveAgent(agentId = this.voiceModeAgentId): Promise<void> {
     this.isVoiceMode = false;
     const activation = this.voiceActivation;
     activation?.abort();
+    if (agentId && activation) this.unregisterVoiceCallerContext?.(agentId);
     this.ttsManager.cancelPendingPlaybacks("voice mode disabled");
 
     try {
       await this.stopVoiceTurnController();
-      if (agentId && restoreAgentConfig && this.voiceModeBaseConfig) {
-        try {
-          await this.host.reloadAgentSession(agentId, {
-            systemPrompt: buildVoiceModeSystemPrompt(this.voiceModeBaseConfig.systemPrompt, false),
-          });
-        } catch (error) {
-          this.sessionLogger.warn(
-            { err: error, agentId },
-            "Failed to restore agent config while disabling voice mode",
-          );
-        }
-      }
     } finally {
-      // Keep the source's registration until its reload is done, so a second
-      // source cannot acquire the agent while the old configuration is restoring.
       if (agentId && activation && this.voiceActivation === activation) {
         this.unregisterVoiceSpeakHandler?.(agentId);
-        this.unregisterVoiceCallerContext?.(agentId);
         this.voiceActivation = null;
       }
-      this.voiceModeBaseConfig = null;
       this.voiceModeAgentId = null;
     }
   }
@@ -1130,11 +1086,6 @@ export class VoiceSession {
     });
 
     this.voiceActivation = activation;
-    this.registerVoiceCallerContext?.(agentId, {
-      childAgentDefaultLabels: {},
-      allowCustomCwd: false,
-      enableVoiceTools: true,
-    });
   }
 
   /**
@@ -1384,7 +1335,7 @@ export class VoiceSession {
     if (failures.length) throw new AggregateError(failures, "Voice input cleanup failed");
   }
 
-  /** Restore the agent only after the caller has drained its in-flight requests. */
+  /** Release the voice bridge after the caller has drained its in-flight requests. */
   async cleanup(): Promise<void> {
     try {
       this.cancel();
@@ -1392,7 +1343,7 @@ export class VoiceSession {
       try {
         await this.stopVoiceTurnController();
       } finally {
-        await this.disableVoiceModeForActiveAgent(true);
+        await this.disableVoiceModeForActiveAgent();
         this.isVoiceMode = false;
       }
     }

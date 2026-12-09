@@ -152,6 +152,7 @@ import { PASEO_MCP_SERVER_NAME, stripLegacyInternalPaseoMcpServer } from "./runt
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
+import { stripVoiceModeSystemPrompt } from "../voice-config.js";
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
@@ -867,6 +868,11 @@ function normalizePersistenceForConfig(
     daemonAppendSystemPrompt: _daemonAppendSystemPrompt,
     ...metadata
   } = handle.metadata ?? {};
+  if (typeof metadata.systemPrompt === "string") {
+    const systemPrompt = stripVoiceModeSystemPrompt(metadata.systemPrompt);
+    if (systemPrompt === undefined) delete metadata.systemPrompt;
+    else metadata.systemPrompt = systemPrompt;
+  }
   return {
     ...handle,
     metadata: {
@@ -2555,7 +2561,7 @@ export class AgentManager {
   }
 
   // Hot-reload an active agent session with config overrides. By default the
-  // in-memory timeline is preserved (used for voice-mode toggles and similar
+  // in-memory timeline is preserved (used for explicit launch changes and similar
   // config swaps). When `rehydrateFromDisk` is set, the timeline is wiped so a
   // new epoch is minted and provider history is re-streamed — this is what the
   // user-facing "Reload agent" action wants when the on-disk session was
@@ -7618,6 +7624,8 @@ export class AgentManager {
     options: NormalizeConfigOptions = {},
   ): Promise<AgentSessionConfig> {
     const normalized: AgentSessionConfig = { ...this.withConvertedOptions(config) };
+    // Older daemons saved voice guidance into the prompt. Drop it before opening the provider.
+    normalized.systemPrompt = stripVoiceModeSystemPrompt(normalized.systemPrompt);
 
     // Always resolve cwd to absolute path for consistent history file lookup
     if (normalized.cwd) {

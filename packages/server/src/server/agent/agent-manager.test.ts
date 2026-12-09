@@ -16714,6 +16714,38 @@ test("an idle-only prompt waits for idle and checks admission before handoff", a
   }
 });
 
+test.each([
+  ["Base prompt\n\n", "Base prompt"],
+  ["", undefined],
+])("strips stored voice instructions before resume (%j)", async (basePrompt, expected) => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-legacy-voice-prompt-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const client = new TestAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const systemPrompt = `${basePrompt}<paseo_voice_mode>Legacy voice guidance</paseo_voice_mode>`;
+  const handle: AgentPersistenceHandle = {
+    provider: "codex",
+    sessionId: "legacy-voice-prompt-test",
+    metadata: { cwd, systemPrompt },
+  };
+  try {
+    const agent = await manager.resumeAgentFromPersistence(handle, { cwd, systemPrompt });
+    expect(client.resumeOverrides.at(-1)?.systemPrompt).toBe(expected);
+    const stored = await storage.get(agent.id);
+    expect(stored?.config.systemPrompt).toBe(expected);
+    const persisted = stored?.persistence;
+    if (!persisted) throw new Error("Expected a persisted conversation");
+    expect(persisted.metadata?.systemPrompt).toBe(expected);
+    await manager.closeAgent(agent.id);
+
+    await manager.resumeAgentFromPersistence(persisted, { cwd }, agent.id);
+    expect(client.resumeOverrides.at(-1)?.systemPrompt).toBe(expected);
+    await manager.closeAgent(agent.id);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("plugin instructions are recomputed for each launch without changing saved config", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-plugin-prompt-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
