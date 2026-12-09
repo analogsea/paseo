@@ -13,7 +13,9 @@ import type { AgentSession } from "../../agent-sdk-types.js";
 const SESSION_ID = "session-1";
 
 /** Claude Code replies to a turn either with an assistant message or with nothing at all. */
-type TurnOutcome = { assistantMessageId: string; subagentMessageId?: string } | "no-response";
+type TurnOutcome =
+  | { assistantMessageId: string; subagentMessageId?: string; structuredOutput?: object }
+  | "no-response";
 
 function initMessage(): Record<string, unknown> {
   return {
@@ -144,7 +146,10 @@ function createConversation(
         if (outcome.subagentMessageId) {
           enqueue(subagentReply(outcome.subagentMessageId));
         }
-        enqueue(successResult());
+        enqueue({
+          ...successResult(),
+          ...(outcome.structuredOutput ? { structured_output: outcome.structuredOutput } : {}),
+        });
       }
       closedRef.value = true;
       wake();
@@ -347,6 +352,101 @@ describe("Claude rewind after a turn whose last assistant message came from a su
     }
 
     expect(rewindSdk.recordedForks).toEqual([{ upToMessageId: "assistant-1" }]);
+  });
+});
+
+describe("Claude rewind after a structured reply", () => {
+  test.each(["live", "restored"] as const)("keeps the output attachment (%s)", async (source) => {
+    const configDir = mkdtempSync(path.join(tmpdir(), "claude-rewind-structured-"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
+    const answer = { answer: "ready" };
+    const conversation = createConversation(
+      [
+        { assistantMessageId: "assistant-1", structuredOutput: answer },
+        { assistantMessageId: "assistant-2", structuredOutput: { answer: "later" } },
+      ],
+      { inPlaceRewind: "accept" },
+    );
+    const rewindSdk = new FakeClaudeSdk();
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: conversation.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+      rewindSdk,
+    });
+    const config = { provider: "claude", cwd: process.cwd(), model: "claude-sonnet-4-6" };
+    let session: AgentSession | undefined;
+    try {
+      let firstUserId = "user-1";
+      let secondUserId = "user-2";
+      if (source === "live") {
+        session = await client.createSession(config);
+        const outputSchema = { type: "object" };
+        await session.run("First question", { outputSchema });
+        await session.run("Second question", { outputSchema });
+        [firstUserId, secondUserId] = conversation.userMessageIds;
+      }
+
+      const projectDir = await claudeProjectDir(process.cwd(), { configDir });
+      mkdirSync(projectDir, { recursive: true });
+      const entries = [
+        { ...userEcho(firstUserId), parentUuid: null },
+        {
+          ...assistantReply("assistant-1"),
+          parentUuid: firstUserId,
+          message: {
+            role: "assistant",
+            content: [{ type: "tool_use", id: "tool-1", name: "StructuredOutput", input: answer }],
+          },
+        },
+        {
+          ...userEcho("carrier-1"),
+          parentUuid: "assistant-1",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "tool-1", content: "Structured output captured" },
+            ],
+          },
+        },
+        {
+          type: "attachment",
+          uuid: "structured-1",
+          parentUuid: "carrier-1",
+          attachment: { type: "structured_output", data: answer, toolUseID: "tool-1" },
+        },
+        { ...userEcho(secondUserId), parentUuid: "structured-1" },
+        { ...assistantReply("assistant-2"), parentUuid: secondUserId },
+      ];
+      writeFileSync(
+        path.join(projectDir, `${SESSION_ID}.jsonl`),
+        entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""),
+      );
+
+      if (!session) {
+        session = await client.resumeSession({ provider: "claude", sessionId: SESSION_ID }, config);
+        const history = [];
+        for await (const event of session.streamHistory()) history.push(event);
+        expect(history).toContainEqual(
+          expect.objectContaining({
+            type: "timeline",
+            item: {
+              type: "assistant_message",
+              messageId: "structured-1",
+              text: '{"answer":"ready"}',
+            },
+          }),
+        );
+      }
+
+      await session.revertConversation?.({ messageId: secondUserId });
+      expect(conversation.inPlaceRewinds).toEqual([]);
+      expect(rewindSdk.recordedForks).toEqual([{ upToMessageId: "structured-1" }]);
+    } finally {
+      await session?.close();
+      vi.unstubAllEnvs();
+      rmSync(configDir, { recursive: true, force: true });
+    }
   });
 });
 

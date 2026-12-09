@@ -8027,6 +8027,17 @@ export class AgentManager {
     }
   }
 
+  supportsNativeStructuredOutput(provider: AgentProvider): boolean {
+    const adapter = this.adapterOf(provider);
+    return adapter === "claude" || adapter === "codex" || adapter === "opencode";
+  }
+
+  getNativeStructuredOutputProviders(): AgentProvider[] {
+    return this.getConfiguredProviderIds().filter((provider) =>
+      this.supportsNativeStructuredOutput(provider),
+    );
+  }
+
   private getConfiguredProviderIds(): AgentProvider[] {
     return Array.from(new Set([...this.providerEnabled.keys(), ...this.clients.keys()]));
   }

@@ -35,6 +35,8 @@ describe("getStructuredAgentResponse", () => {
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain("Previous response was invalid");
     expect(prompts[1]).toContain("Invalid JSON");
+    expect(prompts[1]).not.toContain("Provide a title");
+    expect(prompts[1]).not.toContain("JSON Schema:");
   });
 
   it("retries on schema mismatch with validation errors", async () => {
@@ -52,6 +54,25 @@ describe("getStructuredAgentResponse", () => {
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain("validation errors");
     expect(prompts[1]).toContain("count");
+    expect(prompts[1]).not.toContain("Provide a count");
+    expect(prompts[1]).not.toContain("JSON Schema:");
+  });
+
+  it("checks the provider's native reply without sending schema scaffolding or retrying", async () => {
+    const schema = z.object({ count: z.number() });
+    const { caller, prompts } = createScriptedCaller(['{"count":"nope"}', '{"count":2}']);
+
+    await expect(
+      getStructuredAgentResponse({
+        caller,
+        prompt: "Provide a count",
+        schema,
+        native: true,
+      }),
+    ).rejects.toMatchObject({
+      validationErrors: [expect.stringContaining("count")],
+    });
+    expect(prompts).toEqual(["Provide a count"]);
   });
 
   it("fails after maxRetries with last response and validation errors", async () => {

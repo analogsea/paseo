@@ -4565,6 +4565,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(agentOrchestrationParity): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         agentOrchestrationParity: z.boolean().optional(),
         verifyAgentLaunchSettings: z.boolean().optional(),
+        nativeStructuredOutputProviders: z.array(AgentProviderSchema).optional(),
         // COMPAT(scheduleCliParity): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         scheduleCliParity: z.boolean().optional(),
         // COMPAT(scheduleCallerArchiveOnFinish): added in v0.27.0, remove after 2027-11-14.
