@@ -16,7 +16,6 @@ import {
 import {
   DATA_ROOT,
   ACTIVE_PROFILE,
-  REPOSITORY,
   RELEASE_MANIFEST_ASSET,
   RELEASE_SIGNATURE_ASSET,
   NIX_RELEASE_PUBLIC_KEY,
@@ -63,7 +62,10 @@ import {
   verifiedDesktopReleaseForTag,
   verifyDesktopReleaseBytes,
 } from "./desktop-release.mjs";
-import { discoverVerifiedForkRelease } from "../packages/protocol/src/fork-release-discovery.ts";
+import {
+  discoverVerifiedForkRelease,
+  FORK_RELEASE_GITHUB_REPOSITORY,
+} from "../packages/protocol/src/fork-release-discovery.ts";
 import {
   assertLinuxLauncherOwnership,
   syncLinuxLauncher,
@@ -152,7 +154,7 @@ export function macArtifact(manifest) {
   );
 }
 
-const RELEASES = `https://github.com/${REPOSITORY}/releases`;
+const RELEASES = `https://github.com/${FORK_RELEASE_GITHUB_REPOSITORY}/releases`;
 const MAX_METADATA_BYTES = 1024 * 1024;
 const METADATA_TIMEOUT_MS = 30_000;
 const ARCHIVE_TIMEOUT_MS = 30 * 60_000;
@@ -191,7 +193,7 @@ export async function resolveLatestTag(fetchOnce = fetch) {
   if (![301, 302, 303, 307, 308].includes(response.status))
     throw httpFailure("the latest release", response);
   const location = new URL(response.headers.get("location") ?? "", `${RELEASES}/latest`);
-  const prefix = `/${REPOSITORY}/releases/tag/`;
+  const prefix = `/${FORK_RELEASE_GITHUB_REPOSITORY}/releases/tag/`;
   assert.ok(
     location.origin === "https://github.com" &&
       location.pathname.startsWith(prefix) &&

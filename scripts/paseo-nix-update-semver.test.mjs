@@ -163,8 +163,8 @@ async function assertSignedReleaseVerification(manifest) {
   assert.equal(latest.tag, manifest.releaseTag);
   assert.deepEqual(latest.manifest, manifest);
   assert.deepEqual(fetched, [
-    `https://github.com/iExalt/paseo/releases/download/${manifest.releaseTag}/paseo-release-manifest.json`,
-    `https://github.com/iExalt/paseo/releases/download/${manifest.releaseTag}/paseo-release-manifest.sig`,
+    `https://github.com/analogsea/paseo/releases/download/${manifest.releaseTag}/paseo-release-manifest.json`,
+    `https://github.com/analogsea/paseo/releases/download/${manifest.releaseTag}/paseo-release-manifest.sig`,
   ]);
   const fallback = await latestVerifiedRelease({
     resolveTag: async () => "paseo-v9.9.9",
@@ -197,18 +197,20 @@ test("latest release resolves through the non-API redirect and reports rate limi
   const redirect =
     (location, status = 302) =>
     async (url, init) => {
-      assert.equal(url, "https://github.com/iExalt/paseo/releases/latest");
+      assert.equal(url, "https://github.com/analogsea/paseo/releases/latest");
       assert.equal(init.redirect, "manual");
       return new Response(null, { status, headers: location ? { location } : {} });
     };
   assert.equal(
-    await resolveLatestTag(redirect("https://github.com/iExalt/paseo/releases/tag/paseo-v0.1.3")),
+    await resolveLatestTag(
+      redirect("https://github.com/analogsea/paseo/releases/tag/paseo-v0.1.3"),
+    ),
     "paseo-v0.1.3",
   );
   for (const location of [
-    "https://github.com/iExalt/paseo/releases/tag/v0.1.3",
-    "https://github.com/iExalt/paseo/releases/tag/ci-upgrade-fixtures-v0.1.0",
-    "https://example.com/iExalt/paseo/releases/tag/paseo-v0.1.3",
+    "https://github.com/analogsea/paseo/releases/tag/v0.1.3",
+    "https://github.com/analogsea/paseo/releases/tag/ci-upgrade-fixtures-v0.1.0",
+    "https://example.com/analogsea/paseo/releases/tag/paseo-v0.1.3",
     "https://github.com/other/paseo/releases/tag/paseo-v0.1.3",
   ])
     await assert.rejects(resolveLatestTag(redirect(location)), /latest (GitHub )?release/i);

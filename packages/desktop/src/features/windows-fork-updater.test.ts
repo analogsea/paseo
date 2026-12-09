@@ -156,7 +156,7 @@ describe("actual NSIS fork provider and download orchestration", () => {
     expect(files?.length).toBe(1);
     expect(f.download).toHaveBeenCalledOnce();
     expect(f.download.mock.calls[0][0].href).toContain(
-      "/iExalt/paseo/releases/download/paseo-v1.2.4/paseo-1.2.4-windows-x64.exe",
+      "/analogsea/paseo/releases/download/paseo-v1.2.4/paseo-1.2.4-windows-x64.exe",
     );
     await f.prepare("1.2.4");
     expect(f.updater.autoInstallOnAppQuit).toBe(false);
@@ -266,13 +266,13 @@ describe("Windows signed release discovery", () => {
       vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
         requests.push(url);
-        if (url === "https://github.com/iExalt/paseo/releases/latest") {
+        if (url === "https://github.com/analogsea/paseo/releases/latest") {
           return new Response(null, {
             status: 302,
-            headers: { location: "https://github.com/iExalt/paseo/releases/tag/paseo-v1.2.9" },
+            headers: { location: "https://github.com/analogsea/paseo/releases/tag/paseo-v1.2.9" },
           });
         }
-        if (url === "https://api.github.com/repos/iExalt/paseo/releases?per_page=6&page=1") {
+        if (url === "https://api.github.com/repos/analogsea/paseo/releases?per_page=6&page=1") {
           return new Response(JSON.stringify(releaseList));
         }
         const file = files.get(url.split("/").at(-1)!);
