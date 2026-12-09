@@ -121,6 +121,8 @@ paseo run --provider codex --output-schema '{"type":"object","properties":{"summ
 
 当一个已有的 Paseo Agent 运行同样的命令时，Paseo 会通过 `PASEO_AGENT_ID` 识别它。如果没有显式指定位置，新的 Agent 会成为它在同一工作区中的子 Agent。`--workspace` 可以把这个子 Agent 放到其他地方，而不改变它的父 Agent。
 
+使用 `--new-workspace` 时，可以通过 `--project <id>` 选择项目，并用 `--no-background` 让新工作区可见。
+
 使用 `--output-schema` 只返回符合 schema 的 JSON 输出。你可以传入 schema 文件路径，或内联的 JSON schema 对象。此模式不能与 `--no-wait` 一起使用。
 
 `run` 和 `send` 都接受一个提示词来源：位置参数文本、`--prompt <text>` 或 `--prompt-file <path>`。使用 `--prompt-file -` 显式读取 UTF-8 stdin；不会自动读取 stdin。例如：`paseo run --provider codex --prompt-file task.md --no-wait --json`。

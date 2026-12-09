@@ -701,6 +701,7 @@ export interface CreateAgentOptions {
 }
 
 export interface AgentManagerOptions {
+  resolveWorkspaceProjectId?: (workspaceId: string) => Promise<string | undefined>;
   resolveCursorSkillRoots?: (target: CursorSkillTarget) => Promise<CursorSkillRoot[]>;
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
@@ -1145,20 +1146,24 @@ function agentEntityData(source?: { labels?: Record<string, string>; metadata?: 
 
 // PASEO_WORKSPACE_ID lets an agent rename or archive its own workspace; several workspaces can
 // share one cwd, so the agent can't work it out from PASEO_AGENT_CWD.
-function agentIdentityEnv({
+async function agentIdentityEnv({
   agentId,
   cwd,
   opening,
+  resolveProjectId,
 }: {
   agentId: string;
   cwd: string;
   opening: { workspaceId?: string | null } | undefined;
-}): Record<string, string> {
+  resolveProjectId?: (workspaceId: string) => Promise<string | undefined>;
+}): Promise<Record<string, string>> {
   const workspaceId = opening?.workspaceId;
+  const projectId = workspaceId ? await resolveProjectId?.(workspaceId) : undefined;
   return {
     PASEO_AGENT_ID: agentId,
     PASEO_AGENT_CWD: cwd,
     ...(workspaceId ? { PASEO_WORKSPACE_ID: workspaceId } : {}),
+    ...(resolveProjectId ? { PASEO_PROJECT_ID: projectId ?? "" } : {}),
   };
 }
 
@@ -1523,6 +1528,7 @@ export class AgentManager {
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
   private readonly paseoToolPolicies = new Map<string, ProviderPaseoToolsPolicy | undefined>();
+  private readonly resolveWorkspaceProjectId: AgentManagerOptions["resolveWorkspaceProjectId"];
   private readonly resolvePaseoToolPolicy: (
     provider: AgentProvider,
   ) => ProviderPaseoToolsPolicy | undefined;
@@ -1620,6 +1626,7 @@ export class AgentManager {
     this.onAgentAttention = options?.onAgentAttention;
     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
     this.configurePaseoTools(options);
+    this.resolveWorkspaceProjectId = options.resolveWorkspaceProjectId;
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
@@ -10249,7 +10256,12 @@ export class AgentManager {
     const exposePaseoCli = this.shouldExposePaseoCli(client.provider, paseoToolPolicy);
     const launchEnv: Record<string, string> = {
       ...env,
-      ...agentIdentityEnv({ agentId, cwd, opening }),
+      ...(await agentIdentityEnv({
+        agentId,
+        cwd,
+        opening,
+        resolveProjectId: this.resolveWorkspaceProjectId,
+      })),
     };
     if (exposePaseoCli && this.paseoHome) {
       launchEnv.PASEO_HOME = this.paseoHome;
