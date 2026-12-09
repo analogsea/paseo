@@ -42,9 +42,10 @@ function deferred<T>() {
 
 test("model preflight rejects both run commands without provisioning, and fails open on catalog errors", async () => {
   const clients = createTestAgentClients();
-  const checkModelAvailability = vi.fn(async ({ model }: { model: string }) => {
+  const checkModelAvailability = vi.fn(async ({ model, cwd }: { model: string; cwd: string }) => {
     if (model === "catalog-offline") throw new Error("model/list unavailable");
-    return model === "known-model"
+    const correctlyPlaced = model === "nested-model" && cwd.endsWith("/nested");
+    return model === "known-model" || correctlyPlaced
       ? { available: true as const }
       : { available: false as const, models: ["known-model", "another-model"] };
   });
@@ -103,6 +104,22 @@ test("model preflight rejects both run commands without provisioning, and fails 
     const known = await launch(["run"], "known-model");
     expect(JSON.parse(known.stdout)).toMatchObject({ model: "known-model" });
     expect(known.stderr).not.toContain("Could not verify model");
+
+    const nested = join(daemon.staticDir, "nested");
+    await mkdir(nested);
+    const parent = await daemon.daemon.agentManager.createAgent(
+      { provider: "codex", cwd: nested },
+      undefined,
+      { workspaceId: JSON.parse(known.stdout).workspaceId },
+    );
+    await expect(
+      client.createAgent({
+        provider: "codex",
+        model: "nested-model",
+        cwd: daemon.staticDir,
+        callerAgentId: parent.id,
+      }),
+    ).resolves.toMatchObject({ cwd: nested, model: "nested-model" });
 
     const offline = await launch(["agent", "run"], "catalog-offline");
     expect(JSON.parse(offline.stdout)).toMatchObject({ model: "catalog-offline" });

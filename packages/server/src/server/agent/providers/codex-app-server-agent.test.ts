@@ -1,7 +1,15 @@
 import { describe, expect, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { type Dirent, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  type Dirent,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -292,52 +300,58 @@ describe("Codex file-change approvals", () => {
 
 describe("Codex model availability", () => {
   test.each([
-    { model: "native-hidden", available: true },
-    { model: "configured", available: true },
-    { model: "missing", available: false },
-  ])("checks $model against the complete ChatGPT catalog", async ({ model, available }) => {
-    const appServer = createFakeCodexAppServer({
-      "account/read": () => ({ account: { type: "chatgpt" } }),
-      "config/read": () => ({ config: { model_provider: "openai", model: "configured" } }),
-      "account/rateLimits/read": () => ({ rateLimits: {} }),
-      "model/list": (params) =>
-        (params as { cursor?: string }).cursor
-          ? { data: [{ id: "hidden-id", model: "native-hidden" }] }
-          : { data: [{ id: "visible-id" }], nextCursor: "second-page" },
-    });
-    const provider = createProviderWithFakeAppServer(appServer);
-    const context = {
-      signal: new AbortController().signal,
-      runActivity: <T>(_name: string, operation: () => Promise<T>) => operation(),
-    };
-    expect(await provider.checkModelAvailability({ cwd: "/workspace", model }, context)).toEqual(
-      available ? { available } : { available, models: ["visible-id", "hidden-id"] },
-    );
-    expect(appServer.requests()).toContainEqual(
-      expect.objectContaining({ method: "config/read", params: { cwd: "/workspace" } }),
-    );
-    expect(appServer.requests().some(({ method }) => method === "thread/start")).toBe(false);
-  });
-
-  test("does not reject a miss from a catalog returned offline", async () => {
-    const appServer = createFakeCodexAppServer({
-      "account/read": () => ({ account: { type: "chatgpt" } }),
-      "config/read": () => ({ config: {} }),
-      "model/list": () => ({ data: [{ id: "cached-model" }] }),
-      "account/rateLimits/read": () => {
-        throw new Error("account backend unavailable");
-      },
-    });
-    const provider = createProviderWithFakeAppServer(appServer);
-    await expect(
-      provider.checkModelAvailability(
-        { cwd: "/workspace", model: "missing" },
+    { model: "native-hidden", available: true, age: 0 },
+    { model: "configured", available: true, age: 0 },
+    { model: "missing", available: false, age: 0 },
+    { model: "missing", available: undefined, age: 6 * 60_000 },
+    { model: "fallback-miss", available: undefined, age: 0 },
+  ])("checks $model against the ChatGPT catalog at age $age", async ({ model, available, age }) => {
+    const codexHome = mkdtempSync(path.join(tmpdir(), "paseo-codex-catalog-test-"));
+    try {
+      writeFileSync(
+        path.join(codexHome, "models_cache.json"),
+        JSON.stringify({
+          fetched_at: new Date(Date.now() - age).toISOString(),
+          client_version: "0.174.0",
+          identity: "test-account",
+          models: [{ slug: "visible-id" }, { slug: "native-hidden" }],
+        }),
+      );
+      const appServer = createFakeCodexAppServer({
+        initialize: () => ({ userAgent: "codex/0.174.0" }),
+        "account/read": () => ({ account: { type: "chatgpt" } }),
+        "config/read": () => ({ config: { model_provider: "openai", model: "configured" } }),
+        "model/list": (params) => {
+          if (model === "fallback-miss") return { data: [{ id: "visible-id" }] };
+          return (params as { cursor?: string }).cursor
+            ? { data: [{ id: "hidden-id", model: "native-hidden" }] }
+            : { data: [{ id: "visible-id" }], nextCursor: "second-page" };
+        },
+      });
+      const provider = createProviderWithFakeAppServer(appServer, {
+        runtimeSettings: { env: { CODEX_HOME: codexHome } },
+      });
+      const result = provider.checkModelAvailability(
+        { cwd: "/workspace", model },
         {
           signal: new AbortController().signal,
           runActivity: (_name, operation) => operation(),
         },
-      ),
-    ).rejects.toThrow("account backend unavailable");
+      );
+      if (available === undefined) {
+        await expect(result).rejects.toThrow("did not match a current provider catalog");
+      } else {
+        await expect(result).resolves.toEqual(
+          available ? { available } : { available, models: ["visible-id", "hidden-id"] },
+        );
+      }
+      expect(appServer.requests()).toContainEqual(
+        expect.objectContaining({ method: "config/read", params: { cwd: "/workspace" } }),
+      );
+      expect(appServer.requests().some(({ method }) => method === "thread/start")).toBe(false);
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true });
+    }
   });
 
   test("leaves custom gateway models to Codex", async () => {

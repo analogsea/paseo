@@ -26,9 +26,11 @@ interface CreationRequest {
   hasPrompt: boolean;
   exists: (kind: "workspace" | "agent", id: string) => Promise<boolean>;
   validateModel?: () => Promise<string | undefined>;
-  provision?: (
-    workspaceId: string,
-  ) => Promise<{ workspace: WorkspaceDescriptorPayload; setupSkippedReason?: string }>;
+  provision?: (workspaceId: string) => Promise<{
+    workspace: WorkspaceDescriptorPayload;
+    setupSkippedReason?: string;
+    modelValidationWarning?: string;
+  }>;
   createAgent?: (
     agentId: string,
     workspace: WorkspaceDescriptorPayload | undefined,
@@ -164,7 +166,7 @@ export class CreationService {
       if (input.provision && !record.snapshot.workspace) {
         record.inFlight = "workspace";
         await this.write(identity, record);
-        const { workspace, setupSkippedReason } = await input.provision(
+        const { workspace, setupSkippedReason, modelValidationWarning } = await input.provision(
           record.snapshot.workspaceId!,
         );
         record.inFlight = null;
@@ -173,6 +175,7 @@ export class CreationService {
           workspace,
           workspaceId: workspace.id,
           setupSkippedReason,
+          modelValidationWarning,
         });
       }
       if (input.hasAgent && input.createAgent && !record.snapshot.agent) {
@@ -216,7 +219,8 @@ export class CreationService {
       error instanceof Error && "code" in error && typeof error.code === "string"
         ? error.code
         : undefined;
-    const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
+    const rejectedBeforeProvision =
+      code === "directory_not_found" || code === "source_required" || code === "UNKNOWN_MODEL";
     const unknown =
       stage === "prompt" ||
       (stage === "workspace" && !rejectedBeforeProvision) ||

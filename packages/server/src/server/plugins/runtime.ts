@@ -923,6 +923,13 @@ export class PluginRuntime {
     return this.plugins.get(pluginId)?.instanceId === pluginInstanceId;
   }
 
+  hasAgentLaunchHooks(): boolean {
+    return [...this.plugins.values()].some(
+      ({ child, hooks }) =>
+        child && (hooks.includes("agent.create.before") || hooks.includes("agent.open.before")),
+    );
+  }
+
   private sessionOpenPlugins(): SessionOpenPlugin[] {
     return [...this.plugins.values()]
       .filter((loaded) => loaded.child && loaded.hooks.includes("agent.open.before"))

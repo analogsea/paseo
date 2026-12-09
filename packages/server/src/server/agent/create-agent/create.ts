@@ -316,13 +316,7 @@ async function resolveMcpCreateAgent(
     ? requireParentAgent(dependencies.agentManager, input.callerAgentId)
     : null;
   const cwd = resolveMcpInitialCwd(input, parentAgent);
-  const warning = await dependencies.providerSnapshotManager.validateLaunchModel?.({
-    provider,
-    model: resolvedProviderModel.model ?? input.config?.model,
-    cwd,
-    env: input.env,
-  });
-  if (warning) dependencies.logger.warn(warning);
+  await validateMcpLaunchModel(dependencies, input, resolvedProviderModel, cwd);
   const workspaceIntent = {
     notifications: input.notifications,
     background: inheritWorkspaceBackground(input.background, parentAgent),
@@ -405,6 +399,23 @@ function resolveMcpInitialCwd(
     lockedCwd: input.callerContext?.lockedCwd,
     allowCustomCwd: input.callerContext?.allowCustomCwd ?? true,
   });
+}
+
+async function validateMcpLaunchModel(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  providerModel: ResolvedProviderModel,
+  cwd: string,
+): Promise<void> {
+  if (dependencies.agentManager.hasAgentLaunchHooks?.()) return;
+  const warning = await dependencies.providerSnapshotManager.validateLaunchModel?.({
+    provider: providerModel.provider,
+    model: providerModel.model ?? input.config?.model,
+    cwd,
+    env: input.env,
+    placementPending: Boolean(input.worktree),
+  });
+  if (warning) dependencies.logger.warn(warning);
 }
 
 async function resolveMcpProviderCreateConfig(params: {

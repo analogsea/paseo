@@ -757,6 +757,7 @@ export class ProviderSnapshotManager {
     model?: string | null;
     cwd: string;
     env?: Record<string, string>;
+    placementPending?: boolean;
   }): Promise<string | undefined> {
     const model = input.model;
     const definition = this.generation.definitions[input.provider];
@@ -775,6 +776,9 @@ export class ProviderSnapshotManager {
         wait: false,
       });
       if (entry.models?.some((row) => row.id === model || row.aliases?.includes(model))) return;
+      if (input.placementPending) {
+        return `Could not verify model '${model}' before creating the worktree. Continuing with the requested model.`;
+      }
 
       result = await runProviderRefreshWithDeadline({
         label: definition.label,

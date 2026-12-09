@@ -1042,6 +1042,15 @@ interface CodexModel {
   serviceTiers?: CodexServiceTier[];
 }
 
+// Codex reuses a provider catalog for up to five minutes.
+const CODEX_MODEL_CACHE_TTL_MS = 5 * 60_000;
+const CodexModelsCacheSchema = z.object({
+  fetched_at: z.string(),
+  identity: z.string().min(1),
+  client_version: z.string().min(1),
+  models: z.array(z.object({ slug: z.string() })),
+});
+
 const CodexModelListResponseSchema = z.object({
   nextCursor: z.string().nullish(),
   data: z
@@ -8465,11 +8474,11 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   private async startAppServer(
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; onInitialized?: (initialized: unknown) => void } = {},
   ): Promise<CodexAppServerClient> {
     const environment = buildCodexAppServerEnv(this.runtimeSettings);
     const spawn = await this.prepareAppServerSpawn({ environment });
-    const { client } = await codexAppServerStartup.start({
+    const { client, initialized } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(environment),
       spawn,
       createClient: (child) => new CodexAppServerClient(child, this.logger),
@@ -8477,6 +8486,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       logger: this.logger,
       signal: options.signal,
     });
+    options.onInitialized?.(initialized);
     return client;
   }
 
@@ -8670,8 +8680,15 @@ export class CodexAppServerAgentClient implements AgentClient {
     ) {
       return;
     }
+    let version: string | undefined;
     const client = await runProviderRefreshActivity(context, "app-server.start", () =>
-      this.startAppServer({ signal: context.signal }),
+      this.startAppServer({
+        signal: context.signal,
+        onInitialized: (initialized) => {
+          const agent = toObjectRecord(initialized)?.userAgent;
+          if (typeof agent === "string") version = parseCodexVersion(agent)?.join(".");
+        },
+      }),
     );
     let disposePromise: Promise<void> | undefined;
     const dispose = () => (disposePromise ??= client.dispose());
@@ -8696,15 +8713,12 @@ export class CodexAppServerAgentClient implements AgentClient {
       if (account.type !== "chatgpt" || !usesBuiltinCodexCatalog(config)) return;
       if (config.model === input.model) return { available: true };
 
-      const result = await this.findCatalogModel(client, input.model, context);
-      if (!result.available) {
-        // Codex can return bundled or cached rows when offline. Confirm the account
-        // can reach the backend before treating a catalog miss as definitive.
-        await runProviderRefreshActivity(context, "account/rateLimits/read", () =>
-          client.request("account/rateLimits/read", {}),
-        );
-      }
-      return result;
+      return await this.findCatalogModel(
+        client,
+        input.model,
+        { home: resolveCodexHomeDir(environment), version },
+        context,
+      );
     } finally {
       context.signal.removeEventListener("abort", handleAbort);
       await dispose();
@@ -8714,9 +8728,10 @@ export class CodexAppServerAgentClient implements AgentClient {
   private async findCatalogModel(
     client: CodexAppServerClient,
     modelId: string,
+    state: { home: string; version?: string },
     context: ProviderRefreshContext,
   ): Promise<{ available: true } | { available: false; models: string[] }> {
-    const modelIds = new Set<string>();
+    const modelIds = new Map<string, string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
@@ -8727,14 +8742,33 @@ export class CodexAppServerAgentClient implements AgentClient {
       if (!page.data) throw new Error("Codex model/list returned no catalog");
       for (const model of page.data) {
         if (model.id === modelId || model.model === modelId) return { available: true };
-        modelIds.add(model.id);
+        modelIds.set(model.id, model.model ?? model.id);
       }
       cursor = page.nextCursor ?? undefined;
       if (cursor && cursors.has(cursor)) throw new Error("Codex model/list repeated a cursor");
       if (cursor) cursors.add(cursor);
     } while (cursor);
     if (!modelIds.size) throw new Error("Codex model/list returned an empty catalog");
-    return { available: false, models: [...modelIds] };
+
+    // model/list can return bundled or stale rows after a discovery failure. Codex's
+    // disk cache carries the provider catalog and the time its endpoint last verified it.
+    const cached = CodexModelsCacheSchema.parse(
+      JSON.parse(await fs.readFile(path.join(state.home, "models_cache.json"), "utf8")),
+    );
+    const age = Date.now() - Date.parse(cached.fetched_at);
+    const providerSlugs = new Set(cached.models.map((model) => model.slug));
+    const listedSlugs = new Set(modelIds.values());
+    const matchesCatalog =
+      listedSlugs.size === providerSlugs.size &&
+      [...listedSlugs].every((slug) => providerSlugs.has(slug));
+    if (
+      cached.client_version !== state.version ||
+      !matchesCatalog ||
+      !(age >= 0 && age <= CODEX_MODEL_CACHE_TTL_MS)
+    ) {
+      throw new Error("Codex model/list did not match a current provider catalog");
+    }
+    return { available: false, models: [...modelIds.keys()] };
   }
 
   private async fetchModelsFromAppServer(
