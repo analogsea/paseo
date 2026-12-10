@@ -46,6 +46,7 @@ test("release keeps each secret in its job and publishes only release tags", () 
   assert.deepEqual(secrets, {
     resolve: [],
     "macos-build": ["PASEO_NIX_RELEASE_SIGNING_KEY"],
+    "macos-sign": ["PASEO_MACOS_SIGNING_P12", "PASEO_MACOS_SIGNING_PASSWORD"],
     "macos-smoke": [],
     "linux-build": ["PASEO_NIX_RELEASE_SIGNING_KEY"],
     "linux-smoke": [],

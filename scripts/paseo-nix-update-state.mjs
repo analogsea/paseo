@@ -235,6 +235,10 @@ export async function reconcileTransaction(adapters) {
       "Previously activated state disappeared during recovery",
     );
   if (result.switched) await adapters.writeState(result.state);
+  // The native profile can commit before its desktop copy. Keep the journal
+  // until the handoff succeeds so the same command can finish the swap.
+  if (result.switched)
+    await adapters.syncDesktopApp(result.state.current.outputPath, result.state.current);
   await adapters.clearJournal();
   return { ...result, action: journal.action };
 }

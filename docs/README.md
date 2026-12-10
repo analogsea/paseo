@@ -8,7 +8,7 @@ Read the entries relevant to your task before non-trivial work. Fork notes live 
 - [platform-gating.md](platform-gating.md): Platform gates (`isWeb`, `isNative`, Electron, compact layout), Metro platform file extensions and hover on native
 - [writing-docs.md](writing-docs.md): How to write and place docs: integrate, one fact per doc, layers, voice
 - [terminal-worker.md](terminal-worker.md): Terminal worker process: terminals that survive daemon restarts, crashes and upgrades
-- [macos-code-signing.md](macos-code-signing.md): Stable signature for the installed macOS app so privacy grants survive updates; identity, Mac setup, limits
+- [macos-code-signing.md](macos-code-signing.md): Release signing for the macOS app, privacy grants, first upgrade and rollback
 - [upstream/product.md](upstream/product.md): What Paseo is, who it's for, where it's going
 - [upstream/architecture.md](upstream/architecture.md): System design, package layering, WebSocket protocol, agent lifecycle, data flow
 - [upstream/agent-lifecycle.md](upstream/agent-lifecycle.md): Agent states, parent/child relationships, archive semantics, tabs vs archive, subagents track
