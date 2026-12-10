@@ -12,9 +12,16 @@ name="paseo-$VERSION-macos-arm64-app.zip"
 inventory="$dir/paseo-$VERSION-macos-arm64-nix-desktop.json"
 work=$(mktemp -d "$RUNNER_TEMP/sign-app.XXXXXXXX")
 keychain="$work/signing.keychain-db"
+cert="$work/signer.pem"
+trusted=false
 cleanup() {
-  /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  local result=$?
+  if [[ "$trusted" == true ]]; then
+    sudo -n /usr/bin/security remove-trusted-cert -d "$cert" >/dev/null || result=1
+  fi
+  /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || result=1
+  rm -rf "$work" || result=1
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -27,6 +34,17 @@ unset PASEO_MACOS_SIGNING_P12
 unset PASEO_MACOS_SIGNING_PASSWORD
 rm "$work/key.p12"
 /usr/bin/security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$keychain" >/dev/null
+# An imported self-signed identity may be ineligible for codesign on a fresh Mac.
+# Trust only this environment's pinned leaf, for code signing on this runner.
+/usr/bin/security find-certificate -p "$keychain" > "$cert"
+actual=$(/usr/bin/openssl x509 -in "$cert" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+[[ "$actual" == "$pin" ]] || { echo "Imported certificate differs from the release pin" >&2; exit 1; }
+sudo -n /usr/bin/security add-trusted-cert -d -r trustRoot -p codeSign -k "$keychain" "$cert"
+trusted=true
+/usr/bin/security find-identity -v -p codesigning "$keychain" | grep -Fi "$pin" >/dev/null || {
+  echo "Pinned identity is unavailable for code signing in the temporary keychain" >&2
+  exit 1
+}
 app="$work/Paseo.app"
 /usr/bin/ditto "${INPUT_APP:-$OUTPUT_PATH/Applications/Paseo.app}" "$app"
 chmod -R u+w "$app"
