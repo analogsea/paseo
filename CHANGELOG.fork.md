@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.43.0](https://github.com/analogsea/paseo/compare/paseo-v0.42.4...paseo-v0.43.0) (2026-12-10)
+
+
+### Features
+
+* **macos:** sign the desktop app in release CI ([#706](https://github.com/analogsea/paseo/issues/706)) ([49da93a](https://github.com/analogsea/paseo/commit/49da93a8f41ffc82072b16f9df170026ff4b8a86))
+
+
+### Bug Fixes
+
+* **updater:** use the canonical GitHub release repository ([#704](https://github.com/analogsea/paseo/issues/704)) ([96cd6b3](https://github.com/analogsea/paseo/commit/96cd6b31cb61a43bfa624b0dd6968cf8cfd67922))
+
 ## [0.42.4](https://github.com/analogsea/paseo/compare/paseo-v0.42.3...paseo-v0.42.4) (2026-12-09)
 
 
