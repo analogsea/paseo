@@ -1,7 +1,8 @@
 // macOS integration for the Nix updater: the /Applications/Paseo.app copy,
-// LaunchServices registrations and Dock tiles. Every failure here is reported
-// on stderr and never fails or undoes a profile switch.
+// LaunchServices registrations and Dock tiles.
 import assert from "node:assert/strict";
+import { createReadStream } from "node:fs";
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { chmod, lstat, mkdtemp, readFile, readdir, readlink, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -12,16 +13,8 @@ const LSREGISTER =
   "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const STORE_OUTPUT = /^\/nix\/store\/[a-z0-9]{32}-paseo-desktop-[^/\s]+$/;
 
-// The Nix build is signed ad hoc, so macOS ties privacy grants to each build's
-// cdhash. The installed copy is re-signed with this self-signed identity
-// instead, whose requirement stays the same across releases
-// (docs/macos-code-signing.md). nix/paseo-macos-codesign.pem holds its certificate.
-export const SIGNING_IDENTITY = "C19E2ACC7E117CDC6F629D23EACF15A6BA588596";
-export const SIGNED_REQUIREMENT = `identifier "sh.paseo.desktop" and certificate leaf = H"${SIGNING_IDENTITY.toLowerCase()}"`;
 const CODESIGN = "/usr/bin/codesign";
-// A keychain prompt nobody answers must not hold the operation lock forever.
-const CHECK_TIMEOUT_MS = 20_000;
-const SIGNING_TIMEOUT_MS = 120_000;
+const CHECK_TIMEOUT_MS = 120_000;
 
 export const appBundle = (outputPath) => join(outputPath, "Applications", "Paseo.app");
 
@@ -92,7 +85,7 @@ export async function inspectInstalledApp(path) {
 const OWNED_LINK =
   /(^\/nix\/store\/[a-z0-9]{32}-paseo-desktop-[^/]+|\/Paseo\/nix-update\/profile)\/Applications\/Paseo\.app\/?$/;
 
-// `resign` asks to replace a current copy that lacks the stable signature, so
+// Replace a current copy that lacks the release signature, so
 // a copy installed by an older updater picks it up once nothing runs from it.
 export function planAppInstall({
   installed,
@@ -102,7 +95,7 @@ export function planAppInstall({
   resign = false,
 }) {
   if (installed.kind === "directory" && installed.outputPath === activeOutputPath)
-    return resign && !busy ? { action: "install" } : { action: "current" };
+    return resign ? { action: busy ? "defer" : "install" } : { action: "current" };
   const owned =
     installed.kind === "missing" ||
     (installed.kind === "symlink" && OWNED_LINK.test(installed.target)) ||
@@ -135,39 +128,67 @@ const processesInBundle = (bundle) =>
 
 const ditto = (source, destination) => run("/usr/bin/ditto", [source, destination]);
 
-/** Whether the signing identity is in the keychain search list; untrusted identities count. */
-export function hasSigningIdentity() {
-  const result = run("/usr/bin/security", ["find-identity", "-p", "codesigning"], {
-    allowFailure: true,
+/** Check the resource seal, nested signatures, release identity and exact Nix marker. */
+export async function verifyApp(bundle, source, signedApp) {
+  const requirement = signedApp
+    ? `identifier "sh.paseo.desktop" and certificate leaf = H"${signedApp.certificateSha1}"`
+    : 'identifier "sh.paseo.desktop"';
+  run(CODESIGN, ["--verify", "--deep", "--strict", `-R=${requirement}`, bundle], {
     timeout: CHECK_TIMEOUT_MS,
   });
-  return result.status === 0 && result.stdout.toUpperCase().includes(SIGNING_IDENTITY);
-}
-
-/** Whether the bundle already carries the stable signature (shallow check). */
-export function isSignedWithIdentity(bundle) {
-  const result = run(CODESIGN, ["--verify", `-R=${SIGNED_REQUIREMENT}`, bundle], {
-    allowFailure: true,
-    timeout: CHECK_TIMEOUT_MS,
-  });
-  return result.status === 0;
-}
-
-/**
- * Re-signs a staged copy with the stable identity and checks the whole bundle.
- * Returns false when the identity is unavailable; throws when signing fails.
- */
-export function signWithIdentity(bundle) {
-  if (!hasSigningIdentity()) return false;
-  const options = { timeout: SIGNING_TIMEOUT_MS };
-  run(
-    CODESIGN,
-    ["--force", "--deep", "--sign", SIGNING_IDENTITY, "--timestamp=none", bundle],
-    options,
+  if (signedApp) {
+    const { stdout, stderr } = run(CODESIGN, ["-d", "-r-", bundle], { timeout: CHECK_TIMEOUT_MS });
+    assert.ok(
+      (stdout + stderr).split("\n").includes(`designated => ${requirement}`),
+      "Unexpected macOS designated requirement",
+    );
+  }
+  assert.deepEqual(
+    await readFile(join(bundle, NIX_MANAGED_MARKER)),
+    await readFile(join(source, NIX_MANAGED_MARKER)),
+    "Signed app has the wrong Nix output marker",
   );
-  run(CODESIGN, ["--verify", "--deep", "--strict", `-R=${SIGNED_REQUIREMENT}`, bundle], options);
-  return true;
 }
+
+export function validateSignedApp(app, version) {
+  assert.equal(app.name, `paseo-${version}-macos-arm64-app.zip`);
+  assert.match(app.sha256, /^[a-f0-9]{64}$/);
+  assert.match(app.certificateSha1, /^[a-f0-9]{40}$/);
+  assert.notEqual(
+    app.certificateSha1,
+    "c19e2acc7e117cdc6f629d23eacf15a6ba588596",
+    "Retired signing identity",
+  );
+  assert.ok(Number.isSafeInteger(app.bytes) && app.bytes > 0);
+}
+
+async function archiveMatches(file, app) {
+  try {
+    const stat = await lstat(file);
+    if (!stat.isFile() || stat.size !== app.bytes) return false;
+    const digest = createHash("sha256");
+    for await (const chunk of createReadStream(file)) digest.update(chunk);
+    return digest.digest("hex") === app.sha256;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+export function archiveApp(file, app, download) {
+  return {
+    certificateSha1: app.certificateSha1,
+    async extract(destination) {
+      if (!(await archiveMatches(file, app))) {
+        assert.ok(download, "Signed app archive digest or size mismatch");
+        // The download checks both pins before atomically replacing the cache.
+        await download();
+      }
+      run("/usr/bin/ditto", ["-x", "-k", file, destination], { timeout: CHECK_TIMEOUT_MS });
+    },
+  };
+}
+
 // Store files are read-only; the copy must stay deletable by the next update.
 // Mode bits are not part of the code signature.
 export async function makeWritable(path) {
@@ -184,18 +205,11 @@ export async function makeWritable(path) {
     for (const name of await readdir(path)) await makeWritable(join(path, name));
 }
 
-/**
- * Copies `source` beside `destination`, signs the copy with the stable identity
- * when it can, and swaps it in. A copy that fails to sign is discarded and
- * copied again unchanged, so a half-signed bundle is never installed. The old
- * app is moved aside first and restored if the new one cannot take its place,
- * so the path is never left empty. Only call this while nothing runs from
- * `destination`.
- */
+/** Prepare and verify the candidate beside its destination before swapping. */
 export async function installAppCopy(
   source,
   destination,
-  { copy = ditto, sign = signWithIdentity } = {},
+  { copy = ditto, verify = verifyApp, signedApp } = {},
 ) {
   const parent = dirname(destination);
   const prefix = `.${basename(destination)}.staging-`;
@@ -208,25 +222,10 @@ export async function installAppCopy(
   const staged = join(work, basename(destination));
   const aside = join(work, "previous");
   try {
-    await copy(source, staged);
+    if (signedApp) await signedApp.extract(work);
+    else await copy(source, staged);
     await makeWritable(staged);
-    let signed = false;
-    try {
-      signed = await sign(staged);
-      if (!signed)
-        process.stderr.write(
-          `Signing identity ${SIGNING_IDENTITY} is not in the keychain; installing the ad hoc build.\n`,
-        );
-    } catch (error) {
-      warn("Could not sign the app copy; installing the ad hoc build", error);
-      await rm(staged, { recursive: true, force: true });
-      await copy(source, staged);
-      await makeWritable(staged);
-    }
-    if (!signed)
-      process.stderr.write(
-        "macOS privacy grants follow this build only; see docs/macos-code-signing.md.\n",
-      );
+    await verify(staged, source, signedApp);
     let moved = false;
     try {
       await rename(destination, aside);
@@ -373,79 +372,56 @@ export function migrateDockTiles(adapters = dockAdapters) {
 }
 
 /**
- * Whether the installed copy is the active release but lacks the stable
- * signature that the keychain can supply. A failed check means no.
- */
-export async function needsSignature(
-  bundle,
-  activeOutputPath,
-  {
-    inspect = inspectInstalledApp,
-    isSigned = isSignedWithIdentity,
-    canSign = hasSigningIdentity,
-  } = {},
-) {
-  try {
-    const installed = await inspect(bundle);
-    return (
-      installed.kind === "directory" &&
-      installed.outputPath === activeOutputPath &&
-      !isSigned(bundle) &&
-      canSign()
-    );
-  } catch (error) {
-    warn("Could not check the installed app's signature", error);
-    return false;
-  }
-}
-
-/**
  * Makes /Applications/Paseo.app the active release, keeps LaunchServices on the
  * bundle the app launches from, and repoints the Dock at it. Returns the bundle
  * to open.
  */
-export async function syncDesktopApp(activeOutputPath, { waitForQuitMs = 0 } = {}) {
+export async function syncDesktopApp(activeOutputPath, { waitForQuitMs = 0, signedApp } = {}) {
   const active = appBundle(activeOutputPath);
   let launch = active;
   let keep = active;
-  try {
-    const activeMarker = await readMarker(active);
-    let resign = await needsSignature(INSTALLED_APP, activeOutputPath);
-    const plan = async (busy) =>
-      planAppInstall({
-        installed: await inspectInstalledApp(INSTALLED_APP),
-        activeOutputPath,
-        activeMarker,
-        busy,
-        resign,
-      });
-    let decision = await plan(false);
-    if (decision.action === "install") {
-      const deadline = Date.now() + waitForQuitMs;
-      let busy = processesInBundle(INSTALLED_APP).length > 0;
-      while (busy && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        busy = processesInBundle(INSTALLED_APP).length > 0;
-      }
-      decision = await plan(busy);
+  const activeMarker = await readMarker(active);
+  let resign = false;
+  if (signedApp && (await inspectInstalledApp(INSTALLED_APP)).outputPath === activeOutputPath) {
+    try {
+      await verifyApp(INSTALLED_APP, active, signedApp);
+    } catch {
+      resign = true;
     }
-    if (decision.action === "install") {
-      await installAppCopy(active, INSTALLED_APP);
-      // One attempt per run: a copy that could not be signed is still current.
-      resign = false;
-      decision = await plan(false);
-    }
-    if (decision.reason)
-      process.stderr.write(`Left ${INSTALLED_APP} unchanged: ${decision.reason}.\n`);
-    // A deferred copy is still the app the user runs; the restart replaces it.
-    if (decision.action === "current" || decision.action === "defer") {
-      keep = INSTALLED_APP;
-      migrateDockTiles();
-    }
-    if (decision.action === "current") launch = INSTALLED_APP;
-  } catch (error) {
-    warn(`Could not install ${INSTALLED_APP}`, error);
   }
+  const plan = async (busy) =>
+    planAppInstall({
+      installed: await inspectInstalledApp(INSTALLED_APP),
+      activeOutputPath,
+      activeMarker,
+      busy,
+      resign,
+    });
+  let decision = await plan(false);
+  if (decision.action === "install") {
+    const deadline = Date.now() + waitForQuitMs;
+    let busy = processesInBundle(INSTALLED_APP).length > 0;
+    while (busy && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      busy = processesInBundle(INSTALLED_APP).length > 0;
+    }
+    decision = await plan(busy);
+  }
+  if (decision.action === "install") {
+    await installAppCopy(active, INSTALLED_APP, { signedApp });
+    resign = false;
+    decision = await plan(false);
+  }
+  if (decision.reason)
+    process.stderr.write(`Left ${INSTALLED_APP} unchanged: ${decision.reason}.\n`);
+  // A deferred copy is still the app the user runs; the restart replaces it.
+  if (decision.action === "current" || decision.action === "defer") {
+    keep = INSTALLED_APP;
+    migrateDockTiles();
+  }
+  if (decision.action === "current") launch = INSTALLED_APP;
+  if (signedApp && decision.action === "skip") throw new Error(decision.reason);
+  if (signedApp && decision.action === "defer") launch = null;
   syncLaunchServices(keep);
   return launch;
 }
@@ -477,4 +453,17 @@ export function launchDesktopApp(bundle) {
       detached: true,
       stdio: "ignore",
     }).unref();
+}
+
+// A detached restart helper has no terminal. Leave the detail in the updater
+// log and tell the user how to retry without launching an unverified app.
+export function notifyRestartFailure() {
+  run(
+    "/usr/bin/osascript",
+    [
+      "-e",
+      'display notification "Open the active profile updater and run install-app again. Details are in Paseo/nix-update/restart-error.log under Application Support." with title "Paseo could not restart"',
+    ],
+    { allowFailure: true, timeout: 5000 },
+  );
 }

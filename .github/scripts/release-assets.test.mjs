@@ -31,6 +31,7 @@ const published = {
     "paseo-0.18.0-macos-arm64-nix-desktop.delta-from-0.15.0.zst",
     "paseo-0.18.0-macos-arm64-nix-desktop.delta-from-0.16.0.zst",
     "paseo-0.18.0-macos-arm64-nix-desktop.delta-from-0.17.1.zst",
+    "paseo-0.18.0-macos-arm64-app.zip",
     "paseo-0.18.0-macos-arm64-nix-desktop.index.json",
     "paseo-0.18.0-macos-arm64-nix-desktop.json",
     "paseo-0.18.0-macos-arm64-nix-desktop.tar",

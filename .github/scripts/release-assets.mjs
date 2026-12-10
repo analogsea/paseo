@@ -28,6 +28,7 @@ export function releaseAssets(version) {
     desktopManifest: "paseo-desktop-manifest.json",
     desktopSignature: "paseo-desktop-manifest.sig",
     macArchive: `${mac}.tar`,
+    macSignedApp: `paseo-${version}-macos-arm64-app.zip`,
     macClosure: `${mac}.json`,
     macIndex: indexAssetName(`${mac}.tar`),
     apk,

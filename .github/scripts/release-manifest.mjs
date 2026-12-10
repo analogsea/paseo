@@ -140,7 +140,7 @@ export function buildReleaseManifests(
       signingCertificateSha256: env.APK_CERT_SHA256,
     },
   });
-  validateNixArtifactClosure(
+  const macClosure = validateNixArtifactClosure(
     closureBytes,
     {
       ...mac.archive,
@@ -150,6 +150,9 @@ export function buildReleaseManifests(
     },
     { sourceSha: env.SOURCE_SHA, version },
   );
+  const { certificateSha1, ...signedApp } = macClosure.signedApp;
+  assert.match(certificateSha1, /^[a-f0-9]{40}$/);
+  assert.deepEqual(signedApp, describeAsset(names.macSignedApp, read(names.macSignedApp)));
   const signature = signManifest(bytes, env.PASEO_RELEASE_MANIFEST_PRIVATE_KEY, publicPin);
   const installer = read(names.windowsInstaller);
   const desktopBytes = desktopManifestBytes(bytes, {

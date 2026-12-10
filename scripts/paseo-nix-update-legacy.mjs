@@ -114,17 +114,23 @@ export function verifyReleaseManifestBytes(
   return manifest;
 }
 
-export async function withOperationLock(lockPath, operation) {
+export async function withOperationLock(
+  lockPath,
+  operation,
+  { retries = 0, pause = () => new Promise((done) => setTimeout(done, 250)) } = {},
+) {
   let lock;
-  try {
-    lock = await open(lockPath, "wx", 0o600);
-  } catch (error) {
-    if (error?.code === "EEXIST") {
-      fail(
-        `Another Paseo updater command is running, or a stale lock remains at ${lockPath}. Confirm no updater is running before removing a stale lock.`,
-      );
+  for (let attempt = 0; !lock; attempt++) {
+    try {
+      lock = await open(lockPath, "wx", 0o600);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      if (attempt >= retries)
+        fail(
+          `Another Paseo updater command is running, or a stale lock remains at ${lockPath}. Confirm no updater is running before removing a stale lock.`,
+        );
+      await pause();
     }
-    throw error;
   }
   try {
     await lock.writeFile(`${process.pid}\n`);

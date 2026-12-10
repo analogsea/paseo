@@ -245,7 +245,14 @@ test("release build entrypoint signs actual Windows/Linux assets and validates u
         system,
         outputPath: outputs.at(-1),
         provenance: "local-ci-build",
-        ...(system === "aarch64-darwin" ? {} : { outputPaths: outputs }),
+        ...(system === "aarch64-darwin"
+          ? {
+              signedApp: {
+                ...describeAsset(names.macSignedApp, Buffer.from("fixture")),
+                certificateSha1: "c".repeat(40),
+              },
+            }
+          : { outputPaths: outputs }),
         closure: outputs
           .map((path) => ({
             path,
