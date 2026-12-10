@@ -19,9 +19,8 @@ release, quit the desktop app and run the updater from the **active profile**:
 ```
 
 This fetches the signed app if the older updater staged only the closure.
-Open /Applications/Paseo.app. macOS may require you to reapprove the privacy
-permissions you use because the new certificate changes the app's designated
-requirement. Subsequent releases using the same designated requirement can
+Open /Applications/Paseo.app. The release uses the existing local signing certificate. A Mac migrating
+from an ad hoc installation may prompt for privacy permissions once. Subsequent releases using the same designated requirement can
 reuse those grants. To inspect the installed requirement:
 
 ```sh
@@ -40,16 +39,13 @@ profile installation above before reopening the app.
 
 ## Release identity
 
-Use a fresh signing identity for the first CI-signed release. The retired
-private key was previously tracked in Git. Deleting current copies cannot
-revoke historical copies or make the old identity exclusive to CI.
-
-Configure the protected GitHub environment `macos-release-signing` for the
-release branch. Store the base64 PKCS#12 identity in `PASEO_MACOS_SIGNING_P12`,
-its password in `PASEO_MACOS_SIGNING_PASSWORD`, and the expected certificate
-SHA-1 fingerprint (40 hex digits) in the environment variable
-`PASEO_MACOS_CERT_SHA1`. Keep an encrypted recovery copy. The fingerprint
-identifies the certificate for codesign. SHA-256 authenticates the archive.
+The release uses the original Paseo certificate to preserve grants for locally
+signed installations. Its historical private Git copies preclude treating it
+as exclusive to CI. The analogsea OpenTofu stack manages the GitHub environment
+`macos-release-signing` and limits deployments to `dev`. Seal the PKCS#12 and
+import password to that environment's GitHub Actions public key. Its public
+certificate fingerprint is `PASEO_MACOS_CERT_SHA1`. The signing job imports the
+identity into a temporary keychain on a fresh hosted Mac.
 
 Keep the same release identity for routine upgrades. Treat future rotations
 as another privacy-grant cutover. Provisioning secrets, retiring tracked

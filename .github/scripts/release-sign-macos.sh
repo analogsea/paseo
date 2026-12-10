@@ -7,7 +7,6 @@ umask 077
 : "${PASEO_MACOS_SIGNING_PASSWORD:?missing import password}"
 [[ "${PASEO_MACOS_CERT_SHA1:?missing certificate pin}" =~ ^[0-9A-Fa-f]{40}$ ]]
 pin=$(tr '[:upper:]' '[:lower:]' <<< "$PASEO_MACOS_CERT_SHA1")
-[[ "$pin" != c19e2acc7e117cdc6f629d23eacf15a6ba588596 ]] || { echo 'Rotate the historical signing identity before release.' >&2; exit 1; }
 dir="$RUNNER_TEMP/paseo-release-macos"
 name="paseo-$VERSION-macos-arm64-app.zip"
 inventory="$dir/paseo-$VERSION-macos-arm64-nix-desktop.json"
@@ -29,7 +28,7 @@ unset PASEO_MACOS_SIGNING_PASSWORD
 rm "$work/key.p12"
 /usr/bin/security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$keychain" >/dev/null
 app="$work/Paseo.app"
-/usr/bin/ditto "$OUTPUT_PATH/Applications/Paseo.app" "$app"
+/usr/bin/ditto "${INPUT_APP:-$OUTPUT_PATH/Applications/Paseo.app}" "$app"
 chmod -R u+w "$app"
 requirement="identifier \"sh.paseo.desktop\" and certificate leaf = H\"$pin\""
 /usr/bin/codesign --force --deep --keychain "$keychain" --sign "$pin" --timestamp=none "$app"
