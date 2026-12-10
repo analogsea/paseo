@@ -446,6 +446,7 @@ test("command orchestration preserves legacy bytes, retries interrupted migratio
   let failWrite = true;
   let failSelect = true;
   let failClear = false;
+  let failSync = false;
   let legacyPending = true;
   let candidateVersion = "0.1.0";
   let latestFailure = null;
@@ -481,6 +482,7 @@ test("command orchestration preserves legacy bytes, retries interrupted migratio
       pruned.push(keep.join(","));
     },
     async syncDesktopApp(outputPath) {
+      if (failSync) throw new Error("desktop handoff failed");
       synced.push(outputPath.slice(outputPath.lastIndexOf("-") + 1));
     },
     async assertNoLegacyJournal() {
@@ -546,7 +548,14 @@ test("command orchestration preserves legacy bytes, retries interrupted migratio
     selected = { ...selected, generation: 99 };
     await assert.rejects(executeCommand("activate", adapters), /outside the updater/);
     selected = actual(target("0.1.0", 5));
+    failSync = true;
+    await assert.rejects(executeCommand("activate", adapters), /desktop handoff failed/);
+    assert.equal((await read(files.journal)).action, "activate");
+    assert.equal((await read(files.state)).current.version, "0.1.1");
+    const beforeRetry = selections;
+    failSync = false;
     const upgraded = await executeCommand("activate", adapters);
+    assert.equal(selections, beforeRetry);
     assert.equal(upgraded.active.version, "0.1.1");
     assert.equal(upgraded.highWaterVersion, "0.1.1");
     assert.equal(selected.generation, 6);
@@ -566,7 +575,7 @@ test("command orchestration preserves legacy bytes, retries interrupted migratio
     await assert.rejects(executeCommand("stage", adapters), /rate limit/);
     assert.deepEqual(
       synced,
-      ["0.1.0", "0.1.0", "0.11.0", "0.1.0", "0.1.1", "0.1.0", "0.1.1"],
+      ["0.1.0", "0.1.0", "0.1.0", "0.11.0", "0.1.0", "0.1.1", "0.1.0", "0.1.1"],
       "Every completed switch or replay registers the active bundle; failures and reads do not",
     );
     assert.deepEqual(

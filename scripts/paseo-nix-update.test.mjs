@@ -454,7 +454,16 @@ describe("Paseo Nix updater verification", () => {
     finishOperation();
     await assert.rejects(first, /simulated command failure/);
     await assert.rejects(access(lockPath), { code: "ENOENT" });
-    await withOperationLock(lockPath, async () => {});
+    await writeFile(lockPath, "busy");
+    let waits = 0;
+    await withOperationLock(lockPath, async () => {}, {
+      retries: 1,
+      pause: async () => {
+        waits++;
+        await rm(lockPath);
+      },
+    });
+    assert.equal(waits, 1);
   });
 
   it("accepts the closure manifest shape emitted by the CI producer", () => {

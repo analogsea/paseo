@@ -136,6 +136,13 @@ export async function verifyApp(bundle, source, signedApp) {
   run(CODESIGN, ["--verify", "--deep", "--strict", `-R=${requirement}`, bundle], {
     timeout: CHECK_TIMEOUT_MS,
   });
+  if (signedApp) {
+    const { stdout, stderr } = run(CODESIGN, ["-d", "-r-", bundle], { timeout: CHECK_TIMEOUT_MS });
+    assert.ok(
+      (stdout + stderr).split("\n").includes(`designated => ${requirement}`),
+      "Unexpected macOS designated requirement",
+    );
+  }
   assert.deepEqual(
     await readFile(join(bundle, NIX_MANAGED_MARKER)),
     await readFile(join(source, NIX_MANAGED_MARKER)),
@@ -155,15 +162,28 @@ export function validateSignedApp(app, version) {
   assert.ok(Number.isSafeInteger(app.bytes) && app.bytes > 0);
 }
 
-export function archiveApp(file, app) {
+async function archiveMatches(file, app) {
+  try {
+    const stat = await lstat(file);
+    if (!stat.isFile() || stat.size !== app.bytes) return false;
+    const digest = createHash("sha256");
+    for await (const chunk of createReadStream(file)) digest.update(chunk);
+    return digest.digest("hex") === app.sha256;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+export function archiveApp(file, app, download) {
   return {
     certificateSha1: app.certificateSha1,
     async extract(destination) {
-      const stat = await lstat(file);
-      assert.ok(stat.isFile() && stat.size === app.bytes, "Invalid signed app archive");
-      const digest = createHash("sha256");
-      for await (const chunk of createReadStream(file)) digest.update(chunk);
-      assert.equal(digest.digest("hex"), app.sha256, "Signed app archive digest mismatch");
+      if (!(await archiveMatches(file, app))) {
+        assert.ok(download, "Signed app archive digest or size mismatch");
+        // The download checks both pins before atomically replacing the cache.
+        await download();
+      }
       run("/usr/bin/ditto", ["-x", "-k", file, destination], { timeout: CHECK_TIMEOUT_MS });
     },
   };
@@ -433,4 +453,17 @@ export function launchDesktopApp(bundle) {
       detached: true,
       stdio: "ignore",
     }).unref();
+}
+
+// A detached restart helper has no terminal. Leave the detail in the updater
+// log and tell the user how to retry without launching an unverified app.
+export function notifyRestartFailure() {
+  run(
+    "/usr/bin/osascript",
+    [
+      "-e",
+      'display notification "Open the active profile updater and run install-app again. Details are in Paseo/nix-update/restart-error.log under Application Support." with title "Paseo could not restart"',
+    ],
+    { allowFailure: true, timeout: 5000 },
+  );
 }

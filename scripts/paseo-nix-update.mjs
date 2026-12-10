@@ -59,6 +59,7 @@ import {
   launchDesktopApp,
   syncDesktopApp as syncMacDesktopApp,
   waitForExit,
+  notifyRestartFailure,
 } from "./paseo-nix-update-macos.mjs";
 
 import {
@@ -392,7 +393,7 @@ async function receiptApp(target, receipt) {
   validateSignedApp(app, target.version);
   const directory = join(STATE_ROOT, "receipts", target.identity);
   const file = join(directory, "signed-app.zip");
-  if (!(await exists(file))) {
+  return archiveApp(file, app, async () => {
     const work = await mkdtemp(join(directory, ".app-"));
     try {
       const tmp = join(work, "download.zip");
@@ -415,8 +416,7 @@ async function receiptApp(target, receipt) {
     } finally {
       await rm(work, { recursive: true, force: true });
     }
-  }
-  return archiveApp(file, app);
+  });
 }
 
 async function verifyReceiptApp(target, receipt) {
@@ -723,22 +723,22 @@ async function executeMutation(command, state, staged, adapters) {
     assert.ok(staged, "No verified fork release is staged");
     const next = await executeTransaction(state, command, staged, adapters);
     await adapters.clearStaged();
-    return { state: next, staged: null };
+    return { state: next, staged: null, switched: true };
   }
   if (command === "rollback" || command === "reactivate-high-water") {
     const target = recoveryTarget(state, command);
-    if (target.identity !== state.current?.identity)
-      state = await executeTransaction(state, command, target, adapters);
+    const switched = target.identity !== state.current?.identity;
+    if (switched) state = await executeTransaction(state, command, target, adapters);
     await adapters.clearStaged();
-    staged = null;
+    return { state, staged: null, switched };
   }
-  return { state, staged };
+  return { state, staged, switched: false };
 }
 
 const SWITCHES = new Set(["activate", "migrate", "rollback", "reactivate-high-water"]);
 
 // Runs after replays too, so a retry after an interrupted command still prunes and registers.
-async function finishSwitch(command, state, adapters) {
+async function finishSwitch(command, state, adapters, synced) {
   if (!SWITCHES.has(command) || state.current === null) return state;
   const retained = retainedState(state);
   const kept = [retained.legacyRecovery, ...retained.generations].filter(Boolean);
@@ -747,7 +747,7 @@ async function finishSwitch(command, state, adapters) {
   if (kept.length !== [state.legacyRecovery, ...state.generations].filter(Boolean).length)
     await adapters.writeState(retained);
   await adapters.pruneGenerations(kept.map((entry) => entry.generation));
-  await adapters.syncDesktopApp(retained.current.outputPath, retained.current);
+  if (!synced) await adapters.syncDesktopApp(retained.current.outputPath, retained.current);
   return retained;
 }
 
@@ -803,9 +803,10 @@ export async function executeCommand(command, adapters) {
       staged = await adapters.stage(candidate);
     }
   }
+  let switched = recovered?.switched;
   if (!completedReplay)
-    ({ state, staged } = await executeMutation(command, state, staged, adapters));
-  state = await finishSwitch(command, state, adapters);
+    ({ state, staged, switched } = await executeMutation(command, state, staged, adapters));
+  state = await finishSwitch(command, state, adapters, switched);
   return commandResult(command, state, staged, latest, latestError);
 }
 
@@ -820,17 +821,21 @@ async function installApp(args) {
   assertMacArm();
   if (pid !== null && !(await waitForExit(pid, 30_000)))
     process.stderr.write(`Process ${pid} is still running.\n`);
-  const bundle = await withOperationLock(join(DATA_ROOT, "operation.lock"), async () => {
-    const active = await current();
-    const state = validateState(await readOptional(join(STATE_ROOT, "profile-state.json")));
-    assertCurrent(state, active);
-    assert.ok(state.current, "There is no active Nix release to install");
-    const signedApp = await receiptApp(state.current);
-    return syncMacDesktopApp(state.current.outputPath, {
-      waitForQuitMs: pid === null ? 0 : 30_000,
-      signedApp,
-    });
-  });
+  const bundle = await withOperationLock(
+    join(DATA_ROOT, "operation.lock"),
+    async () => {
+      const active = await current();
+      const state = validateState(await readOptional(join(STATE_ROOT, "profile-state.json")));
+      assertCurrent(state, active);
+      assert.ok(state.current, "There is no active Nix release to install");
+      const signedApp = await receiptApp(state.current);
+      return syncMacDesktopApp(state.current.outputPath, {
+        waitForQuitMs: pid === null ? 0 : 30_000,
+        signedApp,
+      });
+    },
+    { retries: pid === null ? 0 : 120 },
+  );
   if (!bundle) {
     if (pid !== null) throw new Error("Paseo is still running; signed app install deferred");
     return;
@@ -862,7 +867,19 @@ export async function runPaseoNixUpdate(argv = process.argv.slice(2)) {
     return;
   }
   if (command === "install-app") {
-    await installApp(rest);
+    try {
+      await installApp(rest);
+    } catch (error) {
+      if (process.platform === "darwin" && rest[0] === "--after-exit") {
+        await writeFile(
+          join(DATA_ROOT, "restart-error.log"),
+          `${new Date().toISOString()} ${error.message}\n`,
+          { mode: 0o600 },
+        );
+        notifyRestartFailure();
+      }
+      throw error;
+    }
     return;
   }
   assert.ok(
