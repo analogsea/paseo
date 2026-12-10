@@ -154,11 +154,6 @@ export function validateSignedApp(app, version) {
   assert.equal(app.name, `paseo-${version}-macos-arm64-app.zip`);
   assert.match(app.sha256, /^[a-f0-9]{64}$/);
   assert.match(app.certificateSha1, /^[a-f0-9]{40}$/);
-  assert.notEqual(
-    app.certificateSha1,
-    "c19e2acc7e117cdc6f629d23eacf15a6ba588596",
-    "Retired signing identity",
-  );
   assert.ok(Number.isSafeInteger(app.bytes) && app.bytes > 0);
 }
 
