@@ -52,6 +52,10 @@ import {
 } from "./paseo-nix-update-state.mjs";
 import {
   appBundle,
+  archiveApp,
+  validateSignedApp,
+  verifyApp,
+  NIX_MANAGED_MARKER,
   launchDesktopApp,
   syncDesktopApp as syncMacDesktopApp,
   waitForExit,
@@ -75,8 +79,11 @@ import {
   executeLinuxBootstrap,
 } from "./paseo-nix-update-linux.mjs";
 
-async function syncDesktopApp(outputPath) {
-  if (process.platform !== "linux") return syncMacDesktopApp(outputPath);
+async function syncDesktopApp(outputPath, target) {
+  if (process.platform !== "linux") {
+    const signedApp = await receiptApp(target);
+    return syncMacDesktopApp(outputPath, { signedApp });
+  }
   await syncLinuxLauncher(ACTIVE_PROFILE);
   await syncLinuxCli(ACTIVE_PROFILE, async (candidate, version) => {
     for (const name of await readdir(join(STATE_ROOT, "receipts"))) {
@@ -370,6 +377,60 @@ async function loadReceipt(target) {
   };
 }
 
+// The old updater also saves the authenticated closure inventory. Its first
+// install-app with the new updater can populate the missing archive on demand.
+async function receiptApp(target, receipt) {
+  if (target.lineage === "legacy-v1") return null;
+  receipt ??= await loadReceipt(target);
+  const closure = validateNixClosureManifest(receipt.nixManifestBytes, receipt.manifest);
+  const app = closure.signedApp;
+  if (app === undefined) {
+    const marker = await readOptional(join(appBundle(target.outputPath), NIX_MANAGED_MARKER));
+    assert.ok(!marker?.releaseSignedApp, "Release is missing its signed macOS app");
+    return null;
+  }
+  validateSignedApp(app, target.version);
+  const directory = join(STATE_ROOT, "receipts", target.identity);
+  const file = join(directory, "signed-app.zip");
+  if (!(await exists(file))) {
+    const work = await mkdtemp(join(directory, ".app-"));
+    try {
+      const tmp = join(work, "download.zip");
+      await assertFreeSpace(app.bytes, 0, directory);
+      await downloadAsset(
+        {
+          name: app.name,
+          size: app.bytes,
+          url: releaseDownloadUrl(receipt.manifest.releaseTag, app.name),
+        },
+        tmp,
+        {
+          expectedBytes: app.bytes,
+          maxBytes: app.bytes,
+          expectedSha256: app.sha256,
+          signal: AbortSignal.timeout(ARCHIVE_TIMEOUT_MS),
+        },
+      );
+      await rename(tmp, file);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  }
+  return archiveApp(file, app);
+}
+
+async function verifyReceiptApp(target, receipt) {
+  const signedApp = await receiptApp(target, receipt);
+  if (!signedApp) return;
+  const work = await mkdtemp(join(STATE_ROOT, ".verify-app-"));
+  try {
+    await signedApp.extract(work);
+    await verifyApp(join(work, "Paseo.app"), appBundle(target.outputPath), signedApp);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
 async function persistReceipt(receipt) {
   const root = join(STATE_ROOT, "receipts");
   const destination = join(root, identity(receipt.manifest));
@@ -486,6 +547,8 @@ async function stageRelease(verified) {
     if (artifact.platform === "linux") await transfer.full();
     else await importWithFallback(transfer);
     await persistReceipt(receipt);
+    if (artifact.platform === "macos")
+      await verifyReceiptApp(targetFor(verified.manifest), receipt);
     if (artifact.platform === "linux")
       setProfile(
         join(STATE_ROOT, "receipts", identity(verified.manifest), "cli-profile"),
@@ -504,7 +567,7 @@ async function stageRelease(verified) {
 // Deleting a generation only drops its GC root; Nix still keeps any store path a
 // running process holds, so an app left running on a pruned version survives GC.
 async function pruneGenerations(keep) {
-  if (process.platform === "linux") {
+  {
     const state = validateState(await readOptional(join(STATE_ROOT, "profile-state.json")));
     const staged = await readOptional(join(STATE_ROOT, "staged.json"));
     const identities = new Set(
@@ -517,7 +580,11 @@ async function pruneGenerations(keep) {
       if (!/^[a-f0-9]{40}-v[0-9]+\.[0-9]+\.[0-9]+$/.test(name) || identities.has(name)) continue;
       for (const file of await readdir(join(receipts, name))) {
         const root = join(receipts, name, file);
-        if (/^cli-profile(-[1-9][0-9]*-link)?$/.test(file) && (await lstat(root)).isSymbolicLink())
+        if (file === "signed-app.zip") await rm(root);
+        else if (
+          /^cli-profile(-[1-9][0-9]*-link)?$/.test(file) &&
+          (await lstat(root)).isSymbolicLink()
+        )
           await rm(root);
       }
     }
@@ -573,7 +640,10 @@ function productionAdapters() {
         await verifyLegacyImportedClosure(receipt.manifest, receipt.nixManifestBytes, {
           quiet: true,
         });
-      else await verifyClosure(receipt);
+      else {
+        await verifyClosure(receipt);
+        if (process.platform === "darwin") await verifyReceiptApp(target, receipt);
+      }
       if (target.generation !== null) {
         const retained = await profileGenerations(ACTIVE_PROFILE);
         assert.ok(
@@ -677,7 +747,7 @@ async function finishSwitch(command, state, adapters) {
   if (kept.length !== [state.legacyRecovery, ...state.generations].filter(Boolean).length)
     await adapters.writeState(retained);
   await adapters.pruneGenerations(kept.map((entry) => entry.generation));
-  await adapters.syncDesktopApp(retained.current.outputPath);
+  await adapters.syncDesktopApp(retained.current.outputPath, retained.current);
   return retained;
 }
 
@@ -750,19 +820,20 @@ async function installApp(args) {
   assertMacArm();
   if (pid !== null && !(await waitForExit(pid, 30_000)))
     process.stderr.write(`Process ${pid} is still running.\n`);
-  const active = await current();
-  assert.ok(active, "There is no active Nix release to install");
-  // A busy lock or failed copy must still bring the app back after a restart.
-  let bundle = appBundle(active.outputPath);
-  try {
-    await withOperationLock(join(DATA_ROOT, "operation.lock"), async () => {
-      bundle = await syncMacDesktopApp(active.outputPath, {
-        waitForQuitMs: pid === null ? 0 : 30_000,
-      });
+  const bundle = await withOperationLock(join(DATA_ROOT, "operation.lock"), async () => {
+    const active = await current();
+    const state = validateState(await readOptional(join(STATE_ROOT, "profile-state.json")));
+    assertCurrent(state, active);
+    assert.ok(state.current, "There is no active Nix release to install");
+    const signedApp = await receiptApp(state.current);
+    return syncMacDesktopApp(state.current.outputPath, {
+      waitForQuitMs: pid === null ? 0 : 30_000,
+      signedApp,
     });
-  } catch (error) {
-    if (pid === null) throw error;
-    process.stderr.write(`${error.message}\n`);
+  });
+  if (!bundle) {
+    if (pid !== null) throw new Error("Paseo is still running; signed app install deferred");
+    return;
   }
   if (pid !== null) launchDesktopApp(bundle);
   else process.stdout.write(`${bundle}\n`);

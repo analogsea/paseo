@@ -18,6 +18,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, lstatSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
+import {
+  archiveApp,
+  installAppCopy,
+  validateSignedApp,
+} from "../../scripts/paseo-nix-update-macos.mjs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -430,8 +435,12 @@ async function main() {
   });
   assertReleaseKeyOnly([outputPath], closure.closure);
 
-  const app = join(outputPath, "Applications", "Paseo.app");
-  assertPaseoSignature(app);
+  const storeApp = join(outputPath, "Applications", "Paseo.app");
+  assertPaseoSignature(storeApp);
+  validateSignedApp(closure.signedApp, version);
+  const signedApp = archiveApp(join(directory, closure.signedApp.name), closure.signedApp);
+  const app = join(scratch, "Paseo.app");
+  await installAppCopy(storeApp, app, { signedApp });
   const cliVersion = run(
     join(app, "Contents/Resources/bin/paseo"),
     ["--version"],

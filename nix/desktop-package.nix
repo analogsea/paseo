@@ -256,7 +256,7 @@ buildNpmPackage {
       cp -R "$app" "$out/Applications/Paseo.app"
       # outputPath lets the updater's /Applications/Paseo.app copy, which runs
       # outside the store, find its updater and recognise when it is current.
-      printf '{"schemaVersion":1,"managedBy":"nix","packageVersion":"%s","buildVersion":"%s","outputPath":"%s"}\n' \
+      printf '{"schemaVersion":1,"managedBy":"nix","releaseSignedApp":true,"packageVersion":"%s","buildVersion":"%s","outputPath":"%s"}\n' \
         "$version" ${lib.escapeShellArg buildVersion} "$out" \
         > "$out/Applications/Paseo.app/Contents/Resources/paseo-nix-managed.json"
       ln -s ../Applications/Paseo.app/Contents/MacOS/Paseo "$out/bin/paseo-desktop"
@@ -294,8 +294,8 @@ buildNpmPackage {
   # fixup has rewritten its last file. Ad hoc signatures carry no timestamp, so
   # the output is deterministic for a given codesign. This uses the host
   # codesign, as nixpkgs' sigtool cannot seal bundle resources; the candidate
-  # runtime re-verifies the signature on the imported store path. The updater
-  # re-signs its /Applications copy with a stable identity so macOS privacy
+  # runtime re-verifies the signature on the imported store path. Release CI
+  # signs a separate distributable copy with a stable identity so macOS privacy
   # grants survive updates (docs/macos-code-signing.md).
   postFixup = lib.optionalString stdenv.hostPlatform.isDarwin ''
     app="$out/Applications/Paseo.app"
