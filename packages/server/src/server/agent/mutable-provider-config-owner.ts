@@ -28,14 +28,22 @@ export function attachMutableProviderConfigOwner(options: {
     try {
       options.updateProviderRegistry(prepared.agentManagerState);
     } catch (error) {
-      options.updateProviderRegistry(previousAgentManagerState);
+      try {
+        options.updateProviderRegistry(previousAgentManagerState);
+      } finally {
+        prepared.discard();
+      }
       throw error;
     }
     commitPendingProviderChange = prepared.commit;
 
     return () => {
       commitPendingProviderChange = null;
-      options.updateProviderRegistry(previousAgentManagerState);
+      try {
+        options.updateProviderRegistry(previousAgentManagerState);
+      } finally {
+        prepared.discard();
+      }
     };
   });
   const unsubscribeChange = options.store.onChange(() => {

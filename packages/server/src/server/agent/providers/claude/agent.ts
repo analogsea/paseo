@@ -1934,6 +1934,9 @@ export class ClaudeAgentClient implements AgentClient {
     };
   }
 
+  // Discovery subprocesses may be finishing OAuth refresh for other configured Claude clients.
+  async retire(): Promise<void> {}
+
   async shutdown(): Promise<void> {
     await killExitingClaudeModelDiscoveries();
   }

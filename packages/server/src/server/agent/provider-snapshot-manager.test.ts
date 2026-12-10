@@ -2200,56 +2200,160 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
 });
 
 describe("ProviderSnapshotManager lifecycle", () => {
-  test("owns every materialized client generation until daemon shutdown", async () => {
+  test("retires obsolete and discarded clients, keeping the installed client through rollback", async () => {
     const providerConfig = (label: string) => ({
-      claude: { enabled: false },
+      ...PUBLICATION_PROVIDERS,
       codex: { enabled: true, label },
-      copilot: { enabled: false },
-      omp: { enabled: false },
-      opencode: { enabled: false },
-      pi: { enabled: false },
     });
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
       providerOverrides: providerConfig("Initial"),
     });
-    const shutdowns: Array<ReturnType<typeof vi.fn>> = [];
-    const trackShutdown = (client: AgentClient | undefined): AgentClient => {
-      if (!client) throw new Error("Expected materialized Codex client");
-      const shutdown = vi.fn(async () => undefined);
-      client.shutdown = shutdown;
-      shutdowns.push(shutdown);
-      return client;
-    };
-
-    const initialClient = trackShutdown(manager.getAgentManagerProviderState().clients.codex);
-    const published = manager.prepareMutableProviderConfig(providerConfig("Published"), {
+    const initial = manager.getAgentManagerProviderState().clients.codex!;
+    initial.shutdown = vi.fn(async () => undefined);
+    const discarded = manager.prepareMutableProviderConfig(providerConfig("Discarded"), {
       replace: true,
     });
-    const publishedClient = trackShutdown(published.agentManagerState.clients.codex);
-    published.commit();
+    const discardedClient = discarded.agentManagerState.clients.codex!;
+    discardedClient.shutdown = vi.fn(async () => undefined);
+    discarded.discard();
 
-    const rolledBack = manager.prepareMutableProviderConfig(providerConfig("Rolled back"), {
-      replace: true,
-    });
-    trackShutdown(rolledBack.agentManagerState.clients.codex);
+    expect(discardedClient.shutdown).toHaveBeenCalledTimes(1);
+    expect(initial.shutdown).not.toHaveBeenCalled();
+    expect(manager.getAgentManagerProviderState().clients.codex).toBe(initial);
 
-    expect(manager.getAgentManagerProviderState().clients.codex).toBe(publishedClient);
-
-    const newest = manager.prepareMutableProviderConfig(providerConfig("Newest"), {
-      replace: true,
-    });
-    const newestClient = trackShutdown(newest.agentManagerState.clients.codex);
-    newest.commit();
-
-    expect(initialClient).not.toBe(publishedClient);
-    expect(manager.getAgentManagerProviderState().clients.codex).toBe(newestClient);
-    for (const shutdown of shutdowns) expect(shutdown).not.toHaveBeenCalled();
+    const current = manager.applyMutableProviderConfig(providerConfig("Current"), { replace: true })
+      .clients.codex!;
+    current.shutdown = vi.fn(async () => undefined);
+    expect(current).not.toBe(initial);
+    expect(initial.shutdown).toHaveBeenCalledTimes(1);
+    expect(current.shutdown).not.toHaveBeenCalled();
 
     await manager.shutdown();
+    expect(initial.shutdown).toHaveBeenCalledTimes(1);
+    expect(discardedClient.shutdown).toHaveBeenCalledTimes(1);
+    expect(current.shutdown).toHaveBeenCalledTimes(1);
+  });
 
-    for (const shutdown of shutdowns) expect(shutdown).toHaveBeenCalledTimes(1);
-    manager.destroy();
+  test("keeps the replaced runtime alive through session startup and until its session closes", async () => {
+    const opened = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const shutdown = vi.fn(async () => undefined);
+    const registration: ProviderRegistration = {
+      id: "leased-plugin",
+      label: "Leased plugin",
+      async connect() {
+        let listener: ((event: ProviderEvent) => void) | undefined;
+        return {
+          version: 1,
+          capabilities: ["session.persistence"],
+          async send(input) {
+            if (input.type === "session.open") {
+              opened.resolve();
+              await ready.promise;
+              listener?.({
+                type: "session.opened",
+                requestId: input.requestId,
+                sessionId: input.sessionId,
+                capabilities: ["session.persistence"],
+                restoration: "core",
+                persistence: { version: 1, data: { token: "test" } },
+                cwd: input.config.cwd,
+              });
+              listener?.({
+                type: "session.ready",
+                requestId: input.requestId,
+                sessionId: input.sessionId,
+              });
+            }
+            if (input.type === "session.close") {
+              listener?.({ type: "session.closed", sessionId: input.sessionId });
+            }
+          },
+          onEvent(next) {
+            listener = next;
+            return () => {
+              listener = undefined;
+            };
+          },
+          close: shutdown,
+        };
+      },
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: PUBLICATION_PROVIDERS,
+    });
+    try {
+      const client = manager.replacePluginProviders([registration]).clients[registration.id]!;
+      const config = { provider: registration.id, cwd: "/tmp/catalog-lifecycle" };
+      const pending = client.createSession(config);
+      await opened.promise;
+      const replacement = manager.applyMutableProviderConfig({
+        [registration.id]: { label: "Reconfigured plugin" },
+      }).clients[registration.id];
+      expect(replacement).not.toBe(client);
+      expect(shutdown).not.toHaveBeenCalled();
+      await expect(client.createSession(config)).rejects.toThrow("configuration changed");
+      ready.resolve();
+      const session = await pending;
+      expect(shutdown).not.toHaveBeenCalled();
+      await session.close();
+      expect(shutdown).toHaveBeenCalledTimes(1);
+    } finally {
+      ready.resolve();
+      await manager.shutdown();
+    }
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  test("policy-only edits preserve installed clients and in-flight Cursor discovery", async () => {
+    const started = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<{ models: AgentModelDefinition[]; modes: AgentMode[] }>();
+    const isAvailable = vi.fn(async () => true);
+    const fetchCatalog = vi.fn(async () => {
+      started.resolve();
+      return result.promise;
+    });
+    const config = { ...PUBLICATION_PROVIDERS, "cursor-sdk": { enabled: true } };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: config,
+      extraClients: {
+        "cursor-sdk": createExtraClient("cursor-sdk", { fetchCatalog, isAvailable }),
+      },
+    });
+    try {
+      const request = { provider: "cursor-sdk", cwd: "/tmp/policy-edit", wait: true };
+      const pending = manager.getProvider(request);
+      await started.promise;
+      const initial = manager.getAgentManagerProviderState().clients;
+      for (let edit = 0; edit < 6; edit++) {
+        const next = manager.applyMutableProviderConfig(
+          {
+            ...config,
+            "cursor-sdk": { enabled: true, modelPolicy: { models: { active: edit % 2 === 0 } } },
+            codex: { enabled: true, modelPolicy: { defaultEnabled: false } },
+          },
+          { replace: true },
+        ).clients;
+        expect(next.codex).toBe(initial.codex);
+        expect(next["cursor-sdk"]).toBe(initial["cursor-sdk"]);
+      }
+      result.resolve({
+        models: [{ provider: "cursor-sdk", id: "active", label: "Active" }],
+        modes: [],
+      });
+      await expect(pending).resolves.toMatchObject({
+        status: "ready",
+        models: [{ id: "active", isSelectable: false, disabledByModelPolicy: true }],
+      });
+      expect(fetchCatalog).toHaveBeenCalledTimes(1);
+      expect(isAvailable).toHaveBeenCalledTimes(1);
+    } finally {
+      result.resolve({ models: [], modes: [] });
+      await manager.shutdown();
+    }
   });
 
   test("on/off attaches and detaches change listeners", () => {
@@ -2529,7 +2633,7 @@ describe("ProviderSnapshotManager cwd routing", () => {
   });
 
   test.each([
-    { sharing: "shared", expectedCwds: [resolveSnapshotCwd("/tmp/plugin-a")] },
+    { sharing: "shared", expectedCwds: [undefined] },
     {
       sharing: "distinct",
       expectedCwds: [
@@ -2617,7 +2721,7 @@ describe("ProviderSnapshotManager cwd routing", () => {
           const entry = await manager.getProvider({ provider: registration.id, cwd, wait: true });
           expect(entry.status).toBe("ready");
           expect(entry.models?.[0]?.id).toBe(
-            sharing === "shared" ? resolveSnapshotCwd("/tmp/plugin-a") : (cwd ?? "global-model"),
+            sharing === "shared" ? "global-model" : (cwd ?? "global-model"),
           );
         }
         expect(cwds).toEqual(expect.arrayContaining(expectedCwds));

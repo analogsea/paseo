@@ -45,10 +45,15 @@ import type {
   ProviderOverride,
 } from "./provider-launch-config.js";
 import {
+  applyProviderCatalogModelPolicies,
   buildProviderRegistry,
+  sameProviderRuntimeConfig,
   shutdownAgentClients,
   type ProviderDefinition,
 } from "./provider-registry.js";
+import { providerClientLifetimes } from "./provider-client-lifecycle.js";
+import { killExitingClaudeModelDiscoveries } from "./providers/claude/model-discovery.js";
+import { OpenCodeServerManager } from "./providers/opencode/server-manager.js";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { applyMutableProviderConfigToOverrides } from "../daemon-config-store.js";
 import {
@@ -189,6 +194,7 @@ interface ApplyMutableProviderConfigOptions {
 export interface PreparedMutableProviderConfig {
   agentManagerState: AgentManagerProviderState;
   commit(): void;
+  discard(): void;
 }
 
 interface ProviderSnapshotProviderOptions {
@@ -311,6 +317,9 @@ export class ProviderSnapshotManager {
   private generation: RegistryGeneration;
   private providerClients: Record<AgentProvider, AgentClient>;
   private readonly ownedClients = new Set<AgentClient>();
+  private readonly retiringClients = new Set<Promise<void>>();
+  private usedClaudeClient = false;
+  private usedOpenCodeClient = false;
   private readonly pluginProviders: PluginAgentClientRegistry;
   /** Installation links and versions; separate from availability and discovery. */
   readonly installations: ProviderInstallations;
@@ -542,7 +551,6 @@ export class ProviderSnapshotManager {
         definitions[provider] = before;
       }
     }
-    for (const client of Object.values(clients)) this.ownedClients.add(client);
     const generation = this.createGeneration(definitions, this.providerOverrides);
     const state = this.createAgentManagerState(definitions, clients);
     this.installGeneration(generation, clients, changed);
@@ -561,7 +569,29 @@ export class ProviderSnapshotManager {
     const client = definition.createClient(this.logger);
     clients[provider] = client;
     this.ownedClients.add(client);
+    const base = definition.derivedFromProviderId ?? provider;
+    if (base === "claude") this.usedClaudeClient = true;
+    if (base === "opencode") this.usedOpenCodeClient = true;
     return client;
+  }
+
+  private retireClients(
+    previous: Record<AgentProvider, AgentClient>,
+    next: Record<AgentProvider, AgentClient>,
+  ): void {
+    const remaining = new Set(Object.values(next));
+    for (const client of new Set(Object.values(previous))) {
+      if (remaining.has(client)) continue;
+      const retire = () => {
+        if (!this.ownedClients.delete(client)) return;
+        const task = shutdownAgentClients([client], this.logger, "retire");
+        this.retiringClients.add(task);
+        void task.then(() => this.retiringClients.delete(task));
+      };
+      const lifetime = providerClientLifetimes.get(client);
+      if (lifetime) lifetime.retire(retire);
+      else retire();
+    }
   }
 
   async resolveUsageLaunch(provider: string) {
@@ -903,29 +933,55 @@ export class ProviderSnapshotManager {
       baseProviderOverrides,
       mutableProviders,
     );
-    const definitions = this.buildRegistry(runtimeSettings, providerOverrides);
+    const definitions = this.buildRegistry(
+      runtimeSettings,
+      providerOverrides,
+      this.generation.definitions,
+    );
     const changed = new Set<AgentProvider>();
+    const policyChanged = new Set<AgentProvider>();
     const clients = { ...this.providerClients };
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
-      if (!before || !after || !isDeepStrictEqual(before.configuration, after.configuration)) {
+      if (
+        !before ||
+        !after ||
+        !sameProviderRuntimeConfig(before.configuration, after.configuration)
+      ) {
         changed.add(provider);
         delete clients[provider];
+      } else if (!isDeepStrictEqual(before.configuration, after.configuration)) {
+        policyChanged.add(provider);
       } else {
         definitions[provider] = before;
       }
     }
     Object.assign(clients, this.extraClients);
+    const previousClients = this.providerClients;
     const generation = this.createGeneration(definitions, providerOverrides);
-    const agentManagerState = this.createAgentManagerState(definitions, clients);
+    let agentManagerState: AgentManagerProviderState;
+    try {
+      agentManagerState = this.createAgentManagerState(definitions, clients);
+    } catch (error) {
+      this.retireClients(clients, previousClients);
+      throw error;
+    }
+    let settled = false;
     return {
       agentManagerState,
       commit: () => {
+        if (settled) return;
+        settled = true;
         this.baseProviderOverrides = baseProviderOverrides;
         this.runtimeSettings = runtimeSettings;
         this.providerOverrides = providerOverrides;
-        this.installGeneration(generation, clients, changed);
+        this.installGeneration(generation, clients, changed, policyChanged);
+      },
+      discard: () => {
+        if (settled) return;
+        settled = true;
+        this.retireClients(clients, previousClients);
       },
     };
   }
@@ -934,6 +990,7 @@ export class ProviderSnapshotManager {
     generation: RegistryGeneration,
     clients: Record<AgentProvider, AgentClient>,
     changed: ReadonlySet<AgentProvider>,
+    policyChanged: ReadonlySet<AgentProvider> = new Set(),
   ): void {
     for (const provider of changed) {
       this.generation.providerStates.get(provider)?.discoveryLimit.clearQueue();
@@ -947,8 +1004,10 @@ export class ProviderSnapshotManager {
         this.catalogCache?.deleteProvider(provider);
       }
     }
+    const previousClients = this.providerClients;
     this.generation = generation;
     this.providerClients = clients;
+    this.retireClients(previousClients, clients);
     this.warnUnknownProviderOverrides();
     for (const [key, catalogs] of this.catalogs) {
       for (const provider of changed) catalogs.delete(provider);
@@ -957,16 +1016,15 @@ export class ProviderSnapshotManager {
     for (const target of this.targets.values()) {
       for (const provider of changed) target.bindings.delete(provider);
     }
+    this.reprojectProviderCatalogs(policyChanged);
     this.publishTargets(this.targets.keys());
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
-    const providers = [...changed].filter((provider) => generation.definitions[provider]);
-    if (providers.length === 0) return;
-    for (const cwd of this.targets.keys()) {
-      void this.warmUp(
-        resolveProviderSnapshotTarget(cwd === GLOBAL_PROVIDER_SNAPSHOT_KEY ? undefined : cwd),
-        providers,
-      );
+    const providers = [...changed].filter((provider) => generation.definitions[provider]?.enabled);
+    const globalTarget = createGlobalSnapshotTarget();
+    // Workspace-bound discovery starts when a caller next needs that workspace.
+    if (providers.length > 0 && this.targets.has(globalTarget.snapshotCwd)) {
+      void this.warmUp(globalTarget, providers);
     }
   }
 
@@ -1000,9 +1058,17 @@ export class ProviderSnapshotManager {
     // (background processes, sockets, etc.) get a chance to release even when
     // a given provider hasn't been touched yet during this daemon's lifetime.
     this.getAgentManagerProviderState();
+    const clients = [...this.ownedClients];
+    this.ownedClients.clear();
     await Promise.all([
-      shutdownAgentClients(this.ownedClients, this.logger),
+      shutdownAgentClients(clients, this.logger, "retire"),
+      ...this.retiringClients,
       this.catalogCache?.flush(),
+    ]);
+    // These two legacy resources are shared across client generations.
+    await Promise.all([
+      this.usedClaudeClient && killExitingClaudeModelDiscoveries(),
+      this.usedOpenCodeClient && OpenCodeServerManager.shutdownShared(),
     ]);
   }
 
@@ -1025,8 +1091,10 @@ export class ProviderSnapshotManager {
   private buildRegistry(
     runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
     providerOverrides: Record<string, ProviderOverride> | undefined,
+    previousDefinitions?: Record<AgentProvider, ProviderDefinition>,
   ): Record<AgentProvider, ProviderDefinition> {
     const registry = buildProviderRegistry(this.logger, {
+      previousDefinitions,
       runtimeSettings,
       providerOverrides,
       pluginProviders: this.pluginProviders.definitions(),
@@ -1040,7 +1108,7 @@ export class ProviderSnapshotManager {
       [AgentProvider, AgentClient]
     >) {
       const definition = registry[provider];
-      if (!definition) continue;
+      if (!definition || definition === previousDefinitions?.[provider]) continue;
       registry[provider] = {
         ...definition,
         catalogRefresh: client.catalogRefresh ?? definition.catalogRefresh,
@@ -1051,7 +1119,8 @@ export class ProviderSnapshotManager {
           client.isCreateConfigUnattended?.bind(client) ?? definition.isCreateConfigUnattended,
         fetchCatalog: (options, _client, context) => client.fetchCatalog(options, context),
         fetchRawCatalog: undefined,
-        applyCatalogConfig: undefined,
+        applyCatalogConfig: (raw) =>
+          applyProviderCatalogModelPolicies(provider, definition.configuration, raw),
       };
     }
 
