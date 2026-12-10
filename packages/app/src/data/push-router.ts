@@ -2,6 +2,7 @@ import { checkoutDiffSnapshot, type CheckoutDiffSnapshot } from "@/git/diff-snap
 import type { DiffState } from "@getpaseo/client";
 import type { OwnedSubscription } from "@getpaseo/client";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import { expandProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import type { Query, QueryCacheNotifyEvent, QueryClient, QueryKey } from "@tanstack/react-query";
 import type {
   ListTerminalsResponse,
@@ -191,17 +192,27 @@ export async function applyProvidersSnapshotUpdate(input: {
   // Only a screen showing this directory is worth a download. A cached but unobserved
   // directory refetches on its next mount; one this client never opened needs nothing.
   if (!cached) return;
+  const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
   if (!cached.isActive()) {
     await input.queryClient.cancelQueries({ queryKey, exact: true });
     await input.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
-    await invalidateCommandsForDirectory({
-      queryClient: input.queryClient,
-      serverId: input.serverId,
-      cwd,
-    });
+    if (snapshot.compactSnapshot) {
+      await invalidateCommandsForProviderChange({
+        queryClient: input.queryClient,
+        serverId: input.serverId,
+        cwd,
+        previous: previous?.entries,
+        current: expandProviderSnapshot(snapshot.compactSnapshot),
+      });
+    } else {
+      await invalidateCommandsForDirectory({
+        queryClient: input.queryClient,
+        serverId: input.serverId,
+        cwd,
+      });
+    }
     return;
   }
-  const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
   let announcement: typeof snapshot | undefined = snapshot;
   void input.queryClient.cancelQueries({ queryKey, exact: true });
   const current = await input.queryClient.fetchQuery({

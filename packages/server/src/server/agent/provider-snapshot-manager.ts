@@ -138,6 +138,7 @@ export interface ProviderSnapshot {
 export interface ProviderSnapshotTransition {
   readonly previous: ProviderSnapshot;
   readonly current: ProviderSnapshot;
+  readonly policyChanged?: true;
 }
 
 type ProviderSnapshotChangeListener = (transition: ProviderSnapshotTransition) => void;
@@ -1038,7 +1039,7 @@ export class ProviderSnapshotManager {
       for (const provider of changed) target.bindings.delete(provider);
     }
     this.reprojectProviderCatalogs(policyChanged);
-    this.publishTargets(this.targets.keys());
+    this.publishTargets(this.targets.keys(), policyChanged.size > 0);
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
     const providers = [...changed].filter((provider) => generation.definitions[provider]?.enabled);
@@ -1764,7 +1765,7 @@ export class ProviderSnapshotManager {
     }
   }
 
-  private publishTargets(cwds: Iterable<string>): void {
+  private publishTargets(cwds: Iterable<string>, policyChanged = false): void {
     if (this.destroyed) return;
     const transitions: ProviderSnapshotTransition[] = [];
     for (const cwd of cwds) {
@@ -1781,7 +1782,7 @@ export class ProviderSnapshotManager {
       if (sameSnapshotRecords(previous.records, records)) continue;
       const current = { cwd, records };
       target.snapshot = current;
-      transitions.push({ previous, current });
+      transitions.push({ previous, current, ...(policyChanged ? { policyChanged } : {}) });
     }
     for (const transition of transitions) {
       for (const listener of this.events.listeners("change")) {

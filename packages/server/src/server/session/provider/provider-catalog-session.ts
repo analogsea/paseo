@@ -94,7 +94,12 @@ export class ProviderCatalogSession {
         const previous = this.visibleSnapshot(transition.previous);
         const current = this.visibleSnapshot(transition.current);
         if (sameSnapshotRecords(previous.records, current.records)) return null;
-        return { type: "providers_snapshot_update", payload: this.snapshotPayload(current) };
+        return {
+          type: "providers_snapshot_update",
+          payload: this.snapshotPayload(current, {
+            includeContent: transition.policyChanged,
+          }),
+        };
       });
     };
     this.providerSnapshotManager.on("change", handleProviderSnapshotChange);
@@ -166,7 +171,10 @@ export class ProviderCatalogSession {
     };
   }
 
-  private snapshotPayload(snapshot: ProviderSnapshot, request?: { ifNoneMatch?: string }) {
+  private snapshotPayload(
+    snapshot: ProviderSnapshot,
+    options: { ifNoneMatch?: string; includeContent?: boolean },
+  ) {
     const { records } = snapshot;
     const customModeIcons = this.host.supportsCustomModeIcons();
     const compact = this.host.supportsCompactProviderSnapshots();
@@ -209,10 +217,11 @@ export class ProviderCatalogSession {
         )
       : undefined;
     const identified = { ...envelope, entries: [], snapshotHash, fetchedAt };
-    if (request && request.ifNoneMatch === snapshotHash) {
+    if (options.ifNoneMatch === snapshotHash) {
       return { ...identified, notModified: true as const };
     }
-    if (!request && references) return identified;
+    // Policy edits can deliver their projected catalog without a discovery-triggering pull.
+    if (!options.includeContent && references) return identified;
 
     const entries = clientEntries();
     const content = references
@@ -485,7 +494,7 @@ export class ProviderCatalogSession {
     this.host.emit({
       type: "get_providers_snapshot_response",
       payload: {
-        ...this.snapshotPayload(snapshot, { ifNoneMatch: msg.ifNoneMatch }),
+        ...this.snapshotPayload(snapshot, { ifNoneMatch: msg.ifNoneMatch, includeContent: true }),
         requestId: msg.requestId,
       },
     });

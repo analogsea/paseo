@@ -272,6 +272,19 @@ test("provider reference hydration preserves independent owners and drops releas
         },
       });
     await expect.poll(() => updates).toEqual([b.subscriptionId]);
+    h.receive({
+      type: "providers_snapshot_update",
+      payload: {
+        ...payload,
+        snapshotHash: "policy-edit",
+        subscriptionId: b.subscriptionId,
+        compactSnapshot: { entries: [], thinkingSets: [] },
+      },
+    });
+    expect(updates).toEqual([b.subscriptionId, b.subscriptionId]);
+    expect(
+      h.sent.filter((frame) => frame.message?.type === "get_providers_snapshot_request"),
+    ).toHaveLength(requests.length);
     await b.release();
   } finally {
     await h.client.close();

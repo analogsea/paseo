@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Buffer } from "buffer";
-import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import { createProviderSnapshotCache, type ProviderSnapshotCache } from "./provider-snapshot-cache";
 
@@ -780,6 +780,7 @@ it("coalesces missing bodies and keeps a newer pushed association when an older 
     await cancelled;
     // Drain the same public cache queue after the old transport finishes.
     await cache.read(serverId, "/a");
+    expect(transfers).toBe(2);
     expect((await cache.read(serverId, "/a"))!.hash).toBe("new");
     expect(queryClient.getQueryData(queryKey)).toMatchObject({
       snapshotHash: "new",
@@ -815,3 +816,73 @@ it("coalesces missing bodies and keeps a newer pushed association when an older 
     queryClient.clear();
   }
 });
+
+it.each([true, false])(
+  "keeps command queries fresh after a compact policy edit (active catalog=%s)",
+  async (activeCatalog) => {
+    const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
+    const { draftAgentCommandsQueryKey } = await import("@/agent-commands/cache");
+    const { applyProvidersSnapshotUpdate } = await import("./push-router");
+    const { providersSnapshotQueryKey } = await import("./providers-snapshot");
+    const cache = createProviderSnapshotCache(createStorage());
+    const queryClient = new QueryClient();
+    const serverId = "host";
+    const cwd = "/repo";
+    const provider = "cursor-sdk";
+    const model: AgentModelDefinition = {
+      provider,
+      id: "astra",
+      label: "Astra",
+    };
+    const entries = [{ provider, enabled: true, status: "ready" as const, models: [model] }];
+    const snapshotKey = providersSnapshotQueryKey(serverId, cwd);
+    const commandKey = draftAgentCommandsQueryKey({
+      serverId,
+      draftConfig: { cwd, provider, model: model.id },
+    });
+    const getProvidersSnapshot = vi.fn(async () => {
+      throw new Error("Unexpected catalog pull");
+    });
+    const fetchCommands = vi.fn(async () => []);
+    queryClient.setQueryData(snapshotKey, { entries });
+    queryClient.setQueryData(commandKey, []);
+    const stopCatalog = activeCatalog
+      ? new QueryObserver(queryClient, { queryKey: snapshotKey, staleTime: Infinity }).subscribe(
+          () => {},
+        )
+      : undefined;
+    const stopCommands = new QueryObserver(queryClient, {
+      queryKey: commandKey,
+      queryFn: fetchCommands,
+      staleTime: Infinity,
+    }).subscribe(() => {});
+    const push = (hash: string, models: (typeof entries)[number]["models"]) =>
+      applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        cache,
+        client: { getProvidersSnapshot },
+        message: {
+          type: "providers_snapshot_update",
+          payload: {
+            cwd,
+            entries: [],
+            snapshotHash: hash,
+            generatedAt: "2026-09-06T12:00:00.000Z",
+            compactSnapshot: compactProviderSnapshot([{ ...entries[0]!, models }]),
+          },
+        },
+      });
+    try {
+      await push("policy", [{ ...model, isSelectable: false, disabledByModelPolicy: true }]);
+      expect(getProvidersSnapshot).not.toHaveBeenCalled();
+      expect(fetchCommands).not.toHaveBeenCalled();
+      await push("model", [{ ...model, id: "new-model" }]);
+      expect(fetchCommands).toHaveBeenCalledTimes(1);
+    } finally {
+      stopCommands();
+      stopCatalog?.();
+      queryClient.clear();
+    }
+  },
+);
