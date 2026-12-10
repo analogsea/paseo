@@ -65,6 +65,10 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          if [[ ! -f .github/scripts/release-sign-macos.sh ]]; then
+            echo "::error::This revision predates release signing. Cut a new version from signing-aware source."
+            exit 1
+          fi
           sha="$(git rev-parse HEAD)"
           version="$(jq -er .version package.json)"
           [[ "$(jq -er .version .github/fork-release.json)" == "$version" ]]
