@@ -14,9 +14,6 @@ work=$(mktemp -d "$RUNNER_TEMP/sign-app.XXXXXXXX")
 keychain="$work/signing.keychain-db"
 # Keep the original list, including paths with spaces. Bash on macOS is 3.2.
 original_keychains=()
-while IFS= read -r entry; do
-  original_keychains+=("$entry")
-done < <(/usr/bin/security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"$//')
 search_changed=false
 cleanup() {
   local result=$?
@@ -29,6 +26,10 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+/usr/bin/security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"$//' > "$work/keychains"
+while IFS= read -r entry; do
+  original_keychains+=("$entry")
+done < "$work/keychains"
 pw=$(/usr/bin/openssl rand -hex 32)
 /usr/bin/security create-keychain -p "$pw" "$keychain"
 /usr/bin/security unlock-keychain -p "$pw" "$keychain"
