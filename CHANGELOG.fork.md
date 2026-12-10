@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.1](https://github.com/analogsea/paseo/compare/paseo-v0.43.0...paseo-v0.43.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* accept the existing macOS release signing identity ([#709](https://github.com/analogsea/paseo/issues/709)) ([e4b07b1](https://github.com/analogsea/paseo/commit/e4b07b16de829e885003d92e470f064701d03753))
+
 ## [0.43.0](https://github.com/analogsea/paseo/compare/paseo-v0.42.4...paseo-v0.43.0) (2026-12-10)
 
 
