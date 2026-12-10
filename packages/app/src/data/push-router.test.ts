@@ -1136,7 +1136,8 @@ describe("applyProvidersSnapshotUpdate by observation", () => {
   it("re-reads each active directory once when a cached loading announcement replaces its catalog", async () => {
     const cache = createProviderSnapshotCache(createStorage());
     const queryClient = new QueryClient();
-    const dirs = ["/repo/a", "/repo/b", "/repo/historical"];
+    const firstSeen = "/repo/first-seen";
+    const dirs = ["/repo/a", "/repo/b", "/repo/historical", firstSeen];
     const generatedAt = "2026-01-01T00:00:01Z";
     const compactSnapshot = compactProviderSnapshot([
       { provider: "codex", enabled: true, status: "loading" },
@@ -1151,7 +1152,8 @@ describe("applyProvidersSnapshotUpdate by observation", () => {
     const releases: Array<() => void> = [];
     for (const directory of dirs) {
       const queryKey = providersSnapshotQueryKey(serverId, directory);
-      queryClient.setQueryData(queryKey, snapshotFor("settled"));
+      const priorSnapshot = directory === firstSeen ? { entries: [] } : snapshotFor("settled");
+      queryClient.setQueryData(queryKey, priorSnapshot);
       if (directory === dirs[2]) continue;
       releases.push(
         new QueryObserver(queryClient, {
@@ -1201,6 +1203,12 @@ describe("applyProvidersSnapshotUpdate by observation", () => {
         ]),
       );
       expect(reads).toHaveLength(2);
+      expect(reads).not.toContainEqual(expect.objectContaining({ cwd: firstSeen }));
+      expect(
+        queryClient.getQueryData(providersSnapshotQueryKey(serverId, firstSeen)),
+      ).toMatchObject({
+        entries: [{ provider: "codex", status: "loading" }],
+      });
     } finally {
       for (const release of releases) release();
       queryClient.clear();

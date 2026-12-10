@@ -246,13 +246,13 @@ export async function applyProvidersSnapshotUpdate(input: {
     previous: previous?.entries,
     current: current.entries,
   });
-  const newlyLoading =
-    previous &&
-    current.entries.some(
-      (entry) =>
-        entry.status === "loading" &&
-        previous.entries.find((before) => before.provider === entry.provider)?.status !== "loading",
-    );
+  const newlyLoading = current.entries.some(
+    (entry) =>
+      entry.status === "loading" &&
+      previous?.entries.some(
+        (before) => before.provider === entry.provider && before.status !== "loading",
+      ),
+  );
   // Cached compact bodies can satisfy an announcement without contacting the daemon.
   // Ask only for the still-observed directory whose previously settled catalog became cold.
   if (cwd && newlyLoading && !requestedWorkspace && cached.isActive()) {
