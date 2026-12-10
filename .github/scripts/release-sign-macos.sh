@@ -15,11 +15,13 @@ keychain="$work/signing.keychain-db"
 cert="$work/signer.pem"
 trusted=false
 cleanup() {
+  local result=$?
   if [[ "$trusted" == true ]]; then
-    sudo -n /usr/bin/security remove-trusted-cert -d "$cert" >/dev/null
+    sudo -n /usr/bin/security remove-trusted-cert -d "$cert" >/dev/null || result=1
   fi
-  /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || result=1
+  rm -rf "$work" || result=1
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
