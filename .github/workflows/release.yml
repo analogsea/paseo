@@ -98,6 +98,7 @@ jobs:
 
   macos-build:
     name: Build and sign macOS Nix closure
+    environment: macos-release-signing
     needs: [resolve]
     runs-on: macos-26
     timeout-minutes: 90
@@ -152,6 +153,14 @@ jobs:
       - name: Remove the Nix signing key file
         if: always()
         run: rm -f "$RUNNER_TEMP/paseo-nix-release-secret-key"
+      - name: Sign and verify the distributable app
+        timeout-minutes: 10
+        env:
+          OUTPUT_PATH: ${{ steps.build.outputs.output_path }}
+          PASEO_MACOS_SIGNING_P12: ${{ secrets.PASEO_MACOS_SIGNING_P12 }}
+          PASEO_MACOS_SIGNING_PASSWORD: ${{ secrets.PASEO_MACOS_SIGNING_PASSWORD }}
+          PASEO_MACOS_CERT_SHA1: ${{ vars.PASEO_MACOS_CERT_SHA1 }}
+        run: bash .github/scripts/release-sign-macos.sh
       # Build deltas with the zstd version shipped in the desktop updater.
       - name: Write the update index and deltas from recent releases
         timeout-minutes: 15
