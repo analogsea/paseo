@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { AgentUsageSession } from "../../agent/agent-sdk-types.js";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
+import pLimit from "p-limit";
 import type { Logger } from "pino";
 import {
   UsageReportSchema,
@@ -33,6 +34,27 @@ interface KnownReport {
   label?: string;
 }
 
+interface SourceDiscovery {
+  reports: Map<string, KnownReport>;
+  refreshAt: number;
+  retryAt: number;
+  pending?: Promise<void>;
+}
+
+interface DiscoveryScope {
+  discoveries: Map<string, SourceDiscovery>;
+  reports: Map<string, KnownReport>;
+}
+
+interface AgentDiscovery extends DiscoveryScope {
+  key: string;
+}
+
+// Keep routine five-minute sidebar polling cheaper than a credential rescan.
+const DISCOVERY_TTL_MS = 15 * 60_000;
+const DISCOVERY_RETRY_MS = 30_000;
+const DISCOVERY_CONCURRENCY = 6;
+
 export interface AgentUsageLookup {
   hasAgent(id: string): boolean;
   usageSession(id: string): AgentUsageSession | null;
@@ -52,10 +74,11 @@ export interface ListUsageReportsOptions {
 
 /** Groups discovered logins by account and caches their usage for five minutes. */
 export class UsageSourceRegistry {
+  private readonly limitDiscovery = pLimit(DISCOVERY_CONCURRENCY);
   private readonly sources = new Map<string, UsageSource>();
   private readonly known = new Map<string, KnownReport>();
-  private defaults = new Map<string, KnownReport>();
-  private readonly byAgent = new Map<string, Map<string, KnownReport>>();
+  private readonly defaults: DiscoveryScope = { discoveries: new Map(), reports: new Map() };
+  private readonly byAgent = new Map<string, AgentDiscovery>();
   private readonly cache = new Map<string, { at: number; entry: UsageReportEntry }>();
   private readonly successful = new Map<string, NonNullable<UsageReportEntry["lastSuccessful"]>>();
   private readonly pending = new Map<string, Promise<UsageReportEntry>>();
@@ -75,15 +98,13 @@ export class UsageSourceRegistry {
 
   unregister(id: string): void {
     this.sources.delete(id);
-    for (const key of this.defaults.keys()) if (key.startsWith(`${id}:`)) this.defaults.delete(key);
-    for (const reports of this.byAgent.values()) {
-      for (const key of reports.keys()) if (key.startsWith(`${id}:`)) reports.delete(key);
+    for (const scope of [this.defaults, ...this.byAgent.values()]) {
+      scope.discoveries.delete(id);
+      for (const [key, report] of scope.reports) {
+        if (report.source.id === id) scope.reports.delete(key);
+      }
     }
-    for (const key of this.known.keys()) if (key.startsWith(`${id}:`)) this.known.delete(key);
-    for (const key of this.cache.keys()) if (key.startsWith(`${id}:`)) this.cache.delete(key);
-    for (const key of this.successful.keys())
-      if (key.startsWith(`${id}:`)) this.successful.delete(key);
-    for (const key of this.pending.keys()) if (key.startsWith(`${id}:`)) this.pending.delete(key);
+    this.mergeKnown();
   }
 
   async listReports(options: ListUsageReportsOptions = {}): Promise<UsageReportEntry[]> {
@@ -95,18 +116,19 @@ export class UsageSourceRegistry {
     if (options.agentId !== undefined) {
       if (!this.agents.hasAgent(options.agentId))
         throw new Error(`Unknown agent: ${options.agentId}`);
-      reports = await this.discoverAgent(options.agentId);
+      reports = await this.discoverAgent(options.agentId, options.forceRefresh);
       this.mergeKnown();
       ids = [...reports.keys()];
     } else if (options.reportIds !== undefined) {
       ids = options.reportIds;
     } else {
-      const [defaults] = await Promise.all([
-        this.discover({ kind: "global" }, this.defaults),
-        ...[...this.byAgent.keys()].map((agentId) => this.discoverAgent(agentId)),
+      await Promise.all([
+        this.discover({ kind: "global" }, this.defaults, options.forceRefresh),
+        ...[...this.byAgent.keys()].map((agentId) =>
+          this.discoverAgent(agentId, options.forceRefresh),
+        ),
       ]);
-      this.defaults = defaults;
-      this.mergeKnown();
+      this.pruneAgents();
       ids = [...this.known.keys()];
     }
     const uniqueIds = [...new Set(ids)];
@@ -170,45 +192,60 @@ export class UsageSourceRegistry {
     return (await anyTrue(hinted.map(checkProvider))) ? undefined : false;
   }
 
+  private sessionContext(agentId: string) {
+    if (!this.agents.hasAgent(agentId)) return undefined;
+    const session = this.agents.usageSession(agentId);
+    if (!session) return undefined;
+    const { sessionKey, provider, model, env, launch } = session;
+    const scope = { kind: "session" as const, provider, model, env, launch };
+    const key = createHash("sha256")
+      .update(canonicalJson([sessionKey, scope]))
+      .digest("hex");
+    return { key, scope };
+  }
+
   private pruneAgents(): void {
-    for (const id of this.byAgent.keys()) {
-      if (!this.agents.hasAgent(id)) this.byAgent.delete(id);
+    for (const [id, state] of this.byAgent) {
+      const context = this.sessionContext(id);
+      if (!context) this.byAgent.delete(id);
+      else if (context.key !== state.key)
+        this.byAgent.set(id, { key: context.key, discoveries: new Map(), reports: new Map() });
     }
     this.mergeKnown();
   }
 
-  private async discoverAgent(agentId: string): Promise<Map<string, KnownReport>> {
-    const session = this.agents.usageSession(agentId);
-    if (!session) {
+  private async discoverAgent(
+    agentId: string,
+    forceRefresh?: boolean,
+  ): Promise<Map<string, KnownReport>> {
+    const context = this.sessionContext(agentId);
+    if (!context) {
       this.byAgent.delete(agentId);
       return new Map();
     }
-    const previous = this.byAgent.get(agentId);
-    const reports = await this.discover({
-      kind: "session",
-      provider: session.provider,
-      model: session.model,
-      env: session.env,
-      launch: session.launch,
-    });
-    const current = this.agents.usageSession(agentId);
-    if (
-      current?.sessionKey !== session.sessionKey ||
-      current.provider !== session.provider ||
-      current.model !== session.model
-    ) {
-      if (this.byAgent.get(agentId) === previous) this.byAgent.delete(agentId);
+    let state = this.byAgent.get(agentId);
+    if (state?.key !== context.key) {
+      state = { key: context.key, discoveries: new Map(), reports: new Map() };
+      this.byAgent.set(agentId, state);
+      this.mergeKnown();
+    }
+    const isCurrent = () =>
+      this.byAgent.get(agentId) === state && this.sessionContext(agentId)?.key === context.key;
+    const reports = await this.discover(context.scope, state, forceRefresh, isCurrent);
+    if (this.byAgent.get(agentId) !== state) return new Map();
+    if (!isCurrent()) {
+      this.byAgent.delete(agentId);
       return new Map();
     }
 
-    this.byAgent.set(agentId, reports);
+    state.reports = reports;
     return reports;
   }
 
   private mergeKnown(): void {
     this.known.clear();
-    for (const reports of [this.defaults, ...this.byAgent.values()]) {
-      for (const [id, report] of reports) {
+    for (const scope of [this.defaults, ...this.byAgent.values()]) {
+      for (const [id, report] of scope.reports) {
         if (this.sources.get(report.source.id) !== report.source) continue;
         const known = this.known.get(id);
         if (!known) {
@@ -225,65 +262,104 @@ export class UsageSourceRegistry {
     const active = this.activeCacheKeys();
     for (const key of this.successful.keys()) if (!active.has(key)) this.successful.delete(key);
     for (const key of this.cache.keys()) if (!active.has(key)) this.cache.delete(key);
+    for (const key of this.pending.keys()) if (!active.has(key)) this.pending.delete(key);
   }
 
   private activeCacheKeys(): Set<string> {
     return new Set(
-      [this.known, this.defaults, ...this.byAgent.values()].flatMap((reports) =>
-        [...reports].map(([id, report]) => cacheIdentity(id, report)),
-      ),
+      [
+        this.known,
+        this.defaults.reports,
+        ...[...this.byAgent.values()].map((scope) => scope.reports),
+      ].flatMap((reports) => [...reports].map(([id, report]) => cacheIdentity(id, report))),
     );
   }
 
   private async discover(
     scope: UsageScope,
-    previous: ReadonlyMap<string, KnownReport> = new Map(),
+    state: DiscoveryScope,
+    forceRefresh = false,
+    isCurrent?: () => boolean,
   ): Promise<Map<string, KnownReport>> {
-    const discovered = await Promise.all(
-      [...this.sources.values()].map(async (source) => {
-        const reports = new Map<string, KnownReport>();
-        try {
-          const accounts = z
-            .array(
-              z.object({
-                key: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
-                label: z.string().optional(),
-                harness: z.string().min(1).optional(),
-                provider: z.string().min(1).optional(),
-                input: z.json(),
-              }),
-            )
-            .parse(await source.discover(scope));
-          for (const account of accounts) {
-            const id = `${source.id}:${account.key}`;
-            const known = reports.get(id);
-            // COMPAT(usageLoginHarness): added in v0.11.0, remove after 2027-04-05 once plugin floor >= v0.11.0.
-            const login: Login = {
-              input: account.input,
-              harness: account.harness ?? source.label,
-              ...(account.provider ? { provider: account.provider } : {}),
-            };
-            if (known) {
-              if (!known.logins.some((existing) => loginKey(existing) === loginKey(login)))
-                known.logins.push(login);
-            } else reports.set(id, { source, logins: [login], label: account.label });
-          }
-        } catch (error) {
-          this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
-          // A failed store read does not confirm removal. Session discovery has no previous
-          // mapping because a resumed agent may use a different launch environment.
-          for (const [id, report] of previous) {
-            if (report.source === source) reports.set(id, report);
-          }
-        }
-        return reports;
-      }),
+    const sources = [...this.sources.values()];
+    await Promise.all(
+      sources.map((source) => this.refreshDiscovery(source, scope, state, forceRefresh, isCurrent)),
     );
-    const merged = new Map<string, KnownReport>();
-    for (const reports of discovered) {
-      for (const [id, report] of reports) merged.set(id, report);
+    const reports = new Map<string, KnownReport>();
+    for (const sourceId of this.sources.keys()) {
+      for (const [id, report] of state.discoveries.get(sourceId)?.reports ?? []) {
+        reports.set(id, report);
+      }
     }
-    return merged;
+    if (scope.kind === "global") state.reports = reports;
+    return reports;
+  }
+
+  private refreshDiscovery(
+    source: UsageSource,
+    scope: UsageScope,
+    state: DiscoveryScope,
+    forceRefresh: boolean,
+    isCurrent?: () => boolean,
+  ): Promise<void> | undefined {
+    let discovery = state.discoveries.get(source.id);
+    if (!discovery) {
+      discovery = { reports: new Map(), refreshAt: -Infinity, retryAt: -Infinity };
+      state.discoveries.set(source.id, discovery);
+    }
+    if (discovery.pending) return discovery.pending;
+    const now = this.now();
+    if (now < discovery.retryAt || (!forceRefresh && now < discovery.refreshAt)) return;
+    const current = discovery;
+    current.pending = this.limitDiscovery(async () => {
+      // A queued refresh can outlive its registration or the agent's launch.
+      if (state.discoveries.get(source.id) !== current || isCurrent?.() === false) return;
+      try {
+        current.reports = await this.discoverSource(source, scope);
+        current.refreshAt = this.now() + DISCOVERY_TTL_MS;
+        current.retryAt = -Infinity;
+      } catch (error) {
+        this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
+        current.retryAt = this.now() + DISCOVERY_RETRY_MS;
+        current.refreshAt = current.retryAt;
+      }
+    }).finally(() => {
+      current.pending = undefined;
+    });
+    return current.pending;
+  }
+
+  private async discoverSource(
+    source: UsageSource,
+    scope: UsageScope,
+  ): Promise<Map<string, KnownReport>> {
+    const accounts = z
+      .array(
+        z.object({
+          key: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
+          label: z.string().optional(),
+          harness: z.string().min(1).optional(),
+          provider: z.string().min(1).optional(),
+          input: z.json(),
+        }),
+      )
+      .parse(await source.discover(scope));
+    const reports = new Map<string, KnownReport>();
+    for (const account of accounts) {
+      const id = `${source.id}:${account.key}`;
+      const known = reports.get(id);
+      // COMPAT(usageLoginHarness): added in v0.11.0, remove after 2027-04-05 once plugin floor >= v0.11.0.
+      const login: Login = {
+        input: account.input,
+        harness: account.harness ?? source.label,
+        ...(account.provider ? { provider: account.provider } : {}),
+      };
+      if (known) {
+        if (!known.logins.some((existing) => loginKey(existing) === loginKey(login)))
+          known.logins.push(login);
+      } else reports.set(id, { source, logins: [login], label: account.label });
+    }
+    return reports;
   }
 
   // COMPAT(providerUsageList): added in v0.1.98, remove after 2027-03-26.
@@ -319,7 +395,7 @@ export class UsageSourceRegistry {
       return Promise.resolve(cached.entry);
     const pending = this.pending.get(cacheKey);
     if (pending) return pending;
-    const request = (async () => {
+    const request: Promise<UsageReportEntry> = Promise.resolve().then(async () => {
       const fetchedAt = new Date(this.now()).toISOString();
       const outcome = await this.fetchWithFallback(known);
       const completedAt = new Date(this.now()).toISOString();
@@ -338,6 +414,7 @@ export class UsageSourceRegistry {
         entry.lastSuccessful = this.successful.get(cacheKey);
       }
       if (
+        this.pending.get(cacheKey) === request &&
         this.sources.get(known.source.id) === known.source &&
         this.activeCacheKeys().has(cacheKey)
       ) {
@@ -350,7 +427,7 @@ export class UsageSourceRegistry {
         this.writeCache(cacheKey, entry);
       }
       return entry;
-    })();
+    });
     this.pending.set(cacheKey, request);
     void request.finally(() => {
       if (this.pending.get(cacheKey) === request) this.pending.delete(cacheKey);
@@ -435,7 +512,11 @@ function legacyError(report: UsageReport, now: number): string | null {
 
 // Inputs are opaque JSON locators. Canonical equality deduplicates discovery across scopes.
 function loginKey(login: Login): string {
-  return JSON.stringify(login, (_key, value) =>
+  return canonicalJson(login);
+}
+
+function canonicalJson(input: unknown): string {
+  return JSON.stringify(input, (_key, value) =>
     value !== null && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
       : value,

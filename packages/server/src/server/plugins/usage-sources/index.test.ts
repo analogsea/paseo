@@ -267,17 +267,21 @@ test("legacy listing uses oldest fetchedAt", async () => {
   expect((await registry.listLegacyUsage()).fetchedAt).toBe(new Date(1000).toISOString());
 });
 
-test("concurrent requests for the same ID share one vendor fetch", async () => {
+test("concurrent cold lists share discovery and the vendor fetch", async () => {
   let finish!: (report: unknown) => void;
   const response = new Promise<unknown>((resolve) => {
     finish = resolve;
   });
+  let discoveries = 0;
   let fetches = 0;
   const registry = new UsageSourceRegistry();
   registry.register(
     source({
       id: "coalesced",
-      discover: async () => [{ key: "one", input: {} }],
+      discover: async () => {
+        discoveries++;
+        return [{ key: "one", input: {} }];
+      },
       fetch: async () => {
         fetches++;
         return response;
@@ -290,6 +294,7 @@ test("concurrent requests for the same ID share one vendor fetch", async () => {
   const [one, two] = await Promise.all([first, second]);
   expect(one[0]).toBe(two[0]);
   expect(fetches).toBe(1);
+  expect(discoveries).toBe(1);
 });
 
 test("rediscovery removes an old account from targeted refreshes", async () => {
@@ -299,7 +304,7 @@ test("rediscovery removes an old account from targeted refreshes", async () => {
   registry.register(source({ id: "source", discover: async () => [{ key: account, input: {} }] }));
   await registry.listReports();
   await registry.listReports({ reportIds: ["source:old"] });
-  now = 101;
+  now = 15 * 60_000;
   account = "new";
   await registry.listReports();
   await registry.listReports({ reportIds: ["source:new"] });
@@ -486,7 +491,8 @@ test("failed fallbacks preserve the final problem", async () => {
   });
 });
 
-test("session discovery rechecks logins, reuses cached usage, and includes live agent reports globally", async () => {
+test("usage lists reuse discovery until expiry and retire inactive session reports", async () => {
+  let now = 0;
   const sessions = new Map([
     ["one", { provider: "claude", env: { HOME: "/one" }, sessionKey: "launch-1" }],
     ["two", { provider: "claude", env: { HOME: "/two" }, sessionKey: "launch-2" }],
@@ -494,7 +500,7 @@ test("session discovery rechecks logins, reuses cached usage, and includes live 
   const existing = new Set(["one", "two", "closed"]);
   const discoveries: string[] = [];
   let fetches = 0;
-  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+  const registry = new UsageSourceRegistry(() => now, 300_000, undefined, {
     hasAgent: (id) => existing.has(id),
     usageSession: (id) => sessions.get(id) ?? null,
   });
@@ -517,19 +523,133 @@ test("session discovery rechecks logins, reuses cached usage, and includes live 
   ]);
   await registry.listReports({ agentId: "one" });
   await registry.listReports({ agentId: "two" });
-  expect(discoveries).toEqual(["/one", "/one", "/two"]);
+  expect(discoveries).toEqual(["/one", "/two"]);
   expect(fetches).toBe(2);
   expect((await registry.listReports()).map((r) => r.id)).toEqual([
     "claude:default",
     "claude:same",
   ]);
-  sessions.set("one", { provider: "claude", env: { HOME: "/new" }, sessionKey: "launch-3" });
+  for (let poll = 0; poll < 6; poll++) {
+    now = poll * 60_000;
+    await registry.listReports();
+  }
+  expect(discoveries).toEqual(["/one", "/two", "global"]);
+
+  // A session can keep its key while its effective environment changes.
+  sessions.get("one")!.env.HOME = "/new";
+  expect(await registry.listReports({ reportIds: ["claude:new"] })).toEqual([]);
   expect((await registry.listReports({ agentId: "one" })).map((r) => r.id)).toEqual(["claude:new"]);
-  existing.delete("two");
   sessions.delete("two");
   expect((await registry.listReports()).map((r) => r.id)).toEqual(["claude:default", "claude:new"]);
+  now = 15 * 60_000;
+  await registry.listReports();
+  expect(discoveries).toEqual(["/one", "/two", "global", "/new", "global"]);
   await expect(registry.listReports({ agentId: "missing" })).rejects.toThrow("Unknown agent");
   await expect(registry.listReports({ agentId: "one", reportIds: [] })).rejects.toThrow("agentId");
+});
+
+test("sidebar polling bounds simultaneous discovery across ten live sessions and three sources", async () => {
+  let now = 0;
+  const sessions = new Map(
+    Array.from(
+      { length: 10 },
+      (_, index) =>
+        [
+          `agent-${index}`,
+          { provider: "cursor", sessionKey: `launch-${index}`, env: { HOME: `/home/${index}` } },
+        ] as const,
+    ),
+  );
+  const registry = new UsageSourceRegistry(() => now, 300_000, undefined, {
+    hasAgent: (id) => sessions.has(id),
+    usageSession: (id) => sessions.get(id) ?? null,
+  });
+  let calls = 0;
+  let active = 0;
+  let peak = 0;
+  for (const id of ["first", "second", "third"]) {
+    registry.register({
+      id,
+      label: id,
+      discover: async (scope) => {
+        calls++;
+        active++;
+        peak = Math.max(peak, active);
+        await Promise.resolve();
+        active--;
+        const key = scope.kind === "global" ? "global" : scope.env.HOME!.split("/").at(-1)!;
+        return [{ key, input: key }];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    });
+  }
+  await Promise.all([...sessions.keys()].map((agentId) => registry.listReports({ agentId })));
+  expect(calls).toBe(30);
+  expect((await registry.listReports()).map(({ id }) => id)).toHaveLength(33);
+  expect(peak).toBe(6);
+  expect(calls).toBe(33);
+
+  for (const pollAt of [5 * 60_000, 10 * 60_000]) {
+    now = pollAt;
+    expect(await registry.listReports()).toHaveLength(33);
+    expect(calls).toBe(33);
+  }
+  now = 15 * 60_000;
+  peak = 0;
+  const lists = await Promise.all([registry.listReports(), registry.listReports()]);
+  expect(lists.map((reports) => reports.length)).toEqual([33, 33]);
+  expect(calls).toBe(66);
+  expect(peak).toBe(6);
+});
+
+test("late discovery cannot restore credentials from a previous agent launch", async () => {
+  const session = {
+    provider: "cursor",
+    sessionKey: "same-session",
+    env: {},
+    launch: { command: "/cursor", args: [], env: { TOKEN: "old" } },
+  };
+  const registry = new UsageSourceRegistry(() => 0, 300_000, undefined, {
+    hasAgent: (id) => id === "agent",
+    usageSession: () => session,
+  });
+  let startOld!: () => void;
+  const oldStarted = new Promise<void>((resolve) => {
+    startOld = resolve;
+  });
+  let finishOld!: (accounts: unknown) => void;
+  const old = new Promise<unknown>((resolve) => {
+    finishOld = resolve;
+  });
+  const credentialReads: string[] = [];
+  registry.register({
+    id: "source",
+    label: "Source",
+    providers: ["other"],
+    discover: async (scope) => {
+      if (scope.kind === "global") return [];
+      const token = scope.launch!.env.TOKEN!;
+      credentialReads.push(token);
+      if (token === "old") {
+        startOld();
+        return old;
+      }
+      return [{ key: token, input: token }];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  const pending = registry.listReports({ agentId: "agent" });
+  await oldStarted;
+  session.launch.env.TOKEN = "new";
+  expect((await registry.listReports({ agentId: "agent" })).map((entry) => entry.id)).toEqual([
+    "source:new",
+  ]);
+  finishOld([{ key: "old", input: "old" }]);
+  expect(await pending).toEqual([]);
+  expect((await registry.listReports()).map((entry) => entry.id)).toEqual(["source:new"]);
+  expect(await registry.listReports({ reportIds: ["source:old"], forceRefresh: true })).toEqual([]);
+  expect(credentialReads).toEqual(["old", "new"]);
 });
 
 test("reports arrive independently and a hung fetch settles as an error before completion", async () => {
@@ -804,10 +924,10 @@ test("successful history is isolated by login set and pruned when identities ret
   available = true;
   await registry.listReports({ forceRefresh: true });
   present = false;
-  expect(await registry.listReports()).toEqual([]);
+  expect(await registry.listReports({ forceRefresh: true })).toEqual([]);
   present = true;
   available = false;
-  expect((await registry.listReports())[0]?.lastSuccessful).toBeUndefined();
+  expect((await registry.listReports({ forceRefresh: true }))[0]?.lastSuccessful).toBeUndefined();
   available = true;
   await registry.listReports({ forceRefresh: true });
   registry.unregister("source");
@@ -907,14 +1027,17 @@ test("attempt ordering keeps its timestamp while retained freshness records succ
 });
 
 test("failed discovery preserves history until discovery confirms account removal", async () => {
+  let now = 1000;
+  let discoveries = 0;
   let discoveryFails = false;
   let present = true;
   let available = true;
-  const registry = new UsageSourceRegistry(() => 1000, 300_000, { warn: () => {} });
+  const registry = new UsageSourceRegistry(() => now, 300_000, { warn: () => {} });
   registry.register(
     source({
       id: "source",
       discover: async () => {
+        discoveries++;
         if (discoveryFails) throw new Error("Login store temporarily unavailable");
         return present ? [{ key: "account", input: {} }] : [];
       },
@@ -933,13 +1056,18 @@ test("failed discovery preserves history until discovery confirms account remova
     report: success?.report,
   });
   discoveryFails = false;
-  const [afterDiscoveryRecovery] = await registry.listReports({ forceRefresh: true });
+  now += 29_999;
+  expect(await registry.listReports({ forceRefresh: true })).toHaveLength(1);
+  expect(discoveries).toBe(2);
+  now += 1;
+  const [afterDiscoveryRecovery] = await registry.listReports();
+  expect(discoveries).toBe(3);
   expect(afterDiscoveryRecovery?.lastSuccessful).toEqual(duringDiscoveryFailure?.lastSuccessful);
   expect(afterDiscoveryRecovery?.report).toEqual({ status: "error", error: "Rate limited" });
   present = false;
-  expect(await registry.listReports()).toEqual([]);
+  expect(await registry.listReports({ forceRefresh: true })).toEqual([]);
   present = true;
-  expect((await registry.listReports())[0]?.lastSuccessful).toBeUndefined();
+  expect((await registry.listReports({ forceRefresh: true }))[0]?.lastSuccessful).toBeUndefined();
 });
 
 test("uses provider activity as a defaultEnabled hint without blocking discovery", async () => {
