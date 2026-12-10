@@ -222,13 +222,11 @@ describe("ProviderCatalogSession", () => {
   });
 
   it("reports a disabled provider on list_provider_models without warming the snapshot", async () => {
-    // warmUpSnapshotForCwd is intentionally unstubbed: createStub throws if it is called,
-    // so the disabled short-circuit is proven by the absence of a throw.
+    const listProviders = vi.fn<ProviderSnapshotManager["listProviders"]>(async () => [
+      { provider: "codex", status: "loading", enabled: false },
+    ]);
     const { subsystem, emitted } = makeSubsystem({
-      snapshot: {
-        getSnapshot: () =>
-          createProviderSnapshot([{ provider: "codex", status: "loading", enabled: false }]),
-      },
+      snapshot: { listProviders },
     });
 
     await subsystem.handleListProviderModelsRequest({
@@ -239,28 +237,28 @@ describe("ProviderCatalogSession", () => {
 
     const res = findByType(emitted, "list_provider_models_response");
     expect(res?.payload.error).toBe("Provider codex is disabled");
+    expect(listProviders).toHaveBeenCalledExactlyOnceWith({ cwd: undefined, providers: ["codex"] });
   });
 
   it("hides compatibility-only entries from list_provider_models", async () => {
     const { subsystem, emitted } = makeSubsystem({
       snapshot: {
-        getSnapshot: () =>
-          createProviderSnapshot([
-            {
-              provider: "codex",
-              status: "ready",
-              enabled: true,
-              models: [
-                { provider: "codex", id: "gpt-5.4", label: "GPT 5.4" },
-                {
-                  provider: "codex",
-                  id: "gpt-5.4-legacy",
-                  label: "GPT 5.4 legacy",
-                  isSelectable: false,
-                },
-              ],
-            },
-          ]),
+        listProviders: async () => [
+          {
+            provider: "codex",
+            status: "ready",
+            enabled: true,
+            models: [
+              { provider: "codex", id: "gpt-5.4", label: "GPT 5.4" },
+              {
+                provider: "codex",
+                id: "gpt-5.4-legacy",
+                label: "GPT 5.4 legacy",
+                isSelectable: false,
+              },
+            ],
+          },
+        ],
       },
     });
 
@@ -274,27 +272,37 @@ describe("ProviderCatalogSession", () => {
     expect(response?.payload.models?.map((model) => model.id)).toEqual(["gpt-5.4"]);
   });
 
-  it("preserves missing cwd as the semantic global snapshot for model list reads", async () => {
-    const getSnapshot = vi.fn(() =>
-      createProviderSnapshot([{ provider: "codex", status: "loading", enabled: true }]),
-    );
-    const warmUpSnapshotForCwd = vi.fn(async () => {});
-    const { subsystem } = makeSubsystem({
-      snapshot: { getSnapshot, warmUpSnapshotForCwd },
-    });
+  it.each(["models", "modes"] as const)(
+    "waits for only the requested provider on a cold %s read",
+    async (kind) => {
+      const listProviders = vi.fn<ProviderSnapshotManager["listProviders"]>(
+        async ({ wait } = {}) => [
+          { provider: "codex", status: wait ? "ready" : "loading", enabled: true },
+        ],
+      );
+      const { subsystem, emitted } = makeSubsystem({ snapshot: { listProviders } });
 
-    await subsystem.handleListProviderModelsRequest({
-      type: "list_provider_models_request",
-      provider: "codex",
-      requestId: "m-global",
-    });
+      if (kind === "models") {
+        await subsystem.handleListProviderModelsRequest({
+          type: "list_provider_models_request",
+          provider: "codex",
+          requestId: "cold",
+        });
+      } else {
+        await subsystem.handleListProviderModesRequest({
+          type: "list_provider_modes_request",
+          provider: "codex",
+          requestId: "cold",
+        });
+      }
 
-    expect(getSnapshot).toHaveBeenCalledWith(undefined);
-    expect(warmUpSnapshotForCwd).toHaveBeenCalledWith({
-      cwd: undefined,
-      providers: ["codex"],
-    });
-  });
+      expect(listProviders.mock.calls).toEqual([
+        [{ cwd: undefined, providers: ["codex"] }],
+        [{ cwd: undefined, providers: ["codex"], wait: true }],
+      ]);
+      expect(findByType(emitted, `list_provider_${kind}_response`)?.payload.error).toBeNull();
+    },
+  );
 
   it("lists controls and effective options for a draft config", async () => {
     const drafts: AgentSessionConfig[] = [];

@@ -321,21 +321,13 @@ export class ProviderCatalogSession {
     cwd: string | undefined,
     provider: AgentProvider,
   ): Promise<ProviderSnapshotEntry | undefined> {
-    const manager = this.providerSnapshotManager;
-    const findEntry = () =>
-      manager.getSnapshot(cwd).records.find(({ entry }) => entry.provider === provider)?.entry;
+    const options = { cwd, providers: [provider] };
+    const [entry] = await this.providerSnapshotManager.listProviders(options);
+    if (entry && (!entry.enabled || entry.status !== "loading")) return entry;
 
-    let entry = findEntry();
-    if (entry && !entry.enabled) {
-      return entry;
-    }
-    if (!entry || entry.status === "loading") {
-      // Awaits the in-flight warmup (deduped per-cwd) so old clients still get
-      // a resolved answer rather than a loading placeholder.
-      await manager.warmUpSnapshotForCwd({ cwd, providers: [provider] });
-      entry = findEntry();
-    }
-    return entry;
+    // Legacy clients expect a resolved result on a cold read.
+    const [resolved] = await this.providerSnapshotManager.listProviders({ ...options, wait: true });
+    return resolved;
   }
 
   private buildDraftAgentSessionConfig(draftConfig: {
