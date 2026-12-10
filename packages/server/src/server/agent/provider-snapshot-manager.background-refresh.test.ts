@@ -10,6 +10,7 @@ import type {
 } from "./agent-sdk-types.js";
 import type { ProviderRefreshTimers } from "./provider-refresh-schedule.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
+import { CursorSdkAvailabilityError } from "./providers/cursor-sdk-availability.js";
 
 const MINUTE = 60_000;
 const INTERVAL_MS = 30 * MINUTE;
@@ -100,10 +101,7 @@ function createHarness(options: { enabled: AgentProvider[]; disabled?: AgentProv
     );
   }
   const providerOverrides = Object.fromEntries(
-    BUILTIN_PROVIDER_IDS.filter((id) => !options.enabled.includes(id)).map((id) => [
-      id,
-      { enabled: false },
-    ]),
+    BUILTIN_PROVIDER_IDS.map((id) => [id, { enabled: options.enabled.includes(id) }]),
   );
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
@@ -325,6 +323,81 @@ describe("ProviderSnapshotManager background refresh", () => {
       });
     } finally {
       harness.manager.destroy();
+    }
+  });
+
+  test.each(["manual", "background"])(
+    "retains the usable Cursor catalogue after a %s refresh is rate limited",
+    async (refresh) => {
+      const { manager, timers, probes, changes, provider } = createHarness({
+        enabled: ["cursor-sdk"],
+      });
+      const client = provider("cursor-sdk");
+      const read = () => manager.getProvider({ provider: "cursor-sdk", wait: true });
+      try {
+        const ready = await read();
+        expect(ready).toMatchObject({ status: "ready", models: [{ id: "cursor-sdk-1" }] });
+        changes.length = 0;
+        const error = new CursorSdkAvailabilityError("catalog_rate_limited", 429);
+        error.cause = new Error("raw SDK response with private request details");
+        client.failure = error;
+
+        if (refresh === "manual") {
+          await manager.refreshSettingsSnapshot({ providers: ["cursor-sdk"] });
+        } else {
+          await timers.advanceMinutes(30);
+        }
+        expect(client.forces).toEqual([false, refresh === "manual"]);
+        expect(await read()).toBe(ready);
+        expect(changes).toEqual([]);
+
+        const { diagnostic } = await manager.getProviderDiagnostic("cursor-sdk");
+        expect(diagnostic).toContain("Models: 1");
+        expect(diagnostic).toContain("Status: Ready");
+        expect(diagnostic).toContain(
+          "Last refresh: Error: Cursor rate limited model discovery. Wait a minute before refreshing models.",
+        );
+        expect(diagnostic).not.toContain("private request details");
+        expect(probes).toHaveLength(3);
+
+        client.failure = undefined;
+        client.models = [model("cursor-sdk", "recovered")];
+        await timers.advanceMinutes(0.5);
+        expect(await read()).toBe(ready);
+        expect(probes).toHaveLength(3);
+
+        await timers.advanceMinutes(0.5);
+        const recovered = await read();
+        expect(recovered).toMatchObject({ status: "ready", models: [{ id: "recovered" }] });
+        expect(client.forces).toEqual([false, refresh === "manual", true, false]);
+        expect(changes).toHaveLength(1);
+      } finally {
+        manager.destroy();
+      }
+    },
+  );
+
+  test.each([
+    ["invalid_key", 401],
+    ["catalog_forbidden", 403],
+  ] as const)("clears the previous Cursor catalogue on %s", async (code, status) => {
+    const { manager, provider } = createHarness({ enabled: ["cursor-sdk"] });
+    const read = () => manager.getProvider({ provider: "cursor-sdk", wait: true });
+    try {
+      await expect(read()).resolves.toMatchObject({
+        status: "ready",
+        models: [{ id: "cursor-sdk-1" }],
+      });
+      const error = new CursorSdkAvailabilityError(code, status);
+      provider("cursor-sdk").failure = error;
+
+      await manager.refreshSettingsSnapshot({ providers: ["cursor-sdk"] });
+
+      const failed = await read();
+      expect(failed).toMatchObject({ status: "error", errorCode: code, error: error.message });
+      expect(failed.models).toBeUndefined();
+    } finally {
+      manager.destroy();
     }
   });
 

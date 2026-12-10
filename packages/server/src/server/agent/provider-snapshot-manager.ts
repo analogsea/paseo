@@ -1941,7 +1941,11 @@ function catalogIdentity(cwd: string, sharedKey: string | undefined): string {
 }
 
 function isTransientCatalogFailure(entry: ProviderSnapshotEntry): boolean {
-  return entry.errorCode === undefined || entry.errorCode === "catalog_unavailable";
+  return (
+    entry.errorCode === undefined ||
+    entry.errorCode === "catalog_unavailable" ||
+    entry.errorCode === "catalog_rate_limited"
+  );
 }
 
 function toErrorMessage(error: unknown): string {
