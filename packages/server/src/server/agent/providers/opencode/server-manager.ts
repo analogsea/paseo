@@ -213,6 +213,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     return OpenCodeServerManager.instance;
   }
 
+  static async shutdownShared(): Promise<void> {
+    await OpenCodeServerManager.instance?.shutdown();
+  }
+
   private static registerExitHandler(): void {
     if (OpenCodeServerManager.exitHandlerRegistered) {
       return;

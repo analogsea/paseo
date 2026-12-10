@@ -35,7 +35,10 @@ import {
   CursorSdkAgentClient,
   type CursorSdkClientOptions,
 } from "./cursor-sdk-agent.js";
-import { listCursorSdkModels as listCursorModels } from "./cursor-sdk-availability.js";
+import {
+  CursorSdkAvailabilityError,
+  listCursorSdkModels as listCursorModels,
+} from "./cursor-sdk-availability.js";
 
 vi.mock("../execution-owner/execution-owner.js", async (load) => ({
   ...(await load<typeof import("../execution-owner/execution-owner.js")>()),
@@ -149,8 +152,84 @@ it("checks explicit launch models against the account catalog", async () => {
   await expect(check("unknown")).resolves.toEqual({ available: false, models: ["model"] });
   await expect(check("known-alias")).resolves.toEqual({ available: true });
   await expect(check("default")).resolves.toEqual({ available: true });
+  expect(modelList).toHaveBeenCalledTimes(1);
   modelList.mockResolvedValue([]);
-  await expect(check("unknown")).rejects.toMatchObject({ code: "catalog_unavailable" });
+  await expect(client.fetchCatalog({ scope: "global", force: true })).rejects.toMatchObject({
+    code: "catalog_unavailable",
+  });
+  await expect(check("known-alias")).resolves.toEqual({ available: true });
+  expect(modelList).toHaveBeenCalledTimes(2);
+});
+
+it("shares credential-scoped discovery across workspaces and draft controls", async () => {
+  const catalogStarted = Promise.withResolvers<void>();
+  const pendingCatalog = Promise.withResolvers<SDKModel[]>();
+  const listModels = vi.fn(async (_key: string) => {
+    catalogStarted.resolve();
+    return pendingCatalog.promise;
+  });
+  const settings = { env: { CURSOR_API_KEY: "original-credential" } };
+  const client = new CursorSdkAgentClient(settings, undefined, listModels);
+  const global = { scope: "global", force: false } as const;
+  const workspace = { scope: "workspace", cwd: "/other", force: true } as const;
+  const key = await client.getCatalogCacheKey(global);
+  expect(key).toBe(await client.getCatalogCacheKey(workspace));
+  expect(key).not.toContain(settings.env.CURSOR_API_KEY);
+  expect(listModels).not.toHaveBeenCalled();
+
+  const pull = client.fetchCatalog(global);
+  await catalogStarted.promise;
+  const scopedPull = client.fetchCatalog(workspace);
+  const draft = client.listControls({ provider, cwd: "/other" });
+  pendingCatalog.resolve([model]);
+  await expect(pull).resolves.toEqual(await scopedPull);
+  await expect(draft).resolves.toMatchObject({ model: model.id });
+  expect(listModels).toHaveBeenCalledTimes(1);
+
+  settings.env.CURSOR_API_KEY = "replacement-credential";
+  expect(await client.getCatalogCacheKey(global)).not.toBe(key);
+  listModels.mockRejectedValue(new CursorSdkAvailabilityError("invalid_key", 401));
+  await expect(client.listControls({ provider, cwd: "/other" })).rejects.toMatchObject({
+    code: "invalid_key",
+    status: 401,
+  });
+  expect(listModels.mock.calls.map(([credential]) => credential)).toEqual([
+    "original-credential",
+    "replacement-credential",
+  ]);
+});
+
+it("keeps a shared catalog probe alive when one reader cancels", async () => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const pending = Promise.withResolvers<SDKModel[]>();
+  const listModels = vi.fn(async (_key: string, signal: AbortSignal) => {
+    started.resolve(signal);
+    return pending.promise;
+  });
+  const client = new CursorSdkAgentClient(
+    { env: { CURSOR_API_KEY: "test-key" } },
+    undefined,
+    listModels,
+  );
+  const abort = new AbortController();
+  const canceled = client.fetchCatalog(
+    {},
+    {
+      signal: abort.signal,
+      runActivity: (_name, operation) => operation(),
+    },
+  );
+  const signal = await started.promise;
+  const remaining = client.fetchCatalog({});
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const rejected = expect(canceled).rejects.toThrow("caller canceled");
+  abort.abort(new Error("caller canceled"));
+  await rejected;
+
+  expect(signal.aborted).toBe(false);
+  pending.resolve([model]);
+  await expect(remaining).resolves.toMatchObject({ models: [{ id: model.id }] });
+  expect(listModels).toHaveBeenCalledTimes(1);
 });
 
 const replayError = "Agent turn stopped after repeated resume attempts made no progress";
@@ -1293,6 +1372,27 @@ describe("Cursor SDK provider", () => {
     expect(manager.hasInFlightRun(agent.id)).toBe(true);
     expect(hasHeldMessages(manager, agent.id)).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+it.each([
+  [401, "invalid_key"],
+  [403, "catalog_forbidden"],
+  [429, "catalog_rate_limited"],
+] as const)("publishes only a safe catalog error for HTTP %i", async (status, code) => {
+  const sdk = `export class CursorSdkError extends Error { status = ${status}; }
+    export const Cursor = { models: { list: async ({ apiKey }) => {
+      throw new CursorSdkError(apiKey);
+    } } };`;
+  const result = listCursorModels(
+    "fake-credential",
+    new AbortController().signal,
+    "data:text/javascript," + encodeURIComponent(sdk),
+  );
+  await expect(result).rejects.toMatchObject({
+    code,
+    status,
+    message: expect.not.stringContaining("fake-credential"),
   });
 });
 
