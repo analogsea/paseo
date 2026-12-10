@@ -10,6 +10,7 @@ import type {
 } from "./agent-sdk-types.js";
 import type { ProviderRefreshTimers } from "./provider-refresh-schedule.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
+import { CursorSdkAvailabilityError } from "./providers/cursor-sdk-availability.js";
 
 const MINUTE = 60_000;
 const INTERVAL_MS = 30 * MINUTE;
@@ -78,6 +79,7 @@ interface TestProvider {
   shutdowns: number;
   /** `force` of each catalogue request, in order. */
   forces: boolean[];
+  scopes: string[];
   /** Holds the next probe open until the test releases it. */
   hold?: Promise<void>;
 }
@@ -92,6 +94,7 @@ function createHarness(options: { enabled: AgentProvider[]; disabled?: AgentProv
       models: [model(provider, `${provider}-1`)],
       available: true,
       forces: [],
+      scopes: [],
       shutdowns: 0,
     };
     providers.set(provider, state);
@@ -100,10 +103,7 @@ function createHarness(options: { enabled: AgentProvider[]; disabled?: AgentProv
     );
   }
   const providerOverrides = Object.fromEntries(
-    BUILTIN_PROVIDER_IDS.filter((id) => !options.enabled.includes(id)).map((id) => [
-      id,
-      { enabled: false },
-    ]),
+    BUILTIN_PROVIDER_IDS.map((id) => [id, { enabled: options.enabled.includes(id) }]),
   );
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
@@ -163,6 +163,7 @@ function createClient(
     async fetchCatalog(options) {
       onProbe();
       state.forces.push(options.force === true);
+      state.scopes.push(options.scope === "workspace" ? options.cwd : "global");
       const hold = state.hold;
       state.hold = undefined;
       await hold;
@@ -183,6 +184,32 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe("ProviderSnapshotManager background refresh", () => {
+  test("refreshes observed workspaces and leaves historical workspace discovery lazy", async () => {
+    const harness = createHarness({ enabled: ["codex"] });
+    const { manager } = harness;
+    const cwd = manager.getSnapshot("/tmp/background-observed").cwd;
+    const historical = manager.getSnapshot("/tmp/background-historical").cwd;
+    const provider = harness.provider("codex");
+    const release = manager.observeWorkspace(cwd);
+    try {
+      await manager.warmUpSnapshotForCwd({ cwd });
+      await manager.warmUpSnapshotForCwd({ cwd: historical });
+      provider.scopes.length = 0;
+      provider.models = [model("codex", "codex-2")];
+      const published: string[] = [];
+      manager.on("change", ({ current }) => published.push(current.cwd));
+
+      await harness.timers.advanceMinutes(30);
+
+      expect(provider.scopes).toEqual(["global", cwd]);
+      expect(published).toContain(cwd);
+      expect(published).not.toContain(historical);
+    } finally {
+      release();
+      manager.destroy();
+    }
+  });
+
   test("refreshes each enabled provider once per interval, one provider per slot", async () => {
     const harness = createHarness({ enabled: ["codex", "claude", "opencode"], disabled: ["pi"] });
     try {
@@ -294,7 +321,7 @@ describe("ProviderSnapshotManager background refresh", () => {
     }
   });
 
-  test("keeps the ready catalogue when a background refresh fails or finds the provider unavailable", async () => {
+  test("keeps the ready catalogue when a refresh fails or finds the provider unavailable", async () => {
     const harness = createHarness({ enabled: ["codex"] });
     try {
       await harness.manager.listProviders({ providers: ["codex"], wait: true });
@@ -318,16 +345,92 @@ describe("ProviderSnapshotManager background refresh", () => {
       harness.provider("codex").available = true;
       harness.provider("codex").failure = new Error("network unreachable");
       await harness.manager.refreshSettingsSnapshot({ providers: ["codex"] });
-      expect(harness.globalEntry("codex")).toMatchObject({
-        status: "error",
-        error: "network unreachable",
+      expect(harness.globalEntry("codex")).toBe(warmed);
+      expect(harness.changes).toEqual([]);
+      await expect(harness.manager.getProviderDiagnostic("codex")).resolves.toMatchObject({
+        diagnostic: expect.stringContaining("Error: network unreachable"),
       });
     } finally {
       harness.manager.destroy();
     }
   });
 
-  test("keeps the ready catalogue when a background refresh returns an incomplete one", async () => {
+  test.each(["manual", "background"])(
+    "retains the usable Cursor catalogue after a %s refresh is rate limited",
+    async (refresh) => {
+      const { manager, timers, probes, changes, provider } = createHarness({
+        enabled: ["cursor-sdk"],
+      });
+      const client = provider("cursor-sdk");
+      const read = () => manager.getProvider({ provider: "cursor-sdk", wait: true });
+      try {
+        const ready = await read();
+        expect(ready).toMatchObject({ status: "ready", models: [{ id: "cursor-sdk-1" }] });
+        changes.length = 0;
+        const error = new CursorSdkAvailabilityError("catalog_rate_limited", 429);
+        error.cause = new Error("raw SDK response with private request details");
+        client.failure = error;
+
+        if (refresh === "manual") {
+          await manager.refreshSettingsSnapshot({ providers: ["cursor-sdk"] });
+        } else {
+          await timers.advanceMinutes(30);
+        }
+        expect(client.forces).toEqual([false, refresh === "manual"]);
+        expect(await read()).toBe(ready);
+        expect(changes).toEqual([]);
+
+        const { diagnostic } = await manager.getProviderDiagnostic("cursor-sdk");
+        expect(diagnostic).toContain("Models: 1");
+        expect(diagnostic).toContain("Status: Ready");
+        expect(diagnostic).toContain(
+          "Last refresh: Error: Cursor rate limited model discovery. Wait a minute before refreshing models.",
+        );
+        expect(diagnostic).not.toContain("private request details");
+        expect(probes).toHaveLength(3);
+
+        client.failure = undefined;
+        client.models = [model("cursor-sdk", "recovered")];
+        await timers.advanceMinutes(0.5);
+        expect(await read()).toBe(ready);
+        expect(probes).toHaveLength(3);
+
+        await timers.advanceMinutes(0.5);
+        const recovered = await read();
+        expect(recovered).toMatchObject({ status: "ready", models: [{ id: "recovered" }] });
+        expect(client.forces).toEqual([false, refresh === "manual", true, false]);
+        expect(changes).toHaveLength(1);
+      } finally {
+        manager.destroy();
+      }
+    },
+  );
+
+  test.each([
+    ["invalid_key", 401],
+    ["catalog_forbidden", 403],
+  ] as const)("clears the previous Cursor catalogue on %s", async (code, status) => {
+    const { manager, provider } = createHarness({ enabled: ["cursor-sdk"] });
+    const read = () => manager.getProvider({ provider: "cursor-sdk", wait: true });
+    try {
+      await expect(read()).resolves.toMatchObject({
+        status: "ready",
+        models: [{ id: "cursor-sdk-1" }],
+      });
+      const error = new CursorSdkAvailabilityError(code, status);
+      provider("cursor-sdk").failure = error;
+
+      await manager.refreshSettingsSnapshot({ providers: ["cursor-sdk"] });
+
+      const failed = await read();
+      expect(failed).toMatchObject({ status: "error", errorCode: code, error: error.message });
+      expect(failed.models).toBeUndefined();
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("keeps the ready catalogue when a refresh returns an incomplete one", async () => {
     const harness = createHarness({ enabled: ["codex"] });
     try {
       harness.provider("codex").models = [model("codex", "codex-1"), model("codex", "codex-2")];
@@ -344,7 +447,7 @@ describe("ProviderSnapshotManager background refresh", () => {
       expect(harness.globalEntry("codex")).toBe(warmed);
 
       await harness.manager.refreshSettingsSnapshot({ providers: ["codex"] });
-      expect(harness.globalEntry("codex").models?.map(({ id }) => id)).toEqual(["codex-1"]);
+      expect(harness.globalEntry("codex")).toBe(warmed);
     } finally {
       harness.manager.destroy();
     }
@@ -368,9 +471,32 @@ describe("ProviderSnapshotManager background refresh", () => {
 
       expect(harness.provider("codex").forces).toEqual([false, true]);
       expect(harness.globalEntry("codex")).toMatchObject({
+        status: "ready",
+        models: [{ id: "codex-1" }],
+      });
+    } finally {
+      harness.manager.destroy();
+    }
+  });
+
+  test("a cold failure retries once on concurrent demand after its cooldown", async () => {
+    const harness = createHarness({ enabled: ["codex"] });
+    const read = () => harness.manager.getProvider({ provider: "codex", wait: true });
+    try {
+      harness.provider("codex").failure = new Error("network unreachable");
+      await expect(read()).resolves.toMatchObject({
         status: "error",
         error: "network unreachable",
       });
+      await Promise.all(Array.from({ length: 8 }, read));
+      expect(harness.probes).toHaveLength(1);
+
+      harness.provider("codex").failure = undefined;
+      await harness.timers.advanceMinutes(1);
+      const entries = await Promise.all(Array.from({ length: 8 }, read));
+      expect(entries.every(({ status }) => status === "ready")).toBe(true);
+      expect(harness.probes).toHaveLength(2);
+      expect(harness.provider("codex").forces).toEqual([false, false]);
     } finally {
       harness.manager.destroy();
     }

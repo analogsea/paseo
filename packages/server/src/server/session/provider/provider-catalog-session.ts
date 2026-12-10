@@ -75,6 +75,7 @@ export class ProviderCatalogSession {
   private readonly providerSnapshotManager: ProviderSnapshotManager;
   private readonly logger: pino.Logger;
   private unsubscribeSnapshotEvents: (() => void) | null = null;
+  private readonly sourceWorkspaces = new Map<object, { cwd: string; release?: () => void }>();
 
   constructor(options: ProviderCatalogSessionOptions) {
     this.host = options.host;
@@ -93,13 +94,51 @@ export class ProviderCatalogSession {
         const previous = this.visibleSnapshot(transition.previous);
         const current = this.visibleSnapshot(transition.current);
         if (sameSnapshotRecords(previous.records, current.records)) return null;
-        return { type: "providers_snapshot_update", payload: this.snapshotPayload(current) };
+        return {
+          type: "providers_snapshot_update",
+          payload: this.snapshotPayload(current, {
+            includeContent: transition.policyChanged,
+          }),
+        };
       });
     };
     this.providerSnapshotManager.on("change", handleProviderSnapshotChange);
     this.unsubscribeSnapshotEvents = () => {
       this.providerSnapshotManager.off("change", handleProviderSnapshotChange);
     };
+  }
+
+  readWorkspace(source: object, rawCwd: string, observing: boolean): void {
+    const cwd = resolveSnapshotCwd(expandTilde(rawCwd));
+    if (this.sourceWorkspaces.get(source)?.cwd === cwd) return;
+    // The existing subscription has no cwd filter. Keep one workspace per source
+    // based on its latest workspace catalog request. Global reads have their own scope.
+    this.releaseSource(source);
+    this.sourceWorkspaces.set(source, {
+      cwd,
+      release: observing ? this.providerSnapshotManager.observeWorkspace(cwd) : undefined,
+    });
+  }
+
+  reconcileWorkspaceObservers(isObserving: (source: object) => boolean): void {
+    for (const [source, workspace] of this.sourceWorkspaces) {
+      if (isObserving(source)) {
+        workspace.release ??= this.providerSnapshotManager.observeWorkspace(workspace.cwd);
+      } else {
+        workspace.release?.();
+        workspace.release = undefined;
+      }
+    }
+  }
+
+  releaseSource(source: object): void {
+    this.sourceWorkspaces.get(source)?.release?.();
+    this.sourceWorkspaces.delete(source);
+  }
+
+  clearWorkspaceObservers(): void {
+    for (const workspace of this.sourceWorkspaces.values()) workspace.release?.();
+    this.sourceWorkspaces.clear();
   }
 
   dispose(): void {
@@ -132,7 +171,10 @@ export class ProviderCatalogSession {
     };
   }
 
-  private snapshotPayload(snapshot: ProviderSnapshot, request?: { ifNoneMatch?: string }) {
+  private snapshotPayload(
+    snapshot: ProviderSnapshot,
+    options: { ifNoneMatch?: string; includeContent?: boolean },
+  ) {
     const { records } = snapshot;
     const customModeIcons = this.host.supportsCustomModeIcons();
     const compact = this.host.supportsCompactProviderSnapshots();
@@ -175,10 +217,11 @@ export class ProviderCatalogSession {
         )
       : undefined;
     const identified = { ...envelope, entries: [], snapshotHash, fetchedAt };
-    if (request && request.ifNoneMatch === snapshotHash) {
+    if (options.ifNoneMatch === snapshotHash) {
       return { ...identified, notModified: true as const };
     }
-    if (!request && references) return identified;
+    // Policy edits can deliver their projected catalog without a discovery-triggering pull.
+    if (!options.includeContent && references) return identified;
 
     const entries = clientEntries();
     const content = references
@@ -321,21 +364,13 @@ export class ProviderCatalogSession {
     cwd: string | undefined,
     provider: AgentProvider,
   ): Promise<ProviderSnapshotEntry | undefined> {
-    const manager = this.providerSnapshotManager;
-    const findEntry = () =>
-      manager.getSnapshot(cwd).records.find(({ entry }) => entry.provider === provider)?.entry;
+    const options = { cwd, providers: [provider] };
+    const [entry] = await this.providerSnapshotManager.listProviders(options);
+    if (entry && (!entry.enabled || entry.status !== "loading")) return entry;
 
-    let entry = findEntry();
-    if (entry && !entry.enabled) {
-      return entry;
-    }
-    if (!entry || entry.status === "loading") {
-      // Awaits the in-flight warmup (deduped per-cwd) so old clients still get
-      // a resolved answer rather than a loading placeholder.
-      await manager.warmUpSnapshotForCwd({ cwd, providers: [provider] });
-      entry = findEntry();
-    }
-    return entry;
+    // Legacy clients expect a resolved result on a cold read.
+    const [resolved] = await this.providerSnapshotManager.listProviders({ ...options, wait: true });
+    return resolved;
   }
 
   private buildDraftAgentSessionConfig(draftConfig: {
@@ -459,7 +494,7 @@ export class ProviderCatalogSession {
     this.host.emit({
       type: "get_providers_snapshot_response",
       payload: {
-        ...this.snapshotPayload(snapshot, { ifNoneMatch: msg.ifNoneMatch }),
+        ...this.snapshotPayload(snapshot, { ifNoneMatch: msg.ifNoneMatch, includeContent: true }),
         requestId: msg.requestId,
       },
     });

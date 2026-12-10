@@ -256,13 +256,7 @@ describe("mutable provider config owner", () => {
       expect(events).toEqual(["loading:none"]);
 
       catalogResolvers[1]?.(catalog("current-model"));
-      await vi.waitFor(() =>
-        expect(getCodexSnapshot(manager, cwd)).toMatchObject({
-          status: "ready",
-          models: [{ id: "current-model" }],
-        }),
-      );
-      expect(events).toEqual(["loading:none", "ready:current-model"]);
+      await vi.waitFor(() => expect(events).toEqual(["loading:none", "ready:current-model"]));
     } finally {
       unsubscribe();
       manager.destroy();

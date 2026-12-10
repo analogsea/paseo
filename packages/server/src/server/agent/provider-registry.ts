@@ -23,6 +23,7 @@ import {
   isDefaultAgentCreateConfigUnattended,
   resolveDefaultAgentCreateConfig,
 } from "./create-agent-mode.js";
+import { isDeepStrictEqual } from "node:util";
 import { providerModelEnabled, type ProviderModelPolicy } from "@getpaseo/protocol/provider-config";
 import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
@@ -42,6 +43,7 @@ import { CursorSdkAgentClient } from "./providers/cursor-sdk-agent.js";
 import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
 import { KimiACPAgentClient } from "./providers/kimi-acp-agent.js";
 import { KiroACPAgentClient } from "./providers/kiro-acp-agent.js";
+import { ProviderClientLifetime, providerClientLifetimes } from "./provider-client-lifecycle.js";
 import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import type { OpenCodeBridge } from "./providers/opencode/bridge.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
@@ -121,6 +123,7 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
 }
 
 export interface BuildProviderRegistryOptions {
+  previousDefinitions?: Record<AgentProvider, ProviderDefinition>;
   pluginProviders?: Record<string, RegisteredProviderDefinition>;
   runtimeSettings?: AgentProviderRuntimeSettingsMap;
   providerOverrides?: Record<string, ProviderOverride>;
@@ -541,6 +544,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
 function bindClientDirectMethods(inner: AgentClient) {
   return {
     shutdown: inner.shutdown?.bind(inner),
+    retire: inner.retire?.bind(inner),
     resolveCreateConfig: inner.resolveCreateConfig?.bind(inner),
     checkModelAvailability: inner.checkModelAvailability?.bind(inner),
     resolveConfiguredModel: inner.resolveConfiguredModel?.bind(inner),
@@ -711,9 +715,43 @@ function wrapClientProvider(
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     installation: inner.installation,
   };
-  rawCatalogFetchers.set(wrapped, (options, context) =>
-    inner.fetchCatalog({ ...options, providerOptions: configuredDefaults() }, context),
-  );
+  const lifetime = new ProviderClientLifetime(provider);
+  const { track, trackSession } = {
+    track: lifetime.track.bind(lifetime),
+    trackSession: lifetime.trackSession.bind(lifetime),
+  };
+  const installation = wrapped.installation;
+  Object.assign(wrapped, {
+    createSession: trackSession(wrapped.createSession, (session) => session),
+    resumeSession: trackSession(wrapped.resumeSession, (session) => session),
+    importSession:
+      wrapped.importSession && trackSession(wrapped.importSession, (imported) => imported.session),
+    isAvailable: track(wrapped.isAvailable),
+    checkAvailability: track(wrapped.checkAvailability),
+    getCatalogCacheKey: track(wrapped.getCatalogCacheKey),
+    getCatalogBinaryFingerprint: track(wrapped.getCatalogBinaryFingerprint),
+    fetchCatalog: track(wrapped.fetchCatalog),
+    checkModelAvailability: track(wrapped.checkModelAvailability),
+    resolveDefaultModeId: track(wrapped.resolveDefaultModeId),
+    listCommands: track(wrapped.listCommands),
+    listControls: track(wrapped.listControls),
+    requireLaunchWrap: track(wrapped.requireLaunchWrap),
+    getDiagnostic: track(wrapped.getDiagnostic),
+    resolveUsageLaunch: track(wrapped.resolveUsageLaunch),
+    listImportableSessions: track(wrapped.listImportableSessions),
+    archiveNativeSession: track(wrapped.archiveNativeSession),
+    unarchiveNativeSession: track(wrapped.unarchiveNativeSession),
+    installation: installation && {
+      ...installation,
+      inspect: track(installation.inspect?.bind(installation)),
+      checkForUpdates: track(installation.checkForUpdates?.bind(installation)),
+      update: track(installation.update?.bind(installation)),
+    },
+  } satisfies Partial<AgentClient>);
+  providerClientLifetimes.set(wrapped, lifetime);
+  const rawFetch: AgentClient["fetchCatalog"] = (options, context) =>
+    inner.fetchCatalog({ ...options, providerOptions: configuredDefaults() }, context);
+  rawCatalogFetchers.set(wrapped, track(rawFetch)!);
   return wrapped;
 }
 
@@ -764,33 +802,13 @@ function createRegistryEntry(
     };
   };
 
-  const applyCatalogConfig = (raw: ProviderCatalog): ProviderCatalog => {
-    const catalog = mergeCatalogConfig(raw);
-    const policies = resolved.modelPolicies;
-    if (!policies) return catalog;
-    const cursor = provider === "cursor-sdk" || resolved.derivedFromProviderId === "cursor-sdk";
-    const nativeModels = cursor ? new Map(raw.models.map((row) => [row.id, row])) : null;
-    return {
-      ...catalog,
-      models: catalog.models.map((model) => {
-        if (model.isSelectable === false) return model;
-        // A configured alias cannot make a different native Cursor model selectable.
-        const native = nativeModels?.get(model.id);
-        if (cursor && (!native || native.isSelectable === false))
-          return Object.assign({}, model, { isSelectable: false });
-        if (policies.every((policy) => providerModelEnabled(policy, model.id))) return model;
-        return Object.assign({}, model, { isSelectable: false, disabledByModelPolicy: true });
-      }),
-    };
-  };
-
   const fetchRawCatalog = async (
     options: FetchCatalogOptions,
     client?: AgentClient,
     context?: ProviderRefreshContext,
   ): Promise<{ catalog: ProviderCatalog; discovered: boolean }> => {
     const catalogClient = client ?? modelClient;
-    if (hasReplacementModels && hasStaticModes && !resolved.modelPolicies) {
+    if (hasReplacementModels && hasStaticModes && !needsNativePolicyModels(provider, resolved)) {
       const defaultModeId = await runProviderRefreshActivity(
         context,
         "default-mode",
@@ -820,7 +838,7 @@ function createRegistryEntry(
   };
 
   const { createBaseClient: _createBaseClient, contract: _contract, ...configuration } = resolved;
-  return {
+  const entry: ProviderDefinition = {
     ...resolved.definition,
     catalogRefresh:
       resolved.definition.catalogRefresh ?? modelClient.catalogRefresh ?? "background",
@@ -845,13 +863,75 @@ function createRegistryEntry(
     resolveCreateConfig: modelClient.resolveCreateConfig ?? resolveDefaultAgentCreateConfig,
     isCreateConfigUnattended:
       modelClient.isCreateConfigUnattended ?? isDefaultAgentCreateConfigUnattended,
-    applyCatalogConfig,
     fetchRawCatalog,
-    fetchCatalog: async (
-      options: FetchCatalogOptions,
-      client?: AgentClient,
-      context?: ProviderRefreshContext,
-    ) => applyCatalogConfig((await fetchRawCatalog(options, client, context)).catalog),
+    fetchCatalog: async (options, client, context) =>
+      mergeCatalogConfig((await fetchRawCatalog(options, client, context)).catalog),
+  };
+  catalogProfileOverlays.set(entry.createClient, mergeCatalogConfig);
+  return projectRegistryEntry(entry, configuration, mergeCatalogConfig);
+}
+
+const catalogProfileOverlays = new WeakMap<
+  ProviderDefinition["createClient"],
+  (catalog: ProviderCatalog) => ProviderCatalog
+>();
+
+function needsNativePolicyModels(
+  provider: AgentProvider,
+  configuration: ProviderDefinition["configuration"],
+): boolean {
+  return provider === "cursor-sdk" || configuration?.derivedFromProviderId === "cursor-sdk";
+}
+
+export function applyProviderCatalogModelPolicies(
+  provider: AgentProvider,
+  configuration: ProviderDefinition["configuration"],
+  raw: ProviderCatalog,
+  catalog = raw,
+): ProviderCatalog {
+  const policies = configuration?.modelPolicies;
+  if (!policies) return catalog;
+  const nativeModels = needsNativePolicyModels(provider, configuration)
+    ? new Map(raw.models.map((row) => [row.id, row]))
+    : null;
+  return {
+    ...catalog,
+    models: catalog.models.map((model) => {
+      if (model.isSelectable === false) return model;
+      // A configured alias cannot make a different native Cursor model selectable.
+      const native = nativeModels?.get(model.id);
+      if (nativeModels && (!native || native.isSelectable === false))
+        return Object.assign({}, model, { isSelectable: false });
+      if (policies.every((policy) => providerModelEnabled(policy, model.id))) return model;
+      return Object.assign({}, model, { isSelectable: false, disabledByModelPolicy: true });
+    }),
+  };
+}
+
+export function sameProviderRuntimeConfig(
+  before: ProviderDefinition["configuration"],
+  after: ProviderDefinition["configuration"],
+): boolean {
+  if (!before || !after) return before === after;
+  const { modelPolicies: _beforePolicies, ...beforeRuntime } = before;
+  const { modelPolicies: _afterPolicies, ...afterRuntime } = after;
+  return isDeepStrictEqual(beforeRuntime, afterRuntime);
+}
+
+function projectRegistryEntry(
+  entry: ProviderDefinition,
+  configuration: ProviderDefinition["configuration"],
+  mergeCatalogConfig: (catalog: ProviderCatalog) => ProviderCatalog,
+): ProviderDefinition {
+  const { id, fetchRawCatalog } = entry;
+  const applyCatalogConfig = (raw: ProviderCatalog) =>
+    applyProviderCatalogModelPolicies(id, configuration, raw, mergeCatalogConfig(raw));
+  return {
+    ...entry,
+    configuration,
+    applyCatalogConfig,
+    fetchCatalog: async (options, client, context) =>
+      applyCatalogConfig((await fetchRawCatalog!(options, client, context)).catalog),
   };
 }
 
@@ -1102,10 +1182,22 @@ export function buildProviderRegistry(
   });
 
   return Object.fromEntries(
-    [...resolvedProviders.entries()].map(([provider, resolved]) => [
-      provider,
-      createRegistryEntry(logger, provider, resolved),
-    ]),
+    [...resolvedProviders.entries()].map(([provider, resolved]) => {
+      const previous = options?.previousDefinitions?.[provider];
+      if (previous) {
+        const {
+          createBaseClient: _createBaseClient,
+          contract: _contract,
+          ...configuration
+        } = resolved;
+        if (isDeepStrictEqual(previous.configuration, configuration)) return [provider, previous];
+        const overlay = catalogProfileOverlays.get(previous.createClient);
+        if (overlay && sameProviderRuntimeConfig(previous.configuration, configuration)) {
+          return [provider, projectRegistryEntry(previous, configuration, overlay)];
+        }
+      }
+      return [provider, createRegistryEntry(logger, provider, resolved)];
+    }),
   ) as Record<AgentProvider, ProviderDefinition>;
 }
 
@@ -1149,12 +1241,14 @@ export async function shutdownProviders(
 export async function shutdownAgentClients(
   clients: Iterable<AgentClient>,
   logger: Logger,
+  mode: "shutdown" | "retire" = "shutdown",
 ): Promise<void> {
   await Promise.all(
     Array.from(clients).map(async (client) => {
-      if (!client.shutdown) return;
+      const cleanup = (mode === "retire" ? client.retire : undefined) ?? client.shutdown;
+      if (!cleanup) return;
       try {
-        await client.shutdown();
+        await cleanup.call(client);
       } catch (error) {
         logger.warn({ err: error, provider: client.provider }, "Provider client shutdown failed");
       }

@@ -58,17 +58,22 @@ export function invalidateCommandsForProviderChange(input: {
   previous: readonly ProviderSnapshotEntry[] | undefined;
   current: readonly ProviderSnapshotEntry[];
 }): Promise<void> {
-  const previous = new Map((input.previous ?? []).map((entry) => [entry.provider, entry]));
-  const current = new Map(input.current.map((entry) => [entry.provider, entry]));
-  const relevant = (entry: ProviderSnapshotEntry | undefined) =>
-    entry && {
-      status: entry.status,
-      enabled: entry.enabled,
-      source: entry.source,
-      models: entry.models,
-      modes: entry.modes,
-      defaultModeId: entry.defaultModeId,
-    };
+  const relevant = (entry: ProviderSnapshotEntry) => ({
+    status: entry.status,
+    enabled: entry.enabled,
+    source: entry.source,
+    // Model policy changes picker eligibility without changing command discovery.
+    models: entry.models?.map(({ disabledByModelPolicy, isSelectable, ...model }) => ({
+      ...model,
+      isSelectable: !disabledByModelPolicy && isSelectable === false ? false : undefined,
+    })),
+    modes: entry.modes,
+    defaultModeId: entry.defaultModeId,
+  });
+  const previous = new Map(
+    (input.previous ?? []).map((entry) => [entry.provider, relevant(entry)]),
+  );
+  const current = new Map(input.current.map((entry) => [entry.provider, relevant(entry)]));
   return input.queryClient.invalidateQueries({
     queryKey: agentCommandsQueryRoot(input.serverId),
     predicate: (query) => {
@@ -84,7 +89,7 @@ export function invalidateCommandsForProviderChange(input: {
       if (!before) return after?.status === "ready" && query.state.status === "error";
       if (before.status !== "ready")
         return after?.status === "ready" && query.state.status === "error";
-      return !equal(relevant(before), relevant(after));
+      return !equal(before, after);
     },
   });
 }

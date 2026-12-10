@@ -209,6 +209,7 @@ class ProviderRuntime {
   constructor(
     private readonly registration: ProviderRegistration,
     private readonly runtimeSettings?: ProviderRuntimeSettings,
+    private readonly onConnect?: () => void,
   ) {}
 
   /** The launch after overrides, and where its executable resolves. */
@@ -565,6 +566,7 @@ class ProviderRuntime {
 
   private getConnection(): Promise<ProviderConnection> {
     if (this.closed) return Promise.reject(new Error("Provider runtime is closed"));
+    this.onConnect?.();
     if (this.connection) return Promise.resolve(this.connection);
     if (this.connecting) return this.connecting;
     const generation = this.generation;
@@ -1079,6 +1081,7 @@ interface AdaptedPluginProvider {
   client: PluginAgentClient;
   definition: RegisteredProviderDefinition;
   clients: Set<PluginAgentClient>;
+  unset(): void;
 }
 
 /** Owns the complete plugin-provider adaptation behind the existing core provider boundary. */
@@ -1099,6 +1102,7 @@ export class PluginAgentClientRegistry {
     for (const [id, adapted] of this.providers) {
       if (incoming.get(id) === adapted.registration) continue;
       this.providers.delete(id);
+      adapted.unset();
       void Promise.all([...adapted.clients].map((client) => client.shutdown())).catch((error) => {
         this.logger.warn({ err: error, provider: id }, "Failed to stop plugin provider");
       });
@@ -1106,17 +1110,32 @@ export class PluginAgentClientRegistry {
 
     for (const [id, registration] of incoming) {
       if (this.providers.has(id)) continue;
-      const client = new PluginAgentClient(registration);
-      const clients = new Set([client]);
-      const definition = createPluginProviderDefinition(
-        registration,
-        (_logger, runtimeSettings) => {
-          const configuredClient = new PluginAgentClient(registration, runtimeSettings);
-          clients.add(configuredClient);
-          return configuredClient;
-        },
+      const clients = new Set<PluginAgentClient>();
+      let installed = true;
+      const createClient = (runtimeSettings?: ProviderRuntimeSettings): PluginAgentClient => {
+        const client = new PluginAgentClient(registration, runtimeSettings, {
+          onConnect: () => {
+            if (!installed)
+              throw new Error(`Plugin provider '${id}' was replaced. Retry the operation.`);
+            clients.add(client);
+          },
+          onClose: () => clients.delete(client),
+        });
+        return client;
+      };
+      const client = createClient();
+      const definition = createPluginProviderDefinition(registration, (_logger, settings) =>
+        createClient(settings),
       );
-      this.providers.set(id, { registration, client, definition, clients });
+      this.providers.set(id, {
+        registration,
+        client,
+        definition,
+        clients,
+        unset: () => {
+          installed = false;
+        },
+      });
     }
   }
 
@@ -1137,6 +1156,7 @@ export class PluginAgentClientRegistry {
   async shutdown(): Promise<void> {
     const providers = [...this.providers.values()];
     this.providers.clear();
+    for (const provider of providers) provider.unset();
     await Promise.all(
       providers.flatMap(({ clients }) => [...clients].map((client) => client.shutdown())),
     );
@@ -1182,12 +1202,16 @@ class PluginAgentClient implements AgentClient {
   readonly installation?: AgentClientInstallation;
   readonly supportsLaunchWrap: boolean;
 
-  constructor(registration: ProviderRegistration, runtimeSettings?: ProviderRuntimeSettings) {
+  constructor(
+    registration: ProviderRegistration,
+    runtimeSettings?: ProviderRuntimeSettings,
+    private readonly lifecycle?: { onConnect(): void; onClose(): void },
+  ) {
     this.provider = registration.id;
     this.label = registration.label;
     this.catalogRefresh = registration.catalogRefresh;
     this.supportsLaunchWrap = registration.launchWrap === true;
-    this.runtime = new ProviderRuntime(registration, runtimeSettings);
+    this.runtime = new ProviderRuntime(registration, runtimeSettings, lifecycle?.onConnect);
     if (registration.getCatalogCacheKey)
       this.getCatalogCacheKey = (options) => this.runtime.catalogCacheKey(options);
     const installation = registration.installation;
@@ -1354,6 +1378,7 @@ class PluginAgentClient implements AgentClient {
   }
 
   async shutdown(): Promise<void> {
+    this.lifecycle?.onClose();
     await this.runtime.close();
   }
 

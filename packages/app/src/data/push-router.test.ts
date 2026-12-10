@@ -1,6 +1,7 @@
 import type { DiffState, OwnedSubscription, SubscriptionObserver } from "@getpaseo/client";
 import { QueryClient, QueryObserver, skipToken } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
+import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import type { MutableDaemonConfig, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { deriveCheckoutDiffResult, type CheckoutDiffSnapshot } from "@/git/diff-snapshot";
 import { shareCheckoutDiff } from "@/git/diff-sharing";
@@ -1130,6 +1131,88 @@ describe("applyProvidersSnapshotUpdate by observation", () => {
     ).toBe("v2");
     unsubscribe();
     queryClient.clear();
+  });
+
+  it("re-reads each active directory once when a cached loading announcement replaces its catalog", async () => {
+    const cache = createProviderSnapshotCache(createStorage());
+    const queryClient = new QueryClient();
+    const firstSeen = "/repo/first-seen";
+    const dirs = ["/repo/a", "/repo/b", "/repo/historical", firstSeen];
+    const generatedAt = "2026-01-01T00:00:01Z";
+    const compactSnapshot = compactProviderSnapshot([
+      { provider: "codex", enabled: true, status: "loading" },
+    ]);
+    await cache.write({
+      serverId,
+      cwd: dirs[0]!,
+      hash: "known-loading",
+      generatedAt,
+      compactSnapshot,
+    });
+    const releases: Array<() => void> = [];
+    for (const directory of dirs) {
+      const queryKey = providersSnapshotQueryKey(serverId, directory);
+      const priorSnapshot = directory === firstSeen ? { entries: [] } : snapshotFor("settled");
+      queryClient.setQueryData(queryKey, priorSnapshot);
+      if (directory === dirs[2]) continue;
+      releases.push(
+        new QueryObserver(queryClient, {
+          queryKey,
+          staleTime: Infinity,
+          queryFn: async () => snapshotFor("settled"),
+        }).subscribe(() => {}),
+      );
+    }
+    const reads: unknown[] = [];
+    const client = {
+      async getProvidersSnapshot(options?: unknown) {
+        reads.push(options);
+        return snapshotFor("current");
+      },
+    };
+    const announce = (directory: string, policy = false) =>
+      applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        cache,
+        client,
+        message: {
+          type: "providers_snapshot_update",
+          payload: {
+            cwd: directory,
+            entries: [],
+            snapshotHash: policy ? "policy" : "known-loading",
+            ...(policy && {
+              compactSnapshot: compactProviderSnapshot([
+                { provider: "codex", enabled: true, status: "ready", models: [] },
+              ]),
+            }),
+            generatedAt,
+          },
+        },
+      });
+
+    try {
+      await Promise.all(dirs.map((directory) => announce(directory)));
+      await announce(dirs[0]!);
+      await announce(dirs[0]!, true);
+      expect(reads).toEqual(
+        expect.arrayContaining([
+          { cwd: "/repo/a", ifNoneMatch: "known-loading" },
+          { cwd: "/repo/b", ifNoneMatch: "known-loading" },
+        ]),
+      );
+      expect(reads).toHaveLength(2);
+      expect(reads).not.toContainEqual(expect.objectContaining({ cwd: firstSeen }));
+      expect(
+        queryClient.getQueryData(providersSnapshotQueryKey(serverId, firstSeen)),
+      ).toMatchObject({
+        entries: [{ provider: "codex", status: "loading" }],
+      });
+    } finally {
+      for (const release of releases) release();
+      queryClient.clear();
+    }
   });
 
   it("keeps the reference-aware fetch for an observed directory", async () => {

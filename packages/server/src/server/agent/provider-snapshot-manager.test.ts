@@ -415,6 +415,78 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("cold Cursor launch validation and snapshot reads share one discovery", async () => {
+    const fetchCatalog = vi.fn(async () => ({
+      models: [{ provider: "cursor-sdk", id: "native", label: "Native", aliases: ["alias"] }],
+      modes: [],
+    }));
+    const checkModelAvailability = vi.fn(async () => ({ available: true as const }));
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { ...PUBLICATION_PROVIDERS, "cursor-sdk": { enabled: true } },
+      extraClients: {
+        "cursor-sdk": createExtraClient("cursor-sdk", {
+          getCatalogCacheKey: async () => "credential",
+          isAvailable: async () => true,
+          fetchCatalog,
+          checkModelAvailability,
+        }),
+      },
+    });
+    try {
+      const validation = manager.validateLaunchModel({
+        provider: "cursor-sdk",
+        cwd: "/project",
+        model: "alias",
+      });
+      const read = manager.getProvider({ provider: "cursor-sdk", wait: true });
+      await expect(validation).resolves.toBeUndefined();
+      await expect(read).resolves.toMatchObject({ status: "ready" });
+      expect(fetchCatalog).toHaveBeenCalledTimes(1);
+      expect(checkModelAvailability).not.toHaveBeenCalled();
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("does not publish a Cursor discovery after the provider's credential key changes", async () => {
+    let key = "before";
+    const fetchCatalog = vi.fn(async () => {
+      const id = key;
+      key = "after";
+      return { models: [{ provider: "cursor-sdk", id, label: id }], modes: [] };
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { ...PUBLICATION_PROVIDERS, "cursor-sdk": { enabled: true } },
+      extraClients: {
+        "cursor-sdk": createExtraClient("cursor-sdk", {
+          getCatalogCacheKey: async () => key,
+          isAvailable: async () => true,
+          fetchCatalog,
+        }),
+      },
+    });
+    const published: string[] = [];
+    manager.on("change", ({ current }) => {
+      for (const { entry } of current.records) {
+        if (entry.provider === "cursor-sdk" && entry.models?.[0]) {
+          published.push(entry.models[0].id);
+        }
+      }
+    });
+    try {
+      await manager.warmUpSnapshotForCwd({ providers: ["cursor-sdk"] });
+      expect(published).toEqual([]);
+      const entry = await manager.getProvider({ provider: "cursor-sdk", wait: true });
+      expect(entry.models?.map(({ id }) => id)).toEqual(["after"]);
+      expect(published).toEqual(["after"]);
+      expect(fetchCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("validates workspace-only models against the requested working directory", async () => {
     const cwd = resolveSnapshotCwd("/tmp/workspace-models");
     const model = { provider: "opencode", id: "workspace-model", label: "Workspace model" };
@@ -2128,56 +2200,160 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
 });
 
 describe("ProviderSnapshotManager lifecycle", () => {
-  test("owns every materialized client generation until daemon shutdown", async () => {
+  test("retires obsolete and discarded clients, keeping the installed client through rollback", async () => {
     const providerConfig = (label: string) => ({
-      claude: { enabled: false },
+      ...PUBLICATION_PROVIDERS,
       codex: { enabled: true, label },
-      copilot: { enabled: false },
-      omp: { enabled: false },
-      opencode: { enabled: false },
-      pi: { enabled: false },
     });
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
       providerOverrides: providerConfig("Initial"),
     });
-    const shutdowns: Array<ReturnType<typeof vi.fn>> = [];
-    const trackShutdown = (client: AgentClient | undefined): AgentClient => {
-      if (!client) throw new Error("Expected materialized Codex client");
-      const shutdown = vi.fn(async () => undefined);
-      client.shutdown = shutdown;
-      shutdowns.push(shutdown);
-      return client;
-    };
-
-    const initialClient = trackShutdown(manager.getAgentManagerProviderState().clients.codex);
-    const published = manager.prepareMutableProviderConfig(providerConfig("Published"), {
+    const initial = manager.getAgentManagerProviderState().clients.codex!;
+    initial.shutdown = vi.fn(async () => undefined);
+    const discarded = manager.prepareMutableProviderConfig(providerConfig("Discarded"), {
       replace: true,
     });
-    const publishedClient = trackShutdown(published.agentManagerState.clients.codex);
-    published.commit();
+    const discardedClient = discarded.agentManagerState.clients.codex!;
+    discardedClient.shutdown = vi.fn(async () => undefined);
+    discarded.discard();
 
-    const rolledBack = manager.prepareMutableProviderConfig(providerConfig("Rolled back"), {
-      replace: true,
-    });
-    trackShutdown(rolledBack.agentManagerState.clients.codex);
+    expect(discardedClient.shutdown).toHaveBeenCalledTimes(1);
+    expect(initial.shutdown).not.toHaveBeenCalled();
+    expect(manager.getAgentManagerProviderState().clients.codex).toBe(initial);
 
-    expect(manager.getAgentManagerProviderState().clients.codex).toBe(publishedClient);
-
-    const newest = manager.prepareMutableProviderConfig(providerConfig("Newest"), {
-      replace: true,
-    });
-    const newestClient = trackShutdown(newest.agentManagerState.clients.codex);
-    newest.commit();
-
-    expect(initialClient).not.toBe(publishedClient);
-    expect(manager.getAgentManagerProviderState().clients.codex).toBe(newestClient);
-    for (const shutdown of shutdowns) expect(shutdown).not.toHaveBeenCalled();
+    const current = manager.applyMutableProviderConfig(providerConfig("Current"), { replace: true })
+      .clients.codex!;
+    current.shutdown = vi.fn(async () => undefined);
+    expect(current).not.toBe(initial);
+    expect(initial.shutdown).toHaveBeenCalledTimes(1);
+    expect(current.shutdown).not.toHaveBeenCalled();
 
     await manager.shutdown();
+    expect(initial.shutdown).toHaveBeenCalledTimes(1);
+    expect(discardedClient.shutdown).toHaveBeenCalledTimes(1);
+    expect(current.shutdown).toHaveBeenCalledTimes(1);
+  });
 
-    for (const shutdown of shutdowns) expect(shutdown).toHaveBeenCalledTimes(1);
-    manager.destroy();
+  test("keeps the replaced runtime alive through session startup and until its session closes", async () => {
+    const opened = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const shutdown = vi.fn(async () => undefined);
+    const registration: ProviderRegistration = {
+      id: "leased-plugin",
+      label: "Leased plugin",
+      async connect() {
+        let listener: ((event: ProviderEvent) => void) | undefined;
+        return {
+          version: 1,
+          capabilities: ["session.persistence"],
+          async send(input) {
+            if (input.type === "session.open") {
+              opened.resolve();
+              await ready.promise;
+              listener?.({
+                type: "session.opened",
+                requestId: input.requestId,
+                sessionId: input.sessionId,
+                capabilities: ["session.persistence"],
+                restoration: "core",
+                persistence: { version: 1, data: { token: "test" } },
+                cwd: input.config.cwd,
+              });
+              listener?.({
+                type: "session.ready",
+                requestId: input.requestId,
+                sessionId: input.sessionId,
+              });
+            }
+            if (input.type === "session.close") {
+              listener?.({ type: "session.closed", sessionId: input.sessionId });
+            }
+          },
+          onEvent(next) {
+            listener = next;
+            return () => {
+              listener = undefined;
+            };
+          },
+          close: shutdown,
+        };
+      },
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: PUBLICATION_PROVIDERS,
+    });
+    try {
+      const client = manager.replacePluginProviders([registration]).clients[registration.id]!;
+      const config = { provider: registration.id, cwd: "/tmp/catalog-lifecycle" };
+      const pending = client.createSession(config);
+      await opened.promise;
+      const replacement = manager.applyMutableProviderConfig({
+        [registration.id]: { label: "Reconfigured plugin" },
+      }).clients[registration.id];
+      expect(replacement).not.toBe(client);
+      expect(shutdown).not.toHaveBeenCalled();
+      await expect(client.createSession(config)).rejects.toThrow("configuration changed");
+      ready.resolve();
+      const session = await pending;
+      expect(shutdown).not.toHaveBeenCalled();
+      await session.close();
+      expect(shutdown).toHaveBeenCalledTimes(1);
+    } finally {
+      ready.resolve();
+      await manager.shutdown();
+    }
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  test("policy-only edits preserve installed clients and in-flight Cursor discovery", async () => {
+    const started = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<{ models: AgentModelDefinition[]; modes: AgentMode[] }>();
+    const isAvailable = vi.fn(async () => true);
+    const fetchCatalog = vi.fn(async () => {
+      started.resolve();
+      return result.promise;
+    });
+    const config = { ...PUBLICATION_PROVIDERS, "cursor-sdk": { enabled: true } };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: config,
+      extraClients: {
+        "cursor-sdk": createExtraClient("cursor-sdk", { fetchCatalog, isAvailable }),
+      },
+    });
+    try {
+      const request = { provider: "cursor-sdk", cwd: "/tmp/policy-edit", wait: true };
+      const pending = manager.getProvider(request);
+      await started.promise;
+      const initial = manager.getAgentManagerProviderState().clients;
+      for (let edit = 0; edit < 6; edit++) {
+        const next = manager.applyMutableProviderConfig(
+          {
+            ...config,
+            "cursor-sdk": { enabled: true, modelPolicy: { models: { active: edit % 2 === 0 } } },
+            codex: { enabled: true, modelPolicy: { defaultEnabled: false } },
+          },
+          { replace: true },
+        ).clients;
+        expect(next.codex).toBe(initial.codex);
+        expect(next["cursor-sdk"]).toBe(initial["cursor-sdk"]);
+      }
+      result.resolve({
+        models: [{ provider: "cursor-sdk", id: "active", label: "Active" }],
+        modes: [],
+      });
+      await expect(pending).resolves.toMatchObject({
+        status: "ready",
+        models: [{ id: "active", isSelectable: false, disabledByModelPolicy: true }],
+      });
+      expect(fetchCatalog).toHaveBeenCalledTimes(1);
+      expect(isAvailable).toHaveBeenCalledTimes(1);
+    } finally {
+      result.resolve({ models: [], modes: [] });
+      await manager.shutdown();
+    }
   });
 
   test("on/off attaches and detaches change listeners", () => {
@@ -2457,7 +2633,7 @@ describe("ProviderSnapshotManager cwd routing", () => {
   });
 
   test.each([
-    { sharing: "shared", expectedCwds: [resolveSnapshotCwd("/tmp/plugin-a")] },
+    { sharing: "shared", expectedCwds: [undefined] },
     {
       sharing: "distinct",
       expectedCwds: [
@@ -2545,7 +2721,7 @@ describe("ProviderSnapshotManager cwd routing", () => {
           const entry = await manager.getProvider({ provider: registration.id, cwd, wait: true });
           expect(entry.status).toBe("ready");
           expect(entry.models?.[0]?.id).toBe(
-            sharing === "shared" ? resolveSnapshotCwd("/tmp/plugin-a") : (cwd ?? "global-model"),
+            sharing === "shared" ? "global-model" : (cwd ?? "global-model"),
           );
         }
         expect(cwds).toEqual(expect.arrayContaining(expectedCwds));
@@ -2917,7 +3093,7 @@ test("late key resolution cannot restore an old identity and concurrent readers 
   }
 });
 
-test("settings refresh starts independent workspace discoveries together and shares equivalent catalogues", async () => {
+test("settings refresh shares the global catalogue and defers distinct workspace discovery", async () => {
   let release!: () => void;
   const pending = new Promise<void>((finish) => {
     release = finish;
@@ -2959,11 +3135,14 @@ test("settings refresh starts independent workspace discoveries together and sha
     );
     expect(sharedFetches).toBe(1);
     refreshing = true;
-    refresh = manager.refreshSettingsSnapshot({ providers: ["pi", "codex"] });
-    await expect.poll(() => [...started].sort()).toEqual([...cwds].sort());
+    await manager.refreshSettingsSnapshot({ providers: ["pi", "codex"] });
+    expect(started).toEqual([]);
     expect(sharedFetches).toBe(2);
+    refresh = manager.warmUpSnapshotForCwd({ cwd: cwds[0], providers: ["pi", "codex"] });
+    await expect.poll(() => started).toEqual([cwds[0]]);
     release();
     await refresh;
+    expect(sharedFetches).toBe(2);
   } finally {
     release();
     await refresh;
@@ -3027,7 +3206,9 @@ test("bounds each provider across workspaces without blocking another provider",
       }
     });
     refreshing = true;
-    requests.push(manager.refreshSettingsSnapshot({ providers: ["pi"] }));
+    await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+    expect(started.size).toBe(0);
+    requests.push(...cwds.map((cwd) => manager.warmUpSnapshotForCwd({ cwd, providers: ["pi"] })));
     await expect.poll(() => started.size).toBeGreaterThanOrEqual(4);
     requests.push(manager.warmUpSnapshotForCwd({ cwd: "/concurrent-read", providers: ["pi"] }));
     expect(peak).toBe(4);
@@ -3039,7 +3220,7 @@ test("bounds each provider across workspaces without blocking another provider",
     await Promise.all(requests);
     expect(started.size).toBe(cwds.length + 1);
     expect(peak).toBe(4);
-    // Other sessions receive refreshed views without initiating a scoped read.
+    // Every workspace that requested discovery receives its updated snapshot.
     expect(cwds.every((cwd) => updated.has(cwd))).toBe(true);
   } finally {
     release();
@@ -3441,7 +3622,7 @@ test("snapshot records share provider results across targets while retaining tar
   }
 });
 
-test("result identity covers content, metadata and status while unchanged refresh advances only freshness", async () => {
+test("result identity covers content and metadata while unchanged refresh advances only freshness", async () => {
   const model: AgentModelDefinition = {
     provider: "codex",
     id: "astra",
@@ -3479,9 +3660,7 @@ test("result identity covers content, metadata and status while unchanged refres
     expect(metadata.contentHash).not.toBe(content.contentHash);
     available = false;
     await refresh();
-    const unavailable = read();
-    expect(unavailable.entry.status).toBe("unavailable");
-    expect(unavailable.contentHash).not.toBe(metadata.contentHash);
+    expect(read()).toBe(metadata);
   } finally {
     await manager.shutdown();
     manager.destroy();
@@ -3547,6 +3726,38 @@ test("identical key failures and unavailable results complete without duplicate 
     expect(changes).toEqual([]);
     expect(manager.getSnapshot("/tmp/failure")).toBe(unavailable);
   } finally {
+    manager.destroy();
+  }
+});
+
+test("bounds settled workspace retention without evicting the global or a recently used target", async () => {
+  const fetchCatalog = vi.fn(async () => ({ models: [], modes: [] }));
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: { ...PUBLICATION_PROVIDERS, pi: { enabled: true } },
+    extraClients: {
+      pi: createExtraClient("pi", { isAvailable: async () => true, fetchCatalog }),
+    },
+  });
+  const read = (cwd?: string) => manager.getProvider({ provider: "pi", cwd, wait: true });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await read();
+    const pending = [];
+    for (let index = 0; index <= 64; index++) {
+      vi.setSystemTime(Date.now() + 1);
+      pending.push(read(`/workspace-${index}`));
+    }
+    const completed = await Promise.all(pending);
+    expect(completed.every(({ status }) => status === "ready")).toBe(true);
+    expect(fetchCatalog).toHaveBeenCalledTimes(66);
+    await read();
+    await read("/workspace-64");
+    expect(fetchCatalog).toHaveBeenCalledTimes(66);
+    await read("/workspace-0");
+    expect(fetchCatalog).toHaveBeenCalledTimes(67);
+  } finally {
+    vi.useRealTimers();
     manager.destroy();
   }
 });

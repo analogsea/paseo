@@ -52,7 +52,10 @@ import { DownloadTokenStore } from "./file-download/token-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import type { AgentManagerEvent } from "./agent/agent-manager.js";
-import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import {
+  ProviderSnapshotManager,
+  type ProviderSnapshotTransition,
+} from "./agent/provider-snapshot-manager.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
   createPersistedProjectRecord,
@@ -2954,6 +2957,152 @@ afterEach(() => {
 });
 
 describe("session provider refresh cwd routing", () => {
+  test.each([false, true])(
+    "publishes replacement catalogs to a connected workspace observer (owned=%s)",
+    async (owned) => {
+      const cwd = resolvePath("/tmp/observed-catalog");
+      const historical = resolvePath("/tmp/historical-catalog");
+      const fetched: string[] = [];
+      const ready = Promise.withResolvers<void>();
+      const providerOverrides = {
+        claude: { enabled: false },
+        codex: { enabled: true },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        omp: { enabled: false },
+        pi: { enabled: false },
+      };
+      const manager = new ProviderSnapshotManager({
+        logger: pino({ level: "silent" }),
+        providerOverrides,
+        extraClients: {
+          codex: {
+            provider: "codex",
+            capabilities: {
+              supportsStreaming: false,
+              supportsSessionPersistence: false,
+              supportsDynamicModes: false,
+              supportsMcpServers: false,
+              supportsReasoningStream: false,
+              supportsToolInvocations: false,
+            },
+            isAvailable: async () => true,
+            async createSession() {
+              throw new Error("not used");
+            },
+            async resumeSession() {
+              throw new Error("not used");
+            },
+            async fetchCatalog(options) {
+              const scope = options.scope === "workspace" ? options.cwd : "global";
+              fetched.push(scope);
+              return { models: [{ provider: "codex", id: scope, label: scope }], modes: [] };
+            },
+          },
+        },
+      });
+      const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+      const session = createSessionForTest({ providerSnapshotManager: manager, targetedMessages });
+      const source = {};
+      const published = (transition: ProviderSnapshotTransition) => {
+        if (
+          transition.current.cwd === cwd &&
+          transition.current.records.some(
+            ({ entry }) =>
+              entry.provider === "codex" &&
+              entry.label === "Reconfigured" &&
+              entry.status === "ready",
+          )
+        )
+          ready.resolve();
+      };
+      let subscriptionId: string | undefined;
+      try {
+        session.updateClientCapabilities(
+          owned ? { [CLIENT_CAPS.ownedSubscriptions]: true } : null,
+          source,
+        );
+        if (owned) {
+          await session.handleMessage(
+            {
+              type: "session.events.set_subscription.request",
+              events: ["providers_snapshot_update"],
+              requestId: "catalog-subscription",
+            },
+            source,
+          );
+          const response = targetedMessages.find(
+            ({ message }) => message.type === "session.events.set_subscription.response",
+          )?.message;
+          if (response?.type !== "session.events.set_subscription.response") {
+            throw new Error("Missing provider snapshot subscription");
+          }
+          subscriptionId = response.payload.subscriptionId;
+        }
+        for (const workspace of [historical, cwd]) {
+          await session.handleMessage(
+            {
+              type: "get_providers_snapshot_request",
+              requestId: workspace,
+              cwd: workspace,
+            },
+            source,
+          );
+          await manager.warmUpSnapshotForCwd({ cwd: workspace });
+        }
+        fetched.length = 0;
+        targetedMessages.length = 0;
+        manager.on("change", published);
+        manager.applyMutableProviderConfig(
+          {
+            ...providerOverrides,
+            codex: { enabled: true, label: "Reconfigured" },
+          },
+          { replace: true },
+        );
+        await ready.promise;
+
+        expect(fetched).toEqual([cwd]);
+        expect(targetedMessages).toContainEqual({
+          source,
+          message: expect.objectContaining({
+            type: "providers_snapshot_update",
+            payload: expect.objectContaining({
+              cwd,
+              entries: expect.arrayContaining([
+                expect.objectContaining({
+                  provider: "codex",
+                  label: "Reconfigured",
+                  status: "ready",
+                  models: [expect.objectContaining({ id: cwd })],
+                }),
+              ]),
+            }),
+          }),
+        });
+        if (subscriptionId) {
+          await session.handleMessage(
+            {
+              type: "subscription.release.request",
+              requestId: "release-provider-catalog",
+              subscriptionId,
+            },
+            source,
+          );
+        } else {
+          session.clearAgentTimelineSubscription(source);
+        }
+        fetched.length = 0;
+        await manager.refreshSettingsSnapshot({ providers: ["codex"] });
+        expect(fetched).toEqual(["global"]);
+      } finally {
+        manager.off("change", published);
+        await session.cleanup();
+        await manager.shutdown();
+      }
+    },
+  );
+
   test("routes no-cwd provider snapshot refreshes through settings refresh", async () => {
     const {
       manager: providerSnapshotManager,
@@ -3013,20 +3162,8 @@ describe("session provider refresh cwd routing", () => {
 
   test("preserves legacy model and mode list requests without cwd as global", async () => {
     const messages: unknown[] = [];
-    const {
-      manager: providerSnapshotManager,
-      getSnapshot,
-      warmUpSnapshotForCwd,
-    } = createProviderSnapshotManagerStub();
-    getSnapshot.mockReturnValue(
-      createProviderSnapshot([
-        {
-          provider: "codex",
-          status: "loading",
-          enabled: true,
-        },
-      ]),
-    );
+    const { manager: providerSnapshotManager, listProviders } = createProviderSnapshotManagerStub();
+    listProviders.mockResolvedValue([{ provider: "codex", status: "loading", enabled: true }]);
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
     await session.handleMessage({
@@ -3040,26 +3177,18 @@ describe("session provider refresh cwd routing", () => {
       requestId: "modes-home",
     });
 
-    expect(getSnapshot).toHaveBeenCalledWith(undefined);
-    expect(warmUpSnapshotForCwd).toHaveBeenCalledWith({
-      cwd: undefined,
-      providers: ["codex"],
-    });
+    expect(listProviders.mock.calls.map(([options]) => options)).toEqual([
+      { cwd: undefined, providers: ["codex"] },
+      { cwd: undefined, providers: ["codex"], wait: true },
+      { cwd: undefined, providers: ["codex"] },
+      { cwd: undefined, providers: ["codex"], wait: true },
+    ]);
   });
 
   test("legacy model list request treats disabled snapshot entries as unavailable without warming", async () => {
     const messages: unknown[] = [];
-    const { manager: providerSnapshotManager, warmUpSnapshotForCwd } =
-      createProviderSnapshotManagerStub();
-    providerSnapshotManager.getSnapshot = vi.fn(() =>
-      createProviderSnapshot([
-        {
-          provider: "codex",
-          status: "loading",
-          enabled: false,
-        },
-      ]),
-    );
+    const { manager: providerSnapshotManager, listProviders } = createProviderSnapshotManagerStub();
+    listProviders.mockResolvedValue([{ provider: "codex", status: "unavailable", enabled: false }]);
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
     await session.handleMessage({
@@ -3068,7 +3197,9 @@ describe("session provider refresh cwd routing", () => {
       requestId: "models-disabled",
     });
 
-    expect(warmUpSnapshotForCwd).not.toHaveBeenCalled();
+    expect(listProviders.mock.calls.map(([options]) => options)).toEqual([
+      { cwd: undefined, providers: ["codex"] },
+    ]);
     expect(messages).toContainEqual({
       type: "list_provider_models_response",
       payload: {
@@ -3082,17 +3213,8 @@ describe("session provider refresh cwd routing", () => {
 
   test("legacy mode list request treats disabled snapshot entries as unavailable without warming", async () => {
     const messages: unknown[] = [];
-    const { manager: providerSnapshotManager, warmUpSnapshotForCwd } =
-      createProviderSnapshotManagerStub();
-    providerSnapshotManager.getSnapshot = vi.fn(() =>
-      createProviderSnapshot([
-        {
-          provider: "codex",
-          status: "loading",
-          enabled: false,
-        },
-      ]),
-    );
+    const { manager: providerSnapshotManager, listProviders } = createProviderSnapshotManagerStub();
+    listProviders.mockResolvedValue([{ provider: "codex", status: "unavailable", enabled: false }]);
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
     await session.handleMessage({
@@ -3101,7 +3223,9 @@ describe("session provider refresh cwd routing", () => {
       requestId: "modes-disabled",
     });
 
-    expect(warmUpSnapshotForCwd).not.toHaveBeenCalled();
+    expect(listProviders.mock.calls.map(([options]) => options)).toEqual([
+      { cwd: undefined, providers: ["codex"] },
+    ]);
     expect(messages).toContainEqual({
       type: "list_provider_modes_response",
       payload: {
@@ -3115,23 +3239,14 @@ describe("session provider refresh cwd routing", () => {
 
   test("list_provider_models_request awaits warmup and emits ready models", async () => {
     const messages: unknown[] = [];
-    const warmupDeferred = deferred<void>();
-    const {
-      manager: providerSnapshotManager,
-      getSnapshot,
-      warmUpSnapshotForCwd,
-    } = createProviderSnapshotManagerStub();
-    getSnapshot.mockReturnValueOnce(
-      createProviderSnapshot([
-        {
-          provider: "codex",
-          status: "loading",
-          enabled: true,
-        },
-      ]),
-    );
-    getSnapshot.mockReturnValue(
-      createProviderSnapshot([
+    const started = Promise.withResolvers<void>();
+    const warmup = Promise.withResolvers<void>();
+    const { manager: providerSnapshotManager, listProviders } = createProviderSnapshotManagerStub();
+    listProviders.mockResolvedValueOnce([{ provider: "codex", status: "loading", enabled: true }]);
+    listProviders.mockImplementationOnce(async () => {
+      started.resolve();
+      await warmup.promise;
+      return [
         {
           provider: "codex",
           status: "ready",
@@ -3140,9 +3255,8 @@ describe("session provider refresh cwd routing", () => {
           modes: [],
           fetchedAt: "2026-05-28T00:00:00.000Z",
         },
-      ]),
-    );
-    warmUpSnapshotForCwd.mockReturnValue(warmupDeferred.promise);
+      ];
+    });
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
     const responsePromise = session.handleMessage({
@@ -3151,11 +3265,14 @@ describe("session provider refresh cwd routing", () => {
       requestId: "models-loading-home",
     });
 
-    expect(warmUpSnapshotForCwd).toHaveBeenCalledWith({
+    await started.promise;
+    expect(listProviders).toHaveBeenLastCalledWith({
       cwd: undefined,
       providers: ["codex"],
+      wait: true,
     });
-    warmupDeferred.resolve();
+    expect(messages).toEqual([]);
+    warmup.resolve();
     await responsePromise;
 
     expect(messages).toContainEqual({

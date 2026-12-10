@@ -5,6 +5,7 @@ import {
   type ProviderCatalogSessionHost,
 } from "./provider-catalog-session.js";
 import { createStub } from "../../test-utils/class-mocks.js";
+import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
 import { createProviderSnapshot, findByType } from "../../test-utils/session-stubs.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import {
@@ -222,13 +223,11 @@ describe("ProviderCatalogSession", () => {
   });
 
   it("reports a disabled provider on list_provider_models without warming the snapshot", async () => {
-    // warmUpSnapshotForCwd is intentionally unstubbed: createStub throws if it is called,
-    // so the disabled short-circuit is proven by the absence of a throw.
+    const listProviders = vi.fn<ProviderSnapshotManager["listProviders"]>(async () => [
+      { provider: "codex", status: "loading", enabled: false },
+    ]);
     const { subsystem, emitted } = makeSubsystem({
-      snapshot: {
-        getSnapshot: () =>
-          createProviderSnapshot([{ provider: "codex", status: "loading", enabled: false }]),
-      },
+      snapshot: { listProviders },
     });
 
     await subsystem.handleListProviderModelsRequest({
@@ -239,28 +238,28 @@ describe("ProviderCatalogSession", () => {
 
     const res = findByType(emitted, "list_provider_models_response");
     expect(res?.payload.error).toBe("Provider codex is disabled");
+    expect(listProviders).toHaveBeenCalledExactlyOnceWith({ cwd: undefined, providers: ["codex"] });
   });
 
   it("hides compatibility-only entries from list_provider_models", async () => {
     const { subsystem, emitted } = makeSubsystem({
       snapshot: {
-        getSnapshot: () =>
-          createProviderSnapshot([
-            {
-              provider: "codex",
-              status: "ready",
-              enabled: true,
-              models: [
-                { provider: "codex", id: "gpt-5.4", label: "GPT 5.4" },
-                {
-                  provider: "codex",
-                  id: "gpt-5.4-legacy",
-                  label: "GPT 5.4 legacy",
-                  isSelectable: false,
-                },
-              ],
-            },
-          ]),
+        listProviders: async () => [
+          {
+            provider: "codex",
+            status: "ready",
+            enabled: true,
+            models: [
+              { provider: "codex", id: "gpt-5.4", label: "GPT 5.4" },
+              {
+                provider: "codex",
+                id: "gpt-5.4-legacy",
+                label: "GPT 5.4 legacy",
+                isSelectable: false,
+              },
+            ],
+          },
+        ],
       },
     });
 
@@ -274,27 +273,37 @@ describe("ProviderCatalogSession", () => {
     expect(response?.payload.models?.map((model) => model.id)).toEqual(["gpt-5.4"]);
   });
 
-  it("preserves missing cwd as the semantic global snapshot for model list reads", async () => {
-    const getSnapshot = vi.fn(() =>
-      createProviderSnapshot([{ provider: "codex", status: "loading", enabled: true }]),
-    );
-    const warmUpSnapshotForCwd = vi.fn(async () => {});
-    const { subsystem } = makeSubsystem({
-      snapshot: { getSnapshot, warmUpSnapshotForCwd },
-    });
+  it.each(["models", "modes"] as const)(
+    "waits for only the requested provider on a cold %s read",
+    async (kind) => {
+      const listProviders = vi.fn<ProviderSnapshotManager["listProviders"]>(
+        async ({ wait } = {}) => [
+          { provider: "codex", status: wait ? "ready" : "loading", enabled: true },
+        ],
+      );
+      const { subsystem, emitted } = makeSubsystem({ snapshot: { listProviders } });
 
-    await subsystem.handleListProviderModelsRequest({
-      type: "list_provider_models_request",
-      provider: "codex",
-      requestId: "m-global",
-    });
+      if (kind === "models") {
+        await subsystem.handleListProviderModelsRequest({
+          type: "list_provider_models_request",
+          provider: "codex",
+          requestId: "cold",
+        });
+      } else {
+        await subsystem.handleListProviderModesRequest({
+          type: "list_provider_modes_request",
+          provider: "codex",
+          requestId: "cold",
+        });
+      }
 
-    expect(getSnapshot).toHaveBeenCalledWith(undefined);
-    expect(warmUpSnapshotForCwd).toHaveBeenCalledWith({
-      cwd: undefined,
-      providers: ["codex"],
-    });
-  });
+      expect(listProviders.mock.calls).toEqual([
+        [{ cwd: undefined, providers: ["codex"] }],
+        [{ cwd: undefined, providers: ["codex"], wait: true }],
+      ]);
+      expect(findByType(emitted, `list_provider_${kind}_response`)?.payload.error).toBeNull();
+    },
+  );
 
   it("lists controls and effective options for a draft config", async () => {
     const drafts: AgentSessionConfig[] = [];
@@ -408,20 +417,27 @@ describe("ProviderCatalogSession", () => {
   });
 });
 
-it("announces shared content without retransmitting models or hashing discovery freshness", async () => {
+it("announces freshness and delivers policy edits without a catalog pull", async () => {
   const { ProviderSnapshotManager: Manager } =
     await import("../../agent/provider-snapshot-manager.js");
   let probes = 0;
   let fetches = 0;
+  const unrelated = createTestAgentClient("claude");
+  const unrelatedKey = vi.fn(async () => "host");
+  unrelated.getCatalogCacheKey = unrelatedKey;
+  const config = {
+    claude: { enabled: true },
+    codex: { enabled: true },
+    pi: { enabled: false },
+    opencode: { enabled: false },
+    copilot: { enabled: false },
+    omp: { enabled: false },
+  };
   const manager = new Manager({
     logger: pino({ level: "silent" }),
-    providerOverrides: Object.fromEntries(
-      ["codex", "claude", "pi", "opencode", "copilot", "omp"].map((provider) => [
-        provider,
-        { enabled: provider === "codex" },
-      ]),
-    ),
+    providerOverrides: config,
     extraClients: {
+      claude: unrelated,
       codex: {
         provider: "codex",
         capabilities: {
@@ -479,7 +495,7 @@ it("announces shared content without retransmitting models or hashing discovery 
   try {
     await Promise.all(
       [undefined, "/tmp/catalog-a", "/tmp/catalog-b"].map((cwd) =>
-        manager.getProvider({ provider: "codex", cwd, wait: true }),
+        manager.listProviders({ providers: ["codex", "claude"], cwd, wait: true }),
       ),
     );
     expect({ probes, fetches }).toEqual({ probes: 1, fetches: 1 });
@@ -528,6 +544,39 @@ it("announces shared content without retransmitting models or hashing discovery 
     expect(warm.notModified).toBe(true);
     expect(warm.compactSnapshot).toBeUndefined();
     expect(warm.fetchedAt?.codex).toEqual(expect.any(String));
+
+    emitted.length = 0;
+    peerMessages.length = 0;
+    expect(unrelatedKey).toHaveBeenCalled();
+    unrelatedKey.mockClear();
+    manager.applyMutableProviderConfig(
+      { ...config, codex: { enabled: true, modelPolicy: { models: { astra: false } } } },
+      { replace: true },
+    );
+
+    const updates = emitted.filter((message) => message.type === "providers_snapshot_update");
+    expect(updates).toHaveLength(3);
+    for (const { payload } of updates) {
+      expect(payload.snapshotHash).not.toBe(warm.snapshotHash);
+      // An observed current client pulls the catalog for a novel hash-only update.
+      if (!payload.compactSnapshot) {
+        await session.handleGetProvidersSnapshotRequest({
+          type: "get_providers_snapshot_request",
+          requestId: "body",
+          cwd: payload.cwd,
+        });
+      }
+      expect(unrelatedKey).not.toHaveBeenCalled();
+      expect(
+        payload.compactSnapshot?.entries.find((entry) => entry.provider === "codex"),
+      ).toMatchObject({
+        models: [{ id: "astra", isSelectable: false, disabledByModelPolicy: true }],
+      });
+    }
+    expect({ probes, fetches }).toEqual({ probes: 2, fetches: 2 });
+    expect(findByType(peerMessages, "providers_snapshot_update")?.payload.compactSnapshot).toEqual(
+      expect.any(Object),
+    );
   } finally {
     session.dispose();
     peer.dispose();
