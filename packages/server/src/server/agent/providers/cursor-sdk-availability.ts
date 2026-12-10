@@ -12,13 +12,18 @@ const messages = {
   missing_helper: "The Cursor SDK native helper is missing or cannot run on this host.",
   invalid_key: "Cursor rejected this host’s API key. Check CURSOR_API_KEY or sign in again.",
   catalog_forbidden: "This Cursor credential does not have access to the model catalog.",
+  catalog_rate_limited:
+    "Cursor rate limited model discovery. Wait a minute before refreshing models.",
   catalog_unavailable: "Could not reach the Cursor SDK model catalog. Try refreshing models.",
 } as const;
 
 export type CursorSdkAvailabilityCode = keyof typeof messages;
 
 export class CursorSdkAvailabilityError extends Error {
-  constructor(readonly code: CursorSdkAvailabilityCode) {
+  constructor(
+    readonly code: CursorSdkAvailabilityCode,
+    readonly status?: 401 | 403 | 429,
+  ) {
     super(messages[code]);
   }
 }
@@ -63,8 +68,9 @@ export async function verifyCursorSdkHelper(
 type CatalogWorkerResult = { models: SDKModel[] } | { status?: number };
 
 function catalogFailure(status?: number): CursorSdkAvailabilityError {
-  if (status === 401) return new CursorSdkAvailabilityError("invalid_key");
-  if (status === 403) return new CursorSdkAvailabilityError("catalog_forbidden");
+  if (status === 401) return new CursorSdkAvailabilityError("invalid_key", status);
+  if (status === 403) return new CursorSdkAvailabilityError("catalog_forbidden", status);
+  if (status === 429) return new CursorSdkAvailabilityError("catalog_rate_limited", status);
   return new CursorSdkAvailabilityError("catalog_unavailable");
 }
 

@@ -28,6 +28,7 @@ import {
   type AgentSessionConfig,
   type FetchCatalogOptions,
   type ProviderUsageEnvironment,
+  type ProviderCatalog as RawProviderCatalog,
 } from "./agent-sdk-types.js";
 import {
   classifyModePrivilege,
@@ -58,10 +59,15 @@ import {
   type ProviderOverride,
 } from "./provider-launch-config.js";
 import {
+  applyProviderCatalogModelPolicies,
   buildProviderRegistry,
+  sameProviderRuntimeConfig,
   shutdownAgentClients,
   type ProviderDefinition,
 } from "./provider-registry.js";
+import { providerClientLifetimes } from "./provider-client-lifecycle.js";
+import { killExitingClaudeModelDiscoveries } from "./providers/claude/model-discovery.js";
+import { OpenCodeServerManager } from "./providers/opencode/server-manager.js";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { applyMutableProviderConfigToOverrides } from "../daemon-config-store.js";
 import {
@@ -93,6 +99,9 @@ interface TargetUsageScopeCacheEntry {
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 120_000;
+const CATALOG_RETRY_DELAY_MS = 60_000;
+const SNAPSHOT_TARGET_IDLE_MS = 30 * 60_000;
+const MAX_IDLE_WORKSPACE_TARGETS = 64;
 const USAGE_PROVIDER_ACTIVITY_TIMEOUT_MS = 5_000;
 const USAGE_PROVIDER_ACTIVITY_TTL_MS = 300_000;
 const PROVIDER_REFRESH_DEADLINE_ENV = "PASEO_PROVIDER_REFRESH_TIMEOUT_MS";
@@ -154,6 +163,7 @@ export interface ProviderSnapshot {
 export interface ProviderSnapshotTransition {
   readonly previous: ProviderSnapshot;
   readonly current: ProviderSnapshot;
+  readonly policyChanged?: true;
 }
 
 type ProviderSnapshotChangeListener = (transition: ProviderSnapshotTransition) => void;
@@ -211,6 +221,7 @@ interface ApplyMutableProviderConfigOptions {
 export interface PreparedMutableProviderConfig {
   agentManagerState: AgentManagerProviderState;
   commit(): void;
+  discard(): void;
 }
 
 interface ProviderSnapshotProviderOptions {
@@ -257,7 +268,7 @@ export interface AgentManagerProviderState {
   retiredProviders?: readonly AgentProvider[];
 }
 
-/** A manual refresh forces the provider and publishes failures; a background one never weakens it. */
+/** A manual refresh forces the provider; a background one never weakens it. */
 function strongerRefresh(
   first: RefreshReason | undefined,
   second: RefreshReason | undefined,
@@ -275,16 +286,19 @@ interface ProviderLoadOptions {
 interface CatalogBinding {
   key?: string;
   failure?: ProviderSnapshotRecord;
-  /** Refresh intent survives reads that supersede an unfinished key lookup. */
+  /** Prevents passive reads from superseding a manual key lookup. */
   refresh?: RefreshReason;
   retryError?: boolean;
   promise: Promise<void>;
+  pending: boolean;
 }
 
 interface ProviderCatalog {
   result?: ProviderSnapshotRecord;
   stale?: RefreshReason;
   load?: Promise<void>;
+  raw?: RawProviderCatalog;
+  failure?: { entry: ProviderSnapshotEntry; retryAt: number };
 }
 
 interface RegistryGeneration {
@@ -302,10 +316,13 @@ interface RegistryGeneration {
 }
 
 interface Target {
+  observers: number;
   bindings: Map<AgentProvider, CatalogBinding>;
   snapshot: ProviderSnapshot;
   /** Reads waiting on this target's probes; refreshes never forget a target while one waits. */
   readers: number;
+  lastReadAt: number;
+  pending: number;
 }
 
 type ProviderCatalogScope = { scope: "global" } | { scope: "workspace"; cwd: string };
@@ -346,12 +363,16 @@ export class ProviderSnapshotManager {
   >();
   private providerClients: Record<AgentProvider, AgentClient>;
   private readonly ownedClients = new Set<AgentClient>();
+  private readonly retiringClients = new Set<Promise<void>>();
+  private usedClaudeClient = false;
+  private usedOpenCodeClient = false;
   private readonly pluginProviders: PluginAgentClientRegistry;
   /** Installation links and versions; separate from availability and discovery. */
   readonly installations: ProviderInstallations;
   private pluginProvidersSettled = false;
   private readonly catalogCache: ProviderCatalogCache | null;
   private readonly refreshSchedule: ProviderRefreshSchedule | null;
+  private readonly refreshTimers: ProviderRefreshTimers;
 
   constructor(options: ProviderSnapshotManagerOptions) {
     this.logger = options.logger;
@@ -391,10 +412,11 @@ export class ProviderSnapshotManager {
       },
       refreshProvider: (provider) => this.refreshSettingsSnapshot({ providers: [provider] }),
     });
+    this.refreshTimers = options.backgroundRefresh?.timers ?? systemProviderRefreshTimers;
     this.refreshSchedule = options.backgroundRefresh
       ? new ProviderRefreshSchedule({
           intervalMs: options.backgroundRefresh.intervalMs,
-          timers: options.backgroundRefresh.timers ?? systemProviderRefreshTimers,
+          timers: this.refreshTimers,
           refresh: (provider) => this.refreshAllTargets([provider], "background"),
           logger: options.logger,
         })
@@ -419,6 +441,23 @@ export class ProviderSnapshotManager {
     return this.getSnapshotForTarget(target);
   }
 
+  observeWorkspace(cwd: string): () => void {
+    const target = this.getOrCreateTarget(resolveSnapshotCwd(cwd));
+    target.observers++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      target.observers--;
+    };
+  }
+
+  private observedWorkspaceTargets(): ProviderSnapshotTarget[] {
+    return [...this.targets].flatMap(([cwd, target]) =>
+      target.observers > 0 ? [createWorkspaceSnapshotTarget(cwd)] : [],
+    );
+  }
+
   async refreshSnapshotForCwd(options: ProviderSnapshotRefreshOptions): Promise<void> {
     const snapshotCwd = resolveSnapshotCwd(options.cwd);
     const target = createWorkspaceSnapshotTarget(snapshotCwd);
@@ -439,32 +478,22 @@ export class ProviderSnapshotManager {
     reason: RefreshReason,
   ): Promise<void> {
     const target = createGlobalSnapshotTarget();
-    const homeCwd = target.snapshotCwd;
-    this.getOrCreateTarget(homeCwd);
-    // Refresh the global target first so passive workspace warmUps in flight cannot steal a
-    // premature stale marker on a shared provider key and spawn a duplicate probe.
+    this.pruneTargets();
     await this.refreshProviders(target, providers, reason);
-    const refreshedGlobalKeys = new Map<AgentProvider, string | undefined>();
-    const globalTarget = this.targets.get(homeCwd);
-    for (const provider of providers) {
-      refreshedGlobalKeys.set(provider, globalTarget?.bindings.get(provider)?.key);
-    }
-    for (const [catalogKey, catalogs] of this.catalogs) {
+    if (this.destroyed) return;
+    const globalBindings = this.targets.get(target.snapshotCwd)?.bindings;
+    // The global keys already published everywhere they are bound. Mark other keys
+    // stale once, then let the live workspaces share discovery where their keys match.
+    for (const [key, catalogs] of this.catalogs) {
       for (const provider of providers) {
-        if (refreshedGlobalKeys.get(provider) === catalogKey) continue;
+        if (globalBindings?.get(provider)?.key === key) continue;
         const catalog = catalogs.get(provider);
-        if (!catalog || (reason === "background" && catalog.load)) continue;
-        catalogs.set(provider, {
-          result: catalog.result,
-          stale: strongerRefresh(catalog.stale, reason),
-        });
+        if (catalog) catalog.stale = strongerRefresh(catalog.stale, reason);
       }
     }
-    // Refresh each known workspace target: provider keys hit the freshly populated global
-    // catalogue above, while target-scoped providers discover again in their own context.
-    const cwds = await this.pruneMissingWorkspaceTargets();
+    const live = new Set(await this.pruneMissingWorkspaceTargets());
     await Promise.all(
-      cwds.map((cwd) => this.warmUp(createWorkspaceSnapshotTarget(cwd), providers)),
+      this.observedWorkspaceTargets().filter((workspace) => live.has(workspace.snapshotCwd)).map((workspace) => this.warmUp(workspace, providers)),
     );
   }
 
@@ -486,7 +515,7 @@ export class ProviderSnapshotManager {
         live.push(cwd);
         return;
       }
-      if (target.readers > 0) return;
+      if (target.readers > 0 || target.pending > 0) return;
       this.targets.delete(cwd);
       this.catalogs.delete(targetCatalogKey(cwd));
     });
@@ -656,7 +685,6 @@ export class ProviderSnapshotManager {
         definitions[provider] = before;
       }
     }
-    for (const client of Object.values(clients)) this.ownedClients.add(client);
     const generation = this.createGeneration(definitions, this.providerOverrides);
     const state = this.createAgentManagerState(definitions, clients);
     this.installGeneration(generation, clients, changed);
@@ -675,7 +703,29 @@ export class ProviderSnapshotManager {
     const client = definition.createClient(this.logger);
     clients[provider] = client;
     this.ownedClients.add(client);
+    const base = definition.derivedFromProviderId ?? provider;
+    if (base === "claude") this.usedClaudeClient = true;
+    if (base === "opencode") this.usedOpenCodeClient = true;
     return client;
+  }
+
+  private retireClients(
+    previous: Record<AgentProvider, AgentClient>,
+    next: Record<AgentProvider, AgentClient>,
+  ): void {
+    const remaining = new Set(Object.values(next));
+    for (const client of new Set(Object.values(previous))) {
+      if (remaining.has(client)) continue;
+      const retire = () => {
+        if (!this.ownedClients.delete(client)) return;
+        const task = shutdownAgentClients([client], this.logger, "retire");
+        this.retiringClients.add(task);
+        void task.then(() => this.retiringClients.delete(task));
+      };
+      const lifetime = providerClientLifetimes.get(client);
+      if (lifetime) lifetime.retire(retire);
+      else retire();
+    }
   }
 
   async resolveUsageLaunch(provider: string) {
@@ -966,8 +1016,8 @@ export class ProviderSnapshotManager {
     if (!checkModelAvailability) return;
     const configured = definition.configuration;
     if (
-      configured?.profileModels.some((row) => row.id === model) ||
-      configured?.additionalModels.some((row) => row.id === model)
+      configured &&
+      [...configured.profileModels, ...configured.additionalModels].some((row) => row.id === model)
     ) {
       return;
     }
@@ -975,15 +1025,13 @@ export class ProviderSnapshotManager {
     const warning = `Could not verify model '${model}' for provider '${input.provider}' because its model catalog was unavailable. Continuing with the requested model.`;
     let result;
     try {
-      const entry = await this.getProvider({
-        provider: input.provider,
-        cwd: input.cwd,
-        wait: false,
-      });
+      const entry = await this.getLaunchValidationCatalog(input);
       if (entry.models?.some((row) => row.id === model || row.aliases?.includes(model))) return;
       if (input.placementPending) {
         return `Could not verify model '${model}' before creating the worktree. Continuing with the requested model.`;
       }
+
+      if (input.provider === CURSOR_SDK_PROVIDER && entry.status !== "ready") return warning;
 
       result = await runProviderRefreshWithDeadline({
         label: definition.label,
@@ -1008,6 +1056,23 @@ export class ProviderSnapshotManager {
         { code: "UNKNOWN_MODEL" },
       );
     }
+  }
+
+  private getLaunchValidationCatalog(input: {
+    provider: AgentProvider;
+    cwd: string;
+    placementPending?: boolean;
+  }): Promise<ProviderSnapshotEntry> {
+    // Cursor's own check reuses the native rows populated by this shared snapshot load.
+    const wait = input.provider === CURSOR_SDK_PROVIDER && !input.placementPending;
+    const read = this.getProvider({ provider: input.provider, cwd: input.cwd, wait });
+    return wait
+      ? withTimeout(
+          read,
+          Math.min(this.refreshTimeoutMs, 5_000),
+          "Cursor catalog validation timed out",
+        )
+      : read;
   }
 
   async resolveCreateConfig(
@@ -1055,7 +1120,15 @@ export class ProviderSnapshotManager {
 
     const modelCount = entry.status === "ready" ? String(entry.models?.length ?? 0) : "—";
     const status = formatProviderStatus(entry);
-    const diagnostic = `${baseDiagnostic}\n  Models: ${modelCount}\n  Status: ${status}`;
+    const globalBinding = this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.bindings.get(provider);
+    const failure = globalBinding?.key
+      ? this.catalogs.get(globalBinding.key)?.get(provider)?.failure
+      : undefined;
+    const lastRefresh =
+      failure && entry.status === "ready"
+        ? `\n  Last refresh: ${formatProviderStatus(failure.entry)}`
+        : "";
+    const diagnostic = `${baseDiagnostic}\n  Models: ${modelCount}\n  Status: ${status}${lastRefresh}`;
     return { provider, diagnostic };
   }
 
@@ -1080,29 +1153,55 @@ export class ProviderSnapshotManager {
       baseProviderOverrides,
       mutableProviders,
     );
-    const definitions = this.buildRegistry(runtimeSettings, providerOverrides);
+    const definitions = this.buildRegistry(
+      runtimeSettings,
+      providerOverrides,
+      this.generation.definitions,
+    );
     const changed = new Set<AgentProvider>();
+    const policyChanged = new Set<AgentProvider>();
     const clients = { ...this.providerClients };
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
-      if (!before || !after || !isDeepStrictEqual(before.configuration, after.configuration)) {
+      if (
+        !before ||
+        !after ||
+        !sameProviderRuntimeConfig(before.configuration, after.configuration)
+      ) {
         changed.add(provider);
         delete clients[provider];
+      } else if (!isDeepStrictEqual(before.configuration, after.configuration)) {
+        policyChanged.add(provider);
       } else {
         definitions[provider] = before;
       }
     }
     Object.assign(clients, this.extraClients);
+    const previousClients = this.providerClients;
     const generation = this.createGeneration(definitions, providerOverrides);
-    const agentManagerState = this.createAgentManagerState(definitions, clients);
+    let agentManagerState: AgentManagerProviderState;
+    try {
+      agentManagerState = this.createAgentManagerState(definitions, clients);
+    } catch (error) {
+      this.retireClients(clients, previousClients);
+      throw error;
+    }
+    let settled = false;
     return {
       agentManagerState,
       commit: () => {
+        if (settled) return;
+        settled = true;
         this.baseProviderOverrides = baseProviderOverrides;
         this.runtimeSettings = runtimeSettings;
         this.providerOverrides = providerOverrides;
-        this.installGeneration(generation, clients, changed);
+        this.installGeneration(generation, clients, changed, policyChanged);
+      },
+      discard: () => {
+        if (settled) return;
+        settled = true;
+        this.retireClients(clients, previousClients);
       },
     };
   }
@@ -1111,6 +1210,7 @@ export class ProviderSnapshotManager {
     generation: RegistryGeneration,
     clients: Record<AgentProvider, AgentClient>,
     changed: ReadonlySet<AgentProvider>,
+    policyChanged: ReadonlySet<AgentProvider> = new Set(),
   ): void {
     this.targetUsageScopes.clear();
     for (const provider of changed) {
@@ -1125,26 +1225,47 @@ export class ProviderSnapshotManager {
         this.catalogCache?.deleteProvider(provider);
       }
     }
+    const previousClients = this.providerClients;
     this.generation = generation;
     this.providerClients = clients;
+    this.retireClients(previousClients, clients);
     this.warnUnknownProviderOverrides();
+    const enabledChanged = [...changed].filter(
+      (provider) => generation.definitions[provider]?.enabled,
+    );
+    const warmAfterInstall: Array<{ target: ProviderSnapshotTarget; providers: AgentProvider[] }> =
+      [];
+    for (const [cwd, target] of this.targets) {
+      const global = cwd === GLOBAL_PROVIDER_SNAPSHOT_KEY;
+      const providers =
+        global || target.observers > 0
+          ? enabledChanged
+          : enabledChanged.filter((provider) => {
+              const binding = target.bindings.get(provider);
+              if (!binding?.pending) return false;
+              // A cold reader is still waiting for this catalog, independently of socket interest.
+              return !binding.key || !this.catalogs.get(binding.key)?.get(provider)?.result;
+            });
+      if (providers.length > 0) {
+        warmAfterInstall.push({
+          target: global ? createGlobalSnapshotTarget() : createWorkspaceSnapshotTarget(cwd),
+          providers,
+        });
+      }
+      for (const provider of changed) target.bindings.delete(provider);
+    }
     for (const [key, catalogs] of this.catalogs) {
       for (const provider of changed) catalogs.delete(provider);
       if (catalogs.size === 0) this.catalogs.delete(key);
     }
-    for (const target of this.targets.values()) {
-      for (const provider of changed) target.bindings.delete(provider);
-    }
-    this.publishTargets(this.targets.keys());
+    this.reprojectProviderCatalogs(policyChanged);
+    // Inline generation changes so broad subscribers can ignore historical loading
+    // snapshots without fetching bodies and accidentally starting discovery there.
+    this.publishTargets(this.targets.keys(), changed.size > 0 || policyChanged.size > 0);
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
-    const providers = [...changed].filter((provider) => generation.definitions[provider]);
-    if (providers.length === 0) return;
-    for (const cwd of this.targets.keys()) {
-      void this.warmUp(
-        resolveProviderSnapshotTarget(cwd === GLOBAL_PROVIDER_SNAPSHOT_KEY ? undefined : cwd),
-        providers,
-      );
+    for (const { target, providers } of warmAfterInstall) {
+      void this.warmUp(target, providers);
     }
   }
 
@@ -1178,9 +1299,17 @@ export class ProviderSnapshotManager {
     // (background processes, sockets, etc.) get a chance to release even when
     // a given provider hasn't been touched yet during this daemon's lifetime.
     this.getAgentManagerProviderState();
+    const clients = [...this.ownedClients];
+    this.ownedClients.clear();
     await Promise.all([
-      shutdownAgentClients(this.ownedClients, this.logger),
+      shutdownAgentClients(clients, this.logger, "retire"),
+      ...this.retiringClients,
       this.catalogCache?.flush(),
+    ]);
+    // These two legacy resources are shared across client generations.
+    await Promise.all([
+      this.usedClaudeClient && killExitingClaudeModelDiscoveries(),
+      this.usedOpenCodeClient && OpenCodeServerManager.shutdownShared(),
     ]);
   }
 
@@ -1203,8 +1332,10 @@ export class ProviderSnapshotManager {
   private buildRegistry(
     runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
     providerOverrides: Record<string, ProviderOverride> | undefined,
+    previousDefinitions?: Record<AgentProvider, ProviderDefinition>,
   ): Record<AgentProvider, ProviderDefinition> {
     const registry = buildProviderRegistry(this.logger, {
+      previousDefinitions,
       runtimeSettings,
       providerOverrides,
       pluginProviders: this.pluginProviders.definitions(),
@@ -1218,7 +1349,7 @@ export class ProviderSnapshotManager {
       [AgentProvider, AgentClient]
     >) {
       const definition = registry[provider];
-      if (!definition) continue;
+      if (!definition || definition === previousDefinitions?.[provider]) continue;
       registry[provider] = {
         ...definition,
         catalogRefresh: client.catalogRefresh ?? definition.catalogRefresh,
@@ -1229,7 +1360,8 @@ export class ProviderSnapshotManager {
           client.isCreateConfigUnattended?.bind(client) ?? definition.isCreateConfigUnattended,
         fetchCatalog: (options, _client, context) => client.fetchCatalog(options, context),
         fetchRawCatalog: undefined,
-        applyCatalogConfig: undefined,
+        applyCatalogConfig: (raw) =>
+          applyProviderCatalogModelPolicies(provider, definition.configuration, raw),
       };
     }
 
@@ -1426,24 +1558,33 @@ export class ProviderSnapshotManager {
     await Promise.allSettled(
       options.providers.map((provider) => this.loadProvider({ ...options, provider })),
     );
+    // A concurrent burst may have left every target busy at insertion.
+    const workspaceCount =
+      this.targets.size - Number(this.targets.has(GLOBAL_PROVIDER_SNAPSHOT_KEY));
+    if (workspaceCount > MAX_IDLE_WORKSPACE_TARGETS) {
+      this.pruneTargets(options.snapshotCwd);
+    }
   }
 
   private loadProvider(options: ProviderLoadOptions & { provider: AgentProvider }): Promise<void> {
     if (this.destroyed || !this.generation.definitions[options.provider]) return Promise.resolve();
-    const { bindings } = this.getOrCreateTarget(options.snapshotCwd);
-    const previous = bindings.get(options.provider);
+    const target = this.getOrCreateTarget(options.snapshotCwd);
+    const previous = target.bindings.get(options.provider);
+    if (previous?.refresh === "manual" && options.refresh !== "manual") return previous.promise;
     const binding: CatalogBinding = {
       key: previous?.key,
       failure: previous?.failure,
       refresh: strongerRefresh(options.refresh, previous?.refresh),
       retryError: options.retryError || previous?.retryError,
       promise: Promise.resolve(),
+      pending: true,
     };
-    bindings.set(options.provider, binding);
-    binding.promise = this.resolveCatalog(
-      { ...options, refresh: binding.refresh, retryError: binding.retryError },
-      binding,
-    );
+    target.pending++;
+    target.bindings.set(options.provider, binding);
+    binding.promise = this.resolveCatalog({ ...options, refresh: binding.refresh, retryError: binding.retryError }, binding).finally(() => {
+      binding.pending = false;
+      target.pending--;
+    });
     return binding.promise;
   }
 
@@ -1454,7 +1595,6 @@ export class ProviderSnapshotManager {
     const { provider, snapshotCwd, refresh } = options;
     const definition = this.generation.definitions[provider]!;
     const initial = this.generation.providerStates.get(provider)!.initial.entry;
-    this.getOrCreateTarget(snapshotCwd);
     if (!definition.enabled) return;
     const currentBinding = () => this.targets.get(snapshotCwd)?.bindings.get(provider);
     const client = this.ensureClient(provider, definition);
@@ -1462,51 +1602,41 @@ export class ProviderSnapshotManager {
     const catalogOptions = createFetchCatalogOptions(options.catalogScope, refresh === "manual");
     let key: string;
     try {
-      const sharedKey = client.getCatalogCacheKey
-        ? await withTimeout(
-            client.getCatalogCacheKey(catalogOptions),
-            this.refreshTimeoutMs,
-            `Timed out resolving ${provider} catalogue key`,
-          )
-        : await Promise.resolve(undefined);
-      key =
-        sharedKey === undefined
-          ? targetCatalogKey(snapshotCwd)
-          : JSON.stringify(["provider", sharedKey]);
+      key = await this.resolveCatalogKey(client, catalogOptions, snapshotCwd, provider);
     } catch (error) {
+      if (this.destroyed) return;
       if (currentBinding() !== binding) return currentBinding()?.promise;
       binding.refresh = undefined;
       binding.retryError = undefined;
+      const previousKey = binding.key;
       binding.key = undefined;
+      this.retireCatalog(provider, previousKey);
       binding.failure = identifyEntry({
         ...this.generation.providerStates.get(provider)!.initial.entry,
         status: "error",
         error: toErrorMessage(error),
+        ...(error instanceof CursorSdkAvailabilityError ? { errorCode: error.code } : {}),
       });
       this.publishTargets([snapshotCwd]);
       return;
     }
+    if (this.destroyed) return;
     // Only the latest key resolution for this target may bind it to a catalogue.
     if (currentBinding() !== binding) return currentBinding()?.promise;
     binding.refresh = undefined;
     binding.retryError = undefined;
+    const previousKey = binding.key;
     binding.key = key;
+    if (previousKey !== key) this.retireCatalog(provider, previousKey);
     binding.failure = undefined;
-    let catalogs = this.catalogs.get(key);
-    if (!catalogs) {
-      catalogs = new Map();
-      this.catalogs.set(key, catalogs);
-    }
-    let catalog = catalogs.get(provider);
-    if (!catalog) {
-      catalog = {};
-      catalogs.set(provider, catalog);
-    }
+    const catalog = this.getOrCreateCatalog(provider, key);
     this.publishTargets([snapshotCwd]);
     if (refresh !== "manual" && catalog.load) return catalog.load;
-    const retryError = options.retryError && catalog.result?.entry.status === "error";
-    if (!refresh && catalog.result && !catalog.stale && !retryError) return;
-    const effectiveRefresh = strongerRefresh(refresh, catalog.stale);
+    const failure = catalog.failure;
+    const retryDue = (options.retryError && catalog.result?.entry.status === "error") || (failure && failure.retryAt <= this.refreshTimers.now());
+    if (!refresh && !catalog.stale && catalog.result && !retryDue) return;
+    const effectiveRefresh =
+      strongerRefresh(refresh, catalog.stale) ?? (retryDue ? "background" : undefined);
     const background = effectiveRefresh === "background";
     catalog.stale = undefined;
 
@@ -1521,12 +1651,32 @@ export class ProviderSnapshotManager {
           this.refreshProvider({
             cacheKey: key,
             refresh: effectiveRefresh,
-            catalogOptions,
+            catalogOptions: { ...catalogOptions, force: effectiveRefresh === "manual" },
             provider,
             definition,
             initial,
             client,
-            publish: (entry, { incomplete }) => {
+            verifyIdentity:
+              client.getCatalogCacheKey &&
+              (provider === CURSOR_SDK_PROVIDER ||
+                definition.derivedFromProviderId === CURSOR_SDK_PROVIDER)
+                ? async () =>
+                    key ===
+                    (await this.resolveCatalogKey(client, catalogOptions, snapshotCwd, provider))
+                : undefined,
+            discard: () => {
+              if (!isCurrent()) return;
+              const affected = [];
+              for (const [cwd, target] of this.targets) {
+                const bound = target.bindings.get(provider);
+                if (bound?.key !== key) continue;
+                bound.key = undefined;
+                affected.push(cwd);
+              }
+              this.retireCatalog(provider, key);
+              this.publishTargets(affected);
+            },
+            publish: (entry, { incomplete, raw }) => {
               if (!isCurrent()) return false;
               const result = identifyEntry(structuredClone(entry));
               const boundTargets = [...this.targets].flatMap(([cwd, target]) =>
@@ -1535,42 +1685,44 @@ export class ProviderSnapshotManager {
               const isGlobal =
                 catalogOptions.scope === "global" ||
                 boundTargets.includes(resolveProviderSnapshotTarget().snapshotCwd);
-              if (
-                background &&
-                current.result &&
-                keepsPublishedResult({ published: current.result, next: result, incomplete })
-              ) {
-                if (entry.status !== "ready" || incomplete) {
-                  this.logger.warn(
-                    {
-                      provider,
-                      target: catalogOptions,
-                      status: entry.status,
-                      incomplete,
-                      error: entry.error,
-                    },
-                    "Background provider refresh failed; keeping the last catalogue",
-                  );
-                }
-                if (
-                  isGlobal &&
-                  (entry.status === "ready" ||
-                    (entry.status === "unavailable" && current.result.entry.status !== "ready"))
-                ) {
-                  this.usageActivityCache.set(provider, {
-                    at: Date.now(),
-                    active: entry.status === "ready",
-                  });
-                }
+              const failed = entry.status !== "ready" || incomplete;
+              current.failure = failed
+                ? {
+                    entry: incomplete
+                      ? { ...initial, status: "error", error: "Provider catalog is incomplete" }
+                      : result.entry,
+                    retryAt: this.refreshTimers.now() + CATALOG_RETRY_DELAY_MS,
+                  }
+                : undefined;
+              const keepReady =
+                current.result?.entry.status === "ready" &&
+                current.raw?.incomplete !== true &&
+                failed &&
+                isTransientCatalogFailure(entry);
+              if (keepReady) {
+                this.logger.warn(
+                  {
+                    provider,
+                    target: catalogOptions,
+                    status: entry.status,
+                    incomplete,
+                    error: entry.error,
+                  },
+                  "Provider refresh failed; keeping the last catalogue",
+                );
                 return false;
               }
-              current.result = result;
+              current.raw = raw ? structuredClone(raw) : undefined;
               if (isGlobal && (entry.status === "ready" || entry.status === "unavailable")) {
                 this.usageActivityCache.set(provider, {
                   at: Date.now(),
                   active: entry.status === "ready",
                 });
               }
+              if (background && current.result?.contentHash === result.contentHash) {
+                return false;
+              }
+              current.result = result;
               this.publishTargets(boundTargets);
               return true;
             },
@@ -1582,6 +1734,36 @@ export class ProviderSnapshotManager {
       });
     current.load = load;
     return load;
+  }
+
+  private async resolveCatalogKey(
+    client: AgentClient,
+    options: FetchCatalogOptions,
+    cwd: string,
+    provider: AgentProvider,
+  ): Promise<string> {
+    const sharedKey =
+      client.getCatalogCacheKey &&
+      (await withTimeout(
+        client.getCatalogCacheKey(options),
+        this.refreshTimeoutMs,
+        `Timed out resolving ${provider} catalogue key`,
+      ));
+    return catalogIdentity(cwd, sharedKey);
+  }
+
+  private getOrCreateCatalog(provider: AgentProvider, key: string): ProviderCatalog {
+    let catalogs = this.catalogs.get(key);
+    if (!catalogs) {
+      catalogs = new Map();
+      this.catalogs.set(key, catalogs);
+    }
+    let catalog = catalogs.get(provider);
+    if (!catalog) {
+      catalog = {};
+      catalogs.set(provider, catalog);
+    }
+    return catalog;
   }
 
   private trackProbe(probe: Promise<void>): Promise<void> {
@@ -1599,7 +1781,12 @@ export class ProviderSnapshotManager {
     definition: ProviderDefinition;
     initial: ProviderSnapshotEntry;
     client: AgentClient;
-    publish: (entry: ProviderSnapshotEntry, result: { incomplete: boolean }) => boolean;
+    verifyIdentity?: () => Promise<boolean>;
+    discard: () => void;
+    publish: (
+      entry: ProviderSnapshotEntry,
+      result: { incomplete: boolean; raw?: RawProviderCatalog },
+    ) => boolean;
   }): Promise<void> {
     const {
       cacheKey,
@@ -1610,13 +1797,30 @@ export class ProviderSnapshotManager {
       initial: base,
       client,
       publish: setEntry,
+      verifyIdentity,
+      discard,
     } = options;
     const refreshMode = definition.catalogRefresh ?? "background";
     const persistedCacheKey = buildPersistedCatalogKey(
       cacheKey,
       definition.configuration?.providerOptions,
     );
-    const applyCatalogConfig = definition.applyCatalogConfig ?? ((catalog) => catalog);
+    const project = (raw: RawProviderCatalog, fetchedAt: string) =>
+      this.projectCatalog(
+        this.generation.definitions[provider] ?? definition,
+        base,
+        raw,
+        fetchedAt,
+      );
+
+    // Cursor reads its credential again during discovery. A result from a rotated
+    // credential must never be stored under the earlier identity.
+    const verifyCatalogIdentity = async () => {
+      if (!verifyIdentity) return true;
+      const matches = await verifyIdentity().catch(() => false);
+      if (!matches) discard();
+      return matches;
+    };
 
     try {
       const outcome = await runProviderRefreshWithDeadline({
@@ -1692,6 +1896,7 @@ export class ProviderSnapshotManager {
           };
         },
       });
+      if (!(await verifyCatalogIdentity())) return;
       if (outcome.kind === "unavailable") {
         setEntry({ ...base, status: "unavailable", enabled: true }, { incomplete: false });
         return;
@@ -1705,51 +1910,21 @@ export class ProviderSnapshotManager {
       }
       if (outcome.kind === "hydrated") {
         const { persisted } = outcome;
-        const hydratedCatalog = applyCatalogConfig(persisted.catalog);
-        setEntry(
-          {
-            ...base,
-            defaultModeId:
-              hydratedCatalog.defaultModeId === undefined
-                ? base.defaultModeId
-                : hydratedCatalog.defaultModeId,
-            status: "ready",
-            enabled: true,
-            models: normalizeAgentModelCatalog(hydratedCatalog.models),
-            modes: hydratedCatalog.modes,
-            fetchedAt: persisted.fetchedAt,
-          },
-          { incomplete: false },
-        );
+        setEntry(project(persisted.catalog, persisted.fetchedAt), {
+          incomplete: false,
+          raw: persisted.catalog,
+        });
         return;
       }
 
       const { rawCatalog, discovered, binaryFingerprint } = outcome;
-      const configuredCatalog = applyCatalogConfig(rawCatalog);
-      const models = normalizeAgentModelCatalog(configuredCatalog.models);
-      if (models.length !== configuredCatalog.models.length) {
-        this.logger.warn(
-          { provider, discardedRows: configuredCatalog.models.length - models.length },
-          "Provider catalog contains repeated model IDs; retaining the first definition",
-        );
-      }
       const fetchedAt = new Date().toISOString();
-      setEntry(
-        {
-          ...base,
-          defaultModeId:
-            configuredCatalog.defaultModeId === undefined
-              ? base.defaultModeId
-              : configuredCatalog.defaultModeId,
-          status: "ready",
-          enabled: true,
-          models,
-          modes: configuredCatalog.modes,
-          fetchedAt,
-        },
-        { incomplete: configuredCatalog.incomplete === true },
-      );
+      const published = setEntry(project(rawCatalog, fetchedAt), {
+        incomplete: rawCatalog.incomplete === true,
+        raw: rawCatalog,
+      });
       if (
+        published &&
         this.catalogCache &&
         discovered &&
         rawCatalog.incomplete !== true &&
@@ -1768,6 +1943,7 @@ export class ProviderSnapshotManager {
         });
       }
     } catch (error) {
+      if (!(await verifyCatalogIdentity())) return;
       const emitted = setEntry(
         {
           ...base,
@@ -1787,11 +1963,56 @@ export class ProviderSnapshotManager {
     }
   }
 
-  private publishTargets(cwds: Iterable<string>): void {
+  private projectCatalog(
+    definition: ProviderDefinition,
+    base: ProviderSnapshotEntry,
+    raw: RawProviderCatalog,
+    fetchedAt: string,
+  ): ProviderSnapshotEntry {
+    const catalog = definition.applyCatalogConfig?.(raw) ?? raw;
+    const models = normalizeAgentModelCatalog(catalog.models);
+    if (models.length !== catalog.models.length) {
+      this.logger.warn(
+        { provider: base.provider, discardedRows: catalog.models.length - models.length },
+        "Provider catalog contains repeated model IDs; retaining the first definition",
+      );
+    }
+    return {
+      ...base,
+      defaultModeId:
+        catalog.defaultModeId === undefined ? base.defaultModeId : catalog.defaultModeId,
+      status: "ready",
+      enabled: true,
+      models,
+      modes: catalog.modes,
+      fetchedAt,
+    };
+  }
+
+  private reprojectProviderCatalogs(providers: ReadonlySet<AgentProvider>): void {
+    for (const catalogs of this.catalogs.values()) {
+      for (const provider of providers) {
+        const catalog = catalogs.get(provider);
+        const fetchedAt = catalog?.result?.entry.fetchedAt;
+        if (!catalog?.raw || !fetchedAt) continue;
+        catalog.result = identifyEntry(
+          this.projectCatalog(
+            this.generation.definitions[provider]!,
+            this.generation.providerStates.get(provider)!.initial.entry,
+            structuredClone(catalog.raw),
+            fetchedAt,
+          ),
+        );
+      }
+    }
+  }
+
+  private publishTargets(cwds: Iterable<string>, policyChanged = false): void {
     if (this.destroyed) return;
     const transitions: ProviderSnapshotTransition[] = [];
     for (const cwd of cwds) {
-      const target = this.targets.get(cwd)!;
+      const target = this.targets.get(cwd);
+      if (!target) continue;
       const records = this.generation.order.map((provider) => {
         const binding = target.bindings.get(provider);
         const result = binding?.key
@@ -1805,7 +2026,7 @@ export class ProviderSnapshotManager {
       if (sameSnapshotRecords(previous.records, records)) continue;
       const current = { cwd, records };
       target.snapshot = current;
-      transitions.push({ previous, current });
+      transitions.push({ previous, current, ...(policyChanged ? { policyChanged } : {}) });
     }
     for (const transition of transitions) {
       for (const listener of this.events.listeners("change")) {
@@ -1825,8 +2046,11 @@ export class ProviderSnapshotManager {
     let target = this.targets.get(cwd);
     if (!target) {
       target = {
+        observers: 0,
         bindings: new Map(),
         readers: 0,
+        lastReadAt: this.refreshTimers.now(),
+        pending: 0,
         snapshot: {
           cwd,
           records: this.generation.order.map((provider) =>
@@ -1835,8 +2059,44 @@ export class ProviderSnapshotManager {
         },
       };
       this.targets.set(cwd, target);
+      this.pruneTargets(cwd);
+    } else {
+      target.lastReadAt = this.refreshTimers.now();
     }
     return target;
+  }
+
+  private pruneTargets(keepCwd?: string): void {
+    const expiredBefore = this.refreshTimers.now() - SNAPSHOT_TARGET_IDLE_MS;
+    const idle = [...this.targets]
+      .filter(
+        ([cwd, target]) =>
+          cwd !== GLOBAL_PROVIDER_SNAPSHOT_KEY && !target.pending && !target.readers && !target.observers,
+      )
+      .sort(([, a], [, b]) => a.lastReadAt - b.lastReadAt);
+    let remaining = idle.length;
+    for (const [cwd, target] of idle) {
+      if (
+        cwd === keepCwd ||
+        (remaining <= MAX_IDLE_WORKSPACE_TARGETS && target.lastReadAt > expiredBefore)
+      )
+        continue;
+      remaining--;
+      this.targets.delete(cwd);
+      for (const [provider, binding] of target.bindings) {
+        this.retireCatalog(provider, binding.key);
+      }
+    }
+  }
+
+  private retireCatalog(provider: AgentProvider, key: string | undefined): void {
+    if (!key || !this.catalogs.get(key)?.has(provider)) return;
+    for (const target of this.targets.values()) {
+      if (target.bindings.get(provider)?.key === key) return;
+    }
+    const catalogs = this.catalogs.get(key)!;
+    catalogs.delete(provider);
+    if (catalogs.size === 0) this.catalogs.delete(key);
   }
 
   private getProviderIds(): AgentProvider[] {
@@ -1964,20 +2224,15 @@ function identifyEntry(entry: ProviderSnapshotEntry): ProviderSnapshotRecord {
   return { entry, contentHash };
 }
 
-/**
- * A background result replaces neither unchanged content nor a ready catalogue with a result that
- * is not ready or is incomplete. Providers report a failed startup probe as unavailable, so it
- * counts as transient too.
- */
-function keepsPublishedResult(options: {
-  published: ProviderSnapshotRecord;
-  next: ProviderSnapshotRecord;
-  incomplete: boolean;
-}): boolean {
-  const { published, next, incomplete } = options;
+function catalogIdentity(cwd: string, sharedKey: string | undefined): string {
+  return JSON.stringify(sharedKey === undefined ? ["target", cwd] : ["provider", sharedKey]);
+}
+
+function isTransientCatalogFailure(entry: ProviderSnapshotEntry): boolean {
   return (
-    published.contentHash === next.contentHash ||
-    (published.entry.status === "ready" && (next.entry.status !== "ready" || incomplete))
+    entry.errorCode === undefined ||
+    entry.errorCode === "catalog_unavailable" ||
+    entry.errorCode === "catalog_rate_limited"
   );
 }
 

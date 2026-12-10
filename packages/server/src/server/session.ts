@@ -1782,6 +1782,7 @@ export class Session {
       .detach(source)
       .catch((err) => this.sessionLogger.error({ err }, "Failed to release source subscriptions"));
     this.clientSources.delete(source);
+    this.providerCatalogSession.releaseSource(source);
     this.refreshObservationProducers();
   }
 
@@ -2309,6 +2310,9 @@ export class Session {
     );
     if (this.wantsEvent("providers_snapshot_update")) this.providerCatalogSession.start();
     else this.providerCatalogSession.dispose();
+    this.providerCatalogSession.reconcileWorkspaceObservers((source) =>
+      this.wantsEvent("providers_snapshot_update", source),
+    );
     if (
       legacy ||
       this.wantsEvent("status.plugin_catalog_changed") ||
@@ -4591,6 +4595,16 @@ export class Session {
     return undefined;
   }
 
+  private noteProviderWorkspace(cwd: string | undefined): void {
+    const source = this.delivery.currentSource;
+    if (!source || !this.clientSources.has(source) || !cwd?.trim()) return;
+    this.providerCatalogSession.readWorkspace(
+      source,
+      cwd,
+      this.wantsEvent("providers_snapshot_update", source),
+    );
+  }
+
   private dispatchProviderMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
       case "provider.inspect.request":
@@ -4638,8 +4652,10 @@ export class Session {
         });
         return undefined;
       case "list_provider_models_request":
+        this.noteProviderWorkspace(msg.cwd);
         return this.providerCatalogSession.handleListProviderModelsRequest(msg);
       case "list_provider_modes_request":
+        this.noteProviderWorkspace(msg.cwd);
         return this.providerCatalogSession.handleListProviderModesRequest(msg);
       case "list_provider_features_request":
         return this.providerCatalogSession.handleListProviderFeaturesRequest(msg);
@@ -4648,6 +4664,7 @@ export class Session {
       case "list_available_providers_request":
         return this.providerCatalogSession.handleListAvailableProvidersRequest(msg);
       case "get_providers_snapshot_request":
+        this.noteProviderWorkspace(msg.cwd);
         return this.providerCatalogSession.handleGetProvidersSnapshotRequest(msg);
       case "refresh_providers_snapshot_request":
         return this.providerCatalogSession.handleRefreshProvidersSnapshotRequest(msg);
@@ -12285,6 +12302,7 @@ export class Session {
       this.unsubscribeTerminalWorkspaceContributionEvents = null;
     }
     this.providerCatalogSession.dispose();
+    this.providerCatalogSession.clearWorkspaceObservers();
 
     this.terminalController.dispose();
 

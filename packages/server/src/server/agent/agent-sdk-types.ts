@@ -1192,4 +1192,6 @@ export interface AgentClient {
    * shuts down. Must be idempotent.
    */
   shutdown?(): Promise<void>;
+  /** Overrides shutdown for replaced clients whose daemon-wide resources still have other users. */
+  retire?(): Promise<void>;
 }

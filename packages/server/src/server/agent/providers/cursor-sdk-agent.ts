@@ -5,7 +5,7 @@ import {
   withCursorShellEnvironment,
 } from "./cursor-sdk-shell-environment.js";
 import { renderSelectedCursorSkills } from "../cursor-skill-catalog.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
@@ -53,7 +53,10 @@ import { supportsExecutionOwner } from "../execution-owner/execution-owner.js";
 import { cursorSkillReferences, renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import type { ProviderRuntimeSettings } from "../provider-launch-config.js";
-import { runProviderRefreshActivity } from "../provider-refresh-deadline.js";
+import {
+  raceProviderRefreshAbort,
+  runProviderRefreshActivity,
+} from "../provider-refresh-deadline.js";
 import { LaunchWrapUnsupportedError } from "../provider-options.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 
@@ -253,7 +256,11 @@ export class CursorSdkAgentClient implements AgentClient {
   readonly capabilities = CAPABILITIES;
 
   private binding?: Promise<CursorBinding>;
-  private catalog: { apiKey: string; models: SDKModel[] } | undefined;
+  private catalog?: { key: string; models?: SDKModel[] };
+  private readonly catalogProbes = new Map<
+    string,
+    { controller: AbortController; models: Promise<SDKModel[]>; readers: number }
+  >();
 
   constructor(
     private readonly runtimeSettings?: ProviderRuntimeSettings,
@@ -278,8 +285,16 @@ export class CursorSdkAgentClient implements AgentClient {
     return binding;
   }
 
+  private async readApiKey(): Promise<string | undefined> {
+    try {
+      return getCursorSdkEnvKey(this.runtimeSettings) ?? (await this.readStoredKey());
+    } catch {
+      return undefined;
+    }
+  }
+
   private async requireApiKey(): Promise<string> {
-    const key = getCursorSdkEnvKey(this.runtimeSettings) ?? (await this.readStoredKey());
+    const key = await this.readApiKey();
     if (!key) throw new CursorSdkAvailabilityError("missing_credentials");
     return key;
   }
@@ -295,25 +310,76 @@ export class CursorSdkAgentClient implements AgentClient {
       return { diagnostic: "CURSOR_API_KEY is configured for Cursor SDK." };
     }
     return {
-      diagnostic: (await this.readStoredKey())
+      diagnostic: (await this.readApiKey())
         ? "A Cursor SDK sign-in is stored on this host."
         : MISSING_CREDENTIAL,
     };
   }
 
-  private async fetchModels(signal?: AbortSignal, apiKey?: string): Promise<SDKModel[]> {
-    const timeout = AbortSignal.timeout(30_000);
-    const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const key = apiKey ?? (await this.requireApiKey());
+  private catalogKey(apiKey: string): string {
+    // Model access is account- and endpoint-specific and independent of cwd.
+    return createHash("sha256")
+      .update(
+        JSON.stringify([apiKey, process.env.CURSOR_API_BASE_URL, process.env.CURSOR_BACKEND_URL]),
+      )
+      .digest("hex");
+  }
+
+  async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
+    const apiKey = await this.readApiKey();
+    return apiKey ? this.catalogKey(apiKey) : "signed-out";
+  }
+
+  private async fetchModels({
+    signal,
+    apiKey,
+    reuse = false,
+  }: { signal?: AbortSignal; apiKey?: string; reuse?: boolean } = {}): Promise<SDKModel[]> {
+    const credential = apiKey ?? (await this.requireApiKey());
+    signal?.throwIfAborted();
+    const key = this.catalogKey(credential);
+    if (this.catalog?.key !== key) this.catalog = { key };
+    const catalog = this.catalog;
+    if (reuse && catalog.models) return catalog.models;
+
+    let probe = this.catalogProbes.get(key);
+    if (probe?.controller.signal.aborted) {
+      await raceProviderRefreshAbort(
+        signal,
+        probe.models.catch(() => {}),
+      );
+      return this.fetchModels({ signal, apiKey, reuse });
+    }
+    if (!probe) {
+      const controller = new AbortController();
+      const bounded = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+      const models = Promise.resolve()
+        .then(() => this.listModels(credential, bounded))
+        .then((rows) => {
+          bounded.throwIfAborted();
+          if (rows.length === 0) throw new CursorSdkAvailabilityError("catalog_unavailable");
+          if (this.catalog?.key === key) this.catalog.models = rows;
+          return rows;
+        })
+        .catch((error: unknown) => {
+          if (error instanceof CursorSdkAvailabilityError) throw error;
+          throw new CursorSdkAvailabilityError("catalog_unavailable");
+        })
+        .finally(() => this.catalogProbes.delete(key));
+      probe = { controller, models, readers: 0 };
+      this.catalogProbes.set(key, probe);
+    }
+
+    probe.readers++;
     try {
-      const models = await this.listModels(key, bounded);
-      bounded.throwIfAborted();
-      this.catalog = { apiKey: key, models };
-      return models;
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (error instanceof CursorSdkAvailabilityError) throw error;
-      throw new CursorSdkAvailabilityError("catalog_unavailable");
+      return await raceProviderRefreshAbort(signal, probe.models);
+    } finally {
+      probe.readers--;
+      // The last canceled caller owns worker cleanup before releasing its refresh slot.
+      if (signal?.aborted && probe.readers === 0) {
+        probe.controller.abort();
+        await probe.models.catch(() => {});
+      }
     }
   }
 
@@ -323,7 +389,7 @@ export class CursorSdkAgentClient implements AgentClient {
   ): Promise<ProviderCatalog> {
     context?.signal.throwIfAborted();
     const models = await runProviderRefreshActivity(context, "cursor-sdk-models", () =>
-      this.fetchModels(context?.signal),
+      this.fetchModels({ signal: context?.signal }),
     );
     context?.signal.throwIfAborted();
     const defaultModel = defaultCursorModel(models);
@@ -346,9 +412,8 @@ export class CursorSdkAgentClient implements AgentClient {
 
   async checkModelAvailability({ model }: { model: string }, context: ProviderRefreshContext) {
     const models = await runProviderRefreshActivity(context, "cursor-sdk-models", () =>
-      this.fetchModels(context.signal),
+      this.fetchModels({ signal: context.signal, reuse: true }),
     );
-    if (models.length === 0) throw new CursorSdkAvailabilityError("catalog_unavailable");
     const id = model.trim();
     if (findCursorModel(models, id) || (id === "default" && defaultCursorModel(models))) {
       return { available: true as const };
@@ -357,9 +422,7 @@ export class CursorSdkAgentClient implements AgentClient {
   }
 
   private async resolveModel(id?: string | null, apiKey?: string): Promise<ResolvedCursorModel> {
-    const key = apiKey ?? (await this.requireApiKey());
-    const models =
-      this.catalog?.apiKey === key ? this.catalog.models : await this.fetchModels(undefined, key);
+    const models = await this.fetchModels({ apiKey, reuse: true });
     const model = resolveCursorModel(models, id);
     const sdkId = cursorSdkModelId(models, model);
     if (!sdkId) throw new Error(`Cursor SDK cannot select model "${model.id}" in this catalog.`);
