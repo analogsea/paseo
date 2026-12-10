@@ -415,6 +415,78 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("cold Cursor launch validation and snapshot reads share one discovery", async () => {
+    const fetchCatalog = vi.fn(async () => ({
+      models: [{ provider: "cursor-sdk", id: "native", label: "Native", aliases: ["alias"] }],
+      modes: [],
+    }));
+    const checkModelAvailability = vi.fn(async () => ({ available: true as const }));
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { ...PUBLICATION_PROVIDERS, "cursor-sdk": { enabled: true } },
+      extraClients: {
+        "cursor-sdk": createExtraClient("cursor-sdk", {
+          getCatalogCacheKey: async () => "credential",
+          isAvailable: async () => true,
+          fetchCatalog,
+          checkModelAvailability,
+        }),
+      },
+    });
+    try {
+      const validation = manager.validateLaunchModel({
+        provider: "cursor-sdk",
+        cwd: "/project",
+        model: "alias",
+      });
+      const read = manager.getProvider({ provider: "cursor-sdk", wait: true });
+      await expect(validation).resolves.toBeUndefined();
+      await expect(read).resolves.toMatchObject({ status: "ready" });
+      expect(fetchCatalog).toHaveBeenCalledTimes(1);
+      expect(checkModelAvailability).not.toHaveBeenCalled();
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("does not publish a Cursor discovery after the provider's credential key changes", async () => {
+    let key = "before";
+    const fetchCatalog = vi.fn(async () => {
+      const id = key;
+      key = "after";
+      return { models: [{ provider: "cursor-sdk", id, label: id }], modes: [] };
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { ...PUBLICATION_PROVIDERS, "cursor-sdk": { enabled: true } },
+      extraClients: {
+        "cursor-sdk": createExtraClient("cursor-sdk", {
+          getCatalogCacheKey: async () => key,
+          isAvailable: async () => true,
+          fetchCatalog,
+        }),
+      },
+    });
+    const published: string[] = [];
+    manager.on("change", ({ current }) => {
+      for (const { entry } of current.records) {
+        if (entry.provider === "cursor-sdk" && entry.models?.[0]) {
+          published.push(entry.models[0].id);
+        }
+      }
+    });
+    try {
+      await manager.warmUpSnapshotForCwd({ providers: ["cursor-sdk"] });
+      expect(published).toEqual([]);
+      const entry = await manager.getProvider({ provider: "cursor-sdk", wait: true });
+      expect(entry.models?.map(({ id }) => id)).toEqual(["after"]);
+      expect(published).toEqual(["after"]);
+      expect(fetchCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("validates workspace-only models against the requested working directory", async () => {
     const cwd = resolveSnapshotCwd("/tmp/workspace-models");
     const model = { provider: "opencode", id: "workspace-model", label: "Workspace model" };
@@ -2917,7 +2989,7 @@ test("late key resolution cannot restore an old identity and concurrent readers 
   }
 });
 
-test("settings refresh starts independent workspace discoveries together and shares equivalent catalogues", async () => {
+test("settings refresh shares the global catalogue and defers distinct workspace discovery", async () => {
   let release!: () => void;
   const pending = new Promise<void>((finish) => {
     release = finish;
@@ -2959,11 +3031,14 @@ test("settings refresh starts independent workspace discoveries together and sha
     );
     expect(sharedFetches).toBe(1);
     refreshing = true;
-    refresh = manager.refreshSettingsSnapshot({ providers: ["pi", "codex"] });
-    await expect.poll(() => [...started].sort()).toEqual([...cwds].sort());
+    await manager.refreshSettingsSnapshot({ providers: ["pi", "codex"] });
+    expect(started).toEqual([]);
     expect(sharedFetches).toBe(2);
+    refresh = manager.warmUpSnapshotForCwd({ cwd: cwds[0], providers: ["pi", "codex"] });
+    await expect.poll(() => started).toEqual([cwds[0]]);
     release();
     await refresh;
+    expect(sharedFetches).toBe(2);
   } finally {
     release();
     await refresh;
@@ -3027,7 +3102,9 @@ test("bounds each provider across workspaces without blocking another provider",
       }
     });
     refreshing = true;
-    requests.push(manager.refreshSettingsSnapshot({ providers: ["pi"] }));
+    await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+    expect(started.size).toBe(0);
+    requests.push(...cwds.map((cwd) => manager.warmUpSnapshotForCwd({ cwd, providers: ["pi"] })));
     await expect.poll(() => started.size).toBeGreaterThanOrEqual(4);
     requests.push(manager.warmUpSnapshotForCwd({ cwd: "/concurrent-read", providers: ["pi"] }));
     expect(peak).toBe(4);
@@ -3039,7 +3116,7 @@ test("bounds each provider across workspaces without blocking another provider",
     await Promise.all(requests);
     expect(started.size).toBe(cwds.length + 1);
     expect(peak).toBe(4);
-    // Other sessions receive refreshed views without initiating a scoped read.
+    // Every workspace that requested discovery receives its updated snapshot.
     expect(cwds.every((cwd) => updated.has(cwd))).toBe(true);
   } finally {
     release();
@@ -3441,7 +3518,7 @@ test("snapshot records share provider results across targets while retaining tar
   }
 });
 
-test("result identity covers content, metadata and status while unchanged refresh advances only freshness", async () => {
+test("result identity covers content and metadata while unchanged refresh advances only freshness", async () => {
   const model: AgentModelDefinition = {
     provider: "codex",
     id: "astra",
@@ -3479,9 +3556,7 @@ test("result identity covers content, metadata and status while unchanged refres
     expect(metadata.contentHash).not.toBe(content.contentHash);
     available = false;
     await refresh();
-    const unavailable = read();
-    expect(unavailable.entry.status).toBe("unavailable");
-    expect(unavailable.contentHash).not.toBe(metadata.contentHash);
+    expect(read()).toBe(metadata);
   } finally {
     await manager.shutdown();
     manager.destroy();
@@ -3547,6 +3622,38 @@ test("identical key failures and unavailable results complete without duplicate 
     expect(changes).toEqual([]);
     expect(manager.getSnapshot("/tmp/failure")).toBe(unavailable);
   } finally {
+    manager.destroy();
+  }
+});
+
+test("bounds settled workspace retention without evicting the global or a recently used target", async () => {
+  const fetchCatalog = vi.fn(async () => ({ models: [], modes: [] }));
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: { ...PUBLICATION_PROVIDERS, pi: { enabled: true } },
+    extraClients: {
+      pi: createExtraClient("pi", { isAvailable: async () => true, fetchCatalog }),
+    },
+  });
+  const read = (cwd?: string) => manager.getProvider({ provider: "pi", cwd, wait: true });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await read();
+    const pending = [];
+    for (let index = 0; index <= 64; index++) {
+      vi.setSystemTime(Date.now() + 1);
+      pending.push(read(`/workspace-${index}`));
+    }
+    const completed = await Promise.all(pending);
+    expect(completed.every(({ status }) => status === "ready")).toBe(true);
+    expect(fetchCatalog).toHaveBeenCalledTimes(66);
+    await read();
+    await read("/workspace-64");
+    expect(fetchCatalog).toHaveBeenCalledTimes(66);
+    await read("/workspace-0");
+    expect(fetchCatalog).toHaveBeenCalledTimes(67);
+  } finally {
+    vi.useRealTimers();
     manager.destroy();
   }
 });

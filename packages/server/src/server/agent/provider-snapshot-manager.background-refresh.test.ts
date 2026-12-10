@@ -294,7 +294,7 @@ describe("ProviderSnapshotManager background refresh", () => {
     }
   });
 
-  test("keeps the ready catalogue when a background refresh fails or finds the provider unavailable", async () => {
+  test("keeps the ready catalogue when a refresh fails or finds the provider unavailable", async () => {
     const harness = createHarness({ enabled: ["codex"] });
     try {
       await harness.manager.listProviders({ providers: ["codex"], wait: true });
@@ -318,16 +318,17 @@ describe("ProviderSnapshotManager background refresh", () => {
       harness.provider("codex").available = true;
       harness.provider("codex").failure = new Error("network unreachable");
       await harness.manager.refreshSettingsSnapshot({ providers: ["codex"] });
-      expect(harness.globalEntry("codex")).toMatchObject({
-        status: "error",
-        error: "network unreachable",
+      expect(harness.globalEntry("codex")).toBe(warmed);
+      expect(harness.changes).toEqual([]);
+      await expect(harness.manager.getProviderDiagnostic("codex")).resolves.toMatchObject({
+        diagnostic: expect.stringContaining("Error: network unreachable"),
       });
     } finally {
       harness.manager.destroy();
     }
   });
 
-  test("keeps the ready catalogue when a background refresh returns an incomplete one", async () => {
+  test("keeps the ready catalogue when a refresh returns an incomplete one", async () => {
     const harness = createHarness({ enabled: ["codex"] });
     try {
       harness.provider("codex").models = [model("codex", "codex-1"), model("codex", "codex-2")];
@@ -344,7 +345,7 @@ describe("ProviderSnapshotManager background refresh", () => {
       expect(harness.globalEntry("codex")).toBe(warmed);
 
       await harness.manager.refreshSettingsSnapshot({ providers: ["codex"] });
-      expect(harness.globalEntry("codex").models?.map(({ id }) => id)).toEqual(["codex-1"]);
+      expect(harness.globalEntry("codex")).toBe(warmed);
     } finally {
       harness.manager.destroy();
     }
@@ -368,9 +369,32 @@ describe("ProviderSnapshotManager background refresh", () => {
 
       expect(harness.provider("codex").forces).toEqual([false, true]);
       expect(harness.globalEntry("codex")).toMatchObject({
+        status: "ready",
+        models: [{ id: "codex-1" }],
+      });
+    } finally {
+      harness.manager.destroy();
+    }
+  });
+
+  test("a cold failure retries once on concurrent demand after its cooldown", async () => {
+    const harness = createHarness({ enabled: ["codex"] });
+    const read = () => harness.manager.getProvider({ provider: "codex", wait: true });
+    try {
+      harness.provider("codex").failure = new Error("network unreachable");
+      await expect(read()).resolves.toMatchObject({
         status: "error",
         error: "network unreachable",
       });
+      await Promise.all(Array.from({ length: 8 }, read));
+      expect(harness.probes).toHaveLength(1);
+
+      harness.provider("codex").failure = undefined;
+      await harness.timers.advanceMinutes(1);
+      const entries = await Promise.all(Array.from({ length: 8 }, read));
+      expect(entries.every(({ status }) => status === "ready")).toBe(true);
+      expect(harness.probes).toHaveLength(2);
+      expect(harness.provider("codex").forces).toEqual([false, false]);
     } finally {
       harness.manager.destroy();
     }
