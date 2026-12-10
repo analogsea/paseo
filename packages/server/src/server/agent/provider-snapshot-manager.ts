@@ -262,6 +262,7 @@ interface CatalogBinding {
   /** Prevents passive reads from superseding a manual key lookup. */
   refresh?: RefreshReason;
   promise: Promise<void>;
+  pending: boolean;
 }
 
 interface ProviderCatalog {
@@ -1031,23 +1032,42 @@ export class ProviderSnapshotManager {
     this.providerClients = clients;
     this.retireClients(previousClients, clients);
     this.warnUnknownProviderOverrides();
+    const enabledChanged = [...changed].filter(
+      (provider) => generation.definitions[provider]?.enabled,
+    );
+    const warmAfterInstall: Array<{ target: ProviderSnapshotTarget; providers: AgentProvider[] }> =
+      [];
+    for (const [cwd, target] of this.targets) {
+      const global = cwd === GLOBAL_PROVIDER_SNAPSHOT_KEY;
+      const providers =
+        global || target.observers > 0
+          ? enabledChanged
+          : enabledChanged.filter((provider) => {
+              const binding = target.bindings.get(provider);
+              if (!binding?.pending) return false;
+              // A cold reader is still waiting for this catalog, independently of socket interest.
+              return !binding.key || !this.catalogs.get(binding.key)?.get(provider)?.result;
+            });
+      if (providers.length > 0) {
+        warmAfterInstall.push({
+          target: global ? createGlobalSnapshotTarget() : createWorkspaceSnapshotTarget(cwd),
+          providers,
+        });
+      }
+      for (const provider of changed) target.bindings.delete(provider);
+    }
     for (const [key, catalogs] of this.catalogs) {
       for (const provider of changed) catalogs.delete(provider);
       if (catalogs.size === 0) this.catalogs.delete(key);
     }
-    for (const target of this.targets.values()) {
-      for (const provider of changed) target.bindings.delete(provider);
-    }
     this.reprojectProviderCatalogs(policyChanged);
-    this.publishTargets(this.targets.keys(), policyChanged.size > 0);
+    // Inline generation changes so broad subscribers can ignore historical loading
+    // snapshots without fetching bodies and accidentally starting discovery there.
+    this.publishTargets(this.targets.keys(), changed.size > 0 || policyChanged.size > 0);
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
-    const providers = [...changed].filter((provider) => generation.definitions[provider]?.enabled);
-    const globalTarget = createGlobalSnapshotTarget();
-    if (providers.length === 0) return;
-    if (this.targets.has(globalTarget.snapshotCwd)) void this.warmUp(globalTarget, providers);
-    for (const workspace of this.observedWorkspaceTargets()) {
-      void this.warmUp(workspace, providers);
+    for (const { target, providers } of warmAfterInstall) {
+      void this.warmUp(target, providers);
     }
   }
 
@@ -1339,10 +1359,12 @@ export class ProviderSnapshotManager {
       failure: previous?.failure,
       refresh: options.refresh,
       promise: Promise.resolve(),
+      pending: true,
     };
     target.pending++;
     target.bindings.set(options.provider, binding);
     binding.promise = this.resolveCatalog(options, binding).finally(() => {
+      binding.pending = false;
       target.pending--;
     });
     return binding.promise;

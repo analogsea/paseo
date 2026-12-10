@@ -214,6 +214,13 @@ export async function applyProvidersSnapshotUpdate(input: {
     return;
   }
   let announcement: typeof snapshot | undefined = snapshot;
+  let requestedWorkspace = false;
+  const client = {
+    getProvidersSnapshot: (options: Parameters<typeof input.client.getProvidersSnapshot>[0]) => {
+      requestedWorkspace ||= options?.cwd === cwd;
+      return input.client.getProvidersSnapshot(options);
+    },
+  };
   void input.queryClient.cancelQueries({ queryKey, exact: true });
   const current = await input.queryClient.fetchQuery({
     queryKey,
@@ -225,6 +232,7 @@ export async function applyProvidersSnapshotUpdate(input: {
       announcement = undefined;
       return fetchProvidersSnapshot({
         ...input,
+        client,
         cwd,
         snapshot: incoming,
         signal,
@@ -238,6 +246,28 @@ export async function applyProvidersSnapshotUpdate(input: {
     previous: previous?.entries,
     current: current.entries,
   });
+  const newlyLoading =
+    previous &&
+    current.entries.some(
+      (entry) =>
+        entry.status === "loading" &&
+        previous.entries.find((before) => before.provider === entry.provider)?.status !== "loading",
+    );
+  // Cached compact bodies can satisfy an announcement without contacting the daemon.
+  // Ask only for the still-observed directory whose previously settled catalog became cold.
+  if (cwd && newlyLoading && !requestedWorkspace && cached.isActive()) {
+    await input.queryClient.fetchQuery({
+      queryKey: ["providerSnapshotResume", input.serverId, cwd, current.snapshotHash],
+      gcTime: 0,
+      retry: false,
+      queryFn: async () => {
+        if (cached.isActive() && input.queryClient.getQueryData(queryKey) === current) {
+          await input.client.getProvidersSnapshot({ cwd, ifNoneMatch: current.snapshotHash });
+        }
+        return true;
+      },
+    });
+  }
 }
 
 export function mountServerDataPushRouter(input: PushRouterInput): () => void {

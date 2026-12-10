@@ -1,3 +1,5 @@
+import { createPaseoApi } from "@getpaseo/client";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { describe, test, expect } from "vitest";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -9,6 +11,7 @@ import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { execFileSync } from "node:child_process";
 import { createDaemonTestContext } from "../test-utils/index.js";
+import type { FetchCatalogOptions } from "../agent/agent-sdk-types.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 
 function isBinaryInstalled(binary: string): boolean {
@@ -334,6 +337,87 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
     await rm(daemon.staticDir, { recursive: true, force: true });
   }
 }, 60000);
+
+test("concurrent SDK waits on one connection survive config replacement in both workspaces", async () => {
+  const cwdA = path.resolve(os.tmpdir(), "catalog-active-a");
+  const cwdB = path.resolve(os.tmpdir(), "catalog-active-b");
+  const historical = path.resolve(os.tmpdir(), "catalog-historical");
+  const started = new Map([cwdA, cwdB].map((cwd) => [cwd, Promise.withResolvers<void>()]));
+  const returningOld = new Map([cwdA, cwdB].map((cwd) => [cwd, Promise.withResolvers<void>()]));
+  const pendingOld = Promise.withResolvers<void>();
+  const pendingNew = Promise.withResolvers<void>();
+  const calls = new Map<string, number>();
+  let historicalKeyReads = 0;
+  const codex = Object.assign(createTestAgentClient("codex"), {
+    async getCatalogCacheKey(options: FetchCatalogOptions) {
+      if (options.scope === "workspace" && options.cwd === historical) historicalKeyReads++;
+      return undefined;
+    },
+    async fetchCatalog(options: FetchCatalogOptions) {
+      const cwd = options.scope === "workspace" ? options.cwd : "global";
+      const call = (calls.get(cwd) ?? 0) + 1;
+      calls.set(cwd, call);
+      let model = "initial";
+      if (started.has(cwd)) {
+        const first = call === 1;
+        const gate = first ? pendingOld : pendingNew;
+        if (first) started.get(cwd)!.resolve();
+        await gate.promise;
+        if (first) returningOld.get(cwd)!.resolve();
+        model = first ? "obsolete" : "replacement";
+      }
+      return {
+        models: [{ provider: "codex", id: model, label: model }],
+        modes: [],
+      };
+    },
+  });
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { codex },
+    providerOverrides: Object.fromEntries(
+      BUILTIN_PROVIDER_IDS.map((provider) => [provider, { enabled: provider === "codex" }]),
+    ),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const api = createPaseoApi(client);
+  try {
+    await client.connect();
+    await api.providers.waitForReady({ cwd: historical, timeoutMs: 5_000 });
+    const both = Promise.all([
+      api.providers.waitForReady({ cwd: cwdA, timeoutMs: 5_000 }),
+      api.providers.waitForReady({ cwd: cwdB, timeoutMs: 5_000 }),
+    ]);
+    void both.catch(() => undefined);
+    await Promise.all([...started.values()].map(({ promise }) => promise));
+
+    const historicalReadsBefore = historicalKeyReads;
+    await client.patchDaemonConfig({ providers: { codex: { label: "Reconfigured" } } });
+    pendingOld.resolve();
+    await Promise.all([...returningOld.values()].map(({ promise }) => promise));
+    await client.getDaemonConfig();
+    pendingNew.resolve();
+
+    const snapshots = await both;
+    expect(snapshots.map((snapshot) => snapshot.cwd)).toEqual([cwdA, cwdB]);
+    for (const snapshot of snapshots) {
+      expect(snapshot.entries.find(({ provider }) => provider === "codex")).toMatchObject({
+        status: "ready",
+        label: "Reconfigured",
+        models: [{ id: "replacement" }],
+      });
+    }
+    expect(calls.get(cwdA)).toBe(2);
+    expect(calls.get(cwdB)).toBe(2);
+    expect(calls.get(historical)).toBe(1);
+    expect(historicalKeyReads).toBe(historicalReadsBefore);
+  } finally {
+    pendingOld.resolve();
+    pendingNew.resolve();
+    await api.dispose();
+    await client.close();
+    await daemon.close();
+  }
+}, 15_000);
 
 test("provider installation reaches the client: version unchanged, Install link when missing", async () => {
   const version = "  codex-cli 0.200.0-alpha+local (build 7)\n";

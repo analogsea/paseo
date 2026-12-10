@@ -249,8 +249,6 @@ describe("mutable provider config owner", () => {
 
       await store.patch({ providers: { codex: { enabled: true, label: "Reloaded Codex" } } });
       expect(events).toEqual(["loading:none"]);
-      expect(catalogResolvers).toHaveLength(1);
-      const next = manager.getProvider({ cwd, provider: "codex", wait: true });
       await vi.waitFor(() => expect(catalogResolvers).toHaveLength(2));
 
       catalogResolvers[0]?.(catalog("stale-model"));
@@ -258,11 +256,7 @@ describe("mutable provider config owner", () => {
       expect(events).toEqual(["loading:none"]);
 
       catalogResolvers[1]?.(catalog("current-model"));
-      await expect(next).resolves.toMatchObject({
-        status: "ready",
-        models: [{ id: "current-model" }],
-      });
-      expect(events).toEqual(["loading:none", "ready:current-model"]);
+      await vi.waitFor(() => expect(events).toEqual(["loading:none", "ready:current-model"]));
     } finally {
       unsubscribe();
       manager.destroy();
