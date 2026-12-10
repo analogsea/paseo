@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.2](https://github.com/analogsea/paseo/compare/paseo-v0.43.1...paseo-v0.43.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* avoid redundant provider catalog requests ([#711](https://github.com/analogsea/paseo/issues/711)) ([10ba837](https://github.com/analogsea/paseo/commit/10ba8375901e5048b12edc153fbbe7e20bed89ad))
+
 ## [0.43.1](https://github.com/analogsea/paseo/compare/paseo-v0.43.0...paseo-v0.43.1) (2026-12-10)
 
 
