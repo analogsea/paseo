@@ -281,6 +281,7 @@ interface RegistryGeneration {
 }
 
 interface Target {
+  observers: number;
   bindings: Map<AgentProvider, CatalogBinding>;
   snapshot: ProviderSnapshot;
   lastReadAt: number;
@@ -394,6 +395,23 @@ export class ProviderSnapshotManager {
     return this.getSnapshotForTarget(target);
   }
 
+  observeWorkspace(cwd: string): () => void {
+    const target = this.getOrCreateTarget(resolveSnapshotCwd(cwd));
+    target.observers++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      target.observers--;
+    };
+  }
+
+  private observedWorkspaceTargets(): ProviderSnapshotTarget[] {
+    return [...this.targets].flatMap(([cwd, target]) =>
+      target.observers > 0 ? [createWorkspaceSnapshotTarget(cwd)] : [],
+    );
+  }
+
   async refreshSnapshotForCwd(options: ProviderSnapshotRefreshOptions): Promise<void> {
     const snapshotCwd = resolveSnapshotCwd(options.cwd);
     const target = createWorkspaceSnapshotTarget(snapshotCwd);
@@ -418,8 +436,8 @@ export class ProviderSnapshotManager {
     await this.refreshProviders(target, providers, reason);
     if (this.destroyed) return;
     const globalBindings = this.targets.get(target.snapshotCwd)?.bindings;
-    // Shared keys already published to their workspace bindings. Refresh other runtime
-    // identities when used, so a settings refresh never probes historical workspaces.
+    // The global keys already published everywhere they are bound. Mark other keys
+    // stale once, then let the live workspaces share discovery where their keys match.
     for (const [key, catalogs] of this.catalogs) {
       for (const provider of providers) {
         if (globalBindings?.get(provider)?.key === key) continue;
@@ -427,6 +445,9 @@ export class ProviderSnapshotManager {
         if (catalog) catalog.stale = strongerRefresh(catalog.stale, reason);
       }
     }
+    await Promise.all(
+      this.observedWorkspaceTargets().map((workspace) => this.warmUp(workspace, providers)),
+    );
   }
 
   async warmUpSnapshotForCwd(options: ProviderSnapshotWarmUpOptions): Promise<void> {
@@ -1022,9 +1043,10 @@ export class ProviderSnapshotManager {
     this.refreshSchedule?.recordRefresh([...changed]);
     const providers = [...changed].filter((provider) => generation.definitions[provider]?.enabled);
     const globalTarget = createGlobalSnapshotTarget();
-    // Workspace-bound discovery starts when a caller next needs that workspace.
-    if (providers.length > 0 && this.targets.has(globalTarget.snapshotCwd)) {
-      void this.warmUp(globalTarget, providers);
+    if (providers.length === 0) return;
+    if (this.targets.has(globalTarget.snapshotCwd)) void this.warmUp(globalTarget, providers);
+    for (const workspace of this.observedWorkspaceTargets()) {
+      void this.warmUp(workspace, providers);
     }
   }
 
@@ -1386,7 +1408,7 @@ export class ProviderSnapshotManager {
           this.refreshProvider({
             cacheKey: key,
             refresh: effectiveRefresh,
-            catalogOptions,
+            catalogOptions: { ...catalogOptions, force: effectiveRefresh === "manual" },
             provider,
             definition,
             initial,
@@ -1779,6 +1801,7 @@ export class ProviderSnapshotManager {
     let target = this.targets.get(cwd);
     if (!target) {
       target = {
+        observers: 0,
         bindings: new Map(),
         lastReadAt: this.refreshTimers.now(),
         pending: 0,
@@ -1800,7 +1823,10 @@ export class ProviderSnapshotManager {
   private pruneTargets(keepCwd?: string): void {
     const expiredBefore = this.refreshTimers.now() - SNAPSHOT_TARGET_IDLE_MS;
     const idle = [...this.targets]
-      .filter(([cwd, target]) => cwd !== GLOBAL_PROVIDER_SNAPSHOT_KEY && !target.pending)
+      .filter(
+        ([cwd, target]) =>
+          cwd !== GLOBAL_PROVIDER_SNAPSHOT_KEY && !target.pending && !target.observers,
+      )
       .sort(([, a], [, b]) => a.lastReadAt - b.lastReadAt);
     let remaining = idle.length;
     for (const [cwd, target] of idle) {

@@ -75,6 +75,7 @@ export class ProviderCatalogSession {
   private readonly providerSnapshotManager: ProviderSnapshotManager;
   private readonly logger: pino.Logger;
   private unsubscribeSnapshotEvents: (() => void) | null = null;
+  private readonly sourceWorkspaces = new Map<object, { cwd: string; release?: () => void }>();
 
   constructor(options: ProviderCatalogSessionOptions) {
     this.host = options.host;
@@ -100,6 +101,39 @@ export class ProviderCatalogSession {
     this.unsubscribeSnapshotEvents = () => {
       this.providerSnapshotManager.off("change", handleProviderSnapshotChange);
     };
+  }
+
+  readWorkspace(source: object, rawCwd: string, observing: boolean): void {
+    const cwd = resolveSnapshotCwd(expandTilde(rawCwd));
+    if (this.sourceWorkspaces.get(source)?.cwd === cwd) return;
+    // The existing subscription has no cwd filter. Keep one workspace per source
+    // based on its latest workspace catalog request. Global reads have their own scope.
+    this.releaseSource(source);
+    this.sourceWorkspaces.set(source, {
+      cwd,
+      release: observing ? this.providerSnapshotManager.observeWorkspace(cwd) : undefined,
+    });
+  }
+
+  reconcileWorkspaceObservers(isObserving: (source: object) => boolean): void {
+    for (const [source, workspace] of this.sourceWorkspaces) {
+      if (isObserving(source)) {
+        workspace.release ??= this.providerSnapshotManager.observeWorkspace(workspace.cwd);
+      } else {
+        workspace.release?.();
+        workspace.release = undefined;
+      }
+    }
+  }
+
+  releaseSource(source: object): void {
+    this.sourceWorkspaces.get(source)?.release?.();
+    this.sourceWorkspaces.delete(source);
+  }
+
+  clearWorkspaceObservers(): void {
+    for (const workspace of this.sourceWorkspaces.values()) workspace.release?.();
+    this.sourceWorkspaces.clear();
   }
 
   dispose(): void {

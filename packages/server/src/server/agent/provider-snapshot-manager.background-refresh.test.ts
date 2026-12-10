@@ -79,6 +79,7 @@ interface TestProvider {
   shutdowns: number;
   /** `force` of each catalogue request, in order. */
   forces: boolean[];
+  scopes: string[];
   /** Holds the next probe open until the test releases it. */
   hold?: Promise<void>;
 }
@@ -93,6 +94,7 @@ function createHarness(options: { enabled: AgentProvider[]; disabled?: AgentProv
       models: [model(provider, `${provider}-1`)],
       available: true,
       forces: [],
+      scopes: [],
       shutdowns: 0,
     };
     providers.set(provider, state);
@@ -161,6 +163,7 @@ function createClient(
     async fetchCatalog(options) {
       onProbe();
       state.forces.push(options.force === true);
+      state.scopes.push(options.scope === "workspace" ? options.cwd : "global");
       const hold = state.hold;
       state.hold = undefined;
       await hold;
@@ -181,6 +184,32 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe("ProviderSnapshotManager background refresh", () => {
+  test("refreshes observed workspaces and leaves historical workspace discovery lazy", async () => {
+    const harness = createHarness({ enabled: ["codex"] });
+    const { manager } = harness;
+    const cwd = manager.getSnapshot("/tmp/background-observed").cwd;
+    const historical = manager.getSnapshot("/tmp/background-historical").cwd;
+    const provider = harness.provider("codex");
+    const release = manager.observeWorkspace(cwd);
+    try {
+      await manager.warmUpSnapshotForCwd({ cwd });
+      await manager.warmUpSnapshotForCwd({ cwd: historical });
+      provider.scopes.length = 0;
+      provider.models = [model("codex", "codex-2")];
+      const published: string[] = [];
+      manager.on("change", ({ current }) => published.push(current.cwd));
+
+      await harness.timers.advanceMinutes(30);
+
+      expect(provider.scopes).toEqual(["global", cwd]);
+      expect(published).toContain(cwd);
+      expect(published).not.toContain(historical);
+    } finally {
+      release();
+      manager.destroy();
+    }
+  });
+
   test("refreshes each enabled provider once per interval, one provider per slot", async () => {
     const harness = createHarness({ enabled: ["codex", "claude", "opencode"], disabled: ["pi"] });
     try {
