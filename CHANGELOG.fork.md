@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.4](https://github.com/analogsea/paseo/compare/paseo-v0.43.3...paseo-v0.43.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* prefer Codex native dollar usage ([#715](https://github.com/analogsea/paseo/issues/715)) ([8aceccf](https://github.com/analogsea/paseo/commit/8aceccfb5e6b4cdfe23a13ffdaa1fb5b5de3b964))
+
 ## [0.43.3](https://github.com/analogsea/paseo/compare/paseo-v0.43.2...paseo-v0.43.3) (2026-12-12)
 
 
