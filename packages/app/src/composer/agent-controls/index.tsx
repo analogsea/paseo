@@ -52,6 +52,7 @@ import {
   type ToolbarGlyphs,
   toolbarSlot,
 } from "@/components/ui/control-geometry";
+import { useToolbarSpareWidth } from "@/composer/input/toolbar-space";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -528,10 +529,13 @@ function ControlledAgentControls({
     [presentation, toolbarGeometry],
   );
 
+  // The controls measure their natural width. Include unused row space so
+  // collapsing a label does not itself force another collapse.
+  const spareWidth = useToolbarSpareWidth();
   const updateDensityForWidth = useCallback(
     (availableWidth: number) => {
       const nextDensity = resolveComposerControlDensity({
-        availableWidth,
+        availableWidth: availableWidth + (spareWidth ?? 0),
         currentDensity: densityRef.current,
         controls: controlPresence,
         geometry: toolbarGeometry,
@@ -547,7 +551,7 @@ function ControlledAgentControls({
       densityRef.current = nextDensity;
       setDensity(nextDensity);
     },
-    [controlPresence, minimumDensity, toolbarGeometry],
+    [controlPresence, minimumDensity, toolbarGeometry, spareWidth],
   );
 
   const handleLayout = useCallback(
