@@ -109,6 +109,7 @@ export function toStoredAgentRecord(
     lastError: agent.lastError ?? undefined,
     totalCostUsd: readTotalCostUsd(agent.lastUsage),
     lastUsage: sanitizeUsage(agent.lastUsage),
+    costSessionId: agent.costSessionId,
     requiresAttention: agent.attention.requiresAttention,
     attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
     attentionTimestamp: agent.attention.requiresAttention

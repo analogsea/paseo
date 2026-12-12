@@ -460,6 +460,8 @@ export type AgentStreamEvent =
       usage: AgentUsage;
       turnId?: string;
       sessionOnly?: boolean;
+      /** Native session whose lifetime cost this event reports, when tracked. */
+      costSessionId?: string;
       clearContextWindowUsed?: boolean;
       clearContextWindowMax?: boolean;
     }
@@ -739,6 +741,8 @@ export type AgentResumePurpose = "interactive" | "history";
 export interface AgentResumeSessionOptions {
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
   purpose?: AgentResumePurpose;
+  /** Previously recorded lifetime cost for the native session being resumed. */
+  previousTotalCostUsd?: number;
   /** See AgentCreateSessionOptions.configuredModelIds. */
   configuredModelIds?: readonly string[];
 }

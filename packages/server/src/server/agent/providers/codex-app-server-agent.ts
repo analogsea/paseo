@@ -362,6 +362,7 @@ interface CodexAppServerAgentDeps {
   customCodexConfig?: CodexCustomProviderConfig | null;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
+  previousTotalCostUsd?: number;
   _createCodexClient?: (
     child: ChildProcessWithoutNullStreams,
     logger: Logger,
@@ -3972,22 +3973,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       provider: CODEX_PROVIDER,
       agentId: this.agentId,
     });
-    this.threadCost = new CodexThreadCost({
-      logger: this.logger,
-      readUsage: (threadId) => {
-        if (!this.client) throw new Error("Codex app-server is not connected");
-        return this.client.request("account/usage/read", { threadId });
-      },
-      publish: (totalCostUsd, turnId) => {
-        this.notifySubscribers({
-          type: "usage_updated",
-          provider: CODEX_PROVIDER,
-          usage: { totalCostUsd },
-          turnId,
-          sessionOnly: turnId === undefined,
-        });
-      },
-    });
+    this.threadCost = this.createThreadCost(deps.previousTotalCostUsd);
     if (config.modeId !== undefined) {
       validateCodexMode(config.modeId);
     }
@@ -4015,6 +4001,28 @@ export class CodexAppServerAgentSession implements AgentSession {
       // Resuming can start a goal before the caller receives the session.
       if (this.initialResumePurpose === "interactive") this.startupEvents = [];
     }
+  }
+
+  private createThreadCost(previousTotalCostUsd?: number): CodexThreadCost {
+    return new CodexThreadCost({
+      previousTotalCostUsd,
+      logger: this.logger,
+      readUsage: (threadId) => {
+        if (!this.client) throw new Error("Codex app-server is not connected");
+        return this.client.request("account/usage/read", { threadId });
+      },
+      publish: (totalCostUsd, turnId, rootThreadId) => {
+        if (rootThreadId !== this.currentThreadId) return;
+        this.notifySubscribers({
+          type: "usage_updated",
+          provider: CODEX_PROVIDER,
+          usage: { totalCostUsd },
+          costSessionId: rootThreadId,
+          turnId,
+          sessionOnly: turnId === undefined,
+        });
+      },
+    });
   }
 
   get id(): string | null {
@@ -5629,6 +5637,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.currentThreadId = threadId;
         // Codex writes a forked thread's rollout when it forks it, even before any turn.
         this.savedThreadId = threadId;
+        this.syncThreadCostRoot();
         this.cachedRuntimeInfo = null;
         this.stagedHistory = await this.readThreadHistory(this.client);
         this.reconcileAsyncQuestionsAfterRewind(this.stagedHistory.timeline);
@@ -8563,7 +8572,11 @@ export class CodexAppServerAgentClient implements AgentClient {
       handle,
       this.logger,
       async () => spawn(),
-      { ...this.sessionDeps(launchContext?.env), environment },
+      {
+        ...this.sessionDeps(launchContext?.env),
+        environment,
+        previousTotalCostUsd: options?.previousTotalCostUsd,
+      },
       false,
       goalsEnabled,
       autoReviewEnabled,

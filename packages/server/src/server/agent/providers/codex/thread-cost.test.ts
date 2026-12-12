@@ -197,6 +197,46 @@ describe("CodexThreadCost", () => {
     expect(published).toEqual([0.004]);
   });
 
+  test("keeps the recorded total on resume and releases the floor for a different root", async () => {
+    const replies = new Map([
+      ["root", 1_000],
+      ["fork", 400],
+    ]);
+    const reported: Array<[number, string | undefined]> = [];
+    const tracker = new CodexThreadCost({
+      previousTotalCostUsd: 0.004,
+      logger: createTestLogger(),
+      readUsage: async (id) => {
+        if (!replies.has(id)) throw new Error("Accounting is pending");
+        return { threadUsage: { nativeUsageUsdMicros: replies.get(id) } };
+      },
+      publish: (usd, turn) => reported.push([usd, turn]),
+    });
+
+    tracker.reset("root", { resumed: true });
+    tracker.addSpawnedThreads("root", ["child"]);
+    tracker.refresh("all");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reported).toEqual([]);
+
+    replies.set("child", 1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reported).toEqual([[0.004, undefined]]);
+
+    replies.set("root", 3_500);
+    tracker.refresh("all", "completed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reported).toEqual([
+      [0.004, undefined],
+      [0.0045, "completed"],
+    ]);
+
+    tracker.reset("fork", { resumed: false });
+    tracker.refresh("all", "fork-turn");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reported.at(-1)).toEqual([0.0004, "fork-turn"]);
+  });
+
   test("after a resume, publishes nothing until every known thread has a reading", async () => {
     const replies: Record<string, UsageReply> = { root: { usd: 1_000 }, child: "fail" };
     const { tracker, published } = createTracker(replies);

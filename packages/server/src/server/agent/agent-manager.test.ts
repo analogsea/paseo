@@ -8710,11 +8710,22 @@ test("keeps the session cost through cost-less usage readings and a resume, and 
   // Started before the agent, as at daemon startup, so its spend is not carried in.
   const spendLedger = new SpendLedger({ paseoHome: workdir, logger });
   await spendLedger.initialize();
+  let previousTotalCostUsd: number | undefined;
   let capturedSession: TestAgentSession | null = null;
   class CostClient extends TestAgentClient {
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
       capturedSession = new TestAgentSession(config);
       return capturedSession;
+    }
+
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+      context?: AgentLaunchContext,
+      options?: AgentResumeSessionOptions,
+    ): Promise<AgentSession> {
+      previousTotalCostUsd = options?.previousTotalCostUsd;
+      return super.resumeSession(handle, config, context);
     }
   }
   const manager = new AgentManager({
@@ -8752,11 +8763,20 @@ test("keeps the session cost through cost-less usage readings and a resume, and 
       { provider: "codex", allTimeUsd: 1.5, carriedUsd: 0 },
     ]);
 
+    // The ledger can be newer than the snapshot after a crash.
+    await spendLedger.record({
+      agentId: snapshot.id,
+      provider: "codex",
+      createdAt: snapshot.createdAt,
+      totalUsd: 2,
+      costSessionId: record!.persistence!.sessionId,
+    });
     const resumed = await manager.resumeAgentFromPersistence(
       record!.persistence!,
       { cwd: workdir },
       snapshot.id,
     );
+    expect(previousTotalCostUsd).toBe(2);
     expect(resumed.lastUsage).toEqual({ totalCostUsd: 1.5, contextWindowUsedTokens: 175 });
     await manager.closeAgent(resumed.id);
   } finally {
