@@ -748,6 +748,62 @@ describe("run workspace creation and reuse", () => {
     );
   });
 
+  it.each([
+    { flags: ["--name", "Legacy title", "--title", "First line"], title: "First line" },
+    { flags: ["--name", "Legacy title"], title: "Legacy title" },
+    { flags: [], title: undefined },
+  ])("names a new workspace launched from a prompt file with $flags", async ({ flags, title }) => {
+    const { createWorkspace, createAgent } = setup();
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const directory = await mkdtemp(join(tmpdir(), "paseo-run-prompt-"));
+    const promptFile = join(directory, "prompt.txt");
+    const prompt = "  First line\nSecond line\n";
+    try {
+      await writeFile(promptFile, prompt);
+      const command = addRunOptions(new Command("run").exitOverride());
+      command.action((promptArgument) =>
+        runRunCommand(promptArgument, { ...command.opts(), daemonTarget }, command),
+      );
+      await command.parseAsync(
+        [
+          "--provider",
+          "codex",
+          "--new-workspace",
+          "local",
+          "--no-wait",
+          "--prompt-file",
+          promptFile,
+          ...flags,
+        ],
+        { from: "user" },
+      );
+
+      const [workspaceRequest] = createWorkspace.mock.calls[0]!;
+      expect(workspaceRequest.title).toBe(title);
+      expect(workspaceRequest.firstAgentContext).toEqual(
+        title ? undefined : { prompt: prompt.trim() },
+      );
+      expect(createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ title, initialPrompt: prompt, workspaceId: "ws-new" }),
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("applies an explicit title only to the agent when reusing a workspace", async () => {
+    const { createWorkspace, createAgent } = setup();
+
+    await run({ workspace: "ws-existing", title: "Additional agent" });
+
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Additional agent", workspaceId: "ws-existing" }),
+    );
+  });
+
   it("requires an explicit relationship when the caller's workspace is unknown", async () => {
     vi.stubEnv("PASEO_AGENT_ID", "parent-agent");
     const { createAgent, createWorkspace } = setup("parent-agent", "");
