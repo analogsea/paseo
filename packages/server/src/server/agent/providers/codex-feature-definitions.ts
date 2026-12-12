@@ -58,11 +58,40 @@ export const CODEX_PLAN_MODE_CONTROL: AgentOptionToggleControl = {
   icon: "list-todo",
 };
 
+const accessPrograms = z.object({
+  daybreakAvailability: z.literal("available"),
+  cyber: z.array(z.string()),
+});
+
+export function codexDaybreakChoices(raw: unknown) {
+  const parsed = accessPrograms.safeParse(raw);
+  if (!parsed.success || !parsed.data.cyber.includes("standard")) return [];
+  const choices = [
+    { value: "standard", label: "Standard" },
+    { value: "daybreakBlue", label: "Daybreak Blue" },
+    { value: "daybreakRed", label: "Daybreak Red" },
+  ].filter(({ value }) => parsed.data.cyber.includes(value));
+  return choices.length > 1 ? choices : [];
+}
+
 export function buildCodexControls(input: {
   serviceTiers: CodexServiceTier[];
+  daybreak: ReturnType<typeof codexDaybreakChoices>;
   planModeAvailable?: boolean;
 }): AgentOptionControl[] {
   const controls = buildCodexSpeedControl(input.serviceTiers);
+  if (input.daybreak.length) {
+    controls.push({
+      type: "select",
+      key: "cyber_access_program",
+      label: "Daybreak",
+      tooltip: "Select Daybreak",
+      icon: "shield-check",
+      desktopTrigger: "icon",
+      defaultValue: "standard",
+      choices: input.daybreak,
+    });
+  }
   if (input.planModeAvailable !== false) {
     controls.push({ ...CODEX_PLAN_MODE_CONTROL });
   }

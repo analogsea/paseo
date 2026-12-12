@@ -206,3 +206,16 @@ describe("draft options model", () => {
     );
   });
 });
+
+it("hides stale Daybreak choices without clearing a draft preference", () => {
+  const model = openDraftOptions({ provider: "codex" });
+  const daybreak = { ...SPEED, key: "cyber_access_program" };
+  model.applyResolved(answer("codex", "first", {}, [SPEED, daybreak]));
+  model.setOption(daybreak.key, "daybreakBlue");
+  for (const current of [{ requestKey: "next" }, { requestKey: "first", unavailable: true }]) {
+    expect(viewDraftOptions(model.getState(), { provider: "codex", ...current })?.controls).toEqual(
+      [SPEED],
+    );
+  }
+  expect(ownDraftOptions(model.getState())).toMatchObject({ cyber_access_program: "daybreakBlue" });
+});

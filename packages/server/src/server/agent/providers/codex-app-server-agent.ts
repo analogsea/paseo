@@ -111,6 +111,7 @@ import { execCommand, spawnProcess, type SpawnProcessOptions } from "../../../ut
 import { extractCodexTerminalSessionId, nonEmptyString } from "./tool-call-mapper-utils.js";
 import {
   buildCodexControls,
+  codexDaybreakChoices,
   codexSpeedTiers,
   CodexServiceTierSchema,
   readCodexServiceTier,
@@ -1079,6 +1080,7 @@ interface CodexModel {
   model?: string;
   defaultReasoningEffort?: string;
   supportedReasoningEfforts?: CodexReasoningEffortEntry[];
+  availableAccessPrograms?: unknown;
   serviceTiers?: CodexServiceTier[];
 }
 
@@ -1098,6 +1100,7 @@ const CodexModelListResponseSchema = z.object({
     .array(
       z.object({
         id: z.string(),
+        availableAccessPrograms: z.unknown().optional(),
         serviceTiers: z.array(CodexServiceTierSchema).optional(),
         displayName: z.string().optional(),
         description: z.string().optional(),
@@ -4124,6 +4127,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   get controls(): AgentOptionControl[] {
     return buildCodexControls({
+      daybreak: this.daybreakChoices(),
       serviceTiers: this.offeredServiceTiers(),
       planModeAvailable: this.hasPlanCollaborationMode(),
     });
@@ -4220,6 +4224,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error("Update Codex to 0.121.0 or newer to apply agent instruction updates.");
       }
 
+      const revision = ++this.accessRevision;
       try {
         this.speedModels =
           CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
@@ -4227,6 +4232,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.logger.debug({ err: error }, "Codex model catalog unavailable for speed discovery");
         this.speedModels = [];
       }
+      if (revision === this.accessRevision) this.setAccessModels(this.speedModels);
       if (!this.readImportedSettings) this.normalizeSpeed();
       await this.loadResolvedConfig();
       await this.loadCollaborationModes();
@@ -4315,6 +4321,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     error: Error,
   ): Promise<void> {
     if (!this.resolveForegroundSettlement) this.connectionState = "disconnected";
+    this.clearAccessModels();
+    this.emitEvent({ type: "controls_changed", provider: CODEX_PROVIDER });
     this.background.stop();
     // Finish notifications already received from this process before ending
     // their turn, so queued retry notices cannot reopen a failed retry row.
@@ -4498,6 +4506,61 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private refreshResolvedCollaborationMode(): void {
     this.resolvedCollaborationMode = this.resolveCollaborationMode();
+  }
+
+  private accessModels: CodexModel[] = [];
+  private accessUpdated = 0;
+  private accessRevision = 0;
+
+  private accessTimer?: ReturnType<typeof setTimeout>;
+
+  private clearAccessModels(): void {
+    ++this.accessRevision;
+    clearTimeout(this.accessTimer);
+    this.accessModels = [];
+    this.accessUpdated = 0;
+  }
+
+  private setAccessModels(models: CodexModel[]): void {
+    this.accessModels = models;
+    this.accessUpdated = Date.now();
+    clearTimeout(this.accessTimer);
+    this.accessTimer = setTimeout(() => {
+      void this.refreshAccessPrograms(true);
+    }, CODEX_MODEL_CACHE_TTL_MS);
+    this.accessTimer.unref();
+  }
+
+  private daybreakChoices() {
+    const age = Date.now() - this.accessUpdated;
+    if (age < 0 || age >= CODEX_MODEL_CACHE_TTL_MS || !this.config.model) return [];
+    const rows = this.accessModels.filter((row) => row.id === this.config.model);
+    return rows.length === 1 ? codexDaybreakChoices(rows[0]?.availableAccessPrograms) : [];
+  }
+
+  private async refreshAccessPrograms(invalidate = false): Promise<boolean> {
+    const revision = ++this.accessRevision;
+    const client = this.client;
+    const previous = this.daybreakChoices();
+    if (invalidate) {
+      this.accessModels = [];
+      this.accessUpdated = 0;
+      this.emitEvent({ type: "controls_changed", provider: CODEX_PROVIDER });
+    }
+    if (!client || this.closed) return false;
+    let models: CodexModel[] = [];
+    try {
+      models =
+        CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
+    } catch (error) {
+      this.logger.debug({ err: error }, "Codex access programs unavailable");
+    }
+    if (revision !== this.accessRevision || client !== this.client || this.closed) return false;
+    this.setAccessModels(models);
+    if (invalidate || JSON.stringify(previous) !== JSON.stringify(this.daybreakChoices())) {
+      this.emitEvent({ type: "controls_changed", provider: CODEX_PROVIDER });
+    }
+    return true;
   }
 
   /**
@@ -5220,6 +5283,15 @@ export class CodexAppServerAgentSession implements AgentSession {
       // The interrupted turn's commands end before this turn begins, so none of them
       // outlives it into the new turn.
       await this.waitForInterruptedTurnCleanup();
+      const program = this.providerOptions.cyber_access_program;
+      if (program && (await this.refreshAccessPrograms())) {
+        if (
+          turnStart.params.model === this.config.model &&
+          this.daybreakChoices().some(({ value }) => value === program)
+        ) {
+          turnStart.params.cyberAccessProgram = program;
+        }
+      }
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
@@ -5509,6 +5581,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.refreshResolvedCollaborationMode();
     this.cachedRuntimeInfo = null;
     this.dropUnavailableServiceTier();
+    await this.refreshAccessPrograms();
   }
 
   /**
@@ -5546,7 +5619,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       provider: "codex",
       patch: options,
       current: this.providerOptions,
-      live: ["service_tier", "plan_mode"],
+      live: ["cyber_access_program", "service_tier", "plan_mode"],
     });
     const valid =
       validateProviderOptions(
@@ -6390,6 +6463,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async disposeClient(): Promise<void> {
+    this.clearAccessModels();
     this.background.stop();
     this.runningShellTurnIds.clear();
     const client = this.client;
@@ -6686,7 +6760,12 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private buildCodexInnerConfig(): Record<string, unknown> | null {
     const innerConfig: Record<string, unknown> = {};
-    const { service_tier: _tier, plan_mode: _plan, ...codexConfig } = this.providerOptions;
+    const {
+      cyber_access_program: _program,
+      service_tier: _tier,
+      plan_mode: _plan,
+      ...codexConfig
+    } = this.providerOptions;
     Object.assign(innerConfig, codexConfig);
     if (this.deps.customCodexConfig) {
       Object.assign(innerConfig, this.deps.customCodexConfig);
@@ -6732,7 +6811,9 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private notifySubscribers(event: AgentStreamEvent): void {
     let turnId =
-      event.type === "commands_changed" || (event.type === "usage_updated" && event.sessionOnly)
+      event.type === "controls_changed" ||
+      event.type === "commands_changed" ||
+      (event.type === "usage_updated" && event.sessionOnly)
         ? null
         : (getAgentStreamEventTurnId(event) ?? this.activeForegroundTurnId);
     if (
@@ -6779,6 +6860,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private pendingNotifications: Promise<void> = Promise.resolve();
 
   private handleNotification(method: string, params: unknown): Promise<void> {
+    if (method === "account/updated") return this.refreshAccessPrograms(true).then(() => undefined);
     // An image must exist before its event, and completion must follow that event.
     // Transport callbacks cannot await: the session owns their ordered drain.
     const client = this.client;

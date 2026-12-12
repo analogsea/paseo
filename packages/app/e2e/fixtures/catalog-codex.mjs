@@ -13,6 +13,9 @@ const models = [
 ].map((model) =>
   Object.assign(model, {
     model: model.id,
+    availableAccessPrograms: !model.isDefault
+      ? { cyber: ["standard", "daybreakBlue"], daybreakAvailability: "available" }
+      : { cyber: ["standard"], daybreakAvailability: "unavailableForModel" },
     defaultReasoningEffort: "medium",
     supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Medium" }],
   }),
