@@ -7,6 +7,7 @@ import { z } from "zod";
 const CodexThreadUsageResponseSchema = z.object({
   threadUsage: z
     .object({
+      nativeUsageUsdMicros: z.number().nonnegative().nullable().optional(),
       estimatedUsageUsdMicros: z.number().nonnegative().nullable().optional(),
       groups: z
         .array(z.object({ totalTokens: z.number().nonnegative().nullable().optional() }))
@@ -32,7 +33,8 @@ type ThreadCostState =
 
 export interface CodexThreadCostOptions {
   readUsage: (threadId: string) => Promise<unknown>;
-  publish: (totalCostUsd: number, turnId?: string) => void;
+  previousTotalCostUsd?: number;
+  publish: (totalCostUsd: number, turnId: string | undefined, rootThreadId: string) => void;
   logger: Logger;
 }
 
@@ -49,6 +51,7 @@ export interface CodexThreadCostOptions {
 export class CodexThreadCost {
   private rootThreadId: string | null = null;
   private resumed = false;
+  private costFloorUsdMicros = 0;
   private discoveryComplete = true;
   private readonly threads = new Map<string, ThreadCostState>();
   /**
@@ -76,6 +79,10 @@ export class CodexThreadCost {
     this.cancel();
     this.rootThreadId = rootThreadId;
     this.resumed = params.resumed;
+    // A lower native total on resume could be counted again as a new session.
+    this.costFloorUsdMicros = params.resumed
+      ? Math.round((this.options.previousTotalCostUsd ?? 0) * 1_000_000)
+      : 0;
     this.discoveryComplete = true;
     this.threads.clear();
     this.reportedTokens.clear();
@@ -233,7 +240,8 @@ export class CodexThreadCost {
     }
     const state = this.threads.get(threadId);
     if (generation !== this.generation || !state) return;
-    const usdMicros = usage?.estimatedUsageUsdMicros;
+    const nativeUsdMicros = usage?.nativeUsageUsdMicros;
+    const usdMicros = nativeUsdMicros ?? usage?.estimatedUsageUsdMicros;
     if (usdMicros == null) {
       this.threads.set(
         threadId,
@@ -247,8 +255,8 @@ export class CodexThreadCost {
     const groups = usage?.groups ?? [];
     const accountedTokens = groups.reduce((sum, group) => sum + (group.totalTokens ?? 0), 0);
     const best = Math.max("usdMicros" in state ? state.usdMicros : 0, usdMicros);
-    if (groups.length === 0 && best === 0) {
-      // Accounting has not started for this thread; leave it unknown rather than zero.
+    if (nativeUsdMicros == null && groups.length === 0 && best === 0) {
+      // A legacy zero estimate without groups also describes an unknown thread.
       return;
     }
     if (accountedTokens < (this.reportedTokens.get(threadId) ?? 0)) {
@@ -282,7 +290,9 @@ export class CodexThreadCost {
   }
 
   private publish(turnId?: string): void {
-    const root = this.rootThreadId ? this.threads.get(this.rootThreadId) : undefined;
+    const rootThreadId = this.rootThreadId;
+    if (!rootThreadId) return;
+    const root = this.threads.get(rootThreadId);
     if (!root || !("usdMicros" in root)) return;
     let totalUsdMicros = 0;
     let complete = this.discoveryComplete;
@@ -303,10 +313,11 @@ export class CodexThreadCost {
       }
     }
     if (this.resumed && this.publishedUsdMicros === null && !complete) return;
+    totalUsdMicros = Math.max(totalUsdMicros, this.costFloorUsdMicros);
     const accountedTurn = turnId && settled && this.dirty.size === 0 ? turnId : undefined;
     if (!accountedTurn && totalUsdMicros <= (this.publishedUsdMicros ?? -1)) return;
     if (accountedTurn) this.completedTurnId = undefined;
     this.publishedUsdMicros = totalUsdMicros;
-    this.options.publish(totalUsdMicros / 1_000_000, accountedTurn);
+    this.options.publish(totalUsdMicros / 1_000_000, accountedTurn, rootThreadId);
   }
 }

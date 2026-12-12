@@ -110,6 +110,7 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
+import { SpendLedger } from "../spend-ledger.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 
 interface CollaborationModeRecord {
@@ -780,11 +781,19 @@ function codexAgentItem(text: string) {
 
 // An AgentManager over a real Codex provider whose every spawn gets a fresh fake
 // app-server serving `threads` from thread/read.
-function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry?: AgentStorage) {
+function createReopenableCodexAgent(
+  threads: Record<string, unknown[]>,
+  registry?: AgentStorage,
+  costs?: { ledger: SpendLedger; nativeUsdMicros: Record<string, number> },
+) {
   const appServers: FakeCodexAppServer[] = [];
   const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
     appServerProcess: createFakeCodexAppServerProcess(() => {
       const appServer = createFakeCodexAppServer({
+        "account/usage/read": (params) => {
+          const { threadId } = params as { threadId: string };
+          return { threadUsage: { nativeUsageUsdMicros: costs?.nativeUsdMicros[threadId] } };
+        },
         "thread/read": (params) => {
           const { threadId } = params as { threadId: string };
           return { thread: { id: threadId, turns: threads[threadId] ?? [] } };
@@ -815,6 +824,7 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
   const manager = new AgentManager({
     clients: { codex: client },
     registry,
+    spendLedger: costs?.ledger,
     logger: createTestLogger(),
   });
   const agentId = "00000000-0000-4000-8000-000000000001";
@@ -2999,6 +3009,101 @@ describe("Codex app-server provider", () => {
       ]);
     } finally {
       await codex.close();
+    }
+  });
+
+  test("persists the booked root until a resumed rewind fork publishes its own cost", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-codex-cost-rewind-"));
+    const logger = createTestLogger();
+    const storage = new AgentStorage(path.join(home, "agents"), logger);
+    const ledger = new SpendLedger({ paseoHome: home, logger });
+    const nativeUsdMicros = { "saved-thread": 4_470_711, "forked-thread": 1_000_000 };
+    const firstTurn = {
+      id: "turn-1",
+      items: [codexUserItem("user-1", "First"), codexAgentItem("First answer.")],
+    };
+    const codex = createReopenableCodexAgent(
+      {
+        "saved-thread": [
+          firstTurn,
+          { id: "turn-2", items: [codexUserItem("user-2", "Second"), codexAgentItem("Second.")] },
+        ],
+        "forked-thread": [firstTurn],
+      },
+      storage,
+      { ledger, nativeUsdMicros },
+    );
+    const snapshots: { root?: string; bookedRoot?: string; usd?: number }[] = [];
+    const applySnapshot = storage.applySnapshot.bind(storage);
+    const observe = vi.spyOn(storage, "applySnapshot").mockImplementation((agent, options) => {
+      snapshots.push({
+        root: agent.persistence?.sessionId,
+        bookedRoot: agent.costSessionId,
+        usd: agent.lastUsage?.totalCostUsd,
+      });
+      return applySnapshot(agent, options);
+    });
+    const watchCost = (usd: number) => {
+      const reading = Promise.withResolvers<void>();
+      const stop = codex.manager.subscribe(
+        (event) => {
+          if (event.type === "agent_state" && event.agent.lastUsage?.totalCostUsd === usd) {
+            reading.resolve();
+          }
+        },
+        { agentId: codex.agentId, replayState: false },
+      );
+      onTestFinished(stop);
+      return reading.promise.finally(stop);
+    };
+
+    try {
+      const firstCost = watchCost(4.470711);
+      await codex.manager.resumeAgentFromPersistence(codex.handle, codex.config, codex.agentId);
+      await firstCost;
+      await codex.manager.closeAgent(codex.agentId);
+      const root = (await storage.get(codex.agentId))!.persistence!;
+      nativeUsdMicros["saved-thread"] = 3_460_090;
+      await codex.manager.resumeAgentFromPersistence(root, codex.config, codex.agentId);
+      expect((await ledger.summarize()).totals?.allTimeUsd).toBe(4.470711);
+      await codex.manager.rewind(codex.agentId, "user-2", "conversation");
+      await codex.manager.closeAgent(codex.agentId);
+
+      const fork = await storage.get(codex.agentId);
+      expect(fork).toMatchObject({
+        persistence: { sessionId: "forked-thread" },
+        costSessionId: "saved-thread",
+        lastUsage: { totalCostUsd: 4.470711 },
+      });
+      snapshots.length = 0;
+      const forkCost = watchCost(1);
+      await codex.manager.resumeAgentFromPersistence(
+        fork!.persistence!,
+        codex.config,
+        codex.agentId,
+      );
+      await forkCost;
+      await codex.manager.flush();
+      expect(snapshots[0]).toEqual({
+        root: "forked-thread",
+        bookedRoot: "saved-thread",
+        usd: 4.470711,
+      });
+      expect(snapshots).not.toContainEqual({
+        root: "forked-thread",
+        bookedRoot: "forked-thread",
+        usd: 4.470711,
+      });
+      expect(await storage.get(codex.agentId)).toMatchObject({
+        costSessionId: "forked-thread",
+        lastUsage: { totalCostUsd: 1 },
+      });
+      expect((await ledger.summarize()).totals?.allTimeUsd).toBeCloseTo(5.470711, 6);
+    } finally {
+      observe.mockRestore();
+      if (codex.manager.getAgent(codex.agentId)) await codex.close();
+      await storage.flush();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
@@ -8275,41 +8380,63 @@ describe("Codex app-server provider", () => {
     });
   });
 
-  test("attributes delayed cost to the completed turn and keeps token reports independent", async () => {
-    const session = createSession();
-    const request = vi.fn(async (method: string, params: unknown) => {
-      expect(method).toBe("account/usage/read");
-      expect(params).toEqual({ threadId: "test-thread" });
-      return { threadUsage: { threadId: "test-thread", estimatedUsageUsdMicros: 2_845_750 } };
-    });
-    session.client = { request };
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
-    const tokenUsage = {
-      model_context_window: 200000,
-      last: { total_tokens: 50000, inputTokens: 30000, cachedInputTokens: 5000, outputTokens: 50 },
-    };
+  test.each([
+    { estimated: 0, native: 2_845_750, expected: 2.84575 },
+    { estimated: 2_845_750, native: 0, expected: 0 },
+    { estimated: 2_845_750, native: null, expected: 2.84575 },
+    { estimated: 2_845_750, expected: 2.84575 },
+    { estimated: null, native: null, expected: undefined },
+  ])(
+    "attributes delayed cost to the completed turn (estimated $estimated, native $native)",
+    async ({ estimated, native, expected }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => vi.useRealTimers());
+      const session = createSession();
+      const request = vi.fn(async (method: string, params: unknown) => {
+        expect(method).toBe("account/usage/read");
+        expect(params).toEqual({ threadId: "test-thread" });
+        return {
+          threadUsage: {
+            estimatedUsageUsdMicros: estimated,
+            ...(native === undefined ? {} : { nativeUsageUsdMicros: native }),
+            groups: [],
+          },
+        };
+      });
+      session.client = { request };
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      const tokenUsage = {
+        model_context_window: 200000,
+        last: {
+          total_tokens: 50000,
+          inputTokens: 30000,
+          cachedInputTokens: 5000,
+          outputTokens: 50,
+        },
+      };
 
-    await asInternals(session).handleNotification("thread/tokenUsage/updated", { tokenUsage });
-    asInternals(session).handleNotification("turn/completed", {
-      turn: { status: "completed", error: null },
-    });
-    await vi.waitFor(() => {
+      await asInternals(session).handleNotification("thread/tokenUsage/updated", { tokenUsage });
+      await asInternals(session).handleNotification("turn/completed", {
+        turn: { status: "completed", error: null },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(events.at(-1)).toMatchObject(
+        expected === undefined
+          ? { type: "turn_completed", turnId: "test-turn" }
+          : { type: "usage_updated", turnId: "test-turn", usage: { totalCostUsd: expected } },
+      );
+      await asInternals(session).handleNotification("thread/tokenUsage/updated", { tokenUsage });
+
       expect(events.at(-1)).toMatchObject({
         type: "usage_updated",
-        turnId: "test-turn",
-        usage: { totalCostUsd: 2.84575 },
+        usage: { contextWindowUsedTokens: 50000 },
       });
-    });
-    await asInternals(session).handleNotification("thread/tokenUsage/updated", { tokenUsage });
-
-    expect(events.at(-1)).toMatchObject({
-      type: "usage_updated",
-      usage: { contextWindowUsedTokens: 50000 },
-    });
-    expect(events.at(-1)).not.toHaveProperty("usage.totalCostUsd");
-    expect(request).toHaveBeenCalledTimes(1);
-  });
+      expect(events.at(-1)).not.toHaveProperty("usage.totalCostUsd");
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test("adds spawned subagent threads to the chat cost, including one finishing after the parent", async () => {
     const session = createSession();
@@ -8320,7 +8447,8 @@ describe("Codex app-server provider", () => {
       return {
         threadUsage: {
           threadId,
-          estimatedUsageUsdMicros: usdMicros[threadId] ?? 0,
+          estimatedUsageUsdMicros: threadId === "test-thread" ? usdMicros[threadId] : 0,
+          ...(threadId === "child-thread" ? { nativeUsageUsdMicros: usdMicros[threadId] } : {}),
           groups: [{ totalTokens: 1 }],
         },
       };

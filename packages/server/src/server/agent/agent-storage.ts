@@ -89,6 +89,8 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   // The provider's lifetime cost estimate for the session, kept so it outlives the process.
   totalCostUsd: z.number().nonnegative().optional(),
   lastUsage: AgentUsageSchema.optional(),
+  /** Native session associated with the snapshot's lifetime USD total. */
+  costSessionId: z.string().optional(),
   notificationPendingPermissions: z.array(z.string()).optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
