@@ -1956,13 +1956,13 @@ export class AgentManager {
     });
   }
 
-  private async previousCodexTotal(
+  private async previousCodexCostOptions(
     agentId: string,
     handle: AgentPersistenceHandle,
     snapshotHandle: AgentPersistenceHandle | null | undefined,
     usage: AgentUsage | undefined,
     costSessionId: string | undefined,
-  ): Promise<number | undefined> {
+  ): Promise<{ previousTotalCostUsd: number } | undefined> {
     if (
       this.adapterOf(handle.provider) !== "codex" ||
       snapshotHandle?.sessionId !== handle.sessionId
@@ -1977,7 +1977,8 @@ export class AgentManager {
         this.logger.warn({ err, agentId }, "Could not read the previous Codex spend total");
         return undefined;
       });
-    return booked === undefined ? stored : Math.max(booked, stored ?? 0);
+    const previousTotalCostUsd = booked === undefined ? stored : Math.max(booked, stored ?? 0);
+    return previousTotalCostUsd === undefined ? undefined : { previousTotalCostUsd };
   }
 
   /** What agents spent through this daemon, by provider, in the caller's time zone. */
@@ -2424,13 +2425,13 @@ export class AgentManager {
     const restored = restoredProviderState(client, record, purpose);
     const session = await client.resumeSession(handle, providerLaunchConfig, launchContext, {
       purpose,
-      previousTotalCostUsd: await this.previousCodexTotal(
+      ...(await this.previousCodexCostOptions(
         resolvedAgentId,
         handle,
         record?.persistence,
         restored.lastUsage,
         restored.costSessionId,
-      ),
+      )),
     });
     const historicalControls = this.restoreHistoricalControls(purpose, storedConfig, record);
     if (purpose === "history") this.historySessions.add(session);
@@ -2706,15 +2707,18 @@ export class AgentManager {
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
       session = handle
-        ? await client.resumeSession(handle, providerLaunchConfig, launchContext, {
-            previousTotalCostUsd: await this.previousCodexTotal(
+        ? await client.resumeSession(
+            handle,
+            providerLaunchConfig,
+            launchContext,
+            await this.previousCodexCostOptions(
               agentId,
               handle,
               closedExisting.persistence,
               closedExisting.lastUsage,
               closedExisting.costSessionId,
             ),
-          })
+          )
         : await client.createSession(providerLaunchConfig, launchContext);
       await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
       this.assertAcceptingAgentRegistrations();
