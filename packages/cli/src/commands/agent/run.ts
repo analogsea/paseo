@@ -10,7 +10,10 @@ import {
   resolveAttachments,
 } from "../../utils/agent-attachments.js";
 import { prepareAgentFork, validateAgentForkBoundary } from "./fork.js";
-import type { CreateAgentRequestOptions } from "@getpaseo/client/internal/daemon-client";
+import type {
+  CreateAgentRequestOptions,
+  CreateWorkspaceRequestOptions,
+} from "@getpaseo/client/internal/daemon-client";
 import { Command, Option } from "commander";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import { finishNotificationGuidance } from "../../utils/finish-notification.js";
@@ -63,7 +66,7 @@ export function addRunOptions(cmd: Command, { fork = false }: { fork?: boolean }
       // COMPAT(detachRunFlag): --detach used to mean background execution, not
       // ownership transfer. Added in v0.2.0; remove after 2027-01-17.
       .addOption(new Option("--detach", "Legacy alias for --no-wait").hideHelp())
-      .option("--title <title>", "Assign a title to the agent")
+      .option("--title <title>", "Assign a title to the agent and any newly created workspace")
       .addOption(new Option("--name <name>", "Hidden alias for --title").hideHelp())
       .option(
         "--provider <provider>",
@@ -744,7 +747,7 @@ async function resolveRunWorkspace(
   options: AgentRunOptions,
   cwd: string,
   callerAgentId: string | undefined,
-  notifications: "on" | "off" | undefined,
+  naming: Pick<CreateWorkspaceRequestOptions, "title" | "firstAgentContext">,
   onWorkspaceCreated: (workspace: CreatedRunWorkspace) => void,
 ): Promise<RunWorkspace> {
   const newWorkspace = resolveNewWorkspaceKind(options);
@@ -760,7 +763,7 @@ async function resolveRunWorkspace(
     }
   }
 
-  return createRunWorkspace(client, options, cwd, callerAgentId, notifications, onWorkspaceCreated);
+  return createRunWorkspace(client, options, cwd, callerAgentId, naming, onWorkspaceCreated);
 }
 
 async function createRunWorkspace(
@@ -768,14 +771,12 @@ async function createRunWorkspace(
   options: AgentRunOptions,
   cwd: string,
   callerAgentId: string | undefined,
-  notifications: "on" | "off" | undefined,
+  naming: Pick<CreateWorkspaceRequestOptions, "title" | "firstAgentContext">,
   onWorkspaceCreated: (workspace: CreatedRunWorkspace) => void,
 ): Promise<RunWorkspace> {
   const { provider, model } = resolveProviderAndModel(options);
   await assertModeBeforeWorkspaceCreate(client, provider, options.mode);
 
-  // TODO: thread the run `prompt` as firstAgentContext so workspace-level
-  // title/branch generation picks up the task description (U8/U6 deferred).
   const source = buildRunWorkspaceSource(options, cwd);
   const recordWorkspace = (id: string) =>
     onWorkspaceCreated({ id, preserveCheckout: source.kind === "directory" });
@@ -785,7 +786,8 @@ async function createRunWorkspace(
     launchModel:
       model && !options.env?.length ? { provider, model, agentId: randomUUID() } : undefined,
     callerAgentId,
-    notifications,
+    notifications: options.notifications,
+    ...naming,
     background: options.background === false ? false : undefined,
     onEvent: ({ workspace }) => {
       if (workspace) recordWorkspace(workspace.id);
@@ -1141,7 +1143,9 @@ export async function runRunCommand(
       options,
       cwd,
       callerAgentId,
-      options.notifications,
+      resolvedTitle !== undefined
+        ? { title: resolvedTitle }
+        : { firstAgentContext: { prompt: prompt.trim() } },
       (created) => {
         createdWorkspace = created;
       },
