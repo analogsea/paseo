@@ -414,7 +414,12 @@ function restoredProviderState(
   client: AgentClient,
   record: StoredAgentRecord | null,
   purpose: AgentResumePurpose,
-): { lastError?: string; restoredLifecycle?: "error"; lastUsage?: AgentUsage } {
+): {
+  lastError?: string;
+  restoredLifecycle?: "error";
+  lastUsage?: AgentUsage;
+  costSessionId?: string;
+} {
   if (!record) return {};
   const supportsOfflineHistory = client.capabilities.supportsOfflineHistory === true;
   return {
@@ -424,6 +429,7 @@ function restoredProviderState(
         ? "error"
         : undefined,
     lastUsage: readStoredAgentUsage(record),
+    costSessionId: record.costSessionId,
   };
 }
 
@@ -907,6 +913,7 @@ interface ManagedAgentBase {
   activeTurnId: string | null;
   activeTurnStartedAt: Date | null;
   lastUsage?: AgentUsage;
+  costSessionId?: string;
   /** Provider-owned session metrics, replaced whole on every provider update. */
   sessionMetrics?: AgentMetric[];
   lastError?: string;
@@ -2575,6 +2582,7 @@ export class AgentManager {
     usage: AgentUsage,
     turnId?: string,
     completed = false,
+    costSessionId?: string,
   ): void {
     if (!this.spendLedger) return;
     const { totalCostUsd } = usage;
@@ -2586,9 +2594,35 @@ export class AgentManager {
       provider: agent.provider,
       createdAt: agent.createdAt,
       totalUsd: totalCostUsd,
+      costSessionId,
       turnId,
       usage: hasTokens ? tokens : undefined,
     });
+  }
+
+  private async previousCodexCostOptions(
+    agentId: string,
+    handle: AgentPersistenceHandle,
+    snapshotHandle: AgentPersistenceHandle | null | undefined,
+    usage: AgentUsage | undefined,
+    costSessionId: string | undefined,
+  ): Promise<{ previousTotalCostUsd: number } | undefined> {
+    if (
+      this.adapterOf(handle.provider) !== "codex" ||
+      snapshotHandle?.sessionId !== handle.sessionId
+    ) {
+      return undefined;
+    }
+    const snapshotMatches = costSessionId === undefined || costSessionId === handle.sessionId;
+    const stored = snapshotMatches ? usage?.totalCostUsd : undefined;
+    const booked = await this.spendLedger
+      ?.lastRecordedTotal(agentId, handle.sessionId, snapshotMatches)
+      .catch((err: unknown) => {
+        this.logger.warn({ err, agentId }, "Could not read the previous Codex spend total");
+        return undefined;
+      });
+    const previousTotalCostUsd = booked === undefined ? stored : Math.max(booked, stored ?? 0);
+    return previousTotalCostUsd === undefined ? undefined : { previousTotalCostUsd };
   }
 
   /** What agents spent through this daemon, by provider, in the caller's time zone. */
@@ -3040,13 +3074,20 @@ export class AgentManager {
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    const restored = restoredProviderState(client, record, purpose);
     const session = await client.resumeSession(handle, providerLaunchConfig, launchContext, {
       purpose,
+      ...(await this.previousCodexCostOptions(
+        resolvedAgentId,
+        handle,
+        record?.persistence,
+        restored.lastUsage,
+        restored.costSessionId,
+      )),
     });
     const historicalControls = this.restoreHistoricalControls(purpose, storedConfig, record);
     if (purpose === "history") this.historySessions.add(session);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
-    const restored = restoredProviderState(client, record, purpose);
     const nativeUsage = await this.readResumedUsage(session, resolvedAgentId);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions: optionsForCursorControls(launchedOptions, historicalControls),
@@ -3863,7 +3904,6 @@ export class AgentManager {
     }
     // An open rewind is judged from the resumed session's history.
     const settleRewind = ((await this.timeline.describe({ agentId }))?.rewind ?? null) !== null;
-    const preservedLastUsage = existing.lastUsage;
     const preservedSessionMetrics = existing.sessionMetrics;
     const preservedLastError = existing.lastError;
     const preservedAttention = existing.attention;
@@ -3923,7 +3963,18 @@ export class AgentManager {
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
       session = handle
-        ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
+        ? await client.resumeSession(
+            handle,
+            providerLaunchConfig,
+            launchContext,
+            await this.previousCodexCostOptions(
+              agentId,
+              handle,
+              closedExisting.persistence,
+              closedExisting.lastUsage,
+              closedExisting.costSessionId,
+            ),
+          )
         : await client.createSession(providerLaunchConfig, launchContext);
       await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
       this.assertVoiceSpeakSupportIfRequired(session, providerLaunchConfig, launchContext, options);
@@ -3942,7 +3993,8 @@ export class AgentManager {
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt,
         lastUserMessageAt: existing.lastUserMessageAt,
-        lastUsage: preservedLastUsage,
+        lastUsage: closedExisting.lastUsage,
+        costSessionId: closedExisting.costSessionId,
         sessionMetrics: preservedSessionMetrics,
         lastError: preservedLastError,
         attention: preservedAttention,
@@ -4562,6 +4614,7 @@ export class AgentManager {
         persistence: record.persistence ?? null,
         lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
         lastUsage: readStoredAgentUsage(record),
+        costSessionId: record.costSessionId,
         sessionMetrics: record.sessionMetrics,
         lastError: record.lastError ?? undefined,
         attention,
@@ -7607,6 +7660,7 @@ export class AgentManager {
       importMissingHistory?: boolean;
       lastUsage?: AgentUsage;
       storedRuntimeInfo?: AgentRuntimeInfo;
+      costSessionId?: string;
       sessionMetrics?: AgentMetric[];
       lastError?: string;
       attention?: AttentionState;
@@ -7933,6 +7987,7 @@ export class AgentManager {
       metadata?: AgentMetadata;
       storedRuntimeInfo?: AgentRuntimeInfo;
       lastUsage?: AgentUsage;
+      costSessionId?: string;
       sessionMetrics?: AgentMetric[];
       lastError?: string;
       restoredLifecycle?: "error";
@@ -7983,6 +8038,7 @@ export class AgentManager {
       ),
       lastUserMessageAt: options?.lastUserMessageAt ?? null,
       lastUsage: options?.lastUsage,
+      costSessionId: options?.costSessionId,
       sessionMetrics: options?.sessionMetrics,
       lastError: options?.lastError,
       attention: resolveInitialAttention(options?.attention),
@@ -8843,11 +8899,19 @@ export class AgentManager {
     fromHistory: boolean,
     turnId?: string,
     options?: MergeUsageOptions,
-  ): void {
-    if (fromHistory) return;
-    this.recordSpend(agent, usage, turnId);
+    costSessionId?: string,
+  ): boolean {
+    if (fromHistory) return true;
+    if (costSessionId !== undefined) {
+      const handle = agent.session.describePersistence();
+      if (handle && handle.sessionId !== costSessionId) return false;
+      if (handle) agent.persistence = normalizePersistenceForConfig(handle, agent.config);
+      agent.costSessionId = costSessionId;
+    }
+    this.recordSpend(agent, usage, turnId, false, costSessionId);
     agent.lastUsage = mergeUsage(usage, agent.lastUsage, turnId, options);
     this.emitState(agent);
+    return true;
   }
 
   /**
@@ -8883,10 +8947,22 @@ export class AgentManager {
         this.onStreamThreadStarted(agent);
         return undefined;
       case "usage_updated":
-        this.applyStreamUsage(agent, event.usage, fromHistory, eventTurnId, {
-          clearContextWindowUsed: event.clearContextWindowUsed,
-          clearContextWindowMax: event.clearContextWindowMax,
-        });
+        if (
+          !this.applyStreamUsage(
+            agent,
+            event.usage,
+            fromHistory,
+            eventTurnId,
+            {
+              clearContextWindowUsed: event.clearContextWindowUsed,
+              clearContextWindowMax: event.clearContextWindowMax,
+            },
+            event.costSessionId,
+          )
+        ) {
+          flags.shouldDispatchEvent = false;
+          flags.shouldNotifyWaiters = false;
+        }
         return undefined;
       case "session_metrics_updated":
         // Clients read these from the agent snapshot; the event itself is not on the wire.
@@ -8982,9 +9058,13 @@ export class AgentManager {
 
   private refreshSessionPersistence(agent: ActiveManagedAgent): void {
     const handle = agent.session.describePersistence();
-    if (handle) {
-      agent.persistence = normalizePersistenceForConfig(handle, agent.config);
+    if (!handle) return;
+    const previousSessionId = agent.persistence?.sessionId;
+    if (this.adapterOf(agent.provider) === "codex" && previousSessionId !== handle.sessionId) {
+      // A rewind can persist the new handle before it reports its own costs.
+      agent.costSessionId ??= previousSessionId;
     }
+    agent.persistence = normalizePersistenceForConfig(handle, agent.config);
   }
 
   private async onStreamTimelineEvent(params: {
