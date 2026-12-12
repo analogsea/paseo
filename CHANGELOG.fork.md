@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.3](https://github.com/analogsea/paseo/compare/paseo-v0.43.2...paseo-v0.43.3) (2026-12-12)
+
+
+### Bug Fixes
+
+* name new CLI workspaces from the first chat ([#713](https://github.com/analogsea/paseo/issues/713)) ([61267b6](https://github.com/analogsea/paseo/commit/61267b6cc8eb7e696976f5902f935213dd93f4b7))
+
 ## [0.43.2](https://github.com/analogsea/paseo/compare/paseo-v0.43.1...paseo-v0.43.2) (2026-12-10)
 
 
