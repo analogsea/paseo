@@ -192,6 +192,24 @@ describe("SpendLedger", () => {
     });
   });
 
+  test("reads booked totals for the matching native session across daemon restart", async () => {
+    const first = ledger();
+    const base = { agentId: "a", provider: "codex", createdAt: now };
+    await first.record({ ...base, totalUsd: 4.47 });
+    expect(await first.lastRecordedTotal("a", "root", true)).toBe(4.47);
+    expect(await first.lastRecordedTotal("a", "fork", false)).toBeUndefined();
+    await first.record({ ...base, costSessionId: "root", totalUsd: 4.47 });
+
+    const second = ledger();
+    expect(await second.lastRecordedTotal("a", "root", false)).toBe(4.47);
+    expect(await second.lastRecordedTotal("a", "fork", true)).toBeUndefined();
+    await second.record({ ...base, costSessionId: "root", totalUsd: 4.97, turnId: "new-turn" });
+    expect((await second.summarize("UTC")).totals?.allTimeUsd).toBe(4.97);
+    await second.record({ ...base, costSessionId: "fork", totalUsd: 1 });
+    expect((await second.summarize("UTC")).totals?.allTimeUsd).toBe(5.97);
+    expect(await ledger().lastRecordedTotal("a", "fork", false)).toBe(1);
+  });
+
   test("imports dated historical runs once into an existing cost-only ledger", async () => {
     await ledger().record({ agentId: "a", provider: "claude", createdAt: now, totalUsd: 2 });
     let imports = 0;

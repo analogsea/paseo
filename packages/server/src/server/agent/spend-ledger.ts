@@ -12,12 +12,17 @@ const ENTRY_SCHEMA = z.object({
   usd: z.number(),
   /** The session's lifetime cost after this entry, which the next reading is measured from. */
   totalUsd: z.number().nonnegative().optional(),
+  costSessionId: z.string().optional(),
   turnId: z.string().optional(),
   usage: AgentUsageSchema.optional(),
   /** Spent before tracking began, counted when the session first reported it. */
   carried: z.boolean().optional(),
 });
 type SpendEntry = z.infer<typeof ENTRY_SCHEMA>;
+interface SpendTotal {
+  totalUsd: number;
+  costSessionId?: string;
+}
 
 /** A stored agent's last known session cost, which seeds a new ledger. */
 export interface SpendSeed {
@@ -33,6 +38,7 @@ export interface SpendReading {
   provider: string;
   createdAt: Date;
   totalUsd?: number;
+  costSessionId?: string;
   turnId?: string;
   usage?: SpendEntry["usage"];
 }
@@ -165,7 +171,10 @@ export class SpendLedger {
   private readonly filePath: string;
   private entries: SpendEntry[] = [];
   private readonly latestByRun = new Map<string, SpendEntry>();
-  private readonly lastTotalByAgent = new Map<string, number>();
+  private readonly lastTotalByAgent = new Map<
+    string,
+    { totalUsd: number; costSessionId?: string }
+  >();
   private startedAt: string | null = null;
   /** A crash mid-append leaves a last line with no newline; the next entry must not join it. */
   private endsMidLine = false;
@@ -285,7 +294,12 @@ export class SpendLedger {
 
   private add(entry: SpendEntry): void {
     this.entries.push(entry);
-    if (entry.totalUsd !== undefined) this.lastTotalByAgent.set(entry.agentId, entry.totalUsd);
+    if (entry.totalUsd !== undefined) {
+      this.lastTotalByAgent.set(entry.agentId, {
+        totalUsd: entry.totalUsd,
+        costSessionId: entry.costSessionId,
+      });
+    }
     if (entry.turnId) {
       const key = runKey(entry);
       const previous = this.latestByRun.get(key);
@@ -313,29 +327,49 @@ export class SpendLedger {
 
   private async append(reading: SpendReading, at: string): Promise<void> {
     await this.initialize();
-    const previousUsd = this.lastTotalByAgent.get(reading.agentId);
+    const previousCost = this.lastTotalByAgent.get(reading.agentId);
+    const previousUsd = previousCost?.totalUsd;
     const previous = this.latestByRun.get(runKey(reading));
     const totalUsd = reading.totalUsd;
-    if (totalUsd !== undefined && (!Number.isFinite(totalUsd) || totalUsd < 0)) return;
     const usage = reading.usage ?? previous?.usage;
-    // A token correction for an already priced turn must not reapply its old
-    // lifetime total after a later turn has advanced the session baseline.
-    const newCost = totalUsd !== undefined && previous?.totalUsd !== totalUsd;
-    const usd = newCost ? spendDelta(previousUsd, totalUsd) : 0;
-    if (!reading.turnId && (totalUsd === undefined || previousUsd === totalUsd)) return;
-    if (previous && !newCost && JSON.stringify(previous.usage) === JSON.stringify(usage)) return;
+    if (totalUsd !== undefined && (!Number.isFinite(totalUsd) || totalUsd < 0)) return;
+    const newTotal = this.readNewTotal(reading, previousCost, previous);
+    if (!reading.turnId && newTotal === undefined) return;
+    const usd = newTotal === undefined ? 0 : spendDelta(previousUsd, newTotal);
+    if (
+      previous &&
+      newTotal === undefined &&
+      JSON.stringify(previous.usage) === JSON.stringify(usage)
+    ) {
+      return;
+    }
     const carried = previousUsd === undefined && this.predatesLedger(reading.createdAt);
     const entry: SpendEntry = {
       at: previous?.at ?? at,
       provider: reading.provider,
       agentId: reading.agentId,
       usd,
-      totalUsd: newCost ? totalUsd : undefined,
+      totalUsd: newTotal,
+      costSessionId: newTotal === undefined ? undefined : reading.costSessionId,
       turnId: reading.turnId,
       usage,
       ...(carried ? { carried } : {}),
     };
     await this.writeEntry(entry);
+  }
+
+  private readNewTotal(
+    reading: SpendReading,
+    previous: SpendTotal | undefined,
+    previousForTurn: SpendEntry | undefined,
+  ): number | undefined {
+    if (reading.costSessionId !== undefined && reading.costSessionId !== previous?.costSessionId) {
+      return reading.totalUsd;
+    }
+    // A token correction for an already priced turn must not reapply its old
+    // lifetime total after a later turn has advanced the session baseline.
+    const comparableTotal = reading.turnId ? previousForTurn?.totalUsd : previous?.totalUsd;
+    return reading.totalUsd === comparableTotal ? undefined : reading.totalUsd;
   }
 
   private predatesLedger(createdAt: Date): boolean {
@@ -347,6 +381,24 @@ export class SpendLedger {
     await fs.appendFile(this.filePath, line);
     this.endsMidLine = false;
     this.add(entry);
+  }
+
+  async lastRecordedTotal(
+    agentId: string,
+    costSessionId: string,
+    includeLegacy: boolean,
+  ): Promise<number | undefined> {
+    await this.tail;
+    await this.initialize();
+    const previous = this.lastTotalByAgent.get(agentId);
+    if (
+      previous &&
+      (previous.costSessionId === costSessionId ||
+        (includeLegacy && previous.costSessionId === undefined))
+    ) {
+      return previous.totalUsd;
+    }
+    return undefined;
   }
 
   async summarize(timeZone?: string): Promise<SpendSummary> {
