@@ -443,6 +443,7 @@ export type AgentTimelineItem =
   | PluginTimelineItem;
 
 export type AgentStreamEvent =
+  | { type: "controls_changed"; provider: AgentProvider }
   | { type: "commands_changed"; provider: AgentProvider }
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }

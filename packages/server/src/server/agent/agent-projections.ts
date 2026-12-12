@@ -103,7 +103,7 @@ export function toStoredAgentRecord(
     config: config ?? null,
     launchEnv: agent.launchEnv ? { ...agent.launchEnv } : undefined,
     runtimeInfo,
-    controls: normalizeControls(agent.controls),
+    controls: offlineControls(agent.controls),
     persistence,
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
@@ -259,7 +259,7 @@ function buildStoredOptionControls(
   record: StoredAgentRecord,
   effectiveOptionsFor: EffectiveOptionsResolver,
 ): Pick<AgentSnapshotPayload, "features" | "options" | "controls"> {
-  const controls = normalizeControls(record.controls);
+  const controls = offlineControls(record.controls);
   const providerOptions = effectiveOptionsFor(
     record.provider,
     record.config?.providerOptions ?? undefined,
@@ -538,6 +538,13 @@ function cloneCapabilities(capabilities: AgentCapabilityFlags): AgentCapabilityF
 
 function cloneAvailableModes(modes: AgentMode[]): AgentMode[] {
   return modes.map((mode) => ({ ...mode }));
+}
+
+// Account-scoped choices must come from a live provider session.
+export function offlineControls(
+  controls: AgentOptionControl[] | null | undefined,
+): AgentOptionControl[] {
+  return normalizeControls(controls).filter((control) => control.key !== "cyber_access_program");
 }
 
 function normalizeControls(

@@ -139,4 +139,50 @@ for (const viewport of [
       await workspace.cleanup();
     }
   });
+
+  test(`Daybreak follows the model on ${viewport.name}`, async ({ page }, testInfo) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize(viewport);
+    const workspace = await seedWorkspace({ repoPrefix: "codex-speed-" });
+    try {
+      const agent = await workspace.client.createAgent({
+        provider: "codex",
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title: "Speed settings",
+        model: "gpt-6-sol",
+        modeId: "full-access",
+        initialPrompt: "Get ready to work on this project.",
+      });
+      await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
+      await openSpeedSelector(page);
+      await selectSpeed(page, "Fast");
+      const daybreak = page.getByRole("button", { name: /^(Daybreak: .+|Select Daybreak)$/ });
+      await daybreak.click();
+      await expect(page.getByRole("button", { name: "Standard", exact: true })).toBeVisible();
+      await expect(page.getByText("Daybreak Red")).toHaveCount(0);
+      const blue = page.getByRole("button", { name: "Daybreak Blue", exact: true });
+      await expect(blue).toBeVisible();
+      await expect(blue).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-daybreak.png`) });
+      await blue.click();
+      await expect(daybreak).toBeVisible();
+      async function expectBlue() {
+        if (await page.getByRole("button", { name: "Select Daybreak" }).isVisible()) {
+          await expect(daybreak).toContainText("Daybreak Blue");
+        } else {
+          await expect(daybreak).toHaveAccessibleName("Daybreak: Daybreak Blue");
+        }
+      }
+      await expectBlue();
+      await switchAgentModel(agent.id, "gpt-6.1-sol");
+      await expect(daybreak).toHaveCount(0);
+      await switchAgentModel(agent.id, "gpt-6-sol");
+      await openSpeedSelector(page);
+      await selectSpeed(page, "Fast");
+      await expectBlue();
+    } finally {
+      await workspace.cleanup();
+    }
+  });
 }

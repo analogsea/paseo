@@ -78,10 +78,11 @@ export function useDraftProviderOptions(input: {
     [model, requestKey, thinkingOptionId],
   );
 
-  const { data } = useFetchQuery({
+  const { data, isFetching, isError } = useFetchQuery({
     queryKey,
     dataShape: "value",
-    staleTimeMs: 5 * 60 * 1000,
+    staleTimeMs: provider === "codex" ? 0 : 5 * 60 * 1000,
+    refetchInterval: provider === "codex" ? 5 * 60 * 1000 : false,
     enabled: Boolean(serverId && client && isConnected && draftConfig),
     queryFn: async () => {
       if (!client || !draftConfig) {
@@ -118,7 +119,11 @@ export function useDraftProviderOptions(input: {
     [getProvider, model, updatePreferences],
   );
 
-  const view = viewDraftOptions(state, { provider, requestKey });
+  const view = viewDraftOptions(state, {
+    provider,
+    requestKey,
+    unavailable: !isConnected || isFetching || isError || !data,
+  });
   const viewControls = view?.controls;
   const viewOptions = view?.options;
   const optionControls = useMemo<ComposerOptionControls | undefined>(

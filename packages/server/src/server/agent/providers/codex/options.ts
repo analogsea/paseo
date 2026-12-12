@@ -38,6 +38,7 @@ const NetworkPolicySchema = z
 export const CodexProviderOptionsSchema = z
   .object({
     // Composer controls, not Codex config: the provider reads them and keeps them out of `config`.
+    cyber_access_program: z.string().optional(),
     service_tier: z.string().optional(),
     plan_mode: z.boolean().optional(),
     approval_policy: ApprovalPolicySchema.optional(),
