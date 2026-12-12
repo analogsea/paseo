@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.0](https://github.com/analogsea/paseo/compare/paseo-v0.43.4...paseo-v0.44.0) (2026-12-12)
+
+
+### Features
+
+* **codex:** select Daybreak access per model and account ([#717](https://github.com/analogsea/paseo/issues/717)) ([0551f07](https://github.com/analogsea/paseo/commit/0551f079fbadd08a5fb388b1a5a0f0c2def789f1))
+
 ## [0.43.4](https://github.com/analogsea/paseo/compare/paseo-v0.43.3...paseo-v0.43.4) (2026-12-12)
 
 
