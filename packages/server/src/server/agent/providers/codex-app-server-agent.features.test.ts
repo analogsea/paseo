@@ -1180,3 +1180,87 @@ describe("Codex app-server provider controls", () => {
     });
   });
 });
+
+describe("Daybreak", () => {
+  const eligible = {
+    id: "eligible",
+    availableAccessPrograms: {
+      cyber: ["standard", "daybreakBlue"],
+      daybreakAvailability: "available",
+    },
+  };
+  const key = "cyber_access_program";
+
+  test.each([
+    [undefined, undefined],
+    ["daybreakRed", undefined],
+    ["standard", "standard"],
+    ["daybreakBlue", "daybreakBlue"],
+  ])("only forwards advertised explicit choice %s", async (requested, expected) => {
+    const { session, appServer } = await createConnectedSession(
+      { model: eligible.id },
+      { models: [eligible, { id: "other" }] },
+    );
+    try {
+      expect(session.controls?.find((c) => c.key === key)).toMatchObject({
+        type: "select",
+        choices: [{ value: "standard" }, { value: "daybreakBlue" }],
+      });
+      if (requested) await session.applyOptions?.({ [key]: requested });
+      await session.setModel("other");
+      expect(session.controls?.some((c) => c.key === key)).toBe(false);
+      await session.setModel(eligible.id);
+      await session.startTurn("hello");
+      const turn = await appServer.waitForTurnStart();
+      if (expected) expect(turn).toMatchObject({ cyberAccessProgram: expected });
+      else expect(turn).not.toHaveProperty("cyberAccessProgram");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("invalidates on account change and renews an idle session", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const models: unknown[] = [eligible];
+    const { session, appServer } = await createConnectedSession({ model: eligible.id }, { models });
+    try {
+      const changes: boolean[] = [];
+      const isDaybreak = (control: { key: string }) => control.key === key;
+      const refreshed = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        if (event.type !== "controls_changed") return;
+        changes.push(Boolean(session.controls?.some(isDaybreak)));
+        if (changes.length === 2) refreshed.resolve();
+      });
+      models[0] = { id: eligible.id };
+      appServer.child.stdout.push(JSON.stringify({ method: "account/updated", params: {} }) + "\n");
+      await refreshed.promise;
+      expect(changes).toEqual([false, false]);
+      models[0] = eligible;
+      await vi.advanceTimersByTimeAsync(300000);
+      expect(session.controls?.some((c) => c.key === key)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  test("rechecks access before sending a saved choice", async () => {
+    const models: unknown[] = [eligible];
+    const { session, appServer } = await createConnectedSession(
+      { model: eligible.id, providerOptions: { [key]: "daybreakBlue" } },
+      { models },
+    );
+    try {
+      models[0] = {
+        id: eligible.id,
+        availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
+      };
+      await session.startTurn("hello");
+      expect(await appServer.waitForTurnStart()).not.toHaveProperty("cyberAccessProgram");
+      expect(session.controls?.some((c) => c.key === key)).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+});

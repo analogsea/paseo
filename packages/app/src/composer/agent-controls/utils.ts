@@ -50,6 +50,7 @@ export function getFeatureHighlightColor(featureId: string): FeatureHighlightCol
       return "green";
     case "ultracode":
       return "purple";
+    case "cyber_access_program":
     case PLAN_MODE_FEATURE_ID:
       return "blue";
     default:

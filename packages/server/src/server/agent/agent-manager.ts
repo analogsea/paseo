@@ -106,7 +106,8 @@ import {
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
-import { sessionCanSteer, readStoredAgentUsage, toStoredAgentRecord } from "./agent-projections.js";
+import { sessionCanSteer, offlineControls, readStoredAgentUsage, toStoredAgentRecord } from "./agent-projections.js";
+import { optionsForCursorControls } from "./providers/cursor-sdk-model.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import { optionsForCursorControls } from "./providers/cursor-sdk-model.js";
 import {
@@ -8071,6 +8072,7 @@ export class AgentManager {
     this.runs.clearAgentRun(agent.id);
     return {
       ...agent,
+      controls: offlineControls(agent.controls),
       lifecycle: "closed",
       session: null,
       activeForegroundTurnId: null,
@@ -8253,6 +8255,12 @@ export class AgentManager {
     }
     const agentId = agent.id;
     const unsubscribe = agent.session.subscribe((event: AgentStreamEvent) => {
+      if (event.type === "controls_changed") {
+        // Catalog changes are neither agent activity nor durable state.
+        this.syncControls(agent);
+        this.dispatch({ type: "agent_state", agent: { ...agent } });
+        return;
+      }
       if (event.type === "commands_changed") {
         this.dispatch({
           type: "commands_changed",

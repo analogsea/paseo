@@ -201,12 +201,15 @@ export function draftControlsRequest(
  */
 export function viewDraftOptions(
   state: DraftOptionsState,
-  current: { provider: string | null; requestKey: string },
+  current: { provider: string | null; requestKey: string; unavailable?: boolean },
 ): { controls: AgentOptionControl[]; options: ProviderOptions } | undefined {
   const { resolved } = state;
   if (!resolved || resolved.provider !== current.provider) return undefined;
   return {
-    controls: resolved.controls,
+    controls:
+      current.unavailable || resolved.requestKey !== current.requestKey
+        ? resolved.controls.filter((control) => control.key !== "cyber_access_program")
+        : resolved.controls,
     options:
       resolved.requestKey === current.requestKey
         ? resolved.options
