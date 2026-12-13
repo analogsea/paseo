@@ -71,8 +71,17 @@ records the source decisions before this publication.
 
 ### Partial overlap
 
-The ten [retain receipts](upstream-rebase-inventory.json) carry the current
-source witnesses and the cheapest checks for each affected behavior.
+Retain all ten partial patches from fork
+`15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3` for replay onto
+`f65f2670bf0a906601958828715d15746fc71492`. The
+[receipts](upstream-rebase-inventory.json) record the source comparisons
+and checks to run after replay. Review them again if the target moves.
+
+Use upstream's native Android input connection and keep the fork's
+focused hardware key routing. Check for duplicate events before accepting
+the integration. The fork now uses Unistyles 3.9.0. Its registry holds
+shared family references and its layout code preserves current root
+constraints. Verify rotation on a device after replay.
 
 ### Distinct behavior to keep
 
