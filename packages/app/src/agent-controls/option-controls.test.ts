@@ -41,6 +41,21 @@ describe("option controls", () => {
     expect(isControlActive(fast, {})).toBe(false);
   });
 
+  it("highlights default Daybreak Blue and leaves Standard unhighlighted", () => {
+    const daybreak: AgentOptionControl = {
+      type: "select",
+      key: "cyber_access_program",
+      label: "Daybreak",
+      defaultValue: "daybreakBlue",
+      choices: [
+        { value: "standard", label: "Standard" },
+        { value: "daybreakBlue", label: "Blue" },
+      ],
+    };
+    expect(isControlActive(daybreak, {})).toBe(true);
+    expect(isControlActive(daybreak, { cyber_access_program: "standard" })).toBe(false);
+  });
+
   it("prefers a control's tooltip over its label", () => {
     expect(getControlTooltip({ label: "Plan", tooltip: "Toggle plan mode" })).toBe(
       "Toggle plan mode",
