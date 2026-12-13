@@ -35,11 +35,12 @@ export function readSelectOption(
   return control.defaultValue ?? null;
 }
 
-/** Whether the option is set to something other than the control's default. */
+/** Daybreak highlights an active program even when it is the default. */
 export function isControlActive(control: AgentOptionControl, options: ProviderOptions): boolean {
   if (control.type === "toggle") return readToggleOption(control, options);
   const value = readSelectOption(control, options);
-  return value !== null && value !== control.defaultValue;
+  const inactive = control.key === "cyber_access_program" ? "standard" : control.defaultValue;
+  return value !== null && value !== inactive;
 }
 
 export function getControlTooltip(control: Pick<AgentOptionControl, "label" | "tooltip">): string {
