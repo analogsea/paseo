@@ -691,10 +691,10 @@
       "upstream": [],
       "source_paths": [],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "be50ffd4637067dc1563810f6e9dbf466d74d65d",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change 4fb05a031439887d0192a74a874009ad314a2944, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The fork maintains its own docs index and keeps bundled upstream docs under docs/upstream/. The target edits docs/android.md in 6e4f2ef8da74644f86149c4e95ea2f1f84a44e35 and adds docs/drag-reorder.md at the top level. Retain the fork layout and completed-plan removals. Move incoming docs to their fork locations and check cross-links after replay. Source decision accepts replay. Integration proof is pending. Fresh source review of https://github.com/iExalt/paseo/commit/0f67a411a6dcf8a1e9088b2d4109a8d390286bcd against https://github.com/iExalt/paseo/commit/4fb05a031439887d0192a74a874009ad314a2944. Retain the fork documentation index, upstream-doc layout and completed-plan removals. The replay moves the incoming Android and drag-reorder guidance under docs/upstream and updates the provider, release and scheduling links to their rewritten locations. The rebase's final layout check covers newly dead relative links and new upstream files at the docs root. Reproduce with git range-diff 4fb05a031439887d0192a74a874009ad314a2944^! 0f67a411a6dcf8a1e9088b2d4109a8d390286bcd^!. Resolution snapshot 9df92c453ba668eab31a448f372ad7b578611abd. Verified publication https://github.com/iExalt/paseo/actions/runs/46025306940."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch 0f67a411a6dcf8a1e9088b2d4109a8d390286bcd, upstream f65f2670bf0a906601958828715d15746fc71492. Upstream adds docs/running-indicators.md at the root. Keep the fork index and docs/upstream/ layout. Move the new guide, preserve its links and check the docs inventory."
       }
     },
     {
@@ -713,10 +713,10 @@
       "upstream": [],
       "source_paths": [],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "bba584c460592203a9df800a6a0775bc16508d86",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change 65f5fa8de60462c99f6e6c383431955e5d74cb78, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The fork's root package and lockfile, Mise pins, .github/workflows/ci.yml and nix/npm-deps.hash carry its build and packaged dependency choices. The target moves release signature auditing in 5c97cd590325ee18a9953c0a0a870eb57fa80bea, vendors the Markdown engine in 80c44321cc6fa1968c84c58f1022d437965edd04 and patches Unistyles 3.2.4 in b4af7599d5b770a41e8af899272c307f7fc7f9ad. Preserve fork toolchain and release ownership. Reconcile dependencies, patches and Nix hash. Verify clean install, postinstall, workflow inventory and package builds. Source decision accepts replay. Integration proof is pending. Fresh source review of https://github.com/iExalt/paseo/commit/f967503d4b7205f17d9ada7e089c6e9c002e2f75 against https://github.com/iExalt/paseo/commit/65f5fa8de60462c99f6e6c383431955e5d74cb78. Retain fork toolchain, CI and packaging ownership. The replay shifts affected jobs to the pinned setup and release checks, adapts provider-refresh and browser-MCP fixtures to the incoming interfaces, and removes the Unistyles 3.2.4 patch as the fork keeps 3.8.1. The reviewed final fixup wires in the private Markdown workspace and the migrated lock without changing fork release ownership. Reproduce with git range-diff 65f5fa8de60462c99f6e6c383431955e5d74cb78^! f967503d4b7205f17d9ada7e089c6e9c002e2f75^!. Resolution snapshot 9df92c453ba668eab31a448f372ad7b578611abd. Verified publication https://github.com/iExalt/paseo/actions/runs/46025306940."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch f967503d4b7205f17d9ada7e089c6e9c002e2f75, upstream f65f2670bf0a906601958828715d15746fc71492. The fork pins npm 12.2.3 and packages Expo 58.1.0 with React Native 0.88.1. Upstream pairs Expo 57.0.30 with React Native 0.86.3 and adds KaTeX 0.16.47. Keep the fork toolchain, integrate math dependencies and verify the lockfile, native codegen and Nix dependency hash."
       }
     },
     {
@@ -1065,10 +1065,10 @@
         "packages/app/src/workspace-tabs/agent-visibility.test.ts"
       ],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "38b0016c4532600d817a053ec922e7283b73c720",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change c549008562a3781dd7401f3bcf69241ce7e30c83, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The fork's packages/app/src/app/_layout.tsx gates FaviconStatusSync on native and packages/app/src/panels/agent-panel.tsx freezes hidden turn and pending selectors via useRetainedSessionSelector. The target mounts favicon sync on native and has no retained selector at that call site. Preserve both fork behaviors with upstream workspace filtering and panel metrics. Verify hide, reveal and panel-key changes. Source decision accepts replay. Integration proof is pending. Fresh source review of https://github.com/iExalt/paseo/commit/3b7d8ef51e146ddd9b205acba47472073c49fe3e against https://github.com/iExalt/paseo/commit/c549008562a3781dd7401f3bcf69241ce7e30c83. Retain the native favicon gate and paused hidden-panel selectors. The replay keeps those gates while adapting replica fixtures and store writes to the incoming directory-revision fence. The web row store writes row changes and the directory revision in one transaction, and a full directory read establishes the observed revision before repair. Keep the updated replica tests with the patch. Reproduce with git range-diff c549008562a3781dd7401f3bcf69241ce7e30c83^! 3b7d8ef51e146ddd9b205acba47472073c49fe3e^!. Resolution snapshot 9df92c453ba668eab31a448f372ad7b578611abd. Verified publication https://github.com/iExalt/paseo/actions/runs/46025306940."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch 3b7d8ef51e146ddd9b205acba47472073c49fe3e, upstream f65f2670bf0a906601958828715d15746fc71492. Upstream _layout.tsx still mounts FaviconStatusSync on native. The fork skips that mount and freezes hidden chat selectors in panels/agent-panel.tsx with useRetainedSessionSelector. Preserve both optimizations alongside upstream history virtualization. Check hidden updates and catch-up on reveal."
       }
     },
     {
@@ -1213,10 +1213,10 @@
       "upstream": ["6376f2bf409405b9857c03262381655433a6d0ee"],
       "source_paths": ["packages/app/src/terminal"],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "9e619f43a897de592323412b0f5932aaf5ae541a",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change dcbb54a6ed8096f9fa0e3ba73a2b9d6b9d2b64c6, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. Upstream 6376f2bf409405b9857c03262381655433a6d0ee removes the WebView terminal renderer. Keep the fork native diff, file-viewer and terminal behavior without reviving obsolete HTML generation. Preserve browser swipe focus from 27c126d352c4544c6a8f43251527d61228b8d12f and keyboard privacy from 6e4f2ef8da74644f86149c4e95ea2f1f84a44e35. Check final blobs and platform journeys after replay. Source decision accepts replay. Integration proof is pending. Fresh source review of https://github.com/iExalt/paseo/commit/06909cdb058a4ae8f51200833429e1af0c9a846a against https://github.com/iExalt/paseo/commit/dcbb54a6ed8096f9fa0e3ba73a2b9d6b9d2b64c6. Retain the fork's native terminal, find, diff and file viewer surfaces. The replay adapts outline availability to the incoming chat rail, keeps the related Android autolinking and settings paths, and reconciles notification subscription and token behavior. The final fixup preserves the outline capability and preserves platform-specific permission controls alongside the browser notification preference. Reproduce with git range-diff dcbb54a6ed8096f9fa0e3ba73a2b9d6b9d2b64c6^! 06909cdb058a4ae8f51200833429e1af0c9a846a^!. Resolution snapshot 9df92c453ba668eab31a448f372ad7b578611abd. Verified publication https://github.com/iExalt/paseo/actions/runs/46025306940."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch 06909cdb058a4ae8f51200833429e1af0c9a846a, upstream f65f2670bf0a906601958828715d15746fc71492. Both trees paint native diffs. The fork also has git/diff-document/native-selection.ts and agent-stream/chat-outline/rail.native.tsx, absent upstream. Retain native selection, outline and find. Check selection across slabs and navigation to a hidden match."
       }
     },
     {
@@ -1452,10 +1452,10 @@
         "packages/app/src/terminal/native-renderer/terminal-input.native.tsx"
       ],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "c94a20ab62b3df70d597b3b46cc5e390940cb553",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change 178eeccff0da8cffad99f0af3df61bf49609e1f6, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The fork terminal-input.native.tsx pairs Android change and physical key events and retains wider modifiers and iPad key priority. The target's onKeyPress path covers a smaller set of behaviors and 6e4f2ef8da74644f86149c4e95ea2f1f84a44e35 adds privacy controls. Keep exactly-once routing, stuck-clear recovery and the iOS build gate. Integrate the target's importantForAutofill, keyboard privacy module and shared input identifier before hardware and IME checks. Source decision accepts replay. Integration proof is pending."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch c82ff3a81091a4a6926dc3ef7058424f9927f58a, upstream f65f2670bf0a906601958828715d15746fc71492. Upstream terminal-input.android.tsx uses PaseoTerminalInputView and TerminalInputConnection for composition and subscribes to hardware arrows. Keep that input connection. Preserve focused ownership from hardware-terminal-keys.ts, shortcut priority and iPad modifiers. Route each key once and avoid a second Android TextInput path. Check Enter, Backspace, composition and focus changes."
       }
     },
     {
@@ -1568,10 +1568,10 @@
         "packages/app/src/terminal/native-renderer/terminal-row-model.ts"
       ],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "98878825191bb11493923c4a5317e13ec382259d",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change d3c4c404a7e882f8133f41e8cd62c0916bedd5f2, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The target uses native row layout after 0a549945b550fe7c40c154e43e74026f44445f35. Its terminal-emulator-native-grid.native.tsx lacks the fork's useSyncExternalStore(screenStore.subscribe, screenStore.get) subscription. Retain screen updates, latency stages, selection and find through the native views. Verify model fixtures and measure native echo and changed-row behavior. Source decision accepts replay. Integration proof is pending."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch c6f148df0ea2a0f191f982c66586c39137b08883, upstream f65f2670bf0a906601958828715d15746fc71492. Upstream terminal-emulator-native-grid.native.tsx updates React state with setTerminalScreen. Retain the fork screenStore subscription via useSyncExternalStore and input tracing. Check output drain ordering and changed-row paint on the new Android input path."
       }
     },
     {
@@ -2323,10 +2323,10 @@
         "packages/app/src/tool-calls/paseo-send.ts"
       ],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "c9d2663e9331ef36640abd0c3e3ede7f1f38b47c",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change d10dc03b9cb336b8a3401c65667aca955a673c0e, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The fork's packages/app/src/agent-stream/turn-collapse/model.ts counts distinct received-message IDs via messageCount. The target lacks that model field and e108fdc79203b93ee42677640d2d9a7749b23be6 changes the footer on plugin-transformed assistant replies. Retain received-message membership, CLI send projection and expansion alongside the upstream footer and summary rows. Verify the combined presentation. Source decision accepts replay. Integration proof is pending. Fresh source review of https://github.com/iExalt/paseo/commit/08191c3f647b18b07c382a9a62bd2545d5cb2e3b against https://github.com/iExalt/paseo/commit/d10dc03b9cb336b8a3401c65667aca955a673c0e. Retain unique received-message membership, CLI-send projection and expanded content in folded turns. The replay uses getAssistantReply in the fold model so transformed upstream assistant replies enter the same membership calculation. The message component keeps the fork's capabilities-and-message-ID rewind menu gate, including attachments-only messages, while adapting to the upstream render path. Command-center retains its nonblank-text check. Reproduce with git range-diff d10dc03b9cb336b8a3401c65667aca955a673c0e^! 08191c3f647b18b07c382a9a62bd2545d5cb2e3b^!. Resolution snapshot 9df92c453ba668eab31a448f372ad7b578611abd. Verified publication https://github.com/iExalt/paseo/actions/runs/46025306940."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch 08191c3f647b18b07c382a9a62bd2545d5cb2e3b, upstream f65f2670bf0a906601958828715d15746fc71492. Upstream turn-collapse/model.ts keeps a liveTurn flat until completion. Preserve that timing and the fork summary messageCount based on distinct reply IDs. Keep received inputs and the paseo-send.ts projection. Check repeated IDs, CLI sends and expansion after folding."
       }
     },
     {
@@ -2522,8 +2522,8 @@
         "partially superseded": 1
       },
       "reason": "Target backports root constraints to Unistyles 3.2.4 in ShadowTreeManager.cpp. Fork instead selects 3.8.1 and adds CSSOM mutation detection/self-check coverage. Existing local 3.8.1 ShadowTreeManager.cpp was read: withRootLayoutInfo preserves latest layoutConstraints/layoutContext on retry, clones latest root with updated children and dirties layout. Clean locked-install provenance and Android runtime remain unverified.",
-      "retain": "Keep fork 3.8.1 dependency and resize evidence/test. Inspect selected artifact before deciding whether any C++ hunk is needed; never apply the 3.2.4 patch wholesale.",
-      "cheapest_later_proof": "Inspect locked installed 3.8.1 ShadowTreeManager source, clean patch install, then existing browser resize self-check and Android rotation proof later.",
+      "retain": "Keep the fork Unistyles version selected at the replay tip and resize evidence/test. Inspect selected artifact before deciding whether any C++ hunk is needed; never apply the 3.2.4 patch wholesale.",
+      "cheapest_later_proof": "Inspect ShadowTreeManager in the locked Unistyles version, clean patch install, then existing browser resize self-check and Android rotation proof later.",
       "upstream": ["82d5f6c580fccf500ed718aa8dad1be03639df7a"],
       "source_paths": [
         "packages/app/e2e/browser/explorer-resize-performance.spec.ts",
@@ -2531,10 +2531,10 @@
         "patches/react-native-unistyles+3.8.1.patch"
       ],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "20cf049eb22b9fc99d4ce36f992fa281a996a423",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change b480bfc3380eba98747c5eca269306450e34ddc2, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The fork lockfile selects Unistyles 3.8.1. Target 3.2.4 carries earlier root-layout fixes from 82d5f6c580fccf500ed718aa8dad1be03639df7a and shared CSSOM observation from b4af7599d5b770a41e8af899272c307f7fc7f9ad. Retain 3.8.1 and the fork's mutation witness. Reconcile compatible CSSOM behavior, verify installed ShadowTreeManager.cpp preserves root constraints and context on retry, then exercise resize and Android rotation. Source decision accepts replay. Integration proof is pending. Fresh source review of https://github.com/iExalt/paseo/commit/4c2c23ab811eeb23b301d405064f278abd6e5481 against https://github.com/iExalt/paseo/commit/b480bfc3380eba98747c5eca269306450e34ddc2. Retain Unistyles 3.8.1 and root constraints and context on the ShadowTree retry path. The replay adapts the Explorer resize regression to measure DOM mutations and five CSSOM counters during drag while asserting zero pane renders and keeps the postinstall patch registration. Browser stylesheet mutation and Android rotation on hardware are separate proofs. Reproduce with git range-diff b480bfc3380eba98747c5eca269306450e34ddc2^! 4c2c23ab811eeb23b301d405064f278abd6e5481^!. Resolution snapshot 9df92c453ba668eab31a448f372ad7b578611abd. Verified publication https://github.com/iExalt/paseo/actions/runs/46025306940."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch 4c2c23ab811eeb23b301d405064f278abd6e5481, upstream f65f2670bf0a906601958828715d15746fc71492. Upstream backports Android shadow node lifetime fixes to Unistyles 3.2.4. The fork now patches 3.9.0 and tracks CSS rule changes in explorer-resize-performance.spec.ts. Preserve the NDK pin and resize checks. In the locked 3.9.0 source, UnistylesRegistry.h holds shared family references and ShadowTreeManager.cpp uses withRootLayoutInfo to preserve current constraints. Avoid duplicating those backports. Verify rotation on device."
       }
     },
     {
@@ -2607,10 +2607,10 @@
         "packages/app/src/tool-calls/expansion.ts"
       ],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "3fc4146aa31cdc440427dc3109ff33d88d5b6275",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change 678d69563269baffe79373202d37b80f288d3384, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The fork's strategy-web.tsx checks document.activeElement in holdRow and reveals expanded content below its header. The target holdRow lacks the focus guard and changes group boundaries through a7a12ef4cdcaa183bbedfc876580971a43e3b5be. Preserve both fork outcomes and upstream tool grouping. Verify the sequence from one disclosure to a find or outline jump, plus keyboard and pointer activation. Source decision accepts replay. Integration proof is pending."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch 1bcd56a5a9f88be74d157c9190e054d16997ab52, upstream f65f2670bf0a906601958828715d15746fc71492. Upstream strategy-web.tsx pins the trigger edge in holdRow. The fork checks document.activeElement and runs revealOpenedRow as content settles. Keep those guards with upstream reading anchors. Check delayed expansion and stale presses during history virtualization."
       }
     },
     {
@@ -2669,8 +2669,8 @@
         "partially superseded": 1
       },
       "reason": "Intentional empty release marker: tree equals parent; preserve version/lineage history and one-to-one replay.\nRetain by default: no source-established supersession selected in this inventory. This is a replay decision, not a claim of semantic uniqueness or a line-by-line audit.\nTarget backports root constraints to Unistyles 3.2.4 in ShadowTreeManager.cpp. Fork instead selects 3.8.1 and adds CSSOM mutation detection/self-check coverage. Existing local 3.8.1 ShadowTreeManager.cpp was read: withRootLayoutInfo preserves latest layoutConstraints/layoutContext on retry, clones latest root with updated children and dirties layout. Clean locked-install provenance and Android runtime remain unverified.",
-      "retain": "Release metadata/history and exact message/author.\nPreserve fork behavior and intentional history; adapt overlapping paths rather than accepting an entire side.\nKeep fork 3.8.1 dependency and resize evidence/test. Inspect selected artifact before deciding whether any C++ hunk is needed; never apply the 3.2.4 patch wholesale.",
-      "cheapest_later_proof": "Existing affected invariant tests during later exact-tree verification; no runtime proof in this inventory.\nInspect locked installed 3.8.1 ShadowTreeManager source, clean patch install, then existing browser resize self-check and Android rotation proof later.",
+      "retain": "Release metadata/history and exact message/author.\nPreserve fork behavior and intentional history; adapt overlapping paths rather than accepting an entire side.\nKeep the fork Unistyles version selected at the replay tip and resize evidence/test. Inspect selected artifact before deciding whether any C++ hunk is needed; never apply the 3.2.4 patch wholesale.",
+      "cheapest_later_proof": "Existing affected invariant tests during later exact-tree verification; no runtime proof in this inventory.\nInspect ShadowTreeManager in the locked Unistyles version, clean patch install, then existing browser resize self-check and Android rotation proof later.",
       "upstream": ["82d5f6c580fccf500ed718aa8dad1be03639df7a"],
       "source_paths": [
         "packages/app/e2e/browser/explorer-resize-performance.spec.ts",
@@ -2678,10 +2678,10 @@
         "patches/react-native-unistyles+3.8.1.patch"
       ],
       "review_receipt": {
-        "upstream": "518e58cd639f01f63da35544bce3eff5123b10ee",
+        "upstream": "f65f2670bf0a906601958828715d15746fc71492",
         "patch_id": "23d29abcffbff585c151423be0d2d91baf11c618",
         "decision": "retain",
-        "evidence": "Source retain review of frozen fork 32df4162c7c1211a479c5e46bbae5dcf2b49d6df, fork change 956dc67032b8fe5f01268c26657ee74bfc9d0962, and upstream target 518e58cd639f01f63da35544bce3eff5123b10ee. The fork's 0.28.0 packaging commit changes .github/fork-release.json, CHANGELOG.fork.md and package-lock.json. The target reconciles upstream 0.18.0 and locks Unistyles 3.2.4. Preserve the fork release lineage, packaging and 3.8.1 selection. Share installation and rotation proof with b480bfc3380eba98747c5eca269306450e34ddc2 and check the rewritten release boundary. Source decision accepts replay. Integration proof is pending. Fresh source review of https://github.com/iExalt/paseo/commit/535434b0cc3b91078a16c2d3d7a251cea62f711d against https://github.com/iExalt/paseo/commit/956dc67032b8fe5f01268c26657ee74bfc9d0962. Retain the historical fork release 0.28.0, its changelog and packaging lineage. The replay updates dependency metadata against the incoming 0.18.0 parent while preserving the fork version bump, selected Unistyles 3.8.1 and release marker. The final publication verifier binds last-release-sha to the corresponding signed commit in the original release lineage. Reproduce with git range-diff 956dc67032b8fe5f01268c26657ee74bfc9d0962^! 535434b0cc3b91078a16c2d3d7a251cea62f711d^!. Resolution snapshot 9df92c453ba668eab31a448f372ad7b578611abd. Verified publication https://github.com/iExalt/paseo/actions/runs/46025306940."
+        "evidence": "Fork 15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3, patch 535434b0cc3b91078a16c2d3d7a251cea62f711d, upstream f65f2670bf0a906601958828715d15746fc71492. The fork records 0.28.0 in .github/fork-release.json, .release-please-manifest.json and CHANGELOG.fork.md. Upstream package.json reaches 0.21.3 on its own release line. Preserve the fork release commit and packaging changes. Check release metadata and workspace lock entries after replay."
       }
     },
     {
