@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.1](https://github.com/analogsea/paseo/compare/paseo-v0.44.0...paseo-v0.44.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **codex:** default to Daybreak Blue when available ([#719](https://github.com/analogsea/paseo/issues/719)) ([83ec8fb](https://github.com/analogsea/paseo/commit/83ec8fb8faa55d205b2f08d2fadc4c0e816a5445))
+
 ## [0.44.0](https://github.com/analogsea/paseo/compare/paseo-v0.43.4...paseo-v0.44.0) (2026-12-12)
 
 
