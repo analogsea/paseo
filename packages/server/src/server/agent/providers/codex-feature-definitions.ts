@@ -74,9 +74,18 @@ export function codexDaybreakChoices(raw: unknown) {
   return choices.length > 1 ? choices : [];
 }
 
+export function resolveDaybreakProgram(
+  choices: ReturnType<typeof codexDaybreakChoices>,
+  requested: string | undefined,
+) {
+  // An unavailable saved preference stays inactive until its model supports it again.
+  return choices.find(({ value }) => value === (requested ?? "daybreakBlue"))?.value;
+}
+
 export function buildCodexControls(input: {
   serviceTiers: CodexServiceTier[];
   daybreak: ReturnType<typeof codexDaybreakChoices>;
+  requestedProgram?: string;
   planModeAvailable?: boolean;
 }): AgentOptionControl[] {
   const controls = buildCodexSpeedControl(input.serviceTiers);
@@ -88,7 +97,7 @@ export function buildCodexControls(input: {
       tooltip: "Select Daybreak",
       icon: "shield-check",
       desktopTrigger: "icon",
-      defaultValue: "standard",
+      defaultValue: resolveDaybreakProgram(input.daybreak, input.requestedProgram) ?? "standard",
       choices: input.daybreak,
     });
   }

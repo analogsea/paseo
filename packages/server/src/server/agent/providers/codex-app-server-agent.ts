@@ -115,6 +115,7 @@ import {
   codexSpeedTiers,
   CodexServiceTierSchema,
   readCodexServiceTier,
+  resolveDaybreakProgram,
   type CodexServiceTier,
 } from "./codex-feature-definitions.js";
 import {
@@ -4128,6 +4129,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   get controls(): AgentOptionControl[] {
     return buildCodexControls({
       daybreak: this.daybreakChoices(),
+      requestedProgram: this.providerOptions.cyber_access_program,
       serviceTiers: this.offeredServiceTiers(),
       planModeAvailable: this.hasPlanCollaborationMode(),
     });
@@ -5283,14 +5285,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       // The interrupted turn's commands end before this turn begins, so none of them
       // outlives it into the new turn.
       await this.waitForInterruptedTurnCleanup();
-      const program = this.providerOptions.cyber_access_program;
-      if (program && (await this.refreshAccessPrograms())) {
-        if (
-          turnStart.params.model === this.config.model &&
-          this.daybreakChoices().some(({ value }) => value === program)
-        ) {
-          turnStart.params.cyberAccessProgram = program;
-        }
+      if ((await this.refreshAccessPrograms()) && turnStart.params.model === this.config.model) {
+        const program = resolveDaybreakProgram(
+          this.daybreakChoices(),
+          this.providerOptions.cyber_access_program,
+        );
+        if (program) turnStart.params.cyberAccessProgram = program;
       }
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();

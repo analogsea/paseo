@@ -1192,11 +1192,11 @@ describe("Daybreak", () => {
   const key = "cyber_access_program";
 
   test.each([
-    [undefined, undefined],
+    [undefined, "daybreakBlue"],
     ["daybreakRed", undefined],
     ["standard", "standard"],
     ["daybreakBlue", "daybreakBlue"],
-  ])("only forwards advertised explicit choice %s", async (requested, expected) => {
+  ])("defaults to advertised Blue and respects preference %s", async (requested, expected) => {
     const { session, appServer } = await createConnectedSession(
       { model: eligible.id },
       { models: [eligible, { id: "other" }] },
@@ -1204,6 +1204,7 @@ describe("Daybreak", () => {
     try {
       expect(session.controls?.find((c) => c.key === key)).toMatchObject({
         type: "select",
+        defaultValue: "daybreakBlue",
         choices: [{ value: "standard" }, { value: "daybreakBlue" }],
       });
       if (requested) await session.applyOptions?.({ [key]: requested });
@@ -1214,6 +1215,29 @@ describe("Daybreak", () => {
       const turn = await appServer.waitForTurnStart();
       if (expected) expect(turn).toMatchObject({ cyberAccessProgram: expected });
       else expect(turn).not.toHaveProperty("cyberAccessProgram");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("never defaults to Red when Blue is absent", async () => {
+    const model = {
+      ...eligible,
+      availableAccessPrograms: {
+        ...eligible.availableAccessPrograms,
+        cyber: ["standard", "daybreakRed"],
+      },
+    };
+    const { session, appServer } = await createConnectedSession(
+      { model: model.id },
+      { models: [model] },
+    );
+    try {
+      expect(session.controls?.find((c) => c.key === key)).toMatchObject({
+        defaultValue: "standard",
+      });
+      await session.startTurn("hello");
+      expect(await appServer.waitForTurnStart()).not.toHaveProperty("cyberAccessProgram");
     } finally {
       await session.close();
     }

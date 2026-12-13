@@ -182,6 +182,8 @@ for (const viewport of [
       await openSpeedSelector(page);
       await selectSpeed(page, "Fast");
       const daybreak = page.getByRole("button", { name: /^(Daybreak: .+|Select Daybreak)$/ });
+      await expect(daybreak).toBeVisible();
+      await expectBlue();
       await daybreak.click();
       await expect(page.getByRole("button", { name: "Standard", exact: true })).toBeVisible();
       await expect(page.getByText("Daybreak Red")).toHaveCount(0);
