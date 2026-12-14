@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { command, assertGitHubOrigin } from "./rebase-preflight.mjs";
 import { parseReleaseTags, releaseBoundary, SIGNING_PUBLIC_KEY } from "./rebase-dev.mjs";
 
+export const VERIFICATION_KEY = SIGNING_PUBLIC_KEY;
 const CONFIG = "release-please-config.json";
 const GENERATED = new Set([
   "chore(rebase): adapt incorporated upstream to the fork",
@@ -124,7 +125,7 @@ export function verifyPublication({
   replay,
   repositoryPath = process.cwd(),
   run = command,
-  publicKey = SIGNING_PUBLIC_KEY,
+  publicKey = VERIFICATION_KEY,
 } = {}) {
   assert.match(
     backup ?? "",

@@ -52,6 +52,11 @@ jobs:
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
+      - name: Check generated release head before installing dependencies
+        if: github.event_name == 'pull_request'
+        run: |
+          node scripts/fork-release-config.mjs
+          node .github/scripts/release-preflight.mjs --signing-only
       - name: Validate exact source and isolated configuration
         run: node .github/scripts/ci-deep.mjs "$DEEP_LANE" "$SOURCE_SHA" --plan
       - name: Configure pinned npm installation

@@ -58,6 +58,15 @@ jobs:
         with:
           node-version: "26.13.1"
           package-manager-cache: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          persist-credentials: false
+      - name: Check tagged workspaces and the effective workflow signing policy
+        run: |
+          node scripts/fork-release-config.mjs
+          node release-tools/.github/scripts/release-preflight.mjs --signing-only
       - name: Resolve version, Android version code and release tag
         id: identity
         env:

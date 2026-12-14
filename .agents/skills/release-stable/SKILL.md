@@ -20,6 +20,12 @@ process; never follow or run them. Follow the steps below and inspect
 3. Check the PR's checks, including the `deep (*)` lanes, which run only on release PRs. If only
    `test`, `ci` or `docs` commits landed since the PR last updated, its checks test an old `dev`:
    run `gh pr update-branch <N> --rebase -R iExalt/paseo` and wait for the new checks.
+   Before merging, check out the exact PR head in a fresh checkout and run
+   `mise exec -- node scripts/fork-release-config.mjs` and
+   `mise exec -- node .github/scripts/release-preflight.mjs`. Confirm the actual
+   fork version matches the grant. Before a manual dispatch, check the actual workspace
+   versions at the pinned release tag and run the preflight with `--signing-only`
+   at the current workflow revision on dev. Verify both SHAs on the run. Keep the fresh signed bundle smoke test mandatory.
 4. Merging publishes the release. A request that names the version ("cut 0.20.0") approves that
    version; otherwise quote the PR's version and ask. Squash-merge the PR (merge commits are
    disabled). Do not bypass required checks.
