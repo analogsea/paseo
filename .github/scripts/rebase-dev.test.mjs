@@ -37,6 +37,7 @@ import {
   publishRebase,
   rebaseDev,
   releaseBoundary,
+  SIGNING_PUBLIC_KEY,
   validateRebase,
 } from "./rebase-dev.mjs";
 
@@ -1998,11 +1999,30 @@ test("publication entry point verifies real pinned signatures and exact GitHub r
     publicKey: testSigningPublicKey,
   };
   assert.equal(verifyPublication(options).pinnedSignatures, 2);
+  let defaultSigners;
   assert.throws(
     () =>
       verifyPublication({
         ...options,
-        publicKey: readFileSync(`${wrongSigningKeyPath}.pub`, "utf8"),
+        publicKey: undefined,
+        run(file, args, runOptions) {
+          if (file === "git" && args.includes("verify-commit")) {
+            const prefix = "gpg.ssh.allowedSignersFile=";
+            const setting = args.find((arg) => arg.startsWith(prefix));
+            assert.ok(setting, "Signature verification must use the pinned allowed-signers file");
+            defaultSigners = readFileSync(setting.slice(prefix.length), "utf8");
+          }
+          return run(file, args, runOptions);
+        },
+      }),
+    /verify-commit/,
+  );
+  assert.equal(defaultSigners, `* ${SIGNING_PUBLIC_KEY}\n`);
+  assert.throws(
+    () =>
+      verifyPublication({
+        ...options,
+        publicKey: readFileSync(`${wrongSigningKeyPath}.pub`, "utf8").trim(),
       }),
     /verify-commit/,
   );

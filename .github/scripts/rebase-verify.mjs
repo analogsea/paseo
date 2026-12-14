@@ -4,10 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { command, assertGitHubOrigin } from "./rebase-preflight.mjs";
-import { parseReleaseTags, releaseBoundary } from "./rebase-dev.mjs";
+import { parseReleaseTags, releaseBoundary, SIGNING_PUBLIC_KEY } from "./rebase-dev.mjs";
 
-const PRODUCTION_KEY =
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEScQeKzAdwWjNsrJ7xQNq2BAKGSkXP6FPbBD7PZrM9J";
 const CONFIG = "release-please-config.json";
 const GENERATED = new Set([
   "chore(rebase): adapt incorporated upstream to the fork",
@@ -126,7 +124,7 @@ export function verifyPublication({
   replay,
   repositoryPath = process.cwd(),
   run = command,
-  publicKey = PRODUCTION_KEY,
+  publicKey = SIGNING_PUBLIC_KEY,
 } = {}) {
   assert.match(
     backup ?? "",

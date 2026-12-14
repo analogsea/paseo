@@ -39,7 +39,7 @@ const SIGNING_EMAIL = "cman101202@gmail.com";
 const SIGNING_EMAILS = new Set([SIGNING_EMAIL]);
 // GitHub's web merges commit as GitHub and carry GitHub's signature, which no replay can keep.
 const WEB_FLOW_EMAIL = "noreply@github.com";
-const SIGNING_PUBLIC_KEY =
+export const SIGNING_PUBLIC_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILWi0rl4yGSodMVLQy3l1re6OOnU+TZ6zU4ArBpvfB5w";
 
 // Commits and rebases start detached auto-maintenance, whose rerere-gc task takes
