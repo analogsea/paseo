@@ -203,7 +203,11 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/
+            /nix/paseo-macos-codesign.pem
+            /packages/desktop/build/entitlements.mac*.plist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-sign-input
@@ -241,9 +245,11 @@ jobs:
       CI: "true"
       LEFTHOOK: "0"
     steps:
+      # Test with the signer's policy. SOURCE_SHA below still binds the
+      # downloaded closure to the resolved release source on a redispatch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve.outputs.sha }}
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

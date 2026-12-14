@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +18,18 @@ import { resolveDesktopInstallation } from "../features/nix-managed-install.js";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const requireFromTest = createRequire(import.meta.url);
+const personalSigningPolicy = requireFromTest(
+  join(packageRoot, "../../.github/scripts/release-mac-signing-policy.cjs"),
+) as {
+  personalCertificateSha1(): string;
+  signPersonalRuntimeBundles(options: {
+    appPath: string;
+    pin: string;
+    keychain: string;
+    work: string;
+    invoke(command: string, args: string[]): void;
+  }): void;
+};
 
 function parseBooleanEntitlementKeys(plistPath: string): string[] {
   const xml = readFileSync(plistPath, "utf8");
@@ -28,6 +41,19 @@ function parseBooleanEntitlementKeys(plistPath: string): string[] {
     }
   }
   return keys.sort();
+}
+
+function convertFixtureEntitlements(xml: string): string {
+  const pattern =
+    /<key>([^<]+)<\/key>\s*(?:<(true|false)\/>|<array><string>([^<]+)<\/string><\/array>)/g;
+  return JSON.stringify(
+    Object.fromEntries(
+      Array.from(xml.matchAll(pattern), ([, key, boolean, item]) => [
+        key,
+        boolean ? boolean === "true" : [item],
+      ]),
+    ),
+  );
 }
 
 function writeExecutable(filePath: string, contents: string): void {
@@ -409,6 +435,74 @@ describe("desktop packaging", () => {
     expect(masReceived).toEqual([masOpts]);
   });
 
+  it("signs only the five runtime bundles with the pinned personal profile and seals the outer app last", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "paseo-personal-signing-test-")));
+    try {
+      const appPath = join(work, "Paseo.app");
+      const helpers = ["", " (GPU)", " (Renderer)", " (Plugin)"].map((suffix) =>
+        join(appPath, "Contents", "Frameworks", `Paseo Helper${suffix}.app`),
+      );
+      for (const helper of helpers) mkdirSync(helper, { recursive: true });
+      const pin = personalSigningPolicy.personalCertificateSha1();
+      const keychain = join(work, "not-a-real-keychain");
+      const calls: Array<{ command: string; args: string[] }> = [];
+      const invoke = (command: string, args: string[]) => {
+        calls.push({ command, args });
+      };
+      expect(() =>
+        personalSigningPolicy.signPersonalRuntimeBundles({
+          appPath,
+          pin: "d".repeat(40),
+          keychain,
+          work,
+          invoke,
+        }),
+      ).toThrow(/Expected the pinned personal macOS release certificate/);
+      expect(calls).toEqual([]);
+
+      personalSigningPolicy.signPersonalRuntimeBundles({ appPath, pin, keychain, work, invoke });
+
+      const mainPlist = join(work, "personal-main.plist");
+      const inheritPlist = join(work, "personal-inherit.plist");
+      const pluginPlist = resolve(packageRoot, "build", "entitlements.mac.plugin.plist");
+      const libraryException = "Add :com.apple.security.cs.disable-library-validation bool true";
+      expect(calls.slice(0, 2)).toEqual(
+        [mainPlist, inheritPlist].map((plist) => ({
+          command: "/usr/libexec/PlistBuddy",
+          args: ["-c", libraryException, plist],
+        })),
+      );
+      const plists = [inheritPlist, inheritPlist, inheritPlist, pluginPlist, mainPlist];
+      expect(calls.slice(2)).toEqual(
+        [...helpers, appPath].map((bundle, index) => ({
+          command: "/usr/bin/codesign",
+          args: [
+            "--force",
+            "--keychain",
+            keychain,
+            "--sign",
+            pin,
+            "--timestamp=none",
+            "--options",
+            "runtime",
+            "--entitlements",
+            plists[index],
+            bundle,
+          ],
+        })),
+      );
+      expect(parseBooleanEntitlementKeys(mainPlist)).toEqual([
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.device.audio-input",
+      ]);
+      expect(parseBooleanEntitlementKeys(inheritPlist)).toEqual([
+        "com.apple.security.cs.allow-jit",
+      ]);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("verifies signed macOS entitlements and live ad-hoc addon dlopen behavior in packaged smoke", () => {
     const smoke = requireFromTest(join(packageRoot, "e2e", "packaged-app-smoke.js")) as {
       assertDarwinSigningAndLibraryValidation: (
@@ -416,6 +510,7 @@ describe("desktop packaging", () => {
         deps?: {
           platform?: NodeJS.Platform;
           arch?: string;
+          pinnedPersonalCertificateSha1?: string;
           log?: (message: string) => void;
           spawnSync?: (
             command: string,
@@ -494,6 +589,7 @@ describe("desktop packaging", () => {
         sipEnabled?: boolean;
         missingRuntimeFlagFor?: string;
         entitlementsOverride?: Map<string, string>;
+        wrongCertificateFor?: string;
       }) => {
         const map = overrides?.entitlementsOverride ?? entitlementsByPath;
         const sipStatusLine = `System Integrity Protection status: ${overrides?.sipEnabled === false ? "disabled" : "enabled"}.\n`;
@@ -503,8 +599,23 @@ describe("desktop packaging", () => {
           stderr:
             "Error: dlopen(pty.node): code signature not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs",
         };
-        return (command: string, args: string[]) => {
+        return (command: string, args: string[], options?: Record<string, unknown>) => {
           invocations.push({ command, args });
+          if (command === "/usr/bin/plutil") {
+            expect(args).toEqual(["-convert", "json", "-o", "-", "--", "-"]);
+            expect(typeof options?.input).toBe("string");
+            return {
+              status: 0,
+              stdout: convertFixtureEntitlements(String(options?.input)),
+              stderr: "",
+            };
+          }
+          if (command === "/usr/bin/codesign" && args[0] === "--verify") {
+            if (args.at(-1) === overrides?.wrongCertificateFor) {
+              return { status: 1, stdout: "", stderr: "certificate requirement failed" };
+            }
+            return { status: 0, stdout: "", stderr: "" };
+          }
           if (command === "codesign") {
             if (args[0] === "-d" && args[1] === "-v") {
               const flags =
@@ -534,7 +645,98 @@ describe("desktop packaging", () => {
       };
 
       const addonLoadedResult = { status: 0, stdout: "fork,open,process,resize\n", stderr: "" };
+      const certificateSha1 = personalSigningPolicy.personalCertificateSha1();
+      const personalEntitlements = new Map(
+        [...entitlementsByPath].map(([bundle, xml]) => [
+          bundle,
+          bundle.endsWith(" Helper (Plugin).app")
+            ? xml
+            : xml.replace(
+                "</dict>",
+                "<key>com.apple.security.cs.disable-library-validation</key><true/></dict>",
+              ),
+        ]),
+      );
+      const personalProfile = {
+        platform: "darwin" as const,
+        arch: "arm64",
+        log: () => {},
+        pinnedPersonalCertificateSha1: certificateSha1,
+      };
+      smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+        ...personalProfile,
+        spawnSync: createFakeSpawn({
+          entitlementsOverride: personalEntitlements,
+          genericHelperResult: addonLoadedResult,
+        }),
+      });
+      const verifyInvocations = invocations.filter(
+        ({ command }) => command === "/usr/bin/codesign",
+      );
+      expect(verifyInvocations).toHaveLength(5);
+      expect(verifyInvocations.map(({ args }) => args.at(-1)).sort()).toEqual(
+        [...personalEntitlements.keys()].sort(),
+      );
+      for (const { args } of verifyInvocations) {
+        expect(args).toContain(`-R=certificate leaf = H"${certificateSha1}"`);
+      }
 
+      const unexpectedEntitlements = new Map(personalEntitlements);
+      unexpectedEntitlements.set(
+        appPath,
+        personalEntitlements
+          .get(appPath)!
+          .replace(
+            "</dict>",
+            "<key>com.apple.security.temporary-exception.files.absolute-path.read-write</key><array><string>/tmp/fixture</string></array></dict>",
+          ),
+      );
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          ...personalProfile,
+          spawnSync: createFakeSpawn({
+            entitlementsOverride: unexpectedEntitlements,
+            genericHelperResult: addonLoadedResult,
+          }),
+        }),
+      ).toThrow(/Unexpected macOS entitlement value on Paseo\.app/);
+
+      const gpuHelper = join(appPath, "Contents", "Frameworks", "Paseo Helper (GPU).app");
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          ...personalProfile,
+          spawnSync: createFakeSpawn({
+            entitlementsOverride: personalEntitlements,
+            wrongCertificateFor: gpuHelper,
+          }),
+        }),
+      ).toThrow(/Unexpected macOS signing identity on .* Helper \(GPU\)\.app/);
+
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          ...personalProfile,
+          pinnedPersonalCertificateSha1: "d".repeat(40),
+          spawnSync: createFakeSpawn({ entitlementsOverride: personalEntitlements }),
+        }),
+      ).toThrow(/Expected the pinned personal macOS release certificate/);
+
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          ...personalProfile,
+          spawnSync: createFakeSpawn({ entitlementsOverride: personalEntitlements }),
+        }),
+      ).toThrow(/generic Helper to dlopen the ad-hoc-signed addon/);
+
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          platform: "darwin",
+          arch: "arm64",
+          log: () => {},
+          spawnSync: createFakeSpawn({ entitlementsOverride: personalEntitlements }),
+        }),
+      ).toThrow(/Unexpected macOS entitlements on Paseo\.app/);
+
+      invocations.length = 0;
       smoke.assertDarwinSigningAndLibraryValidation(appPath, {
         platform: "darwin",
         arch: "arm64",

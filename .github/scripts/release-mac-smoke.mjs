@@ -48,6 +48,7 @@ import {
   MAC_DELTA_TRANSITION_TARGET,
 } from "./release-mac-index.mjs";
 import { releaseAssets } from "./release-assets.mjs";
+import signingPolicy from "./release-mac-signing-policy.cjs";
 
 const trustOnlyRelease = [
   "--option",
@@ -170,8 +171,8 @@ export async function smokeBaselineTag(
 }
 
 // Install the signed baseline through the updater's full path.
-async function seedPreviousRelease(scratch, version) {
-  const tag = await smokeBaselineTag(version);
+async function seedPreviousRelease(scratch, version, releases) {
+  const tag = await smokeBaselineTag(version, releases);
   const { manifest } = await verifiedReleaseForTag(tag);
   const artifact = macArtifact(manifest);
   const file = join(scratch, artifact.name);
@@ -207,11 +208,12 @@ export async function stageThroughIndex({
   outputPath,
   closure,
   publish,
+  releases,
 }) {
   const warn = (message) => console.log(`::warning::${message}`);
   let base = null;
   try {
-    base = await seedPreviousRelease(scratch, version);
+    base = await seedPreviousRelease(scratch, version, releases);
   } catch (error) {
     if (!publish || version === MAC_DELTA_TRANSITION_TARGET) throw error;
     warn(`Could not install the previous release: ${error.message}`);
@@ -407,7 +409,15 @@ export function assertReleaseKeyOnly(outputPaths, closure) {
 
 async function main() {
   const [directory] = process.argv.slice(2);
-  const { VERSION: version, SOURCE_SHA: sourceSha, OUTPUT_PATH: outputPath } = process.env;
+  const {
+    VERSION: version,
+    SOURCE_SHA: sourceSha,
+    OUTPUT_PATH: outputPath,
+    GITHUB_REPOSITORY: repository,
+    GH_TOKEN: githubToken,
+  } = process.env;
+  // Only the HTTPS release listing needs this credential. Child processes do not inherit it.
+  delete process.env.GH_TOKEN;
   assert.equal(process.platform, "darwin");
   const closureBytes = await readFile(join(directory, releaseAssets(version).macClosure));
   const closure = validateNixArtifactClosure(
@@ -432,15 +442,19 @@ async function main() {
     outputPath,
     closure,
     publish: process.env.PUBLISH === "true",
+    releases: () => listReleases(repository, githubToken),
   });
   assertReleaseKeyOnly([outputPath], closure.closure);
 
   const storeApp = join(outputPath, "Applications", "Paseo.app");
   assertPaseoSignature(storeApp);
   validateSignedApp(closure.signedApp, version);
+  const pinnedPersonalCertificateSha1 = signingPolicy.personalCertificateSha1();
+  assert.equal(closure.signedApp.certificateSha1, pinnedPersonalCertificateSha1);
   const signedApp = archiveApp(join(directory, closure.signedApp.name), closure.signedApp);
   const app = join(scratch, "Paseo.app");
   await installAppCopy(storeApp, app, { signedApp });
+  signingPolicy.verifyPersonalRuntimeBundles(app, pinnedPersonalCertificateSha1);
   const cliVersion = run(
     join(app, "Contents/Resources/bin/paseo"),
     ["--version"],
@@ -466,7 +480,7 @@ async function main() {
   const require = createRequire(import.meta.url);
   const { smokePackagedDesktopApp } = require("../../packages/desktop/e2e/packaged-app-smoke.js");
   // Writes its artifacts to PASEO_DESKTOP_SMOKE_ARTIFACT_DIR as well.
-  await smokePackagedDesktopApp({ appPath: app });
+  await smokePackagedDesktopApp({ appPath: app, pinnedPersonalCertificateSha1 });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

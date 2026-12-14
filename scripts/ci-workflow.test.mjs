@@ -468,8 +468,17 @@ test("macOS seeds the decoder with workflow tooling before building the tagged s
 test("the macOS smoke imports the artifact without building candidate store paths", () => {
   const release = load(readFileSync(new URL(".github/workflows/release.yml", repoRoot), "utf8"));
   const smoke = release.jobs["macos-smoke"];
+  const signer = release.jobs["macos-sign"];
+  for (const job of [signer, smoke]) {
+    const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkout.with.ref, "${{ github.workflow_sha }}");
+    assert.equal(checkout.with["persist-credentials"], false);
+  }
+  const probe = smoke.steps.find((step) => step.run?.includes("release-mac-smoke.mjs"));
+  assert.equal(probe.env.SOURCE_SHA, "${{ needs.resolve.outputs.sha }}");
+  assert.equal(probe.env.OUTPUT_PATH, "${{ needs.macos-build.outputs.output_path }}");
   assert.equal(
-    smoke.steps.find((step) => /release-mac-smoke\.mjs/.test(step.run ?? ""))?.run,
+    probe.run,
     'node .github/scripts/release-mac-smoke.mjs "$RUNNER_TEMP/paseo-release-macos"',
   );
   for (const step of smoke.steps) {

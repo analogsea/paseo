@@ -7,6 +7,8 @@ umask 077
 : "${PASEO_MACOS_SIGNING_PASSWORD:?missing import password}"
 [[ "${PASEO_MACOS_CERT_SHA1:?missing certificate pin}" =~ ^[0-9A-Fa-f]{40}$ ]]
 pin=$(tr '[:upper:]' '[:lower:]' <<< "$PASEO_MACOS_CERT_SHA1")
+policy="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release-mac-signing-policy.cjs"
+node "$policy" check-pin "$pin"
 dir="$RUNNER_TEMP/paseo-release-macos"
 name="paseo-$VERSION-macos-arm64-app.zip"
 inventory="$dir/paseo-$VERSION-macos-arm64-nix-desktop.json"
@@ -48,10 +50,12 @@ app="$work/Paseo.app"
 chmod -R u+w "$app"
 requirement="identifier \"sh.paseo.desktop\" and certificate leaf = H\"$pin\""
 /usr/bin/codesign --force --deep --keychain "$keychain" --sign "$pin" --timestamp=none "$app"
+node "$policy" sign "$pin" "$app" "$keychain" "$work"
 /usr/bin/codesign --verify --deep --strict "-R=$requirement" "$app"
 /usr/bin/ditto -c -k --keepParent --norsrc "$app" "$work/$name"
 /usr/bin/ditto -x -k "$work/$name" "$work/unpacked"
 /usr/bin/codesign --verify --deep --strict "-R=$requirement" "$work/unpacked/Paseo.app"
+node "$policy" verify "$pin" "$work/unpacked/Paseo.app"
 jq -e --arg output "$OUTPUT_PATH" '.outputPath == $output' "$work/unpacked/Paseo.app/Contents/Resources/paseo-nix-managed.json" >/dev/null
 jq --arg name "$name" --arg sha "$(shasum -a 256 "$work/$name" | cut -d' ' -f1)" \
   --argjson bytes "$(stat -f %z "$work/$name")" --arg pin "$pin" \

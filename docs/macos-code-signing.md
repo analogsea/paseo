@@ -28,6 +28,25 @@ codesign --verify --deep --strict /Applications/Paseo.app
 codesign -d -r- /Applications/Paseo.app
 ```
 
+## Hardened Runtime
+
+The personal certificate has no Apple Team ID. The app and its four Electron
+helpers need to load the bundled Electron framework, so CI signs each with
+Hardened Runtime and disables library validation for those five processes.
+They can load native libraries from other sources, including untrusted ones.
+Only the Plugin helper can use unsigned executable memory. Only the main app
+gets the microphone entitlement.
+
+The release smoke test checks the pinned certificate, runtime flag and exact
+entitlements on each bundle. It exercises native add-on loading in both the
+Plugin and generic helpers. Other builds retain the upstream check that the
+generic helper rejects an ad hoc signed add-on when System Integrity
+Protection is enabled.
+
+On a redispatch, the signer and smoke test come from the workflow commit.
+The build and the source revision checked against the closure inventory
+still come from the release tag.
+
 ## Rollback
 
 The updater caches the signed archive alongside the verified receipt for each
