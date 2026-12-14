@@ -237,6 +237,16 @@
         },
         {
           "type": "json",
+          "path": "packages/workflows/package.json",
+          "jsonpath": "$[\"version\"]"
+        },
+        {
+          "type": "json",
+          "path": "package-lock.json",
+          "jsonpath": "$[\"packages\"][\"packages/workflows\"][\"version\"]"
+        },
+        {
+          "type": "json",
           "path": "packages/website/package.json",
           "jsonpath": "$[\"version\"]"
         },

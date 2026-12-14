@@ -40,6 +40,32 @@ test("authoritative fork metadata matches every workspace, internal dependency a
   assert.throws(() => assertForkReleasePreserved(before, after, after.config.upstreamBase));
 });
 
+test("release-please updates each lockstep workspace version and lock entry", async () => {
+  const { workspaces } = await inspectForkRelease(read);
+  const config = JSON.parse(await read("release-please-config.json"));
+  const release = config.packages["."];
+  // The Node updater owns the root manifest and top-level lockfile version.
+  assert.equal(release["release-type"], "node");
+  const extraFiles = release["extra-files"];
+  const assertUpdatesVersion = (path, jsonpath) => {
+    const updates = extraFiles.filter(
+      (file) => file.type === "json" && file.path === path && file.jsonpath === jsonpath,
+    );
+    assert.equal(updates.length, 1, `Expected one release-please updater for ${path} ${jsonpath}`);
+  };
+
+  assertUpdatesVersion(FORK_CONFIG_PATH, '$["version"]');
+  for (const directory of workspaces) {
+    assertUpdatesVersion(`${directory}/package.json`, '$["version"]');
+  }
+  for (const directory of ["", ...workspaces]) {
+    assertUpdatesVersion(
+      "package-lock.json",
+      `$["packages"][${JSON.stringify(directory)}]["version"]`,
+    );
+  }
+});
+
 test("only the pinned Markdown migration can add its private lockstep workspace", async () => {
   const upstream = "518e58cd639f01f63da35544bce3eff5123b10ee";
   const directory = "packages/react-native-enriched-markdown";
