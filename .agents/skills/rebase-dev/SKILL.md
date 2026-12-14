@@ -248,6 +248,15 @@ misses generated `.artifacts/diff-subscription/` files. Do not ignore a new dirt
 path globally; identify its writer and fix the owning rule or producer. Check
 newer upstream fixes before treating a failed test as an unexplained flake.
 
+For every failure in a job that ran, keep the failing log, inputs and command.
+Before advancing, reproduce it, demonstrate the regression fails before repair
+and passes afterward, then pass the required suite. A passing retry alone leaves
+the failure open. Use fake clocks for timer behavior and explicit readiness
+signals for races. Keep actual performance measurements under controlled load.
+For offline prime, exercise the invocation with unrelated module imports blocked.
+For failed worktree creation, hold setup open until abort and verify the checkout
+disappears while sibling worktrees survive. Track runner allocation separately.
+
 Reassess scope and forecast after the first validate-only result. Two failed
 validate-only attempts require a whole-procedure dependency walk before a third.
 A green run proves production signing, replay and validation. It does not exercise

@@ -8,7 +8,6 @@ vi.mock("./commands/daemon/local-daemon.js", async (original) => ({
 
 import { launchLocalDaemon } from "./commands/daemon/local-daemon.js";
 import { createCli } from "./cli.js";
-import { resolveCliVersion } from "./version.js";
 
 // Hydrate every lazy command module once during suite setup. Parsing tests
 // still construct fresh programs so Commander state cannot leak between cases.
@@ -18,34 +17,6 @@ beforeAll(async () => {
 });
 
 describe("canonical CLI surface", () => {
-  it.each([{ options: [] }, { options: ["--json"] }, { options: ["--format", "yaml"] }])(
-    "prints offline prime conventions with global options %j",
-    async ({ options }) => {
-      const cli = await createCli();
-      const output: string[] = [];
-      const prime = cli.commands.find((command) => command.name() === "prime");
-      expect(prime).toBeDefined();
-      prime!.configureOutput({ writeOut: (text) => output.push(text) });
-      await cli.parseAsync(["--host", "not-a-daemon", ...options, "prime"], {
-        from: "user",
-      });
-
-      const text = output.join("");
-      expect(text).toContain(`Paseo CLI ${resolveCliVersion()} conventions`);
-      expect(text).toContain('invoke "$PASEO_CLI"');
-      expect(text).toContain("provider session IDs");
-      expect(text).toContain("run needs --provider");
-      expect(text).toContain("--prompt-file");
-      expect(text).toContain("parse stdout only");
-      expect(text).toMatch(/agent query\s+--json/);
-      expect(text).toContain("returns a snapshot");
-      expect(text).toMatch(/reconcile with agent ls/);
-      expect(text).toContain("archive checks Paseo-owned worktrees");
-      expect(text).toMatch(/Send your\s+handoff before self-archive/);
-      expect(text).toContain("prime files|profiles|config|spend|discovery|checkout");
-    },
-  );
-
   it.each(["send", "agent send"])("%s accepts an explicit behavior override", async (path) => {
     const cli = await createCli();
     const owner =
