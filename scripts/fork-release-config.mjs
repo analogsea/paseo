@@ -6,6 +6,8 @@ import { forkAndroidVersionCode } from "./fork-version.mjs";
 
 export const FORK_CONFIG_PATH = ".github/fork-release.json";
 export const FORK_CHANGELOG_PATH = "CHANGELOG.fork.md";
+const workflowsWorkspace = "packages/workflows";
+const workflowsMigrationTarget = "f65f2670bf0a906601958828715d15746fc71492";
 const markdownWorkspace = "packages/react-native-enriched-markdown";
 const markdownMigrationBase = "0273b6b614bac623168d03e7f89f9e161274b468";
 const markdownMigrationTarget = "518e58cd639f01f63da35544bce3eff5123b10ee";
@@ -37,6 +39,9 @@ export async function inspectForkRelease(read) {
   for (const directory of root.workspaces) {
     assert.match(directory, /^(?:packages\/[a-z0-9-]+|plugins)$/);
     const manifest = JSON.parse(await read(`${directory}/package.json`));
+    if (directory === workflowsWorkspace) {
+      assert.equal(manifest.name, "@getpaseo/workflows", "Workflow workspace identity differs");
+    }
     if (directory === markdownWorkspace) {
       assert.equal(
         manifest.name,
@@ -99,13 +104,18 @@ export function assertForkReleasePreserved(
     migrationTarget === markdownMigrationTarget &&
     !before.workspaces.includes(markdownWorkspace) &&
     after.workspaces.includes(markdownWorkspace);
-  assert.deepEqual(
-    addsVendoredMarkdown
-      ? after.workspaces.filter((directory) => directory !== markdownWorkspace)
-      : after.workspaces,
-    before.workspaces,
-    "Rebase changed release workspace membership",
-  );
+  const addsWorkflows =
+    before.config.upstreamBase === markdownMigrationTarget &&
+    migrationTarget === workflowsMigrationTarget &&
+    !before.workspaces.includes(workflowsWorkspace) &&
+    after.workspaces.at(-1) === workflowsWorkspace;
+  let existing = after.workspaces;
+  if (addsVendoredMarkdown) {
+    existing = existing.filter((directory) => directory !== markdownWorkspace);
+  } else if (addsWorkflows) {
+    existing = existing.slice(0, -1);
+  }
+  assert.deepEqual(existing, before.workspaces, "Rebase changed release workspace membership");
   assert.equal(after.changelog, before.changelog, "Rebase changed fork changelog history");
 }
 

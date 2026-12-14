@@ -229,6 +229,13 @@ export async function importResolutions(repositoryPath, resolutionSha) {
   return pairs.size;
 }
 
+function matchesResolutionStages(action, shape) {
+  if (action === "take-pick") return shape === "1,2,3";
+  if (action === "keep") return ["2", "3"].includes(shape);
+  // Rename conflicts leave one stage per path. Modify/delete also leaves the base.
+  return action === "delete" && ["1,2", "1,3", "1", "2", "3"].includes(shape);
+}
+
 export function parseDeletionResolutions(text) {
   const records = JSON.parse(text);
   if (!Array.isArray(records)) throw new Error("Deletion resolutions must be an array");
@@ -236,19 +243,12 @@ export function parseDeletionResolutions(text) {
   for (const record of records) {
     const action = record?.action ?? "delete";
     const shape = record?.stages?.map?.((entry) => entry?.stage).join();
-    // A delete/modify conflict leaves stage 1 and one side. A rename/rename conflict leaves
-    // each name at a single stage: delete the base and the losing name, keep the winner.
-    const validShape =
-      action === "keep"
-        ? ["2", "3"].includes(shape)
-        : ["1,2", "1,3", "1", "2", "3"].includes(shape);
     if (
       !record ||
       !["commit,path,stages,upstream", "action,commit,path,stages,upstream"].includes(
         Object.keys(record).sort().join(),
       ) ||
-      !["delete", "keep"].includes(action) ||
-      !validShape ||
+      !matchesResolutionStages(action, shape) ||
       !/^[0-9a-f]{40}$/.test(record.commit) ||
       !/^[0-9a-f]{40}$/.test(record.upstream) ||
       typeof record.path !== "string" ||
@@ -263,6 +263,7 @@ export function parseDeletionResolutions(text) {
         (entry) =>
           !entry ||
           Object.keys(entry).sort().join() !== "mode,oid,stage" ||
+          !Number.isInteger(entry.stage) ||
           entry.mode !== "100644" ||
           !/^[0-9a-f]{40}$/.test(entry.oid),
       )
@@ -296,8 +297,8 @@ async function applyDeletionResolutions(repositoryPath, records, upstream) {
     if (actual !== expected) throw new Error(`Deletion resolution index mismatch: ${record.path}`);
   }
   for (const { action, path, stages } of matching) {
-    if (action === "keep") {
-      const [{ mode, oid }] = stages;
+    if (action === "keep" || action === "take-pick") {
+      const { mode, oid } = stages[action === "keep" ? 0 : 2];
       await gitChecked(repositoryPath, ["update-index", "--cacheinfo", `${mode},${oid},${path}`]);
       await gitChecked(repositoryPath, ["checkout", "--", path]);
     } else {

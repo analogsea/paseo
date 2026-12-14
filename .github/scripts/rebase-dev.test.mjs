@@ -572,6 +572,18 @@ test("deletion records reject unsafe paths, modes, duplicate keys and non-deleti
     );
   }
   const [base, fork] = record.stages;
+  const current = { ...base, oid: "e".repeat(40), stage: 2 };
+  const pick = { ...record, action: "take-pick", stages: [base, current, fork] };
+  assert.deepEqual(parseDeletionResolutions(JSON.stringify([pick])), [pick]);
+  for (const stages of [
+    [base, fork],
+    [current, fork],
+    [base, fork, current],
+    [base, current, { ...fork, mode: "120000" }],
+    [base, current, { ...fork, stage: "3" }],
+  ]) {
+    assert.throws(() => parseDeletionResolutions(JSON.stringify([{ ...pick, stages }])), /Invalid/);
+  }
   for (const accepted of [
     { ...record, stages: [base] },
     { ...record, stages: [fork] },
