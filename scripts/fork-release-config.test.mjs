@@ -154,3 +154,51 @@ test("only the pinned workflow migration appends the single workflows workspace"
     );
   }
 });
+
+test("release preflight catches stale workspace bumps before opening a PR", async () => {
+  const { rehearseBump } = await import("../.github/scripts/release-preflight.mjs");
+  await rehearseBump();
+  for (const path of ["packages/workflows/package.json", "package-lock.json"]) {
+    const config = JSON.parse(await read("release-please-config.json"));
+    const pkg = config.packages["."];
+    pkg["extra-files"] = pkg["extra-files"].filter(
+      (file) =>
+        file.path !== path ||
+        (path === "package-lock.json" && !file.jsonpath.includes("packages/workflows")),
+    );
+    await assert.rejects(rehearseBump(config), /workflows .*version differs/);
+  }
+});
+
+test("compare actual signing arguments against the smoke requirements", async () => {
+  const { checkSigning } = await import("../.github/scripts/release-preflight.mjs");
+  const policy = (await import("../.github/scripts/release-mac-signing-policy.cjs")).default;
+  checkSigning();
+  for (const missing of ["runtime", "library"]) {
+    assert.throws(
+      () =>
+        checkSigning((options) =>
+          policy.signPersonalRuntimeBundles({
+            ...options,
+            invoke(command, args) {
+              if (missing === "library" && command.endsWith("/PlistBuddy")) return;
+              options.invoke(
+                command,
+                missing === "runtime" ? args.toSpliced(args.indexOf("runtime"), 1) : args,
+              );
+            },
+          }),
+        ),
+      /Hardened Runtime|Signing entitlements differ/,
+    );
+  }
+});
+
+test("production preflight binds the frozen signer to the verification key", async () => {
+  const { checkSigningPin } = await import("../.github/scripts/rebase-preflight.mjs");
+  const { VERIFICATION_KEY } = await import("../.github/scripts/rebase-verify.mjs");
+  const source = await read(".github/scripts/rebase-dev.mjs");
+  checkSigningPin(source, VERIFICATION_KEY);
+  assert.throws(() => checkSigningPin(source, VERIFICATION_KEY + "x"), /differs/);
+  assert.throws(() => checkSigningPin("", VERIFICATION_KEY), /single frozen/);
+});

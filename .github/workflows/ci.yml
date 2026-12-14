@@ -30,6 +30,17 @@ jobs:
           node-version: "26.13.1"
           architecture: x64
           package-manager-cache: false
+      - name: Check generated release head before planning lanes
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--branches--')
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eo pipefail
+          preview=$(mktemp -d)
+          git archive "$HEAD_SHA" | tar -x -C "$preview"
+          cd "$preview"
+          node scripts/fork-release-config.mjs
+          node .github/scripts/release-preflight.mjs --signing-only
       - id: plan
         name: Plan checks
         env:

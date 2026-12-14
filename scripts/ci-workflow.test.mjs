@@ -870,3 +870,39 @@ if [ "$GH_PARTIAL_FAILURE" = 1 ]; then exit 7; fi
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("check the proposed bump and Mac signing before release-please can open a PR", () => {
+  const { steps } = load(
+    readFileSync(new URL(".github/workflows/release-please.yml", repoRoot), "utf8"),
+  ).jobs["release-please"];
+  const guard = steps.findIndex(
+    (step) => step.run === "node .github/scripts/release-preflight.mjs",
+  );
+  assert.ok(guard >= 0 && guard < steps.findIndex((step) => step.id === "token"));
+  assert.ok(guard < steps.findIndex((step) => step.id === "release"));
+  assert.ok(!steps[guard].if && !steps[guard]["continue-on-error"]);
+});
+
+test("generated release inputs are checked before expensive verification and on redispatch", () => {
+  const workflow = (name) =>
+    load(readFileSync(new URL(".github/workflows/" + name + ".yml", repoRoot), "utf8")).jobs;
+  const plan = workflow("ci").plan.steps;
+  const deep = workflow("ci-deep").browser.steps;
+  const resolve = workflow("release").resolve.steps;
+  for (const [steps, boundary] of [
+    [plan, "plan"],
+    [deep, "modules"],
+    [resolve, "identity"],
+  ]) {
+    const gate = steps.findIndex((step) =>
+      step.run?.includes("node scripts/fork-release-config.mjs"),
+    );
+    assert.ok(gate >= 0 && gate < steps.findIndex((step) => step.id === boundary));
+    assert.match(steps[gate].run, /release-preflight.mjs --signing-only/);
+  }
+  assert.equal(
+    resolve.find((step) => step.with?.path === "release-tools").with.ref,
+    "${{ github.workflow_sha }}",
+  );
+  assert.ok(workflow("release-please").dispatch.steps.at(-2).run.includes("--signing-only"));
+});

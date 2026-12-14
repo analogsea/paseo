@@ -211,6 +211,14 @@ export async function assertHostedRoutine({
   return `${routineRun} at ${head}, tree ${tree}`;
 }
 
+export function checkSigningPin(source, verifier) {
+  const pins = [
+    ...source.matchAll(/^export const SIGNING_PUBLIC_KEY =\s*"(ssh-ed25519 [A-Za-z0-9+/=]+)";/gm),
+  ];
+  assert.equal(pins.length, 1, "Expected a single frozen signer pin");
+  assert.equal(pins[0][1], verifier, "Frozen signer differs from the publication verifier");
+}
+
 export async function runPreflight(options = {}, plan = planRebase) {
   for (const name of ["dev", "resolutions"])
     assert.match(options[name] ?? "", /^[a-f0-9]{40}$/, `Pass the frozen ${name} SHA`);
@@ -242,6 +250,18 @@ export async function runPreflight(options = {}, plan = planRebase) {
   }
   result.mode = options.environmentOnly ? "environment-only" : "dispatch";
   if (!options.environmentOnly) {
+    try {
+      const { VERIFICATION_KEY } = await import("./rebase-verify.mjs");
+      const signer = (options.run ?? command)(
+        "git",
+        ["show", options.dev + ":.github/scripts/rebase-dev.mjs"],
+        { cwd: options.repositoryPath ?? process.cwd() },
+      );
+      checkSigningPin(signer, VERIFICATION_KEY);
+      result.checks.push({ name: "signing pin", ok: true });
+    } catch (error) {
+      result.checks.push({ name: "signing pin", ok: false, detail: error.message });
+    }
     try {
       result.checks.push({
         name: "hosted routine",
