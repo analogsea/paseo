@@ -20928,6 +20928,23 @@ index 1faa2ccb6..8b7f37eb7 100644
        "daemon.tools.enabled",
        "daemon.tools.groups.changeRequests",
        "daemon.tools.groups.orchestration",
+diff --git a/packages/server/src/server/config.test.ts b/packages/server/src/server/config.test.ts
+index 9b8dbeac5..b420f1e07 100644
+--- a/packages/server/src/server/config.test.ts
++++ b/packages/server/src/server/config.test.ts
+@@ -88,6 +88,12 @@ describe("server config", () => {
+     const configPath = path.join(paseoHome, "config.json");
+ 
+     await writeFile(configPath, JSON.stringify({ daemon: { mcp: { enabled: true } } }));
++    expect(loadConfig(paseoHome, { env: {} }).agentToolsEnabled).toBe(true);
++
++    await writeFile(
++      configPath,
++      JSON.stringify({ daemon: { mcp: { enabled: true, injectIntoAgents: false } } }),
++    );
+     expect(loadConfig(paseoHome, { env: {} }).agentToolsEnabled).toBe(false);
+ 
+     await writeFile(
 diff --git a/packages/server/src/server/config.ts b/packages/server/src/server/config.ts
 index 2c69a2a22..d5e1d11b3 100644
 --- a/packages/server/src/server/config.ts
@@ -21327,11 +21344,72 @@ index fe7b95d96..b0c090b2a 100644
  import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
  
  import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
+diff --git a/packages/server/src/server/hub/daemon-executions.test.ts b/packages/server/src/server/hub/daemon-executions.test.ts
+index 4d403de2c..4a3f245da 100644
+--- a/packages/server/src/server/hub/daemon-executions.test.ts
++++ b/packages/server/src/server/hub/daemon-executions.test.ts
+@@ -363,7 +363,7 @@ function hasPermissionRequestEvent(
+   );
+ }
+ 
+-test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpected permission prompts while interactive agents stay pending", async () => {
++test("Hub-dispatched root executions and native tool-spawned subagents auto-deny unexpected permission prompts while interactive agents stay pending", async () => {
+   const hub = await HubRelationshipHarness.startWithAgentMcp();
+   await hub.beginConnect().result;
+   hub.connectLatestSocket();
+@@ -414,8 +414,8 @@ test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpec
+         .filter((event) => event.type.startsWith("permission_"));
+       expect(rootPermissionEvents).toEqual([]);
+ 
+-      // 2. Delegated subagent spawned by the Hub-dispatched root via Paseo MCP -> also auto-denied immediately.
+-      const { agentId: childAgentId } = await hub.spawnSubagentViaLatestMcp({
++      // 2. Delegated subagent spawned by the Hub-dispatched root via create_agent -> also auto-denied immediately.
++      const { agentId: childAgentId } = await hub.spawnSubagentViaNativeTool({
+         provider: "codex/gpt-5.4",
+         title: "Hub reviewer subagent",
+         modeId: "default",
 diff --git a/packages/server/src/server/hub/test-utils/relationship-harness.ts b/packages/server/src/server/hub/test-utils/relationship-harness.ts
-index 639775953..6e13b178d 100644
+index 639775953..7446260d0 100644
 --- a/packages/server/src/server/hub/test-utils/relationship-harness.ts
 +++ b/packages/server/src/server/hub/test-utils/relationship-harness.ts
-@@ -1514,7 +1514,6 @@ export class HubRelationshipHarness {
+@@ -9,8 +9,6 @@ import { promisify } from "node:util";
+ import { Writable } from "node:stream";
+ import pino from "pino";
+ import { WebSocket } from "ws";
+-import { Client as McpSdkClient } from "@modelcontextprotocol/sdk/client/index.js";
+-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+ import type {
+   AgentSnapshotPayload,
+   HubExecutionAgentCreateResponse,
+@@ -249,6 +247,7 @@ class ControlledAgentClient implements AgentClient {
+   private creationObserved = deferred<void>();
+   creations = 0;
+   resumes = 0;
++  latestTools: AgentLaunchContext["paseoTools"];
+   createdConfigs: AgentSessionConfig[] = [];
+ 
+   constructor(
+@@ -256,7 +255,10 @@ class ControlledAgentClient implements AgentClient {
+     private readonly internalClient: AgentClient,
+   ) {
+     this.provider = client.provider;
+-    this.capabilities = client.capabilities;
++    this.capabilities = {
++      ...client.capabilities,
++      supportsNativePaseoTools: client.capabilities.supportsMcpServers,
++    };
+   }
+ 
+   holdCreation(): void {
+@@ -285,6 +287,7 @@ class ControlledAgentClient implements AgentClient {
+       return this.internalClient.createSession(config, launchContext, options);
+     }
+     this.creations++;
++    this.latestTools = launchContext?.paseoTools;
+     this.createdConfigs.push({ ...config });
+     this.creationObserved.resolve();
+     await this.gate?.promise;
+@@ -1514,7 +1517,6 @@ export class HubRelationshipHarness {
        corsAllowedOrigins: [],
        hostnames: true,
        agentToolsEnabled: this.mcpEnabled,
@@ -21339,6 +21417,62 @@ index 639775953..6e13b178d 100644
        agentClients: this.agentClients ?? {
          ...createTestAgentClients(),
          codex: this.codex,
+@@ -1565,44 +1567,25 @@ export class HubRelationshipHarness {
+     return this.withClient(action, permissions);
+   }
+ 
+-  async spawnSubagentViaLatestMcp(input: {
++  async spawnSubagentViaNativeTool(input: {
+     provider: string;
+     title: string;
+     initialPrompt: string;
+     modeId?: string;
+     notifyOnFinish?: boolean;
+   }): Promise<{ agentId: string }> {
+-    const paseoMcp = this.latestProviderCreateConfig()?.mcpServers?.paseo;
+-    if (!paseoMcp || paseoMcp.type !== "http") {
+-      throw new Error("Latest created agent did not receive an HTTP Paseo MCP configuration");
+-    }
+-    const client = new McpSdkClient({ name: "hub-test-mcp-client", version: "1.0.0" });
+-    const transport = new StreamableHTTPClientTransport(new URL(paseoMcp.url), {
+-      requestInit: paseoMcp.headers ? { headers: paseoMcp.headers } : undefined,
++    const tools = this.codex.latestTools;
++    if (!tools) throw new Error("Expected native Paseo tools on the root agent");
++    const { modeId, ...args } = input;
++    const result = await tools.executeTool("create_agent", {
++      ...args,
++      ...(modeId ? { settings: { modeId } } : {}),
+     });
+-    await client.connect(transport);
+-    try {
+-      const result = await client.callTool({
+-        name: "create_agent",
+-        arguments: {
+-          provider: input.provider,
+-          title: input.title,
+-          initialPrompt: input.initialPrompt,
+-          ...(input.notifyOnFinish !== undefined ? { notifyOnFinish: input.notifyOnFinish } : {}),
+-          ...(input.modeId ? { settings: { modeId: input.modeId } } : {}),
+-        },
+-      });
+-      if (result.isError) {
+-        throw new Error(`MCP create_agent failed: ${JSON.stringify(result)}`);
+-      }
+-      const structured = result.structuredContent as { agentId?: unknown } | undefined;
+-      if (typeof structured?.agentId !== "string") {
+-        throw new Error(`MCP create_agent returned no agentId: ${JSON.stringify(result)}`);
+-      }
+-      return { agentId: structured.agentId };
+-    } finally {
+-      await client.close();
++    const structured = result.structuredContent as { agentId?: unknown } | undefined;
++    if (result.isError || typeof structured?.agentId !== "string") {
++      throw new Error(`create_agent failed: ${JSON.stringify(result)}`);
+     }
++    return { agentId: structured.agentId };
+   }
+ 
+   private withClient<T>(
 diff --git a/packages/server/src/server/plugins/compiler.test.ts b/packages/server/src/server/plugins/compiler.test.ts
 index 972ca8d1c..928575e3b 100644
 --- a/packages/server/src/server/plugins/compiler.test.ts
@@ -23339,6 +23473,18 @@ index 8359d3ce1..8540796df 100644
    }
    return { baseRef, branchExists, checkoutRef };
  }
+diff --git a/packages/server/test-fixtures/cursor-sdk/parity.mjs b/packages/server/test-fixtures/cursor-sdk/parity.mjs
+index 537371523..e3727c224 100644
+--- a/packages/server/test-fixtures/cursor-sdk/parity.mjs
++++ b/packages/server/test-fixtures/cursor-sdk/parity.mjs
+@@ -76,6 +76,7 @@ await writeFile(
+ await writeFile(
+   join(paseoHome, "config.json"),
+   JSON.stringify({
++    ...(mode === "green" ? { daemon: { tools: { enabled: false } } } : {}),
+     agents: {
+       resumeOnStartup: false,
+       providers: {
 diff --git a/packages/workflows/package.json b/packages/workflows/package.json
 index 401bff7b7..3c1102850 100644
 --- a/packages/workflows/package.json
