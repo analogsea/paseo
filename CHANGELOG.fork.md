@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.45.0](https://github.com/analogsea/paseo/compare/paseo-v0.44.1...paseo-v0.45.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **rebase:** share the signing pin and refresh the ledger for f65f2670b ([#724](https://github.com/analogsea/paseo/issues/724)) ([97fe745](https://github.com/analogsea/paseo/commit/97fe745bbeebcab49903c3994b967d555143a961))
+* **release:** update the workflows manifest and lock entry together ([#726](https://github.com/analogsea/paseo/issues/726)) ([cffac7a](https://github.com/analogsea/paseo/commit/cffac7aabbb2e21232aeb161e0e2083246f5181f))
+
 ## [0.44.1](https://github.com/analogsea/paseo/compare/paseo-v0.44.0...paseo-v0.44.1) (2026-12-13)
 
 
