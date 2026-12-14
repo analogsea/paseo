@@ -286,7 +286,7 @@ function parsePlistTrueKeys(xml) {
   return keys.sort();
 }
 
-function readDarwinBundleEntitlements(bundlePath, runSync = spawnSync) {
+function readDarwinBundleEntitlements(bundlePath, { runSync, personalRelease }) {
   const result = runSync("codesign", ["-d", "--entitlements", ":-", bundlePath], {
     encoding: "utf8",
     timeout: 15_000,
@@ -301,7 +301,37 @@ function readDarwinBundleEntitlements(bundlePath, runSync = spawnSync) {
       }`,
     );
   }
-  return parsePlistTrueKeys(result.stdout ?? "");
+  const plist = result.stdout ?? "";
+  if (!personalRelease) return parsePlistTrueKeys(plist);
+
+  const converted = runSyncChecked(
+    runSync,
+    "/usr/bin/plutil",
+    ["-convert", "json", "-o", "-", "--", "-"],
+    {
+      encoding: "utf8",
+      input: plist,
+      timeout: 15_000,
+    },
+  );
+  assert.equal(
+    converted.status,
+    0,
+    `Could not decode macOS entitlements on ${path.basename(bundlePath)}`,
+  );
+  const values = JSON.parse(converted.stdout);
+  assert.ok(
+    values && typeof values === "object" && !Array.isArray(values),
+    `Expected a macOS entitlements dictionary on ${path.basename(bundlePath)}`,
+  );
+  for (const [key, value] of Object.entries(values)) {
+    assert.equal(
+      value,
+      true,
+      `Unexpected macOS entitlement value on ${path.basename(bundlePath)}: ${key}`,
+    );
+  }
+  return Object.keys(values).sort();
 }
 
 function findBundledDarwinPtyAddon(appPath, arch = process.arch) {
@@ -366,7 +396,9 @@ function readDarwinSipStatus(runSync) {
   return { enabled: !disabled, raw: raw || `<exit ${result.status}>` };
 }
 
-function assertDarwinBundleEntitlements(appPath, { runSync, log }) {
+const DARWIN_DISABLE_LIBRARY_VALIDATION = "com.apple.security.cs.disable-library-validation";
+
+function assertDarwinBundleEntitlements(appPath, { runSync, log, personalRelease }) {
   const expectedBundles = [
     {
       label: `${EXECUTABLE_NAME}.app`,
@@ -394,18 +426,22 @@ function assertDarwinBundleEntitlements(appPath, { runSync, log }) {
       expectedKeys: [
         "com.apple.security.cs.allow-jit",
         "com.apple.security.cs.allow-unsigned-executable-memory",
-        "com.apple.security.cs.disable-library-validation",
+        DARWIN_DISABLE_LIBRARY_VALIDATION,
       ],
     },
   ];
 
   for (const { label, bundlePath, expectedKeys } of expectedBundles) {
     assertDarwinHardenedRuntimeFlag(bundlePath, label, runSync);
-    const actualKeys = readDarwinBundleEntitlements(bundlePath, runSync);
+    const actualKeys = readDarwinBundleEntitlements(bundlePath, { runSync, personalRelease });
     log(`Packaged desktop smoke: entitlements for ${label}: ${actualKeys.join(", ") || "<none>"}`);
+    const requiredKeys =
+      personalRelease && !expectedKeys.includes(DARWIN_DISABLE_LIBRARY_VALIDATION)
+        ? [...expectedKeys, DARWIN_DISABLE_LIBRARY_VALIDATION].sort()
+        : expectedKeys;
     assert.deepEqual(
       actualKeys,
-      expectedKeys,
+      requiredKeys,
       `Unexpected macOS entitlements on ${label} (${bundlePath})`,
     );
     if (label === `${EXECUTABLE_NAME} Helper (Plugin).app`) {
@@ -425,7 +461,10 @@ function runSyncChecked(runSync, command, args, options) {
   return result;
 }
 
-function assertDarwinAdhocAddonLibraryValidation(appPath, { runSync, arch, log, findAddon }) {
+function assertDarwinAdhocAddonLibraryValidation(
+  appPath,
+  { runSync, arch, log, findAddon, personalRelease },
+) {
   const pluginHelperExecutable = getMacHelperExecutablePath(appPath, " (Plugin)");
   const genericHelperExecutable = getMacHelperExecutablePath(appPath, "");
   assertExecutable(pluginHelperExecutable, "Packaged Plugin Helper executable");
@@ -477,41 +516,61 @@ function assertDarwinAdhocAddonLibraryValidation(appPath, { runSync, arch, log, 
       `Packaged desktop smoke: Helper (Plugin) loaded ad-hoc-signed pty.node (exports: ${pluginStdout})`,
     );
 
-    const sip = readDarwinSipStatus(runSync);
     const genericLoad = runSyncChecked(
       runSync,
       genericHelperExecutable,
       ["-e", dlopenScript, tempAddonPath],
       execOptions,
     );
-    const genericOutput = `${genericLoad.stderr ?? ""}\n${genericLoad.stdout ?? ""}`.trim();
-    const rejectedByLibraryValidation =
-      genericLoad.status !== 0 && DARWIN_LIBRARY_VALIDATION_ERROR_PATTERN.test(genericOutput);
-
-    if (rejectedByLibraryValidation) {
-      const rejectionSummary =
-        genericOutput.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
-      log(
-        `Packaged desktop smoke: generic Helper rejected ad-hoc-signed pty.node under Library Validation (code ${genericLoad.status}): ${rejectionSummary.slice(0, 300)}`,
-      );
-      return;
-    }
-
-    if (!sip.enabled && genericLoad.status === 0) {
-      log(
-        `Packaged desktop smoke: generic Helper loaded ad-hoc-signed pty.node because host SIP is disabled (${sip.raw}); Hardened Runtime flag and entitlements were verified via codesign`,
-      );
-      return;
-    }
-
-    throw new Error(
-      `Expected generic Helper to reject ad-hoc-signed addon ${tempAddonPath} under Library Validation (SIP status: ${sip.raw}), got code ${genericLoad.status}.\nOutput:\n${
-        genericOutput || "<empty>"
-      }`,
-    );
+    assertDarwinGenericHelperOutcome(genericLoad, { personalRelease, runSync, log, tempAddonPath });
   } finally {
     fs.rmSync(addonTempDir, { recursive: true, force: true });
   }
+}
+
+function assertDarwinGenericHelperOutcome(
+  genericLoad,
+  { personalRelease, runSync, log, tempAddonPath },
+) {
+  const genericOutput = `${genericLoad.stderr ?? ""}\n${genericLoad.stdout ?? ""}`.trim();
+  if (personalRelease) {
+    const genericExports = (genericLoad.stdout ?? "").trim().split(",");
+    if (genericLoad.status !== 0 || !genericExports.includes("fork")) {
+      throw new Error(
+        `Expected the pinned personal release's generic Helper to dlopen the ad-hoc-signed addon, got code ${genericLoad.status}.\nOutput:\n${genericOutput || "<empty>"}`,
+      );
+    }
+    log(
+      "Packaged desktop smoke: pinned personal release's generic Helper loaded the ad-hoc-signed addon",
+    );
+    return;
+  }
+
+  const sip = readDarwinSipStatus(runSync);
+  const rejectedByLibraryValidation =
+    genericLoad.status !== 0 && DARWIN_LIBRARY_VALIDATION_ERROR_PATTERN.test(genericOutput);
+
+  if (rejectedByLibraryValidation) {
+    const rejectionSummary =
+      genericOutput.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
+    log(
+      `Packaged desktop smoke: generic Helper rejected ad-hoc-signed pty.node under Library Validation (code ${genericLoad.status}): ${rejectionSummary.slice(0, 300)}`,
+    );
+    return;
+  }
+
+  if (!sip.enabled && genericLoad.status === 0) {
+    log(
+      `Packaged desktop smoke: generic Helper loaded ad-hoc-signed pty.node because host SIP is disabled (${sip.raw}); Hardened Runtime flag and entitlements were verified via codesign`,
+    );
+    return;
+  }
+
+  throw new Error(
+    `Expected generic Helper to reject ad-hoc-signed addon ${tempAddonPath} under Library Validation (SIP status: ${sip.raw}), got code ${genericLoad.status}.\nOutput:\n${
+      genericOutput || "<empty>"
+    }`,
+  );
 }
 
 function assertDarwinSigningAndLibraryValidation(appPath, deps = {}) {
@@ -521,12 +580,28 @@ function assertDarwinSigningAndLibraryValidation(appPath, deps = {}) {
 
   const runSync = deps.spawnSync ?? spawnSync;
   const log = deps.log ?? console.log;
-  assertDarwinBundleEntitlements(appPath, { runSync, log });
+  const personalRelease = deps.pinnedPersonalCertificateSha1 !== undefined;
+  if (personalRelease) {
+    const {
+      verifyPersonalRuntimeBundles,
+    } = require("../../../.github/scripts/release-mac-signing-policy.cjs");
+    verifyPersonalRuntimeBundles(appPath, deps.pinnedPersonalCertificateSha1, (command, args) => {
+      const result = runSyncChecked(runSync, command, args, { encoding: "utf8", timeout: 15_000 });
+      const bundle = args.at(-1);
+      assert.equal(
+        result.status,
+        0,
+        `Unexpected macOS signing identity on ${bundle}: ${result.stderr?.trim() || "<empty>"}`,
+      );
+    });
+  }
+  assertDarwinBundleEntitlements(appPath, { runSync, log, personalRelease });
   assertDarwinAdhocAddonLibraryValidation(appPath, {
     runSync,
     arch: deps.arch ?? process.arch,
     log,
     findAddon: deps.findBundledDarwinPtyAddon ?? findBundledDarwinPtyAddon,
+    personalRelease,
   });
 }
 
@@ -1341,10 +1416,13 @@ async function smokePackagedDesktopApp({
   // CLI: pass its separate CLI and skip the packaged identity check.
   cliPath,
   checkPackagedIdentity = true,
+  pinnedPersonalCertificateSha1,
 }) {
   assertExecutable(executablePath, "Packaged app executable");
   if (checkPackagedIdentity) assertLinuxDesktopIdentity(appPath);
-  if (checkPackagedIdentity) assertDarwinSigningAndLibraryValidation(appPath);
+  if (checkPackagedIdentity) {
+    assertDarwinSigningAndLibraryValidation(appPath, { pinnedPersonalCertificateSha1 });
+  }
   await smokeColdCliDaemonStart({ appPath, cliPath });
 
   const userData = createTempDir("paseo-smoke-user-data-");
