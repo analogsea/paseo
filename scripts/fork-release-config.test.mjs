@@ -101,3 +101,30 @@ test("only the pinned Markdown migration can add its private lockstep workspace"
   manifest.version = "0.18.0";
   await assert.rejects(inspectForkRelease(readFixture), /version differs from fork version/);
 });
+
+test("only the pinned workflow migration appends the single workflows workspace", async () => {
+  const current = await inspectForkRelease(read);
+  const base = "518e58cd639f01f63da35544bce3eff5123b10ee";
+  const before = {
+    ...current,
+    config: { ...current.config, upstreamBase: base },
+    workspaces: current.workspaces.filter((directory) => directory !== "packages/workflows"),
+  };
+  const target = "f65f2670bf0a906601958828715d15746fc71492";
+  const migration = { migrationTarget: target };
+  const after = { ...before, workspaces: [...before.workspaces, "packages/workflows"] };
+  assertForkReleasePreserved(before, after, base, migration);
+  assert.throws(() => assertForkReleasePreserved(before, after), /workspace membership/);
+  const promoted = { ...after, config: { ...after.config, upstreamBase: target } };
+  assertForkReleasePreserved(before, promoted, target);
+  for (const workspaces of [
+    ["packages/workflows", ...before.workspaces],
+    [...before.workspaces, "packages/unrelated", "packages/workflows"],
+    [...before.workspaces, "packages/workflows", "packages/workflows"],
+  ]) {
+    assert.throws(
+      () => assertForkReleasePreserved(before, { ...after, workspaces }, base, migration),
+      /workspace membership/,
+    );
+  }
+});
