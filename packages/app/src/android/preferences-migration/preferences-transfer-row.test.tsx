@@ -18,6 +18,25 @@ const harness = vi.hoisted(() => ({
   deleteFailure: false,
 }));
 
+vi.mock("@/components/settings", () => ({
+  SettingsRow: ({
+    label,
+    hint,
+    children,
+    testID,
+  }: {
+    testID?: string;
+    label: React.ReactNode;
+    hint?: React.ReactNode;
+    children?: React.ReactNode;
+  }) => (
+    <div data-testid={testID}>
+      <span>{label}</span>
+      <span>{hint}</span>
+      {children}
+    </div>
+  ),
+}));
 vi.mock("react-native", async () => {
   const ReactModule = await vi.importActual<typeof import("react")>("react");
   return {

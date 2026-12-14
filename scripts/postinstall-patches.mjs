@@ -10,6 +10,9 @@ import { resolveOpenCodePatchTarget } from "./postinstall-patches-target.mjs";
 // the patch's node_modules/... paths relative to its working directory.
 const openCodePatchTarget = resolveOpenCodePatchTarget(existsSync);
 const patchedPackages = [
+  // Retain #12521 across the Expo 58 browser history rewrite until the adapter
+  // distinguishes delayed programmatic traversal from user navigation.
+  { nodeModulesPath: "node_modules/expo-router", patchPrefix: "expo-router+" },
   // Android legacy migration must checkpoint committed v2 writes before Room copies RKStorage.
   // Remove once AsyncStorage handles the old WAL itself.
   {
@@ -137,9 +140,8 @@ const patchedPackages = [
   // LucideProvider without loading the barrel that evaluates every icon. Remove when an installed
   // release exports ./context.
   {
-    nodeModulesPath: "packages/app/node_modules/lucide-react-native",
+    nodeModulesPath: "node_modules/lucide-react-native",
     patchPrefix: "lucide-react-native+",
-    cwd: "packages/app",
   },
   // Reconcile ResponderEventPlugin trackedTouchCount and ResponderTouchHistoryStore touchBank with
   // nativeEvent.touches.length so an unmatched touch start or single-pointer synthetic cancel
@@ -187,9 +189,8 @@ const patchedPackages = [
   // machine delays that message past 5 s, and the program then exits with code -1 before it
   // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.
   {
-    nodeModulesPath: "packages/server/node_modules/node-pty",
+    nodeModulesPath: "node_modules/node-pty",
     patchPrefix: "node-pty+",
-    cwd: "packages/server",
   },
 ];
 

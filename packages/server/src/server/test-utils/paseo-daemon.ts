@@ -225,7 +225,6 @@ async function prepareTestDaemonConfig(
     hostnames: options.hostnames ?? true,
     agentToolsEnabled: options.agentToolsEnabled ?? true,
     browserToolsEnabled: options.browserToolsEnabled,
-    staticDir: workDir,
     isDev: options.isDev,
     agentClients: options.agentClients ?? createTestAgentClients(),
     providerOverrides: options.providerOverrides,

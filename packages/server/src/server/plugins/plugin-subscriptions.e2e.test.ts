@@ -246,7 +246,7 @@ async function writePlugin(id: string, serverEntry: string): Promise<string> {
 
 async function startHarness(logger?: pino.Logger): Promise<Harness> {
   const pluginDirectory = await writePlugin(PLUGIN_ID, SERVER_ENTRY);
-  const daemon = await createTestPaseoDaemon({ agentToolsEnabled: false });
+  const daemon = await createTestPaseoDaemon({ agentToolsEnabled: false, logger });
   const sockets: WebSocket[] = [];
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,

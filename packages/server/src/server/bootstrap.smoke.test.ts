@@ -1,3 +1,5 @@
+import express from "express";
+import { hashDaemonPassword } from "./auth.js";
 import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
@@ -609,10 +611,19 @@ describe("paseo daemon bootstrap", () => {
         headers: { Authorization: `Bearer ${localToken!}` },
       });
       expect(beforeMcp.status).toBe(404);
-      const beforeProxyReload = await httpGetWithHost(target.port, proxyHost, "/", {
-        "x-forwarded-proto": "https",
-      });
-      expect(await beforeProxyReload.text()).toBe("http");
+      const checkProtocol = async (host: string, expected: string) => {
+        const spy = vi.spyOn(express.response, "json");
+        try {
+          const response = await httpGetWithHost(target.port, host, "/api/health", {
+            "x-forwarded-proto": "https",
+          });
+          expect(response.status).toBe(200);
+          expect(spy.mock.contexts.at(-1)?.req.protocol).toBe(expected);
+        } finally {
+          spy.mockRestore();
+        }
+      };
+      await checkProtocol("before.example.test", "http");
 
       const reloadedPersisted = {
         ...initialPersisted,
@@ -635,6 +646,7 @@ describe("paseo daemon bootstrap", () => {
 
       const result = await client.reloadDaemonConfig("runtime-policies");
 
+      await checkProtocol("after.example.test", "https");
       expect(result).toEqual({
         requestId: "runtime-policies",
         appliedPaths: [
@@ -976,7 +988,6 @@ describe("paseo daemon bootstrap", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       agentToolsEnabled: false,
-      staticDir,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
       relayEnabled: false,
@@ -1128,7 +1139,6 @@ describe("paseo daemon bootstrap", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       agentToolsEnabled: false,
-      staticDir,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
       relayEnabled: false,
@@ -1219,7 +1229,6 @@ export default function contribute(plugin: unknown) {
       corsAllowedOrigins: [],
       hostnames: true,
       agentToolsEnabled: false,
-      staticDir,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
       relayEnabled: false,
@@ -1259,7 +1268,6 @@ export default function contribute(plugin: unknown) {
       corsAllowedOrigins: [],
       hostnames: true,
       agentToolsEnabled: false,
-      staticDir,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
       relayEnabled: false,
@@ -1437,7 +1445,6 @@ export default function contribute(plugin: unknown) {
         corsAllowedOrigins: [],
         hostnames: true,
         agentToolsEnabled: false,
-        staticDir,
         agentClients: createTestAgentClients(),
         agentStoragePath: path.join(paseoHome, "agents"),
         relayEnabled: true,

@@ -11,7 +11,8 @@ const LUCIDE_DEFAULT_STROKE_WIDTH = 2;
  * the weight of the Lucide glyphs beside it.
  */
 export function useIconStrokeWidth(): number {
-  return useLucideContext().strokeWidth ?? LUCIDE_DEFAULT_STROKE_WIDTH;
+  const width = Number(useLucideContext().strokeWidth ?? LUCIDE_DEFAULT_STROKE_WIDTH);
+  return Number.isFinite(width) ? width : LUCIDE_DEFAULT_STROKE_WIDTH;
 }
 
 /** The on-screen width of a `strokeWidth` line in a glyph `glyphSize` points wide, for a border. */

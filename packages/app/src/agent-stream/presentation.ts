@@ -15,7 +15,8 @@ import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-p
 import {
   isAgentToolCallItem,
   type AgentToolCallItem,
-  type StreamItem, type AssistantMessageItem,
+  type StreamItem,
+  type AssistantMessageItem,
   type UserMessageItem,
 } from "@/types/stream";
 import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";

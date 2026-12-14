@@ -38,8 +38,24 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         browser: false,
       },
     });
-    expect(config.mcpInjectIntoAgents).toBe(true);
+    expect(config.agentToolsEnabled).toBe(true);
     expect(config.browserToolsEnabled).toBe(false);
+  });
+
+  test("upgrades preserve opt-outs and enable tools only when no preference was saved", async () => {
+    for (const [daemon, enabled] of [
+      [{ relay: { enabled: false } }, true],
+      [{ agentTools: { enabled: false }, tools: { enabled: true } }, false],
+      [{ tools: { enabled: false } }, false],
+      [{ mcp: { enabled: false } }, false],
+      [{ mcp: { injectIntoAgents: false } }, false],
+    ] as const) {
+      const home = await createPaseoHome({ version: 1, daemon });
+      const config = loadConfig(home, { env: {} });
+      expect(config.agentToolsEnabled).toBe(enabled);
+      expect(config.tools.enabled).toBe(enabled);
+      expect(config.tools.groups.browser).toBe(false);
+    }
   });
 
   test("reads explicit daemon.tools config including individual group overrides", async () => {
@@ -269,6 +285,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         ...persistedAfterPatch,
         daemon: {
           ...persistedAfterPatch.daemon,
+          agentTools: { enabled: true },
           tools: {
             enabled: true,
             groups: { orchestration: false, schedules: true, changeRequests: false, browser: true },
@@ -280,6 +297,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
     const reloadResult = await store.reload();
     expect(reloadResult.restartRequiredPaths).toEqual([]);
     expect(reloadResult.appliedPaths).toEqual([
+      "daemon.agentTools.enabled",
       "daemon.tools.enabled",
       "daemon.tools.groups.changeRequests",
       "daemon.tools.groups.orchestration",

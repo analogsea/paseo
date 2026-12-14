@@ -1,37 +1,6 @@
-import { z } from "zod";
-import { TerminalActivitySchema } from "@getpaseo/protocol/terminal-activity";
 import type { DaemonClientCore } from "../daemon-client-core.js";
-
-const TerminalSchema = z.object({
-  id: z.string(),
-  workspaceId: z.string(),
-  cwd: z.string(),
-  name: z.string(),
-  title: z.string().optional(),
-  activity: TerminalActivitySchema.nullable().optional(),
-});
-
-function parseTerminal(value: unknown): PaseoTerminal {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Invalid terminal payload");
-  }
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.id !== "string" ||
-    typeof record.workspaceId !== "string" ||
-    typeof record.cwd !== "string" ||
-    typeof record.name !== "string"
-  ) {
-    throw new Error("Invalid terminal payload");
-  }
-  return {
-    id: record.id,
-    workspaceId: record.workspaceId,
-    cwd: record.cwd,
-    name: record.name,
-  };
-}
-
+import type { PaseoTerminal } from "./schema.js";
+export type { PaseoTerminal } from "./schema.js";
 export interface PaseoTerminalCreateOptions {
   workspaceId: string;
   /** Process working directory; defaults to the workspace directory. */
@@ -114,6 +83,7 @@ export function createTerminalActions(
   }
 
   const list = async (options: PaseoTerminalListOptions = {}): Promise<PaseoTerminalListResult> => {
+    const { parseTerminal } = await import("./schema.js");
     const result = await client().listTerminals(options.cwd, options.requestId, {
       workspaceId: options.workspaceId,
     });
@@ -164,6 +134,7 @@ export function createTerminalActions(
       if (result.error || !result.terminal) {
         throw new Error(result.error ?? "The daemon did not create a terminal");
       }
+      const { parseTerminal } = await import("./schema.js");
       return ref(parseTerminal(result.terminal));
     },
     list,

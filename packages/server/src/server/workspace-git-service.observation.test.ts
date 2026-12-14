@@ -302,12 +302,10 @@ describe("WorkspaceGitService metadata watch scoping", () => {
         upstreamStatus: facts.upstreamStatus,
       }),
     );
-    const getCheckoutStatus = vi.fn(
-      async (cwd: string): Promise<CheckoutStatusGit> => ({
-        ...createCheckoutStatus(cwd),
-        currentBranch: branches.get(cwd) ?? "main",
-      }),
-    );
+    const getCheckoutStatus = vi.fn(async (cwd: string): Promise<CheckoutStatusGit> => ({
+      ...createCheckoutStatus(cwd),
+      currentBranch: branches.get(cwd) ?? "main",
+    }));
     const runGitCommand = vi.fn(async (args: string[], runOptions?: { cwd?: string }) => {
       if (args[0] === "rev-parse" && args.includes("--git-common-dir")) {
         return { stdout: `${GIT_DIR}\n`, stderr: "", truncated: false, exitCode: 0, signal: null };

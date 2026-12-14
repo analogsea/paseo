@@ -765,7 +765,8 @@ export function registerDaemonManager(
   options: { attachments?: DesktopAttachmentManager; quitForRelaunch?: () => void } = {},
 ): void {
   const handlers = createDaemonCommandHandlers({
-    installation, attachments:options.attachments,
+    installation,
+    attachments: options.attachments,
     quitForRelaunch: options.quitForRelaunch,
   });
   // A retry must not start a daemon while the app quits.

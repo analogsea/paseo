@@ -177,7 +177,9 @@ export function DiffSurface(props: DiffSurfaceProps) {
     [externalScrollStateRef],
   );
   const lastAccessibilitySample = useSharedValue(0);
-  const [accessibilityTop, setAccessibilityTop] = useState(externalScrollStateRef?.current.verticalOffset ?? 0);
+  const [accessibilityTop, setAccessibilityTop] = useState(
+    externalScrollStateRef?.current.verticalOffset ?? 0,
+  );
   const { bottomInset, layoutShift } = useKeyboardShift();
   const rootRef = useRef<View>(null);
   const focusedEditorRef = useRef<View | null>(null);

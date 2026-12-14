@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_TERMINAL_INPUT_MODE_STATE } from "@getpaseo/protocol/terminal-input-mode";
 import { encodeTerminalKeyInput } from "@getpaseo/protocol/terminal-key-input";
-import { DEFAULT_BINDINGS } from "@/keyboard/keyboard-shortcuts";
+import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import { buildNativeShortcutPolicy } from "@/keyboard/native-shortcut-policy";
 import { createTerminalKeyInput } from "@/terminal/runtime/terminal-key-dispatch";
 import { createHardwareTerminalKeyRouter } from "./hardware-terminal-keys";
@@ -116,7 +116,7 @@ describe("hardware terminal keys", () => {
   // keys to the shell.
   it("are not taken by app shortcuts while the terminal has focus", () => {
     const policy = buildNativeShortcutPolicy({
-      bindings: DEFAULT_BINDINGS,
+      bindings: createRecordingCoreRegistries().keybindings.getBindings(),
       isMac: false,
       commandCenterOpen: false,
       typingScope: "terminal",

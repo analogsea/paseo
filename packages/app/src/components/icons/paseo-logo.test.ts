@@ -33,7 +33,25 @@ async function renderWebProbe(contents: string) {
     mainFields: ["browser", "module", "main"],
     conditions: ["browser"],
     resolveExtensions: [".web.tsx", ".web.ts", ".web.js", ".tsx", ".ts", ".js", ".json"],
-    alias: { "react-native": "react-native-web", "@": path.resolve(import.meta.dirname, "../..") },
+    alias: {
+      "react-native-svg": "react-native-svg/lib/module/elements.web.js",
+      "react-native": "react-native-web",
+      "@": path.resolve(import.meta.dirname, "../.."),
+    },
+    plugins: [
+      {
+        name: "web-only-svg",
+        setup(builder) {
+          builder.onResolve({ filter: /NativeSvgSoundModule/ }, () => ({
+            path: "sound",
+            namespace: "web-only",
+          }));
+          builder.onLoad({ filter: /.*/, namespace: "web-only" }, () => ({
+            contents: "export default undefined",
+          }));
+        },
+      },
+    ],
     jsx: "automatic",
     define: { __DEV__: "true", "process.env.NODE_ENV": '"development"' },
   });

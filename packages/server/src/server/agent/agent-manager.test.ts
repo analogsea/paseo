@@ -16,7 +16,6 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import pino from "pino";
 
-import pino from "pino";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   AgentManager,
@@ -41,7 +40,7 @@ import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
 import { SpendLedger } from "./spend-ledger.js";
-import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
+
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
 import { createChangeRequestWatches } from "./change-request-watches/index.js";
@@ -814,9 +813,9 @@ test("commits timeline items through an injected asynchronous backend", async ()
       expect.objectContaining({ item: { type: "assistant_message", text: "stored" } }),
     );
     await manager.appendTimelineItem(agent.id, { type: "assistant_message", text: " tail" });
-    const page = manager.fetchTimeline(agent.id, { direction: "tail", limit: 1 });
+    const page = await manager.fetchTimeline(agent.id, { direction: "tail", limit: 1 });
     const last = page.rows.at(-1)!;
-    expect(manager.getNotificationPreview(agent.id)).toEqual({
+    expect(await manager.getNotificationPreview(agent.id)).toEqual({
       v: 1,
       kind: "assistant",
       epoch: page.epoch,
@@ -1483,7 +1482,9 @@ test("expands a Cursor SDK user's /name tokens, never attachments or agent messa
     resolveCursorSkillRoots: async () => [{ path: skills, boundary: cwd, scope: "workspace" }],
   });
   const user = { runOptions: { expandCursorSkillTokens: true } };
-  const runs: Array<[AgentPromptInput, typeof user | undefined]> = [
+  const runs: Array<
+    [AgentPromptInput, typeof user | { runOptions: { queuedHumanTexts: string[] } } | undefined]
+  > = [
     ["/deploy now", user],
     [
       [
@@ -1493,6 +1494,8 @@ test("expands a Cursor SDK user's /name tokens, never attachments or agent messa
       user,
     ],
     ["/deploy from another agent", undefined],
+    ["worker: /deploy", { runOptions: { queuedHumanTexts: ["check status"] } }],
+    ["combined", { runOptions: { queuedHumanTexts: ["`", "/deploy", "/deploy"] } }],
   ];
   const ids: string[] = [];
   for (const [prompt, options] of runs) {
@@ -1504,7 +1507,7 @@ test("expands a Cursor SDK user's /name tokens, never attachments or agent messa
     await startAgentRun(manager, agent.id, prompt, logger, options);
     await manager.waitForAgentRunStart(agent.id);
   }
-  expect(selected).toEqual([["deploy canary"], [], []]);
+  expect(selected).toEqual([["deploy canary"], [], [], [], ["deploy canary"]]);
 
   await expect(
     manager.steerOrDeferBehindActiveTurn(ids[0], "/deploy again", {
@@ -1619,8 +1622,8 @@ test("an unavailable steer waits for the active turn instead of interrupting it"
     await vi.waitFor(() => expect(session.startCount).toBe(2));
     expect(session.interruptCount).toBe(0);
     expect(session.startPrompts[1]).toBe("replacement");
-    await vi.waitFor(() =>
-      expect(manager.getTimeline(agentId)).toContainEqual(
+    await vi.waitFor(async () =>
+      expect(await manager.getTimeline(agentId)).toContainEqual(
         expect.objectContaining({ type: "user_message", clientMessageId: "replacement-client" }),
       ),
     );
@@ -19677,7 +19680,7 @@ test.each([
   },
 );
 
-test("streamAgent throws AgentTurnBusyError and non-replacing steerOrReplaceActiveTurn returns busy without replacing an active turn", async () => {
+test("streamAgent throws AgentTurnBusyError and non-replacing steerOrDeferBehindActiveTurn returns busy without replacing an active turn", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-non-replacing-steer-"));
   class RejectingSteerSession extends SteeringTestSession {
     cancelCalls = 0;
@@ -19715,10 +19718,10 @@ test("streamAgent throws AgentTurnBusyError and non-replacing steerOrReplaceActi
 
     expect(() => manager.streamAgent(agent.id, "competing turn")).toThrow(AgentTurnBusyError);
 
-    const steerResult = await manager.steerOrReplaceActiveTurn(agent.id, "mid-turn steer", {
+    const steerResult = await manager.steerOrDeferBehindActiveTurn(agent.id, "mid-turn steer", {
       allowReplace: false,
     });
-    expect(steerResult).toEqual({ status: "busy" });
+    expect(steerResult).toEqual({ status: "busy", turnId: "active-turn-1" });
     expect(session.cancelCalls).toBe(0);
     expect(session.startPrompts).toEqual(["initial turn"]);
 
@@ -19738,7 +19741,7 @@ test("streamAgent throws AgentTurnBusyError and non-replacing steerOrReplaceActi
     await vi.waitFor(() => expect(manager.hasInFlightRun(agent.id)).toBe(false));
 
     await expect(
-      manager.steerOrReplaceActiveTurn(agent.id, "after settle", { allowReplace: false }),
+      manager.steerOrDeferBehindActiveTurn(agent.id, "after settle", { allowReplace: false }),
     ).resolves.toEqual({ status: "inactive" });
   } finally {
     await manager.closeAgent(agent.id);
@@ -20954,7 +20957,7 @@ test("skill refresh uses the hot-reload hook during a turn without adding timeli
       cwd: process.cwd(),
       provider: "codex",
     });
-    expect(manager.getTimeline(created.id)).toEqual([]);
+    expect(await manager.getTimeline(created.id)).toEqual([]);
   } finally {
     unsubscribe();
     await manager.closeAgent(created.id);

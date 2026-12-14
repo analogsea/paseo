@@ -107,7 +107,8 @@ export function ComposerInputPresentation({
       <ComposerFullscreenBody fullscreen={fullscreen}>
         <ShortcutHintEnabledProvider value={inputPointerEvents !== "none"}>
           <View
-            ref={inputWrapperRef} collapsable={false}
+            ref={inputWrapperRef}
+            collapsable={false}
             style={fullscreen ? styles.fullscreenInputWrapper : inputWrapperStyle}
             pointerEvents={inputPointerEvents}
           >

@@ -255,6 +255,8 @@ export interface AgentRunOptions {
    * Agent messages, daemon prompts and attachments never set it.
    */
   expandCursorSkillTokens?: boolean;
+  /** Only the human text from a queued batch. Never scan its formatted envelope. */
+  queuedHumanTexts?: readonly string[];
   /** Revalidates the selected references at native dispatch. */
   resolveCursorSkills?: () => Promise<ResolvedCursorSkill[]>;
   /** Resolves trusted instruction text at native dispatch. */
@@ -979,7 +981,10 @@ export interface AgentSession {
    * state moved anyway, report the moved values once as `options_changed` after the call has
    * ended, so the stored options still match what runs.
    */
-  applyOptions?(options: ProviderOptions, thinkingOptionId?:string|null): Promise<Record<string, unknown> | void>;
+  applyOptions?(
+    options: ProviderOptions,
+    thinkingOptionId?: string | null,
+  ): Promise<Record<string, unknown> | void>;
   /**
    * Rewinds the provider conversation to before the prompt `messageId`. Resolves with what the
    * provider actually removed; `void` means exactly the target and everything after it. Rejects

@@ -47,23 +47,28 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
           }
           await input.client.rewindAgent(input.agentId, input.messageId, mode);
         },
-      // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. A daemon with
-      // the feature delivers the rewind on the live timeline; an older one replaced the timeline
-      // and this client has to read it again.
-        refreshTimeline: input.serverId !== undefined && hostSupportsFeature(useSessionStore.getState().sessions[input.serverId]?.serverInfo,"timelineRewindOperations")
-          ? undefined
-          : async () => {
-              if (!input.serverId || !input.agentId) {
-                throw new Error(t("common.errors.daemonClientUnavailable"));
-              }
-              const cursor = useSessionStore
-                .getState()
-                .sessions[input.serverId]?.agentTimelineCursor.get(input.agentId);
-              await getHostRuntimeStore().fetchAgentTimeline(input.serverId, input.agentId, {
-                ...planTimelineTailFetch(),
-                ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
-              });
-            },
+        // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. A daemon with
+        // the feature delivers the rewind on the live timeline; an older one replaced the timeline
+        // and this client has to read it again.
+        refreshTimeline:
+          input.serverId !== undefined &&
+          hostSupportsFeature(
+            useSessionStore.getState().sessions[input.serverId]?.serverInfo,
+            "timelineRewindOperations",
+          )
+            ? undefined
+            : async () => {
+                if (!input.serverId || !input.agentId) {
+                  throw new Error(t("common.errors.daemonClientUnavailable"));
+                }
+                const cursor = useSessionStore
+                  .getState()
+                  .sessions[input.serverId]?.agentTimelineCursor.get(input.agentId);
+                await getHostRuntimeStore().fetchAgentTimeline(input.serverId, input.agentId, {
+                  ...planTimelineTailFetch(),
+                  ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
+                });
+              },
         restoreComposer: () => composerRestore?.completeRewind(rewoundText),
       }),
     onError: (error) => {

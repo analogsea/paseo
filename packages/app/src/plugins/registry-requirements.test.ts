@@ -154,7 +154,7 @@ it("unloads on a requirements.app-only edit", () => {
   expect(cleanups()).toBe(1);
   expect(result.getSnapshot()).toEqual([]);
   expect(result.getEvaluationError("host", "example")).toBe(
-    'Plugin "example" requires Paseo app >=0.11.0. Your app is 0.10.0. Use a compatible plugin version or update the app.',
+    'Plugin "example" requires Paseo app >=0.11.0. Your app plugin API is 0.10.0. Use a compatible plugin version or update the app.',
   );
   install(">=0.10.0");
   expect(starts()).toBe(2);

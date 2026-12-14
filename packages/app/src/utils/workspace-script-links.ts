@@ -54,7 +54,8 @@ export function resolveWorkspaceScriptLink(input: {
   if (!url) return null;
   if (input.reachesHostLoopback === false) {
     const hostname = new URL(url).hostname;
-    if (isLoopbackHost(hostname) || hostname === "[::1]" || hostname.endsWith(".localhost")) return null;
+    if (isLoopbackHost(hostname) || hostname === "[::1]" || hostname.endsWith(".localhost"))
+      return null;
   }
   return { label: stripUrlProtocol(url), url };
 }

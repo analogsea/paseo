@@ -19,17 +19,15 @@ export async function reconcileImportedPreferences(
   }
 
   if (selected.has("sidebar")) {
-    const [view, order, collapsed, routes] = await Promise.all([
+    const [view, order, collapsed] = await Promise.all([
       import("@/stores/sidebar-view-store"),
       import("@/stores/sidebar-order-store"),
       import("@/stores/sidebar-collapsed-sections-store"),
-      import("@/workspace-service-routes/store"),
     ]);
     await Promise.all([
       view.useSidebarViewStore.persist.rehydrate(),
       order.useSidebarOrderStore.persist.rehydrate(),
       collapsed.useSidebarCollapsedSectionsStore.persist.rehydrate(),
-      routes.useWorkspaceServiceRoutePreferencesStore.persist.rehydrate(),
     ]);
   }
   if (selected.has("panel")) {

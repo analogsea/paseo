@@ -12,5 +12,5 @@ export async function clearBrowserData(browserIds: string[]): Promise<void> {
   const hostIds = getHostRuntimeStore()
     .getHosts()
     .map((host) => host.serverId);
-  await clearProfile(browserIds, hostIds);
+  await clearProfile({ legacyBrowserIds: browserIds, hostServerIds: hostIds });
 }

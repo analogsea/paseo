@@ -3400,6 +3400,8 @@ describe("workspace targets whose directory is gone", () => {
     const [live, removed] = createWorkspaceDirectories(2, "stale-targets");
     const { manager, probes, release } = createWorkspaceProbeManager();
     try {
+      // Only subscribed workspaces participate in eager refresh.
+      for (const cwd of [live, removed]) manager.observeWorkspace(cwd);
       await Promise.all(
         [live, removed].map((cwd) => manager.warmUpSnapshotForCwd({ cwd, providers: ["pi"] })),
       );
@@ -3482,6 +3484,8 @@ describe("workspace targets whose directory is gone", () => {
     });
     release();
     try {
+      // Only subscribed workspaces participate in eager refresh.
+      for (const cwd of [live, stalled]) manager.observeWorkspace(cwd);
       await Promise.all(
         [live, stalled].map((cwd) => manager.warmUpSnapshotForCwd({ cwd, providers: ["pi"] })),
       );

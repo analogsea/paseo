@@ -689,7 +689,7 @@ test("offline history opens without provider availability and preserves turn IDs
     expect(await manager.getTimelineRows(id)).toMatchObject([
       { turnId: "provider-turn", item: { messageId: "saved-message", text: "saved" } },
     ]);
-    await manager.hydrateTimelineFromProvider(id, { force: true });
+    await ensureAgentLoaded(id, { ...deps, purpose: "history" });
     expect(await manager.getTimelineRows(id)).toMatchObject([{ turnId: "provider-turn" }]);
     await expect(manager.setAgentMode(id, "default")).rejects.toThrow("workspace is archived");
     expect(calls).toEqual(["history"]);

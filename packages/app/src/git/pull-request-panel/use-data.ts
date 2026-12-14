@@ -80,7 +80,11 @@ export function shouldFetchTimelineFrom({
   );
 }
 
-export type PrPaneTimelineClient = Pick<DaemonClient, "pullRequestTimeline">;
+export interface PrPaneTimelineClient {
+  pullRequestTimeline(
+    ...args: Parameters<DaemonClient["pullRequestTimeline"]>
+  ): Promise<PullRequestTimeline | undefined>;
+}
 
 export interface UnsupportedTimelineRegistry {
   has(key: string): boolean;

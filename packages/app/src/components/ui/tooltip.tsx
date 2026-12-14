@@ -15,7 +15,6 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Portal } from "@gorhom/portal";
 import {
   Dimensions,
   Platform,
@@ -52,11 +51,7 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import {
-  measureFloatingPanelPortalHost,
-  useFloatingPanelPortalHostName,
-} from "@/components/ui/floating-panel-portal";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
@@ -70,6 +65,21 @@ interface Rect {
   y: number;
   width: number;
   height: number;
+}
+
+function measureElement(element: TooltipTriggerElement): Promise<Rect> {
+  if (isWeb && element instanceof HTMLElement) {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return Promise.resolve({ x, y, width, height });
+  }
+  if ("measureInWindow" in element) {
+    return new Promise((resolve) => {
+      element.measureInWindow((x, y, width, height) => {
+        resolve({ x, y, width, height });
+      });
+    });
+  }
+  throw new Error("A DOM tooltip trigger requires the web platform");
 }
 
 type TooltipTriggerElement = View | ScrollView | HTMLElement;
@@ -389,7 +399,9 @@ export function Tooltip({
       setIsOpen,
       triggerRect,
       measureTrigger,
-      held,onAnchorLayout,enabled,
+      held,
+      onAnchorLayout,
+      enabled,
       opensOnPress,
       opensOnHover,
       delayDuration,

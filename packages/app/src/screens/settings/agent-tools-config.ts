@@ -19,9 +19,13 @@ export interface ResolvedAgentToolsState {
 }
 
 export function isHostAgentToolsEnabled(config: MutableDaemonConfig | null | undefined): boolean {
-  if (!config) return true;
+  if (!config) return false;
   // COMPAT(daemonToolsConfig): added in v0.18.2, remove after 2027-06-01.
-  return config.tools?.enabled ?? config.mcp.injectIntoAgents !== false;
+  return (
+    config.agentTools?.enabled ??
+    config.tools?.enabled ??
+    ((config.mcp?.enabled ?? true) && (config.mcp?.injectIntoAgents ?? false))
+  );
 }
 
 export function resolveAgentToolsState(input: {

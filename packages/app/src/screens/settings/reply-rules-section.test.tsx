@@ -20,6 +20,25 @@ const mocks = vi.hoisted(() => ({
   eventHandlers: new Map<object, Array<(message: unknown) => void>>(),
 }));
 
+vi.mock("@/components/settings", () => ({
+  SettingsRow: ({
+    label,
+    hint,
+    children,
+    testID,
+  }: {
+    testID?: string;
+    label: React.ReactNode;
+    hint?: React.ReactNode;
+    children?: React.ReactNode;
+  }) => (
+    <div data-testid={testID}>
+      <span>{label}</span>
+      <span>{hint}</span>
+      {children}
+    </div>
+  ),
+}));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeSnapshot: (serverId: string) => mocks.snapshots[serverId] ?? null,
 }));

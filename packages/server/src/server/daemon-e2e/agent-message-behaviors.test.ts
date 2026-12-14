@@ -306,7 +306,7 @@ test("a direct broader-mode send while a plan-mode message is queued runs as two
       activeTurnBehavior: "interrupt",
       sessionMode: "bypassPermissions",
     });
-    expect(directReceipt).toEqual({});
+    expect(directReceipt).toEqual({ agentId: agent.id, disposition: "turn_started" });
 
     expect(await waitForTurn(1)).toEqual({
       prompt: "Edit production files",
@@ -344,7 +344,7 @@ test("a direct bypassPermissions send while an implicit-mode message is queued o
       activeTurnBehavior: "interrupt",
       sessionMode: "bypassPermissions",
     });
-    expect(directReceipt).toEqual({});
+    expect(directReceipt).toEqual({ agentId: agent.id, disposition: "turn_started" });
 
     expect(await waitForTurn(1)).toEqual({
       prompt: "Apply edits in bypass mode",
@@ -381,7 +381,10 @@ test.each(["steer", "interrupt"] as const)(
       const directReceipt = await client.sendAgentMessage(recipient.id, "Human direct prompt", {
         activeTurnBehavior: behavior,
       });
-      expect(directReceipt).toEqual({});
+      expect(directReceipt).toEqual({
+        agentId: recipient.id,
+        disposition: behavior === "steer" ? "steered" : "turn_started",
+      });
 
       await expect.poll(() => runtime.prompts.length, { timeout: 5_000 }).toBe(2);
       expect(runtime.prompts[1]).toBe("Human direct prompt");

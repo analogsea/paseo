@@ -639,6 +639,144 @@ test("sidebar polling bounds simultaneous discovery across ten live sessions and
   expect(peak).toBe(6);
 });
 
+test("late offline observations cannot be attributed to a superseded login", async () => {
+  const session = {
+    provider: "cursor",
+    sessionKey: "same-session",
+    env: {},
+    launch: { command: "/cursor", args: [], env: { TOKEN: "first" } },
+  };
+  const registry = new UsageSourceRegistry(() => 0, 300_000, undefined, {
+    hasAgent: () => true,
+    usageSession: () => session,
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const lookups: string[] = [];
+  registry.register({
+    id: "source",
+    label: "Source",
+    provider: "cursor",
+    discover: async (scope) => {
+      if (scope.kind === "global")
+        return ["first", "second", "third"].map((key) => ({ key, input: key }));
+      const token = scope.launch!.env.TOKEN!;
+      lookups.push(token);
+      if (token === "first") await gate;
+      return [{ key: token, input: token }];
+    },
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "weekly", label: "Weekly", usedPct: 5 }],
+    }),
+  });
+  const announced: string[] = [];
+  await registry.listReports();
+  registry.subscribe((entry) => announced.push(entry.id));
+  const observe = () =>
+    registry.observeUsage("agent", {
+      sourceId: "source",
+      windows: [{ id: "weekly", label: "Weekly", usedPct: 60 }],
+    });
+  const stale = observe();
+  session.launch.env.TOKEN = "second";
+  release();
+  await stale;
+  expect(announced).toEqual([]);
+  await observe();
+  session.launch.env.TOKEN = "third";
+  await observe();
+  expect(lookups).toEqual(["first", "second", "third"]);
+  expect(announced).toEqual(["source:second", "source:third"]);
+});
+
+test("an offline observation discovers the rotated login immediately after targeted refresh", async () => {
+  const session = {
+    provider: "cursor",
+    sessionKey: "same-session",
+    env: {},
+    launch: { command: "/cursor", args: [], env: { TOKEN: "old" } },
+  };
+  const registry = new UsageSourceRegistry(() => 0, 300_000, undefined, {
+    hasAgent: () => true,
+    usageSession: () => session,
+  });
+  const lookups: string[] = [];
+  registry.register({
+    id: "source",
+    label: "Source",
+    provider: "cursor",
+    discover: async (scope) => {
+      if (scope.kind === "global") return [{ key: "new", input: "new" }];
+      const key = scope.launch!.env.TOKEN!;
+      lookups.push(key);
+      return [{ key, input: key }];
+    },
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "weekly", label: "Weekly", usedPct: 5 }],
+    }),
+  });
+  await registry.listReports();
+  await registry.listReports({ agentId: "agent" });
+  session.launch.env.TOKEN = "new";
+  await registry.listReports({ reportIds: ["source:old"], forceRefresh: true });
+  const announced: string[] = [];
+  const unsubscribe = registry.subscribe((entry) => announced.push(entry.id));
+  await registry.observeUsage("agent", {
+    sourceId: "source",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 60 }],
+  });
+  expect(lookups).toEqual(["old", "new"]);
+  expect(announced).toEqual(["source:new"]);
+  unsubscribe();
+  await registry.listReports({ agentId: "agent" });
+  const completedLookups = [...lookups];
+  await registry.observeUsage("agent", {
+    sourceId: "source",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 75 }],
+  });
+  const [current] = await registry.listReports({ reportIds: ["source:new"] });
+  expect(current?.report).toMatchObject({ status: "available", windows: [{ usedPct: 75 }] });
+  expect(lookups).toEqual(completedLookups);
+});
+
+test("a targeted refresh cannot reuse completed discovery after credential rotation", async () => {
+  const session = {
+    provider: "cursor",
+    sessionKey: "same-session",
+    env: {},
+    launch: { command: "/cursor", args: [], env: { TOKEN: "old" } },
+  };
+  const registry = new UsageSourceRegistry(() => 0, 300_000, undefined, {
+    hasAgent: () => true,
+    usageSession: () => session,
+  });
+  const fetched: unknown[] = [];
+  registry.register({
+    id: "source",
+    label: "Source",
+    provider: "cursor",
+    discover: async (scope) => {
+      if (scope.kind === "global") return [];
+      const token = scope.launch!.env.TOKEN!;
+      return [{ key: token, input: token }];
+    },
+    fetch: async (input) => {
+      fetched.push(input);
+      return { status: "available", windows: [] };
+    },
+  });
+  await registry.listReports({ agentId: "agent" });
+  session.launch.env.TOKEN = "new";
+  expect(await registry.listReports({ reportIds: ["source:old"], forceRefresh: true })).toEqual([]);
+  expect(fetched).toEqual(["old"]);
+  expect((await registry.listReports()).map(({ id }) => id)).toEqual(["source:new"]);
+  expect(fetched).toEqual(["old", "new"]);
+});
+
 test("late discovery cannot restore credentials from a previous agent launch", async () => {
   const session = {
     provider: "cursor",
@@ -662,6 +800,7 @@ test("late discovery cannot restore credentials from a previous agent launch", a
   registry.register({
     id: "source",
     label: "Source",
+    provider: "cursor",
     providers: ["other"],
     discover: async (scope) => {
       if (scope.kind === "global") return [];
@@ -2989,7 +3128,8 @@ test("overlapping agent usage lookups across a model switch do not erase the new
 
   // Start request A on model 1 (held), switch to model 2, complete request B, then settle A.
   holdOldDiscovery = true;
-  const staleRequestA = registry.listReports({ agentId: "agent-1" });
+  // Start a real discovery even though the initial model is cached.
+  const staleRequestA = registry.listReports({ agentId: "agent-1", forceRefresh: true });
   model = "openai-codex/gpt-5.4";
   const newerRequestB = await registry.listReports({ agentId: "agent-1" });
   expect(newerRequestB.map((entry) => entry.id)).toEqual(["omp:codex"]);

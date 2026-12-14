@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
-import { startStaticWebServer, metroNodeOptions, waitForMetro, warmMetro } from "../e2e/support/global-setup";
+import {
+  startStaticWebServer,
+  metroNodeOptions,
+  waitForMetro,
+  warmMetro,
+} from "../e2e/support/global-setup";
 import { getE2EWebBaseURL, getE2EWebOrigin } from "../e2e/support/web-url";
 
 class MetroPort {
@@ -89,7 +94,7 @@ test("Metro warmup compiles the document's same-origin scripts before tests star
   endpoint = await MetroPort.listen();
   endpoint.serveWarmableDocument();
 
-  await warmMetro(endpoint.port, {baseURL:"http://127.0.0.1:"+endpoint.port+"/override"});
+  await warmMetro(endpoint.port, { baseURL: "http://127.0.0.1:" + endpoint.port + "/override" });
 
   expect(endpoint.requests).toEqual(["/", "/index.bundle", "/lazy.bundle"]);
 });

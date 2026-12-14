@@ -14,6 +14,49 @@ const PANE_DRAG_WEB_ONLY =
  */
 export const PARITY_MANIFEST: ParityManifest = {
   splitModules: {
+    "terminal/native-renderer/terminal-input": equivalent,
+    "shell-layout/viewport-provider": equivalent,
+    "screens/workspace/workspace-tabs-scroll": equivalent,
+    "runtime/frame-codecs": equivalent,
+    "polyfills/zod-jit": equivalent,
+    "polyfills/native-base64": equivalent,
+    "panels/lazy-panel": equivalent,
+    "html-frame/index": equivalent,
+    "devices/client-info": equivalent,
+    "components/synced-loader/index": equivalent,
+    "components/label-shimmer/index": equivalent,
+    "screens/workspace/use-enter-to-unarchive": {
+      kind: "deliberate",
+      reason: "The web workspace supports a keyboard shortcut for unarchiving.",
+    },
+    "native-splash/internal/launch-surface": {
+      kind: "deliberate",
+      reason: "Android retains a launch surface while the app loads.",
+    },
+    "keyboard/flick-dismiss/internal/native-dismiss-mode": {
+      kind: "deliberate",
+      reason: "Keyboard dismissal modes depend on the native scroll view.",
+    },
+    "desktop/window-chrome-host": {
+      kind: "deliberate",
+      reason: "The desktop host owns native window controls.",
+    },
+    "components/ui/scroll-active-option": {
+      kind: "deliberate",
+      reason: "The browser scrolls the active DOM option into view.",
+    },
+    "components/split-drop-preview-layer": {
+      kind: "deliberate",
+      reason: "Pane splits use web drag and drop.",
+    },
+    "components/desktop/titlebar-drag-surface": {
+      kind: "deliberate",
+      reason: "Window dragging belongs to desktop window chrome.",
+    },
+    "agent-embed/claim-focus": {
+      kind: "deliberate",
+      reason: "The browser restores DOM focus inside the embedded agent.",
+    },
     "add-project-flow/focused-control": {
       kind: "equivalent",
       note: "Web checks whether the focused DOM control owns Enter. Native sends Enter to the sheet.",
@@ -92,11 +135,7 @@ export const PARITY_MANIFEST: ParityManifest = {
       kind: "equivalent",
       note: "Native declares the focused surface; web classifies it from the DOM event target",
     },
-    "window-layout/index": {
-      kind: "deliberate",
-      reason:
-        "iOS probes native window geometry and safe insets; other platforms use the shared layout without that probe",
-    },
+
     "agent-stream/chat-find/index": {
       kind: "equivalent",
       note: "Web marks DOM ranges; native highlights the occurrence in the Markdown source it draws",
@@ -143,7 +182,7 @@ export const PARITY_MANIFEST: ParityManifest = {
     "components/project-icon-image": equivalent,
     "components/sortable-inline-list": equivalent,
     "components/terminal-emulator": equivalent,
-    "components/status-ring/clock": equivalent,
+
     "components/status-ring/index": equivalent,
     "components/ui/isolated-bottom-sheet-modal/sheet-backdrop": equivalent,
     "components/ui/overlay-scrollbar/use-overlay-flat-list-scrollbar": equivalent,

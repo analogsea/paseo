@@ -1078,13 +1078,6 @@ export function handoffCreatedAgentUserMessageToStream(params: {
   });
 }
 
-function hasUserMessageContent(
-  textHasContent: boolean,
-  references?: CursorSkillReference[],
-): boolean {
-  return textHasContent || Boolean(references?.length);
-}
-
 function cursorSkillAttachments(
   references: readonly CursorSkillReference[] | undefined,
 ): AgentAttachment[] | undefined {
@@ -2220,7 +2213,8 @@ function buildCanonicalUserMessage(params: {
   const { tail, head, item, turnId, timestamp, timelineCursor } = params;
   const normalized = normalizeChunk(item.text);
   const images = toDaemonUploadedImageAttachments(item.images);
-  const hasContent = normalized.hasContent || Boolean(images?.length) || Boolean(item.cursorSkills?.length);
+  const hasContent =
+    normalized.hasContent || Boolean(images?.length) || Boolean(item.cursorSkills?.length);
   const fallbackKey = normalized.chunk.trim() || images?.[0]?.id || "image";
   const canonical = createUserMessage({
     id:
@@ -2233,7 +2227,7 @@ function buildCanonicalUserMessage(params: {
     timelineCursor,
     text: normalized.chunk,
     images,
-    attachments:cursorSkillAttachments(item.cursorSkills),
+    attachments: cursorSkillAttachments(item.cursorSkills),
     timestamp,
   });
   return { canonical, hasContent };

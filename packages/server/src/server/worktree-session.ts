@@ -2,6 +2,7 @@ import { commandRunHook } from "./command-run-hook.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { Logger } from "pino";
 import { basename } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type FirstAgentContext,
   type SessionInboundMessage,
@@ -366,7 +367,11 @@ export async function createPaseoWorktreeWorkflow(
     return createdWorktree;
   }
 
-  setTimeout(() => {
+  const runSetup = async (signal: AbortSignal) => {
+    // Register before yielding so archive can stop a setup that has not started yet.
+    await delay(0);
+    if (signal.aborted) return;
+
     if (input.firstAgentContext) {
       dependencies.autoNameWorkspaceBranchForFirstAgent({
         workspace,
@@ -379,27 +384,26 @@ export async function createPaseoWorktreeWorkflow(
         "Failed to warm workspace git data after creating worktree",
       );
     });
-    const runSetup = (signal: AbortSignal) =>
-      runWorktreeSetupInBackground(
-        dependencies,
-        {
-          requestCwd: input.cwd,
-          repoRoot: createdWorktree.repoRoot,
-          workspaceId: workspace.workspaceId,
-          worktree: createdWorktree.worktree,
-          shouldBootstrap: createdWorktree.created,
-          slug,
-          worktreePath: createdWorktree.worktree.worktreePath,
-          workspaceCwd: workspace.cwd,
-        },
-        signal,
-      );
-    if (dependencies.startWorkspaceSetup) {
-      dependencies.startWorkspaceSetup(workspace.workspaceId, runSetup);
-    } else {
-      void runSetup(new AbortController().signal);
-    }
-  }, 0);
+    await runWorktreeSetupInBackground(
+      dependencies,
+      {
+        requestCwd: input.cwd,
+        repoRoot: createdWorktree.repoRoot,
+        workspaceId: workspace.workspaceId,
+        worktree: createdWorktree.worktree,
+        shouldBootstrap: createdWorktree.created,
+        slug,
+        worktreePath: createdWorktree.worktree.worktreePath,
+        workspaceCwd: workspace.cwd,
+      },
+      signal,
+    );
+  };
+  if (dependencies.startWorkspaceSetup) {
+    dependencies.startWorkspaceSetup(workspace.workspaceId, runSetup);
+  } else {
+    void runSetup(new AbortController().signal);
+  }
 
   return createdWorktree;
 }

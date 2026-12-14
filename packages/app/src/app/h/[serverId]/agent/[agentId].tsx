@@ -149,16 +149,16 @@ function HostAgentReadyRouteContent() {
     // reconnects, then resolve the workspace from the authoritative agent record.
     return (
       <NotificationPreviewFallback serverId={serverId} agentId={agentId}>
-      <AgentRouteResolutionView
-        serverId={serverId}
-        resolution={resolution}
-        hostName={hostName}
-        lastHostError={runtimeSnapshot?.lastError ?? null}
-        helloRejection={runtimeSnapshot?.helloRejection ?? null}
-        onRetry={handleRetry}
-        onManageHost={handleManageHost}
-        onBack={handleBack}
-      />
+        <AgentRouteResolutionView
+          serverId={serverId}
+          resolution={resolution}
+          hostName={hostName}
+          lastHostError={runtimeSnapshot?.lastError ?? null}
+          helloRejection={runtimeSnapshot?.helloRejection ?? null}
+          onRetry={handleRetry}
+          onManageHost={handleManageHost}
+          onBack={handleBack}
+        />
       </NotificationPreviewFallback>
     );
   }

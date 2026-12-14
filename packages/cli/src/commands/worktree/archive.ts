@@ -145,10 +145,17 @@ async function resolveWorktreePath(
     throw error;
   }
 
-  const worktree = listResponse.worktrees.find(
+  const matches = listResponse.worktrees.filter(
     (entry) => basename(entry.worktreePath) === name || entry.branchName === name,
   );
 
+  if (matches.length > 1)
+    throw {
+      code: "AMBIGUOUS_WORKTREE",
+      message: `Worktree name is ambiguous: ${name}`,
+      details: `Matches: ${matches.map((entry) => entry.worktreePath).join(", ")}`,
+    } satisfies CommandError;
+  const worktree = matches[0];
   if (!worktree) {
     const error: CommandError = {
       code: "WORKTREE_NOT_FOUND",

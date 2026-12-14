@@ -107,7 +107,9 @@ function startWorker(): SearchWorker {
     if (reply.error === undefined) request?.resolve(reply.value);
     else request?.reject(new Error(reply.error));
   });
-  worker.thread.on("error", (error) => retire(error.message));
+  worker.thread.on("error", (error) =>
+    retire(error instanceof Error ? error.message : String(error)),
+  );
   worker.thread.on("exit", (code) => retire(`exited with ${code}`));
   worker.thread.unref();
   return worker;

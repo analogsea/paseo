@@ -384,17 +384,15 @@ function buildOptimisticQueueItem(input: {
 }) {
   const attachments: AgentAttachment[] = [
     ...input.wirePayload.attachments,
-    ...input.wirePayload.images.map(
-      (image): UploadedFileAttachment => ({
-        type: "uploaded_file",
-        id: image.id,
-        fileName: image.fileName ?? "image",
-        mimeType: image.mimeType,
-        size: 0,
-        path: "",
-        role: "image",
-      }),
-    ),
+    ...input.wirePayload.images.map((image): UploadedFileAttachment => ({
+      type: "uploaded_file",
+      id: image.id,
+      fileName: image.fileName ?? "image",
+      mimeType: image.mimeType,
+      size: 0,
+      path: "",
+      role: "image",
+    })),
   ];
   const sw = input.canSwitchProvider ? input.stagedProviderSwitch : null;
   const providerSwitch = sw

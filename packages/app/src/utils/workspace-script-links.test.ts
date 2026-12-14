@@ -93,7 +93,13 @@ describe("resolveWorkspaceScriptLink", () => {
   });
 
   it("omits loopback on devices that cannot reach the host locally", () => {
-    expect(resolveWorkspaceScriptLink({ script: runningService, activeConnection: null, reachesHostLoopback: false })).toBeNull();
+    expect(
+      resolveWorkspaceScriptLink({
+        script: runningService,
+        activeConnection: null,
+        reachesHostLoopback: false,
+      }),
+    ).toBeNull();
   });
 
   it("strips http and https protocols for display labels", () => {

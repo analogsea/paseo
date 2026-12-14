@@ -222,9 +222,7 @@ export class ProviderCatalogSession {
     // directory answers this one too.
     // COMPAT(providerSnapshotKnownHashes): clients before v0.21.3 name only `ifNoneMatch`;
     // stop reading it after 2027-06-13 once the client floor is v0.21.3.
-    if (
-      (options.ifNoneMatch === snapshotHash || options.knownHashes?.includes(snapshotHash))
-    ) {
+    if (options.ifNoneMatch === snapshotHash || options.knownHashes?.includes(snapshotHash)) {
       return { ...identified, notModified: true as const };
     }
     // Policy edits can deliver their projected catalog without a discovery-triggering pull.
@@ -501,7 +499,11 @@ export class ProviderCatalogSession {
     this.host.emit({
       type: "get_providers_snapshot_response",
       payload: {
-        ...this.snapshotPayload(snapshot, { ifNoneMatch: msg.ifNoneMatch, knownHashes: msg.knownHashes, includeContent: true }),
+        ...this.snapshotPayload(snapshot, {
+          ifNoneMatch: msg.ifNoneMatch,
+          knownHashes: msg.knownHashes,
+          includeContent: true,
+        }),
         requestId: msg.requestId,
       },
     });

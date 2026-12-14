@@ -280,7 +280,10 @@ describe("DaemonConfigStore", () => {
 
   test("patch persists relay security and keep-awake settings independently of relay enablement", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
-    writeFileSync(path.join(paseoHome,"config.json"),JSON.stringify({version:1,daemon:{relay:{enabled:false}}}));
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { relay: { enabled: false } } }),
+    );
     tempDirs.push(paseoHome);
     const store = new DaemonConfigStore(
       paseoHome,

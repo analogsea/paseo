@@ -35,7 +35,6 @@ Read the entries relevant to your task before non-trivial work. Fork notes live 
 - [upstream/i18n.md](upstream/i18n.md): App UI translations, supported locales and translation keys
 - [upstream/website-i18n.md](upstream/website-i18n.md): Website languages: locale URLs, translated Markdown pairs, `{#id}` anchors, Chinese style
 - [upstream/hub.md](upstream/hub.md): Daemon enrollment, CLI login and trigger configuration for Paseo Hub
-- [upstream/service-proxy.md](upstream/service-proxy.md): Service proxy: exposing workspace scripts at public URLs, DNS setup, reverse proxy config
 - [upstream/relay-endpoint-security.md](upstream/relay-endpoint-security.md): Relay E2EE modes: Noise NK mapping, record framing, negotiation, the `requireProtectedSecurity` flag, close codes
 - [upstream/development.md](upstream/development.md): Dev server, build sync gotchas, CLI reference, agent state, Playwright MCP
 - [upstream/rpc-namespacing.md](upstream/rpc-namespacing.md): WebSocket RPC naming convention — dotted namespaces and `.request`/`.response` pairs
@@ -55,6 +54,7 @@ Read the entries relevant to your task before non-trivial work. Fork notes live 
 - [upstream/qa.md](upstream/qa.md): QA evidence bar for pull requests — platform matrix, version drift, performance, UI proof
 - [upstream/mobile-testing.md](upstream/mobile-testing.md): Maestro and mobile test workflows
 - [upstream/mobile-panels.md](upstream/mobile-panels.md): Compact left/center/right panel ownership, worklet motion, gesture revisions, and Fabric constraints
+- [upstream/running-indicators.md](upstream/running-indicators.md) explains how running indicators pause in hidden panels.
 - [upstream/explorer-sidebar.md](upstream/explorer-sidebar.md): Explorer sidebar, side-pane, and compact workspace sheet host contracts, lifecycle, placement, routing preferences
 - [upstream/ad-hoc-daemon-testing.md](upstream/ad-hoc-daemon-testing.md): Isolated in-process daemon test harness
 - [upstream/browser-capture-harness.md](upstream/browser-capture-harness.md): Real-Electron browser screenshot harness and compositor-surface gotcha

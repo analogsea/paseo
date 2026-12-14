@@ -17,7 +17,7 @@ import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-bo
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
+
 import { providerModelEnabled, type ProviderModelPolicy } from "@getpaseo/protocol/provider-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { setModelHidden } from "@/create-agent-preferences/preferences";
@@ -25,7 +25,6 @@ import { Switch } from "@/components/ui/switch";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useHostFeature } from "@/runtime/host-features";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
@@ -167,7 +166,7 @@ export function ProviderModels({
     [discoveredModels.length, refresh],
   );
 
-  if (hideWhenEmpty && discoveredModels.length === 0 && additionalModels.length === 0) {
+  if (hideWhenEmpty && discoveredModels.length + additionalModels.length === 0) {
     return null;
   }
 
@@ -193,7 +192,13 @@ export function ProviderModels({
           onToggle={shownEditor.toggle}
         />
       ) : (
-        <DiscoveredModelRow serverId={serverId} provider={provider} key={model.id} model={model} first={index === 0} />
+        <DiscoveredModelRow
+          serverId={serverId}
+          provider={provider}
+          key={model.id}
+          model={model}
+          first={index === 0}
+        />
       ),
     );
   }
@@ -441,7 +446,6 @@ function DiscoveredModelRow({
   serverId,
   provider,
 }: ModelVisibilityProps & { model: AgentModelDefinition; first: boolean }) {
-  const compact = useIsCompactFormFactor();
   return (
     <View style={[styles.modelRow, !first && settingsStyles.rowBorder]}>
       <ModelRowText model={model} />

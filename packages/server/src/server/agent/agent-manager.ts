@@ -42,7 +42,6 @@ import {
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
-import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { CursorSkillReference, SpendSummary } from "@getpaseo/protocol/messages";
 import {
   cursorSkillRoots,
@@ -106,10 +105,14 @@ import {
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
-import { sessionCanSteer, offlineControls, readStoredAgentUsage, toStoredAgentRecord } from "./agent-projections.js";
+import {
+  sessionCanSteer,
+  offlineControls,
+  readStoredAgentUsage,
+  toStoredAgentRecord,
+} from "./agent-projections.js";
 import { optionsForCursorControls } from "./providers/cursor-sdk-model.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
-import { optionsForCursorControls } from "./providers/cursor-sdk-model.js";
 import {
   applyProviderOptionsPatch,
   exposeFeatureValuesToHook,
@@ -171,7 +174,8 @@ import {
   type CompletionSubject,
 } from "./completion-subject-collector.js";
 import {
-  assertRewindCapability, invokeRewindCapability,
+  assertRewindCapability,
+  invokeRewindCapability,
   RewindOutcomeUnknownError,
   type RewindMode,
 } from "./rewind/rewind.js";
@@ -759,7 +763,6 @@ export interface AgentPromptSteerOptions extends AgentSteerOptions {
   allowReplace?: boolean;
 }
 
-
 function formatSubmittedTimelineItem(input: {
   item: AgentTimelineItem;
   clientMessageId: string;
@@ -1016,25 +1019,26 @@ function attachManagedTurnIdentity(
   ) {
     return { event, turnId: existingTurnId };
   }
+  const activeId = agent.activeForegroundTurnId ?? agent.activeTurnId;
   switch (event.type) {
     case "turn_started": {
-      const turnId =
-        agent.activeForegroundTurnId ?? agent.activeTurnId ?? `autonomous-${randomUUID()}`;
+      const turnId = activeId ?? `autonomous-${randomUUID()}`;
       return { event: { ...event, turnId }, turnId };
     }
     case "turn_completed":
     case "turn_failed":
     case "turn_canceled": {
-      const turnId = agent.activeForegroundTurnId ?? agent.activeTurnId ?? undefined;
+      const turnId = activeId ?? undefined;
       return turnId ? { event: { ...event, turnId }, turnId } : { event, turnId };
     }
     case "usage_updated":
     case "timeline": {
       // A notice with no open run is a display turn of its own.
       const turnId =
-        agent.activeForegroundTurnId ??
-        agent.activeTurnId ??
-        (event.item.type === "notification" ? randomUUID() : undefined);
+        activeId ??
+        (event.type === "timeline" && event.item.type === "notification"
+          ? randomUUID()
+          : undefined);
       return turnId ? { event: { ...event, turnId }, turnId } : { event, turnId };
     }
     default:
@@ -1195,10 +1199,13 @@ function validateAgentId(agentId: string, source: string): string {
 
 function toTimelineEntry(event: Extract<AgentStreamEvent, { type: "timeline" }>): TimelineEntry {
   return {
-    item:event.item,provider:event.provider,
-    ...(event.timestamp ? {timestamp:event.timestamp}:{}),
-    ...(event.turnId ? {turnId:event.turnId}:{}),
-    ...(event.item.type==="user_message" && event.item.messageId ? {providerMessageId:event.item.messageId}:{}),
+    item: event.item,
+    provider: event.provider,
+    ...(event.timestamp ? { timestamp: event.timestamp } : {}),
+    ...(event.turnId ? { turnId: event.turnId } : {}),
+    ...(event.item.type === "user_message" && event.item.messageId
+      ? { providerMessageId: event.item.messageId }
+      : {}),
   };
 }
 
@@ -1492,7 +1499,6 @@ export class AgentManager {
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
   private readonly spendLedger?: SpendLedger;
-  private readonly durableTimelineStore?: AgentTimelineStore;
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
@@ -2401,7 +2407,8 @@ export class AgentManager {
     }
     if (!availability.available) {
       throw new Error(
-        `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
+        availability.error ??
+          `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
       );
     }
   }
@@ -2453,17 +2460,20 @@ export class AgentManager {
     options: AgentRunOptions | undefined,
   ): CursorSkillReference[] | Promise<CursorSkillReference[]> {
     const references = cursorSkillReferences(typeof prompt === "string" ? undefined : prompt);
-    if (!options?.expandCursorSkillTokens || this.adapterOf(agent.provider) !== "cursor-sdk") {
+    if (
+      (!options?.expandCursorSkillTokens && !options?.queuedHumanTexts?.length) ||
+      this.adapterOf(agent.provider) !== "cursor-sdk"
+    ) {
       return references;
     }
-    const text = cursorSkillPromptText(prompt);
-    if (!cursorSkillTokenCandidates(text).length) return references;
-    return this.withCursorTextSkills(agent, text, references);
+    const texts = options.queuedHumanTexts ?? [cursorSkillPromptText(prompt)];
+    if (!texts.some((text) => cursorSkillTokenCandidates(text).length)) return references;
+    return this.withCursorTextSkills(agent, texts, references);
   }
 
   private async withCursorTextSkills(
     agent: ActiveManagedAgent,
-    text: string,
+    texts: readonly string[],
     references: CursorSkillReference[],
   ): Promise<CursorSkillReference[]> {
     const skills = await scanCursorSkills(
@@ -2472,9 +2482,14 @@ export class AgentManager {
     const attached = new Set(references.map((reference) => reference.id));
     return [
       ...references,
-      ...matchCursorSkillTokens(text, skills)
+      ...texts
+        .flatMap((text) => matchCursorSkillTokens(text, skills))
         .map((skill) => skill.reference)
-        .filter((reference) => !attached.has(reference.id)),
+        .filter(({ id }) => {
+          if (attached.has(id)) return false;
+          attached.add(id);
+          return true;
+        }),
     ];
   }
 
@@ -2683,7 +2698,7 @@ export class AgentManager {
   }
 
   async getNotificationPreview(id: string) {
-    const page = await this.timeline.fetch({agentId:id},{ direction:"tail",limit:40 });
+    const page = await this.timeline.fetch({ agentId: id }, { direction: "tail", limit: 40 });
     const row = page.rows.findLast((entry) => entry.item.type === "assistant_message");
     if (!row || row.item.type !== "assistant_message" || !row.item.text) return undefined;
     return {
@@ -2848,18 +2863,21 @@ export class AgentManager {
             throw new Error(
               `Agent ${resolvedAgentId} references unavailable provider '${record.provider}'`,
             );
-          return this.createAgentInternal(config, resolvedAgentId, {
-            approveProjectResources: !record.archivedAt,
-            labels: record.labels,
-            metadata: record.metadata,
-            workspaceId: record.workspaceId,
-            owner: record.owner,
-            background: record.background,
-            env: record.launchEnv,
-          },
-          // The stored agent's history is still its own; registration keeps it.
-          { history: "keep" },
-        );
+          return this.createAgentInternal(
+            config,
+            resolvedAgentId,
+            {
+              approveProjectResources: !record.archivedAt,
+              labels: record.labels,
+              metadata: record.metadata,
+              workspaceId: record.workspaceId,
+              owner: record.owner,
+              background: record.background,
+              env: record.launchEnv,
+            },
+            // The stored agent's history is still its own; registration keeps it.
+            { history: "keep" },
+          );
         },
         this.skillRefreshBarrier,
       ),
@@ -3049,7 +3067,8 @@ export class AgentManager {
       resumeOptions,
     );
     const { storedConfig, launchConfig, paseoToolPolicy } = prepared;
-    const { labels = {} } = options ?? {};
+    const { labels = {}, background, approveProjectResources } = options ?? {};
+    const entity = record ?? options;
     const { title = mergedConfig.title ?? null, labels: recordLabels = labels } = record ?? {};
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
@@ -3065,11 +3084,11 @@ export class AgentManager {
         purpose,
         workspaceId,
         title,
-        background: options?.background,
-        ...agentEntityData(record ?? options),
+        background,
+        ...agentEntityData(entity),
         providerOptions: storedConfig.providerOptions,
-        approveProjectResources: options?.approveProjectResources === true,
-        internal: (record ?? options)?.internal,
+        approveProjectResources: approveProjectResources === true,
+        internal: entity?.internal,
         labels: recordLabels,
       },
     );
@@ -3158,7 +3177,10 @@ export class AgentManager {
       env: record?.launchEnv,
       resolveDefaultModel: offlineHistory ? false : undefined,
     });
-    if (!offlineHistory) await this.requireProviderAvailableForSession(client.provider,{recheckIfUnavailable:true});
+    if (!offlineHistory)
+      await this.requireProviderAvailableForSession(client.provider, {
+        recheckIfUnavailable: true,
+      });
     return { purpose, prepared };
   }
 
@@ -3685,7 +3707,6 @@ export class AgentManager {
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       targetConfig,
-      agentId,
       { env: source.launchEnv },
     );
 
@@ -4241,7 +4262,10 @@ export class AgentManager {
 
   private runtimeHasNoPendingWork(agent: LiveManagedAgent): boolean {
     return (
-      agent.lifecycle === "idle" && !agent.internal && this.pendingWorkReasons(agent).length === 0
+      (agent.lifecycle === "idle" || agent.lifecycle === "error") &&
+      !agent.internal &&
+      agent.pendingPermissions.size === 0 &&
+      this.pendingWorkReasons(agent).length === 0
     );
   }
 
@@ -4259,11 +4283,14 @@ export class AgentManager {
     if (this.lifecycleMutationTails.has(agent.id) && !this.collectingRuntimes.has(agent.id))
       reasons.push("lifecycle_mutation");
     if (this.foregroundMutationTails.has(agent.id)) reasons.push("foreground_mutation");
-    if (this.providerSwitchReservations.has(agent.id) || agent.pendingTurnClaim || this.replacementMutationTails.has(agent.id))
+    if (
+      this.providerSwitchReservations.has(agent.id) ||
+      agent.pendingTurnClaim ||
+      this.replacementMutationTails.has(agent.id)
+    )
       reasons.push("session_replacement");
     if (this.sessionEventTails.has(agent.id)) reasons.push("session_event_in_flight");
-    if (this.runningProviderSubagents.has(agent.id))
-      reasons.push("provider_subagent_running");
+    if (this.runningProviderSubagents.has(agent.id)) reasons.push("provider_subagent_running");
     return reasons;
   }
 
@@ -4367,13 +4394,15 @@ export class AgentManager {
   }
 
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, undefined, () => this.whileArchiving(agentId,async () => {
-      if (this.getAgent(agentId)) {
-        if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
-        await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
-      }
-      return this.archiveAgentUnlocked(agentId);
-    }));
+    return this.runAgentArchive(agentId, undefined, () =>
+      this.whileArchiving(agentId, async () => {
+        if (this.getAgent(agentId)) {
+          if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
+          await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+        }
+        return this.archiveAgentUnlocked(agentId);
+      }),
+    );
   }
 
   private async runAgentArchive(
@@ -4683,7 +4712,8 @@ export class AgentManager {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
     return this.runLifecycleMutation(agentId, async () => {
       const current = this.requireSessionAgent(agentId);
-      if (options?.expectedProvider && current.provider !== options.expectedProvider) throw new Error("Agent provider changed during model selection");
+      if (options?.expectedProvider && current.provider !== options.expectedProvider)
+        throw new Error("Agent provider changed during model selection");
       const policyCatalog = this.providerDefinitions.get(current.provider)?.policyCatalog;
       const normalizedModelId = modelId?.trim() || null;
       const requestedModel = policyCatalog
@@ -4733,18 +4763,18 @@ export class AgentManager {
               ? thinkingOptionId
               : null;
 
-        let notice: AgentProviderNotice | null = null;
-        if (agent.session.setThinkingOption) {
-          const result = await agent.session.setThinkingOption(normalizedThinkingOptionId);
-          if (result && "optionsPatch" in result) {
-            this.storeOptionsPatch({ agent, patch: result.optionsPatch });
-            this.updateEffectiveOptions({ agent, sent: {}, reported: result.optionsPatch });
-            notice = result.notice ?? null;
-          } else {
-            notice = result ?? null;
+          let notice: AgentProviderNotice | null = null;
+          if (agent.session.setThinkingOption) {
+            const result = await agent.session.setThinkingOption(normalizedThinkingOptionId);
+            if (result && "optionsPatch" in result) {
+              this.storeOptionsPatch({ agent, patch: result.optionsPatch });
+              this.updateEffectiveOptions({ agent, sent: {}, reported: result.optionsPatch });
+              notice = result.notice ?? null;
+            } else {
+              notice = result ?? null;
+            }
           }
-        }
-        await this.drainSessionEvents(agentId);
+          await this.drainSessionEvents(agentId);
 
           let effectiveThinkingOptionId = normalizedThinkingOptionId;
           const runtimeInfo = await agent.session.getRuntimeInfo();
@@ -4777,7 +4807,8 @@ export class AgentManager {
   async setAgentThinkingAndOptions(
     agentId: string,
     thinkingOptionId: string | null,
-    requested: ProviderOptionsPatch, options?: {expectedProvider?:AgentProvider},
+    requested: ProviderOptionsPatch,
+    options?: { expectedProvider?: AgentProvider },
   ): Promise<boolean> {
     if (this.adapterOf(this.requireAgent(agentId).provider) !== "cursor-sdk") return false;
     await this.setAgentOptions(agentId, requested, options, thinkingOptionId?.trim() || null);
@@ -4788,7 +4819,7 @@ export class AgentManager {
     agentId: string,
     requested: ProviderOptionsPatch,
     options?: { expectedProvider?: AgentProvider },
-    thinkingOptionId?:string|null,
+    thinkingOptionId?: string | null,
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
     return this.runLifecycleMutation(agentId, () =>
@@ -4798,7 +4829,7 @@ export class AgentManager {
           const patch = this.convertLegacyOptions(agent.provider, requested);
           let ended: ProviderOptionsPatch = {};
           let sent: ProviderOptionsPatch = {};
-          if (Object.keys(patch).length > 0 || thinkingOptionId!==undefined) {
+          if (Object.keys(patch).length > 0 || thinkingOptionId !== undefined) {
             // A provider that cannot apply options to a running agent must not store them either.
             if (!agent.session.applyOptions) {
               throw new ProviderOptionsValidationError(
@@ -4818,7 +4849,10 @@ export class AgentManager {
               Object.keys(patch).map((key) => [key, resolved[key] ?? null]),
             );
             const modelBefore = agent.runtimeInfo?.model;
-            ended = (thinkingOptionId===undefined?await agent.session.applyOptions(sent):await agent.session.applyOptions(sent,thinkingOptionId)) ?? {};
+            ended =
+              (thinkingOptionId === undefined
+                ? await agent.session.applyOptions(sent)
+                : await agent.session.applyOptions(sent, thinkingOptionId)) ?? {};
             // Changes the provider made on its own while applying are older than its final answer.
             await this.drainSessionEvents(agentId);
             await this.refreshRuntimeInfo(agent, { emit: false });
@@ -5371,28 +5405,24 @@ export class AgentManager {
     // Parent cascade classifies a child inside the same lane used by open-tab
     // label writes, so a received ownership update cannot be overtaken.
     const result = lifecycleAdmission.run([this.agentLifecycleKey(agentId)], mutation);
-    const tail = this.recordLifecycleTail(agentId,result);
-    return {result,tail};
+    const tail = this.recordLifecycleTail(agentId, result);
+    return { result, tail };
   }
 
-  private trackLifecycleMutation<T>(agentId:string,result:Promise<T>):Promise<T> {
-    this.recordLifecycleTail(agentId,result);
+  private trackLifecycleMutation<T>(agentId: string, result: Promise<T>): Promise<T> {
+    this.recordLifecycleTail(agentId, result);
     return result;
   }
 
-  private recordLifecycleTail<T>(agentId:string,result:Promise<T>):LifecycleMutationTail {
-    const tail: LifecycleMutationTail = {
-      settled: result.then(
-        () => undefined,
-        () => undefined,
-      ),
-    };
-    this.lifecycleMutationTails.set(agentId, tail);
-    void tail.settled.finally(() => {
-      if (this.lifecycleMutationTails.get(agentId) === tail) {
+  private recordLifecycleTail<T>(agentId: string, result: Promise<T>): LifecycleMutationTail {
+    // Clear the lane before the caller resumes. A second promise hop can
+    // otherwise make the first idle sweep see a mutation that already settled.
+    const clear = () => {
+      if (this.lifecycleMutationTails.get(agentId) === tail)
         this.lifecycleMutationTails.delete(agentId);
-      }
-    });
+    };
+    const tail: LifecycleMutationTail = { settled: result.then(clear, clear) };
+    this.lifecycleMutationTails.set(agentId, tail);
     return tail;
   }
 
@@ -5476,6 +5506,7 @@ export class AgentManager {
     assertCursorSkillTarget(blocks, agent.provider);
     const selected = this.cursorSkillTurnReferences(agent, prompt, options);
     if ((Array.isArray(selected) ? selected : await selected).length) return false;
+    this.assertAdmittingTurns();
     // Providers parse slash commands from the raw text, so a command another agent sent
     // must reach them without its sender envelope.
     const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
@@ -5672,6 +5703,39 @@ export class AgentManager {
     };
   }
 
+  private async finishCanceledStart(
+    agent: ActiveManagedAgent,
+    agentId: string,
+    pendingRun: PendingForegroundRun,
+    effectivePrompt: AgentPromptInput,
+    options?: AgentPromptSubmissionOptions,
+  ) {
+    if (options?.clientMessageId) {
+      await this.recordRejectedPrompt(agent, effectivePrompt, options, options.clientMessageId);
+    }
+    await this.handleStreamEvent(agent, {
+      type: "turn_canceled",
+      provider: agent.provider,
+      reason: "interrupted",
+    });
+    const wakeFollowUp = this.finalizeForegroundTurn(agent);
+    this.runs.settleForegroundRun(agentId, pendingRun.token);
+    if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
+  }
+
+  private recordRejectedPrompt(
+    agent: ActiveManagedAgent,
+    effectivePrompt: AgentPromptInput,
+    options: AgentPromptSubmissionOptions,
+    clientMessageId: string,
+  ) {
+    return this.recordSubmittedPrompt(agent, effectivePrompt, clientMessageId, "rejected", {
+      messageId: clientMessageId,
+      uploadedImages: options.uploadedImages,
+      uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+    });
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -5709,7 +5773,12 @@ export class AgentManager {
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
-      const result = await this.startProviderTurn(agent, pendingRun, effectivePrompt, toProviderRunOptions(runOptions));
+      const result = await this.startProviderTurn(
+        agent,
+        pendingRun,
+        effectivePrompt,
+        toProviderRunOptions(runOptions),
+      );
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -5719,27 +5788,7 @@ export class AgentManager {
       this.clearPendingSubmittedPrompt(options);
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
-          if (options?.clientMessageId) {
-            await this.recordSubmittedPrompt(
-              agent,
-              effectivePrompt,
-              options.clientMessageId,
-              "rejected",
-              {
-                messageId: options.clientMessageId,
-                uploadedImages: options.uploadedImages,
-                uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-              },
-            );
-          }
-          await this.handleStreamEvent(agent, {
-            type: "turn_canceled",
-            provider: agent.provider,
-            reason: "interrupted",
-          });
-          const wakeFollowUp = this.finalizeForegroundTurn(agent);
-          this.runs.settleForegroundRun(agentId, pendingRun.token);
-          if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
+          await this.finishCanceledStart(agent, agentId, pendingRun, effectivePrompt, options);
         }
         return null;
       }
@@ -5763,17 +5812,7 @@ export class AgentManager {
       try {
         // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
         if (options?.clientMessageId) {
-          await this.recordSubmittedPrompt(
-            agent,
-            effectivePrompt,
-            options.clientMessageId,
-            "rejected",
-            {
-              messageId: options.clientMessageId,
-              uploadedImages: options.uploadedImages,
-              uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-            },
-          );
+          await this.recordRejectedPrompt(agent, effectivePrompt, options, options.clientMessageId);
         }
         await this.handleStreamEvent(agent, {
           type: "turn_failed",
@@ -6183,7 +6222,12 @@ export class AgentManager {
   }
 
   /** Returns true when a ready queued follow-up should be woken after `turn_completed` broadcasts. */
-  private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string, completionSubject?: CompletionSubject, options?: {turnCanceled?:boolean}): boolean {
+  private finalizeForegroundTurn(
+    agent: ActiveManagedAgent,
+    turnId?: string,
+    completionSubject?: CompletionSubject,
+    options?: { turnCanceled?: boolean },
+  ): boolean {
     const mutableAgent = agent;
     if (turnId) {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
@@ -6240,7 +6284,11 @@ export class AgentManager {
     );
     if (!mutableAgent.pendingTurnClaim) {
       this.touchUpdatedAt(mutableAgent);
-      this.emitState(mutableAgent, { finishedTurnId: turnId, completionSubject,turnCanceled:options?.turnCanceled });
+      this.emitState(mutableAgent, {
+        finishedTurnId: turnId,
+        completionSubject,
+        turnCanceled: options?.turnCanceled,
+      });
       return false;
     }
     return hasQueuedFollowUpClaim;
@@ -6407,29 +6455,30 @@ export class AgentManager {
     // A selected skill needs a fresh turn so the daemon can validate it at dispatch.
     const selected = this.cursorSkillTurnReferences(agent, prompt, options);
     const references = Array.isArray(selected) ? selected : await selected;
-    const result = agent.session.steerActiveTurn && !references.length
-      ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await agent.session.steerActiveTurn!(prompt, {
-            ...toProviderSteerOptions(options),
-            expectedTurnId,
-          });
-          if (admission.status === "accepted") {
-            if (!isNotificationOnlyPrompt(prompt)) {
-              this.runs.markHasRealWork(agent.id);
-            }
-            await this.recordAcceptedSteer(
-              agent,
-              prompt,
-              options?.clientMessageId,
+    const result =
+      agent.session.steerActiveTurn && !references.length
+        ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
+            const admission = await agent.session.steerActiveTurn!(prompt, {
+              ...toProviderSteerOptions(options),
               expectedTurnId,
-              admission.providerMessageId,
-              options?.uploadedImages,
-              options?.uploadedImagesByMessageId,
-            );
-          }
-          return admission;
-        })
-      : { status: "unavailable" as const };
+            });
+            if (admission.status === "accepted") {
+              if (!isNotificationOnlyPrompt(prompt)) {
+                this.runs.markHasRealWork(agent.id);
+              }
+              await this.recordAcceptedSteer(
+                agent,
+                prompt,
+                options?.clientMessageId,
+                expectedTurnId,
+                admission.providerMessageId,
+                options?.uploadedImages,
+                options?.uploadedImagesByMessageId,
+              );
+            }
+            return admission;
+          })
+        : { status: "unavailable" as const };
     if (result.status === "accepted") {
       return { status: "steered" };
     }
@@ -6973,7 +7022,7 @@ export class AgentManager {
       if (agent.pendingTurnClaim !== "replacement") {
         agent.lifecycle = "idle";
         this.touchUpdatedAt(agent);
-        this.emitState(agent,{turnCanceled:true});
+        this.emitState(agent, { turnCanceled: true });
       }
       return;
     }
@@ -7854,7 +7903,7 @@ export class AgentManager {
   }
 
   private assertVoiceSpeakSupportIfRequired(
-    session: AgentSession,
+    _session: AgentSession,
     launchConfig: AgentSessionConfig,
     launchContext: AgentLaunchContext,
     options?: { requireVoiceSpeak?: boolean },
@@ -8017,7 +8066,7 @@ export class AgentManager {
       effectiveOptions,
       controls: params.controls,
       runtimeInfo: this.historySessions.has(session) ? options?.storedRuntimeInfo : undefined,
-      lifecycle:options.restoredLifecycle ?? "initializing",
+      lifecycle: options.restoredLifecycle ?? "initializing",
       createdAt: options?.createdAt ?? now,
       updatedAt: options?.updatedAt ?? now,
       availableModes: [],
@@ -8190,7 +8239,7 @@ export class AgentManager {
           // A failing sibling must not strand a conversation whose writer already closed.
           for (const entry of released) {
             try {
-              await this.reloadAgentSessionInternal(entry.id);
+              await this.reloadSession(entry.id);
             } catch (error) {
               errors.push(error);
             }
@@ -8784,7 +8833,11 @@ export class AgentManager {
     return event;
   }
 
-  private finalizeStreamTurn(params: Omit<StreamEventDispatch, "flags" | "activeTurnIdBeforeEvent" | "fromHistory"> & { completionSubject?: CompletionSubject }): boolean {
+  private finalizeStreamTurn(
+    params: Omit<StreamEventDispatch, "flags" | "activeTurnIdBeforeEvent" | "fromHistory"> & {
+      completionSubject?: CompletionSubject;
+    },
+  ): boolean {
     const { completionSubject } = params;
     const { agent, event, options, isForegroundEvent, eventTurnId, terminalDisposition } = params;
     // Keep the idle transition next to its state emission. A runtime refresh during the
@@ -8803,11 +8856,17 @@ export class AgentManager {
     if (options?.fromHistory) return false;
     this.runs.settleTerminalRun(agent.id, eventTurnId);
     if (isForegroundEvent) {
-      return this.finalizeForegroundTurn(agent, eventTurnId, completionSubject,{turnCanceled:event.type==="turn_canceled"});
+      return this.finalizeForegroundTurn(agent, eventTurnId, completionSubject, {
+        turnCanceled: event.type === "turn_canceled",
+      });
     }
     if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
       // Publish autonomous readiness only after the tracked run has settled.
-      this.emitState(agent, { finishedTurnId: eventTurnId, completionSubject,turnCanceled:event.type==="turn_canceled" });
+      this.emitState(agent, {
+        finishedTurnId: eventTurnId,
+        completionSubject,
+        turnCanceled: event.type === "turn_canceled",
+      });
     }
     return false;
   }
@@ -8948,8 +9007,17 @@ export class AgentManager {
   }
 
   private dispatchStreamEventByType(params: StreamEventDispatch): Promise<void> | undefined {
-    const { agent, event, options, isForegroundEvent, eventTurnId, terminalDisposition, activeTurnIdBeforeEvent, fromHistory, flags } =
-      params;
+    const {
+      agent,
+      event,
+      options,
+      isForegroundEvent,
+      eventTurnId,
+      terminalDisposition,
+      activeTurnIdBeforeEvent,
+      fromHistory,
+      flags,
+    } = params;
     switch (event.type) {
       case "thread_started":
         this.onStreamThreadStarted(agent);
@@ -9114,8 +9182,7 @@ export class AgentManager {
     terminalDisposition: ActiveTurnTerminalDisposition;
     fromHistory: boolean;
   }): void {
-    const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition, fromHistory } =
-      params;
+    const { agent, event, eventTurnId, terminalDisposition, fromHistory } = params;
     this.logger.trace(
       {
         agentId: agent.id,
@@ -9168,7 +9235,12 @@ export class AgentManager {
       agent.lifecycle = "error";
     }
     agent.lastError = event.error;
-    this.resolvePendingPermissionsForAgent(agent, event.provider, {...options,preserveDurableQuestions:true}, "Turn failed");
+    this.resolvePendingPermissionsForAgent(
+      agent,
+      event.provider,
+      { ...options, preserveDurableQuestions: true },
+      "Turn failed",
+    );
     await this.appendSystemErrorTimelineMessage(
       agent,
       event.provider,
@@ -9706,7 +9778,8 @@ export class AgentManager {
   private emitState(
     agent: ManagedAgent,
     options?: {
-      persist?: boolean; finishedTurnId?:string;
+      persist?: boolean;
+      finishedTurnId?: string;
       completionSubject?: CompletionSubject;
       turnCanceled?: boolean;
     },
@@ -9748,7 +9821,8 @@ export class AgentManager {
   }
 
   private checkAndSetAttention(
-    agent: ManagedAgent, finishedTurnId?:string,
+    agent: ManagedAgent,
+    finishedTurnId?: string,
     completionSubject?: CompletionSubject,
     options?: { turnCanceled?: boolean },
   ): void {
@@ -9936,14 +10010,9 @@ export class AgentManager {
         subscriber.agentId &&
         (event.type === "agent_stream" ||
           event.type === "agent_removed" ||
-          event.type === "commands_changed") &&
-        subscriber.agentId !== event.agentId
-      ) {
-        continue;
-      }
-      if (
-        subscriber.agentId &&
-        (event.type === "background_work" || event.type === "waiting_on") &&
+          event.type === "commands_changed" ||
+          event.type === "background_work" ||
+          event.type === "waiting_on") &&
         subscriber.agentId !== event.agentId
       ) {
         continue;
@@ -9980,7 +10049,8 @@ export class AgentManager {
   private eventBelongsToInternalAgent(event: AgentManagerEvent): boolean {
     if (event.type === "agent_state") return event.agent.internal === true;
     if (event.type === "agent_removed") return event.internal;
-    if (event.type === "agent_stream" || event.type === "commands_changed") return this.agents.get(event.agentId)?.internal === true;
+    if (event.type === "agent_stream" || event.type === "commands_changed")
+      return this.agents.get(event.agentId)?.internal === true;
     if (event.type === "background_work" || event.type === "waiting_on")
       return this.agents.get(event.agentId)?.internal === true;
     if (event.type !== "provider_subagent") return false;
@@ -10266,29 +10336,6 @@ export class AgentManager {
     );
   }
 
-  private createSessionOpenRequest(
-    agentId: string,
-    client: AgentClient,
-    cwd: string,
-    env: Record<string, string> | undefined,
-    opening: Parameters<AgentManager["buildLaunchContext"]>[5],
-  ) {
-    return {
-      agentId,
-      provider: client.provider,
-      cwd,
-      workspaceId: opening?.workspaceId ?? null,
-      reason: opening?.reason ?? "resume",
-      purpose: opening?.purpose ?? "interactive",
-      env: { ...env },
-      title: opening?.title ?? null,
-      background: opening?.background === true,
-      ...agentEntityData(opening),
-      tools: [],
-      mcpServers: {},
-    };
-  }
-
   private async buildLaunchContext(
     agentId: string,
     client: AgentClient,
@@ -10326,15 +10373,16 @@ export class AgentManager {
       purpose,
     });
     if (this.pluginSessions) {
+      const { workspaceId = null, reason = "resume", title = null } = opening ?? {};
       const request: SessionOpenWireRequest = {
         agentId,
         provider: client.provider,
         cwd,
-        workspaceId: opening?.workspaceId ?? null,
-        reason: opening?.reason ?? "resume",
+        workspaceId,
+        reason,
         purpose,
         env: { ...env },
-        title: opening?.title ?? null,
+        title,
         background: opening?.background === true,
         ...agentEntityData(opening),
         capabilities: toolSupport.capabilities,
@@ -10379,7 +10427,17 @@ export class AgentManager {
       mcpServerOwners,
       env: launchEnv,
     };
-    await this.attachLaunchPaseoTools({ context, agentId, paseoToolPolicy, toolSupport, voiceOnly: this.shouldAttachVoiceOnlyCatalog(client, toolSupport.generalEnabled, opening?.purpose) });
+    await this.attachLaunchPaseoTools({
+      context,
+      agentId,
+      paseoToolPolicy,
+      toolSupport,
+      voiceOnly: this.shouldAttachVoiceOnlyCatalog(
+        client,
+        toolSupport.generalEnabled,
+        opening?.purpose,
+      ),
+    });
     await this.attachProjectResourceApproval(context, cwd, opening);
     return context;
   }
@@ -10409,10 +10467,10 @@ export class AgentManager {
     context: AgentLaunchContext;
     agentId: string;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
-    voiceOnly:boolean;
+    voiceOnly: boolean;
     toolSupport: ReturnType<AgentManager["resolveSessionToolSupport"]>;
   }): Promise<void> {
-    const { context, agentId, paseoToolPolicy, toolSupport,voiceOnly } = options;
+    const { context, agentId, paseoToolPolicy, toolSupport, voiceOnly } = options;
     const useNativeTools = toolSupport.useNativeTools && toolSupport.generalEnabled;
     if (
       this.paseoToolCatalogFactory &&
@@ -10620,10 +10678,6 @@ export function commandMayHaveChangedExternalState(command: string): boolean {
     // ahead/behind counts can drift stale until the next refresh.
     /\bgit\s+fetch\b/.test(normalized)
   );
-}
-
-function supportsHttpMcpServers(capabilities: AgentCapabilityFlags): boolean {
-  return capabilities.supportsMcpServers === true && capabilities.supportsHttpMcpServers !== false;
 }
 
 function pluginPromptContext(

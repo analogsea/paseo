@@ -185,20 +185,21 @@ async function main() {
   // independent require trees; nft does not follow fork boundaries, so trace
   // them separately. The desktop derivation opts into tracing its Electron main
   // process and preloads as well.
-const cursorSdkImporter = "packages/server/dist/server/server/agent/providers/cursor-sdk-agent.js";
-const cursorSdkEntry = requireFrom(repoRoot,cursorSdkImporter).resolve("@cursor/sdk");
-const cursorSdkDirectory = path.dirname(cursorSdkEntry);
-const cursorPlatformDir = path.dirname(
-  createRequire(cursorSdkEntry).resolve(
-    `@cursor/sdk-${process.platform}-${process.arch}/package.json`,
-  ),
-);
-// The SDK loads its local runtime and model catalog through generated chunk names.
-const cursorSdkChunks = await Array.fromAsync(
-  glob(path.resolve(cursorSdkDirectory, "../esm/*.js")),
-);
+  const cursorSdkImporter =
+    "packages/server/dist/server/server/agent/providers/cursor-sdk-agent.js";
+  const cursorSdkEntry = requireFrom(repoRoot, cursorSdkImporter).resolve("@cursor/sdk");
+  const cursorSdkDirectory = path.dirname(cursorSdkEntry);
+  const cursorPlatformDir = path.dirname(
+    createRequire(cursorSdkEntry).resolve(
+      `@cursor/sdk-${process.platform}-${process.arch}/package.json`,
+    ),
+  );
+  // The SDK loads its local runtime and model catalog through generated chunk names.
+  const cursorSdkChunks = await Array.fromAsync(
+    glob(path.resolve(cursorSdkDirectory, "../esm/*.js")),
+  );
   const entries = [
-    ...cursorSdkChunks.map((file) => path.relative(repoRoot,file)),
+    ...cursorSdkChunks.map((file) => path.relative(repoRoot, file)),
     "packages/cli/dist/index.js",
     "packages/server/dist/scripts/supervisor-entrypoint.js",
     "packages/server/dist/server/terminal/terminal-worker-process.js",
@@ -215,7 +216,8 @@ const cursorSdkChunks = await Array.fromAsync(
   // Files read at runtime via fs APIs rather than `require`. nft only
   // traces the module graph; data files have to be listed explicitly.
   const additionalInputs = [
-    cursorSdkEntry, path.join(cursorPlatformDir,"**"),
+    cursorSdkEntry,
+    path.join(cursorPlatformDir, "**"),
     // Agent orchestration skill catalog loaded through filesystem paths
     "packages/server/dist/server/skills/**",
     "packages/server/dist/server/builtin-plugins/**",
@@ -228,7 +230,9 @@ const cursorSdkChunks = await Array.fromAsync(
     "packages/server/dist/server/server/agent/providers/opencode/**/bridge-plugin.bundle.mjs",
     // Server runtime config files (read by path, not require)
     "packages/server/.env.example",
-    requireFrom(repoRoot, "packages/server/dist/server/server/agent/reply-rule-matcher.js").resolve("re2-wasm/build/wasm/re2.wasm"),
+    requireFrom(repoRoot, "packages/server/dist/server/server/agent/reply-rule-matcher.js").resolve(
+      "re2-wasm/build/wasm/re2.wasm",
+    ),
     ...ptyNativeFiles,
     // Resolve native speech packages from the same modules as the runtime.
     resolvedPackageFiles(repoRoot, sherpaModule, "sherpa-onnx-node"),

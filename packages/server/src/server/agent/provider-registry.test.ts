@@ -593,7 +593,6 @@ test("Cursor SDK is an opt-in provider distinct from Cursor ACP", async () => {
         isUnattended: true,
       },
     ],
-    supportsExactMcpPreapproval: false,
   });
   const enabled = buildProviderRegistry(logger, {
     providerOverrides: {

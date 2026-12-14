@@ -135,6 +135,7 @@ class FakeHostStore {
     }
     this.clients.set(serverId, input.client);
     this.snapshots.set(serverId, {
+      agentDirectoryRefresh: null,
       serverId,
       activeConnectionId: "conn-1",
       activeConnection: null,

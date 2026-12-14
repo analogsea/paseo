@@ -13,7 +13,7 @@ import { resolveMenuPressOutcome } from "@/components/desktop-sidebar-layout";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { hideExplorerSidebar, isExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
 import { parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useHasWindowChromeObstruction, useOwnsWindowChromeCorner } from "@/utils/desktop-window";
 import { useEffectiveOverlay, useLeadingPresentation } from "@/shell-layout/provider";
@@ -110,7 +110,7 @@ function SidebarMenuToggleButton({
 }) {
   const { t } = useTranslation();
   const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: isMobile }));
-  const toggleShortcutChord = useShortcutKeys("toggle-left-sidebar");
+  const toggleShortcutChord = useShortcutKeys("paseo/sidebar.toggle.left");
 
   const handlePress = useSidebarMenuPress(isMobile);
 

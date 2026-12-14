@@ -25,16 +25,26 @@ if (preferencesMigrationMode()) {
   // Keep the normal application path synchronous and unchanged.
   const { startWatchdog } = require("./src/watchdog") as typeof import("./src/watchdog");
   const { RootApp } = require("./src/root-app") as typeof import("./src/root-app");
-  const { sweepOrphanedWorkspaceDrafts } = require("./src/workspace-tabs/sweep-orphaned-drafts") as typeof import("./src/workspace-tabs/sweep-orphaned-drafts");
-  const { hydrateLastWorkspaceSelection } = require("./src/stores/navigation-active-workspace-store") as typeof import("./src/stores/navigation-active-workspace-store");
-  const { queryClient } = require("./src/data/query-client") as typeof import("./src/data/query-client");
-  const { getHostRuntimeStore } = require("./src/runtime/host-runtime") as typeof import("./src/runtime/host-runtime");
-  const { useSessionStore } = require("./src/stores/session-store") as typeof import("./src/stores/session-store");
-  const { pluginAudioOutput } = require("./src/plugins/audio-output") as typeof import("./src/plugins/audio-output");
-  const { startPluginCatalogSync } = require("./src/plugins/catalog-sync") as typeof import("./src/plugins/catalog-sync");
-  const { pluginExecutionApprovals } = require("./src/plugins/execution-approval") as typeof import("./src/plugins/execution-approval");
-  const { pluginListQueryKey } = require("./src/plugins/plugin-list") as typeof import("./src/plugins/plugin-list");
-  const { pluginRegistry } = require("./src/plugins/registry") as typeof import("./src/plugins/registry");
+  const { sweepOrphanedWorkspaceDrafts } =
+    require("./src/workspace-tabs/sweep-orphaned-drafts") as typeof import("./src/workspace-tabs/sweep-orphaned-drafts");
+  const { hydrateLastWorkspaceSelection } =
+    require("./src/stores/navigation-active-workspace-store") as typeof import("./src/stores/navigation-active-workspace-store");
+  const { queryClient } =
+    require("./src/data/query-client") as typeof import("./src/data/query-client");
+  const { getHostRuntimeStore } =
+    require("./src/runtime/host-runtime") as typeof import("./src/runtime/host-runtime");
+  const { useSessionStore } =
+    require("./src/stores/session-store") as typeof import("./src/stores/session-store");
+  const { pluginAudioOutput } =
+    require("./src/plugins/audio-output") as typeof import("./src/plugins/audio-output");
+  const { startPluginCatalogSync } =
+    require("./src/plugins/catalog-sync") as typeof import("./src/plugins/catalog-sync");
+  const { pluginExecutionApprovals } =
+    require("./src/plugins/execution-approval") as typeof import("./src/plugins/execution-approval");
+  const { pluginListQueryKey } =
+    require("./src/plugins/plugin-list") as typeof import("./src/plugins/plugin-list");
+  const { pluginRegistry } =
+    require("./src/plugins/registry") as typeof import("./src/plugins/registry");
   startWatchdog();
   startPluginCatalogSync({
     hosts: getHostRuntimeStore(),

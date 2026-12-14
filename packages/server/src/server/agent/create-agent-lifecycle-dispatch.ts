@@ -47,6 +47,7 @@ interface CreateAgentLifecycleDispatchDependencies {
   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
   killTerminalsForWorkspace: (workspaceId: string) => Promise<void>;
+  stopWorkspaceSetup?: ArchiveDependencies["stopWorkspaceSetup"];
   logger: pino.Logger;
   lifecycle: Pick<PluginLifecycle, "before"> | null;
 }
@@ -191,10 +192,12 @@ export class CreateAgentLifecycleDispatch {
         markWorkspaceArchiving: this.dependencies.markWorkspaceArchiving,
         clearWorkspaceArchiving: this.dependencies.clearWorkspaceArchiving,
         killTerminalsForWorkspace: this.dependencies.killTerminalsForWorkspace,
+        stopWorkspaceSetup: this.dependencies.stopWorkspaceSetup,
         sessionLogger: this.dependencies.logger,
       },
       {
         scope: { kind: "workspace", workspaceId: createdWorktree.workspace.workspaceId },
+        preserveCheckout: !createdWorktree.created,
         requestId: randomUUID(),
       },
     );

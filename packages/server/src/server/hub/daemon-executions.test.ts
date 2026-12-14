@@ -363,7 +363,7 @@ function hasPermissionRequestEvent(
   );
 }
 
-test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpected permission prompts while interactive agents stay pending", async () => {
+test("Hub-dispatched root executions and native tool-spawned subagents auto-deny unexpected permission prompts while interactive agents stay pending", async () => {
   const hub = await HubRelationshipHarness.startWithAgentMcp();
   await hub.beginConnect().result;
   hub.connectLatestSocket();
@@ -414,8 +414,8 @@ test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpec
         .filter((event) => event.type.startsWith("permission_"));
       expect(rootPermissionEvents).toEqual([]);
 
-      // 2. Delegated subagent spawned by the Hub-dispatched root via Paseo MCP -> also auto-denied immediately.
-      const { agentId: childAgentId } = await hub.spawnSubagentViaLatestMcp({
+      // 2. Delegated subagent spawned by the Hub-dispatched root via create_agent -> also auto-denied immediately.
+      const { agentId: childAgentId } = await hub.spawnSubagentViaNativeTool({
         provider: "codex/gpt-5.4",
         title: "Hub reviewer subagent",
         modeId: "default",

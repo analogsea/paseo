@@ -1,3 +1,4 @@
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,13 +24,17 @@ let container: HTMLDivElement;
 
 const toast = { show: () => () => {}, copied: () => {}, error: () => {} };
 const queryClient = new QueryClient();
+const scopes = createActionScopeStore();
+const actions = createActionRegistry({ scopes });
 const MATH_FLAGS = { latexMath: true, admonitions: true };
 
 function wrapProviders(node: React.ReactNode) {
   return (
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={i18n}>
-        <ToastApiProvider api={toast}>{node}</ToastApiProvider>
+        <ActionRegistryProvider actions={actions} scopes={scopes}>
+          <ToastApiProvider api={toast}>{node}</ToastApiProvider>
+        </ActionRegistryProvider>
       </I18nextProvider>
     </QueryClientProvider>
   );
@@ -172,7 +177,7 @@ describe("web KaTeX math rendering", () => {
               markdown="Instant $x + 1$"
               flavor="github"
               md4cFlags={MATH_FLAGS}
-              renderers={WEB_RENDERERS}
+              webRenderers={WEB_RENDERERS}
             />,
           ),
         );
@@ -202,7 +207,7 @@ describe("web KaTeX math rendering", () => {
               markdownStyle={markdownStyle}
               flavor="github"
               md4cFlags={MATH_FLAGS}
-              renderers={WEB_RENDERERS}
+              webRenderers={WEB_RENDERERS}
             />,
           ),
         );
@@ -273,5 +278,32 @@ describe("web KaTeX math rendering", () => {
     expect(rendered[267]?.dataset.mathSource).toBe("$a_{0}$");
     expect(htmlText(rendered[267])).toBe("a0");
     expect(annotationText(rendered[267])).toBe("a_{0}");
+  });
+  it("keeps a standalone equals sign inside a multiline entropy identity", async () => {
+    const markdown = String.raw`\[
+\underbrace{H(S)}_{\text{Sequence entropy}}
+=
+\underbrace{H(B)}_{\text{Board entropy}}
++
+\underbrace{H(S\mid B)}_{\text{Spelling entropy}}
+\]
+
+\[
+\binom{10}{5}=252
+\]`;
+    flushSync(() => {
+      root.render(wrapProviders(<MarkdownRenderer text={markdown} />));
+    });
+    await vi.waitFor(() => {
+      expect(
+        container.querySelectorAll('[role="math"][data-display="block"] .katex-html'),
+      ).toHaveLength(2);
+    });
+    expect(container.querySelector("h1, h2, .katex-error")).toBeNull();
+    const tex = Array.from(container.querySelectorAll("annotation"), (node) => node.textContent);
+    expect(tex[0]).toContain("Sequence entropy");
+    expect(tex[0]).toContain("=");
+    expect(tex[0]).toContain("Spelling entropy");
+    expect(tex[1]).toContain("\\binom{10}{5}=252");
   });
 });

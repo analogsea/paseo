@@ -1,5 +1,5 @@
 import { FakeRewindSession, REWIND_TEST_CAPABILITIES } from "./agent/rewind/test-rewind-session.js";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import assert from "node:assert";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
@@ -112,14 +112,27 @@ test("logs --since filters history and live output through the CLI and daemon", 
     const historyEvents: AgentStreamEvent[] = [];
     const startedPrompts: AgentPromptInput[] = [];
     const rewindSession = new FakeRewindSession();
+    const listeners = new Map<string, (event: AgentStreamEvent) => void>();
+    const clients = createTestAgentClients({
+      historyEvents,
+      onStartTurn: (prompt) => {
+        startedPrompts.push(prompt);
+      },
+    });
+    const fake = clients.codex;
+    const createSession = fake.createSession.bind(fake);
+    fake.createSession = async (...args) => {
+      const session = await createSession(...args);
+      const subscribe = session.subscribe.bind(session);
+      session.subscribe = (listener) => {
+        listeners.set(args[0].title ?? "", listener);
+        return subscribe(listener);
+      };
+      return session;
+    };
     const ctx = await createDaemonTestContext({
       agentClients: {
-        ...createTestAgentClients({
-          historyEvents,
-          onStartTurn: (prompt) => {
-            startedPrompts.push(prompt);
-          },
-        }),
+        ...clients,
         claude: {
           provider: "claude",
           capabilities: REWIND_TEST_CAPABILITIES,
@@ -171,6 +184,11 @@ test("logs --since filters history and live output through the CLI and daemon", 
       const rewindable = await ctx.client.createAgent({
         provider: "claude",
         cwd: ctx.daemon.paseoHome,
+      });
+      await manager.appendTimelineItem(rewindable.id, {
+        type: "user_message",
+        messageId: "message-1",
+        text: "rewind target",
       });
       const [forked, rewindResult, unsupportedRewind] = await Promise.all([
         logs([
@@ -269,7 +287,10 @@ test("logs --since filters history and live output through the CLI and daemon", 
           },
         },
       );
-      await ctx.client.refreshAgent(nativeParent.id);
+      const publish = listeners.get("Native parent");
+      assert(publish);
+      for (const event of historyEvents) publish(event);
+      await manager.flush();
       const managedChild = await ctx.client.createAgent({
         provider: "codex",
         cwd: ctx.daemon.paseoHome,
@@ -479,7 +500,7 @@ test("logs --since filters history and live output through the CLI and daemon", 
       ]);
       try {
         await waitForCliOutput(futureFollow, "--- Following logs");
-        // A timestamped history replay follows the live item on the same socket.
+        // A timestamped message follows the earlier item on the same socket.
         // Its visible output proves the CLI consumed the earlier item too.
         await Promise.all([
           waitForCliOutput(futureFollow, "AFTER_CUTOFF"),
@@ -490,20 +511,17 @@ test("logs --since filters history and live output through the CLI and daemon", 
               messageId: "live-user",
             } as const;
             await manager.appendTimelineItem(agent.id, liveUser);
-            // The provider's history continues the chat with a turn Paseo has not seen, which
-            // Reload agent appends with the provider's timestamp.
-            historyEvents.push(
-              { type: "timeline", provider: "codex", item: oldUser },
-              { type: "timeline", provider: "codex", item: oldReply },
-              { type: "timeline", provider: "codex", item: liveUser },
-              {
-                type: "timeline",
-                provider: "codex",
-                timestamp: "2110-01-01T00:00:00Z",
-                item: { type: "user_message", text: "AFTER_CUTOFF", messageId: "after-cutoff" },
-              },
-            );
-            await ctx.client.refreshAgent(agent.id);
+            vi.useFakeTimers({ toFake: ["Date"] });
+            try {
+              vi.setSystemTime(new Date("2110-01-01T00:00:00Z"));
+              await manager.appendTimelineItem(agent.id, {
+                type: "user_message",
+                text: "AFTER_CUTOFF",
+                messageId: "after-cutoff",
+              });
+            } finally {
+              vi.useRealTimers();
+            }
           })(),
         ]);
       } finally {
@@ -701,11 +719,17 @@ test("one-shot logs preserve history order across pages and exit when a page tim
         requests.length = 0;
         const { stdout, stderr } = await runLogs(entry.flags);
         const parsed = entry.json
-          ? (JSON.parse(stdout) as { agentId: string; items: Array<{ text: string }> })
+          ? (JSON.parse(stdout) as {
+              agentId: string;
+              entries: Array<{ timestamp: string; item: { text: string } }>;
+            })
           : undefined;
         if (parsed) assert.strictEqual(parsed.agentId, agent.id);
         const rows = parsed
-          ? parsed.items.map((item) => item.text.slice(0, 7))
+          ? parsed.entries.map(({ item, timestamp }) => {
+              assert(Number.isFinite(Date.parse(timestamp)));
+              return item.text.slice(0, 7);
+            })
           : [...stdout.matchAll(/row-\d{3}/g)].map((match) => match[0]);
         const expected = entry.expected.map((i) => `row-${String(i).padStart(3, "0")}`);
         console.log(

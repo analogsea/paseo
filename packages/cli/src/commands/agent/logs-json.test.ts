@@ -81,6 +81,8 @@ describe("paseo logs JSON output", () => {
         agent: expect.objectContaining({ id: agentId }),
         requestId: expect.any(String),
         epoch: expect.any(String),
+        activeSegmentStartSeq: 0,
+        retirements: [],
         direction: "tail",
         projection: "projected",
         entries: [],

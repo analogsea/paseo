@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { render } from "../../output/index.js";
+import { render } from "../../output/render.js";
 import { Command } from "commander";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { acknowledgeAgents, addAckOptions } from "./ack.js";
@@ -11,6 +11,13 @@ import { buildAgentLsFetchOptions, listAgents } from "./ls.js";
 
 const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 
+// Agent 3 has one running background task plus two awaited agents; agent 1 comes from a daemon
+// that predates the count.
+const waitingOnByAgent = new Map([
+  [3, 3],
+  [2, 0],
+]);
+
 function createPagingClient(usage?: AgentSnapshotPayload["lastUsage"], attention = false) {
   const daemonAgents: AgentSnapshotPayload[] = [3, 2, 1].map((n) => ({
     id: `${n}${n}${n}${n}${n}${n}${n}${n}-0000-4000-8000-000000000000`,
@@ -20,7 +27,7 @@ function createPagingClient(usage?: AgentSnapshotPayload["lastUsage"], attention
     archivedAt: null,
     cwd: "/tmp/project",
     createdAt: `2026-10-0${n}T00:00:00.000Z`,
-    updatedAt: `2026-10-0${n}T00:00:00.000Z`,
+    updatedAt: n === 3 ? "2026-10-03T02:00:00.000Z" : `2026-10-0${n}T00:00:00.000Z`,
     labels: {
       ...(attention ? { [PARENT_AGENT_ID_LABEL]: "parent-id", team: "cli" } : {}),
       ...(n === 3 ? { bot: "worker", issue: "42" } : {}),

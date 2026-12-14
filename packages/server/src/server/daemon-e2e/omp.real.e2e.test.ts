@@ -18,7 +18,7 @@ import {
 } from "../agent/providers/omp/agent.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
+
 import { createRealProviderClients, getRealProviderConfig } from "./real-provider-test-config.js";
 
 const execFileAsync = promisify(execFile);

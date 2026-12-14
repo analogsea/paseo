@@ -365,6 +365,7 @@ function remoteResolverFor(
       providerSnapshotManager: h.providerSnapshotManager,
     }),
     local: {} as never,
+    prepareRemoteSendNotification: async () => undefined,
     hosts: () => ({
       directory: async () => ({ hosts: [] }) as never,
       use: async (_hostId, action) =>

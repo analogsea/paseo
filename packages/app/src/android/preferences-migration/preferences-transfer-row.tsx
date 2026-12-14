@@ -1,3 +1,4 @@
+import { SettingsRow } from "@/components/settings";
 import React, { useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
@@ -223,19 +224,14 @@ export function PreferencesTransferRow({
 
   return (
     <View style={settingsStyles.rowBorder} testID="preferences-transfer-row">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>
-            {t("settings.about.preferenceTransfer.title")}
-          </Text>
-          <Text style={settingsStyles.rowHint}>
-            {t(
-              mode === "bridge"
-                ? "settings.about.preferenceTransfer.exportDisclosure"
-                : "settings.about.preferenceTransfer.description",
-            )}
-          </Text>
-        </View>
+      <SettingsRow
+        label={t("settings.about.preferenceTransfer.title")}
+        hint={t(
+          mode === "bridge"
+            ? "settings.about.preferenceTransfer.exportDisclosure"
+            : "settings.about.preferenceTransfer.description",
+        )}
+      >
         <Button
           variant="outline"
           size="sm"
@@ -250,7 +246,7 @@ export function PreferencesTransferRow({
               : "settings.about.preferenceTransfer.import",
           )}
         </Button>
-      </View>
+      </SettingsRow>
       {showDetails ? (
         <View style={styles.details}>
           {error ? (

@@ -10,7 +10,6 @@ import { DetailsCard } from "./plugin-sidebar";
 function makeTranslator(locale: "en" | "zh-CN") {
   const instance = createInstance();
   void instance.use(initReactI18next).init({
-    compatibilityJSON: "v4",
     lng: locale,
     fallbackLng: "en",
     resources: {

@@ -695,6 +695,7 @@ describe("target coalesced behavior", () => {
           provider: "codex",
           reason: "finished",
           attentionTimestamp: expect.any(Date),
+          finishedTurnId: "turn-1",
           completionSubject: {
             turnId: "turn-1",
             text: "original reply",
@@ -721,6 +722,7 @@ describe("target coalesced behavior", () => {
           provider: "codex",
           reason: "finished",
           attentionTimestamp: expect.any(Date),
+          finishedTurnId: "turn-1",
           completionSubject: {
             turnId: "turn-1",
             text: "original reply",
@@ -774,6 +776,7 @@ describe("target coalesced behavior", () => {
           provider: "codex",
           reason: "finished",
           attentionTimestamp: expect.any(Date),
+          finishedTurnId: "turn-1",
           completionSubject: {
             turnId: "turn-1",
             text: "original reply",
@@ -786,6 +789,7 @@ describe("target coalesced behavior", () => {
           provider: "codex",
           reason: "finished",
           attentionTimestamp: expect.any(Date),
+          finishedTurnId: "turn-4",
           completionSubject: {
             turnId: "turn-4",
             text: "current reply",
@@ -807,9 +811,10 @@ describe("target coalesced behavior", () => {
   test("captures clean autonomous replies without including hydrated history", async () => {
     const harness = createHarness();
     try {
-      const { agentId, session } = await createManagedSession(harness);
-      session.setHistory([assistant("old history", "codex", "old-turn")]);
-      await harness.manager.hydrateTimelineFromProvider(agentId, { force: true });
+      const { agentId } = await resumeWithProviderHistory(harness, [
+        assistant("old history", "codex", "old-turn"),
+      ]);
+      const session = harness.client.getSession(harness.workdir);
       session.pushEvent(assistant("unscoped ambient text"));
       await waitForSessionEventQueue();
 
@@ -825,6 +830,7 @@ describe("target coalesced behavior", () => {
           provider: "codex",
           reason: "finished",
           attentionTimestamp: expect.any(Date),
+          finishedTurnId: "auto-1",
           completionSubject: {
             turnId: "auto-1",
             text: "periodic reply",
@@ -845,6 +851,7 @@ describe("target coalesced behavior", () => {
         provider: "codex",
         reason: "finished",
         attentionTimestamp: expect.any(Date),
+        finishedTurnId: "auto-2",
         completionSubject: {
           turnId: "auto-2",
           text: "next reply",
@@ -869,7 +876,13 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
 
       expect(harness.attentions).toEqual([
-        { agentId, provider: "codex", reason: "finished", attentionTimestamp: expect.any(Date) },
+        {
+          agentId,
+          provider: "codex",
+          reason: "finished",
+          finishedTurnId: "auto-new",
+          attentionTimestamp: expect.any(Date),
+        },
       ]);
     } finally {
       harness.cleanup();

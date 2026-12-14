@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
   normalizeProjectDescriptor,
@@ -424,7 +424,7 @@ describe("ReplicaCache", () => {
     commitDirectory(writer, SERVER_ID, baseline);
     await writer.flush();
     const reader = createCache(storage);
-    expect((await reader.readDirectory(SERVER_ID)).workspaces.get(workspace.id)?.status).toBe(
+    expect((await reader.readDirectory(SERVER_ID))?.workspaces.get(workspace.id)?.status).toBe(
       "waiting",
     );
   });
@@ -899,7 +899,7 @@ describe("ReplicaCache", () => {
       ...timelineItem(`Message ${seq}`),
       id: `message-${seq}`,
       turnId: `turn-${seq}`,
-      timelineCursor: { epoch: "epoch-1", seq },
+      timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
     });
     const tail = Array.from({ length: tailLength }, (_, index) => item(index + 1));
     const head = [item(tailLength + 1), item(tailLength + 2)];
@@ -1741,6 +1741,7 @@ it("retains workspace metadata across replica-cache reload and invalidates pre-m
   await writer.flush();
 
   const restoredDirectory = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(restoredDirectory);
   const restoredWorkspace = restoredDirectory.workspaces.get(withMetadata.id);
   expect(restoredWorkspace?.metadata).toEqual({
     issues: ["https://github.com/getpaseo/paseo/issues/42"],
@@ -1766,6 +1767,7 @@ it("retains workspace metadata across replica-cache reload and invalidates pre-m
   storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
 
   const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(afterLegacy);
   expect(afterLegacy.workspaces.size).toBe(0);
   expect(afterLegacy.checkpoint).toEqual({
     agents: checkpoint.agents,
@@ -1792,6 +1794,7 @@ it("retains a workspace's waiting count across reload and invalidates rows writt
   await writer.flush();
 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(restored);
   expect(restored.workspaces.get(waiting.id)?.waitingOn).toBe(3);
 
   // A row written before the count was stored would restore as "waiting on nothing" and the
@@ -1803,6 +1806,7 @@ it("retains a workspace's waiting count across reload and invalidates rows writt
   storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
 
   const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(afterLegacy);
   expect(afterLegacy.workspaces.size).toBe(0);
   expect(afterLegacy.checkpoint).toEqual({
     agents: checkpoint.agents,
@@ -1825,6 +1829,7 @@ it("retains a workspace's heartbeat count across reload and invalidates rows wri
   await writer.flush();
 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(restored);
   expect(restored.workspaces.get(beating.id)?.heartbeatCount).toBe(2);
 
   // A row written before the count was stored would restore with no heartbeats while the cursor
@@ -1836,6 +1841,7 @@ it("retains a workspace's heartbeat count across reload and invalidates rows wri
   storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
 
   const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(afterLegacy);
   expect(afterLegacy.workspaces.size).toBe(0);
   expect(afterLegacy.checkpoint).toEqual({
     agents: checkpoint.agents,
@@ -1853,6 +1859,7 @@ it("restores agent metadata for plugins when the directory cache reopens", async
   await writer.flush();
 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(restored);
   expect(
     createPluginAgentSnapshot(restored.agents.get("agent-1")!, "workspace-1").metadata,
   ).toEqual(metadata);
@@ -1876,6 +1883,7 @@ it("discards the agent cursor when a pre-metadata agent row is restored", async 
   storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(restored);
   expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
   expect(restored.agents.size).toBe(0);
 });
@@ -1894,6 +1902,7 @@ it("preserves supportsActiveTurnSteering across replica cache reload", async () 
   await writer.flush();
 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
+  assert.isDefined(restored);
   expect(restored.agents.get(steerable.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
   expect(restored.agents.get(nonSteerable.id)?.capabilities.supportsActiveTurnSteering).toBe(false);
 });

@@ -12,6 +12,7 @@ import {
 function makeConfig(overrides: Partial<MutableDaemonConfig> = {}): MutableDaemonConfig {
   return {
     relay: { enabled: false },
+    agentTools: { enabled: overrides.tools?.enabled ?? overrides.mcp?.injectIntoAgents ?? true },
     mcp: { injectIntoAgents: true },
     browserTools: { enabled: false },
     providers: {},
@@ -170,7 +171,7 @@ describe("agent tools UI state and legacy daemon compatibility", () => {
   });
 
   it("reports whether host agent tools are enabled", () => {
-    expect(isHostAgentToolsEnabled(null)).toBe(true);
+    expect(isHostAgentToolsEnabled(null)).toBe(false);
     expect(isHostAgentToolsEnabled(makeConfig({ tools: { enabled: true } }))).toBe(true);
     expect(isHostAgentToolsEnabled(makeConfig({ tools: { enabled: false } }))).toBe(false);
     expect(isHostAgentToolsEnabled(makeConfig({ mcp: { injectIntoAgents: false } }))).toBe(false);

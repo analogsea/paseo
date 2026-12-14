@@ -14,6 +14,25 @@ const { state, patchConfig } = vi.hoisted(() => ({
   patchConfig: vi.fn(async () => undefined),
 }));
 
+vi.mock("@/components/settings", () => ({
+  SettingsRow: ({
+    label,
+    hint,
+    children,
+    testID,
+  }: {
+    testID?: string;
+    label: React.ReactNode;
+    hint?: React.ReactNode;
+    children?: React.ReactNode;
+  }) => (
+    <div data-testid={testID}>
+      <span>{label}</span>
+      <span>{hint}</span>
+      {children}
+    </div>
+  ),
+}));
 vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },
   Text: ({ children }: { children?: React.ReactNode }) =>

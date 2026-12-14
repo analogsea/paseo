@@ -1,5 +1,9 @@
 import type { Command } from "commander";
-import type { AgentPendingPermissionPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  AgentPendingPermissionPayload,
+} from "@getpaseo/protocol/messages";
+import { fetchAllAgents, type AgentDirectoryClient } from "../../utils/agent-directory.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { shortPermissionId } from "./allow.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
@@ -31,7 +35,7 @@ function toListItem(permission: AgentPendingPermissionPayload): PermissionListIt
     id: permission.request.id,
     agentShortId: permission.agentId.slice(0, 7),
     name: permission.request.name,
-    description: permission.request.description ?? "-",
+    description: permission.request.description ?? permission.request.title ?? "-",
   };
 }
 

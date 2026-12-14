@@ -171,15 +171,18 @@ async function installListCommandsStub(
         message?: {
           type?: string;
           payload?: {
-            commands?: unknown; status?:string;features?:Record<string,unknown>;
+            commands?: unknown;
+            status?: string;
+            features?: Record<string, unknown>;
             error?: string | null;
           };
         };
       }>(message);
       const payload = parsed?.message?.payload;
-      if (options?.legacyHost?.() && payload?.status==="server_info" && payload.features) {
+      if (options?.legacyHost?.() && payload?.status === "server_info" && payload.features) {
         delete payload.features.cursorSdkTextSkills;
-        ws.send(JSON.stringify(parsed));return;
+        ws.send(JSON.stringify(parsed));
+        return;
       }
       if (
         parsed?.type === "session" &&
@@ -192,7 +195,7 @@ async function installListCommandsStub(
           ws.send(JSON.stringify(parsed));
         };
         const result = reply();
-      if (result instanceof Promise) void result.then(send);
+        if (result instanceof Promise) void result.then(send);
         else send(result);
         return;
       }

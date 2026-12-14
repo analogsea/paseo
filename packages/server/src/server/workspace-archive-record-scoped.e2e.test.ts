@@ -424,10 +424,41 @@ test.each([
   expect(status()).toBe("?? late-untracked.txt\n");
 
   const target = command === "workspace" ? workspace.id : path.basename(cwd);
-  const archived = JSON.parse(
-    await runCli([command, "archive", target, "--json", ...(force ? ["--force"] : [])], repoDir),
-  );
-  expect(archived.status).toBe("archived");
+  const args = [command, "archive", target, "--json", ...(force ? ["--force"] : [])];
+  let archived: Pick<
+    Awaited<ReturnType<DaemonClient["archiveWorkspace"]>>,
+    "removedDirectory" | "directoryLeftBehind"
+  >;
+  if (command === "workspace" && !force) {
+    const head = () => execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" });
+    const originalHead = head();
+    const originalActive = await activeWorkspaceIds();
+    const refusal: { error: { code: string; message: string } } | null = await runCli(
+      args,
+      repoDir,
+    ).then(
+      () => null,
+      (failure: { stderr: string }) => JSON.parse(failure.stderr),
+    );
+    expect(refusal?.error).toMatchObject({
+      code: "WORKSPACE_ARCHIVE_FAILED",
+      message: expect.stringContaining("Uncommitted or untracked paths:\n?? late-untracked.txt"),
+    });
+    expect(refusal?.error.message).toContain("Commits absent from remote-tracking refs:");
+    expect(await activeWorkspaceIds()).toEqual(originalActive);
+    expect(originalActive).toContain(workspace.id);
+    expect(head()).toBe(originalHead);
+    expect(status()).toBe("?? late-untracked.txt\n");
+    expect(readFileSync(lateFile, "utf8")).toBe("disposable fixture\n");
+
+    const response = await ctx.client.archiveWorkspace(workspace.id);
+    expect(response).toMatchObject({ error: null, archivedAt: expect.any(String) });
+    archived = response;
+  } else {
+    const response = JSON.parse(await runCli(args, repoDir));
+    expect(response.status).toBe("archived");
+    archived = response;
+  }
   expect(await activeWorkspaceIds()).not.toContain(workspace.id);
   expect(await activeWorkspaceIds()).toContain(sibling.workspace.id);
   expect(existsSync(sibling.workspace.workspaceDirectory)).toBe(true);
@@ -478,6 +509,10 @@ test.each(["worktree", "workspace"] as const)(
   "%s archive immediately removes the deleted worktree from a warm CLI listing",
   async (command) => {
     const repoDir = createGitRepo();
+    const origin = path.join(makeTempDir("workspace-archive-origin-"), "origin.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", origin], { stdio: "pipe" });
+    execFileSync("git", ["remote", "add", "origin", origin], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir, stdio: "pipe" });
     const created = await ctx.client.createWorkspace({
       source: {
         kind: "worktree",

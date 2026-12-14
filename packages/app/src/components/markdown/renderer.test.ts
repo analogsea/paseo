@@ -1,16 +1,16 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/utils/regexParser";
 import {
-  isMarkdownParserReady,
+  isParserReady as isMarkdownParserReady,
   parseMarkdown,
   parseMarkdownSync,
-  preloadMarkdownParser,
+  preloadParser as preloadMarkdownParser,
 } from "react-native-enriched-markdown/src/web/parseMarkdown";
 import { recognizeTextLinks } from "react-native-enriched-markdown/src/web/recognizeTextLinks";
-import { matchCommandLink } from "@/agent-commands";
+import { matchCommandLink } from "@/agent-commands/match-command-link";
 import { createForgeShorthand } from "@/git/forge-shorthand";
 
-import { classifyAssistantFileLink } from "@/assistant-file-links";
+import { classifyAssistantFileLink } from "@/assistant-file-links/parse";
 import { markInlineImages } from "react-native-enriched-markdown/src/web/utils";
 import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
 import { QueryClient } from "@tanstack/react-query";

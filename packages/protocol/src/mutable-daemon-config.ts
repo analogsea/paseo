@@ -3,7 +3,7 @@ import { ProviderModelPolicySchema, ProviderPaseoToolsPolicySchema } from "./pro
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
 import { TerminalProfileSchema } from "./terminal-profile.js";
 import { PluginIdSchema, PluginSourceSchema } from "./plugin-config.js";
-import { ReplyRuleSchema } from "./reply-rule.js";
+import { WireReplyRuleSchema } from "./reply-rule.js";
 
 import { SpeechSettingsSchema, SpeechSettingsPatchSchema } from "./speech/rpc-schemas.js";
 
@@ -21,6 +21,7 @@ const MutableDaemonProviderConfigSchema = z
     paseoTools: ProviderPaseoToolsPolicySchema.optional(),
     enabled: z.boolean().optional(),
     modelPolicy: ProviderModelPolicySchema.optional(),
+    shownModels: z.array(z.string()).optional(),
     additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
   })
   .passthrough();
@@ -36,6 +37,7 @@ const MutableStructuredGenerationProviderSchema = z
 const MutableMetadataGenerationConfigSchema = z
   .object({
     providers: z.array(MutableStructuredGenerationProviderSchema).default([]),
+    instructions: z.string().optional(),
   })
   .passthrough();
 
@@ -56,7 +58,40 @@ const MutableRelayConfigSchema = z
   })
   .passthrough();
 
-export const MutableDaemonConfigSchema = z
+export {
+  BUILTIN_TOOL_GROUPS,
+  DEFAULT_DAEMON_TOOL_GROUPS,
+  type BuiltInToolGroup,
+} from "./tool-groups.js";
+
+export const MutableDaemonToolGroupsSchema = z
+  .object({
+    orchestration: z.boolean().optional(),
+    schedules: z.boolean().optional(),
+    changeRequests: z.boolean().optional(),
+    browser: z.boolean().optional(),
+  })
+  .passthrough();
+
+export const MutableDaemonToolsConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    groups: MutableDaemonToolGroupsSchema.optional(),
+  })
+  .passthrough();
+
+export const MutableDaemonToolsConfigPatchSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    groups: MutableDaemonToolGroupsSchema.optional(),
+  })
+  .passthrough();
+
+export type MutableDaemonToolGroups = z.infer<typeof MutableDaemonToolGroupsSchema>;
+export type MutableDaemonToolsConfig = z.infer<typeof MutableDaemonToolsConfigSchema>;
+export type MutableDaemonToolsConfigPatch = z.infer<typeof MutableDaemonToolsConfigPatchSchema>;
+
+export const WireDaemonConfigSchema = z
   .object({
     // COMPAT(relayConfig): added in v0.2.6, remove after 2027-01-31 when old daemons are unsupported.
     relay: MutableRelayConfigSchema.optional(),
@@ -68,6 +103,7 @@ export const MutableDaemonConfigSchema = z
       })
       .passthrough()
       .optional(),
+    tools: MutableDaemonToolsConfigSchema.optional(),
     agentTools: z.object({ enabled: z.boolean() }).optional(),
     hostnames: z.union([z.literal(true), z.array(z.string())]).optional(),
     cors: z
@@ -101,33 +137,40 @@ export const MutableDaemonConfigSchema = z
     appendSystemPrompt: z.string().default(""),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
-    skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
+    skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     // COMPAT(speechSettings): added in v0.12.0, optional because older daemons omit it.
     features: SpeechSettingsSchema.optional(),
     envOverrides: z.record(z.string(), z.string()).optional(),
-    replyRules: z.array(ReplyRuleSchema).optional(),
+    replyRules: z.array(WireReplyRuleSchema).optional(),
   })
-  .passthrough()
-  .transform((config) => ({
-    ...config,
-    agentTools: config.agentTools ?? {
-      enabled: (config.mcp?.enabled ?? true) && (config.mcp?.injectIntoAgents ?? false),
-    },
-  }));
+  .passthrough();
+
+export const MutableDaemonConfigSchema = WireDaemonConfigSchema.transform((config) => ({
+  ...config,
+  agentTools: config.agentTools ?? {
+    enabled:
+      config.tools?.enabled ??
+      ((config.mcp?.enabled ?? true) && (config.mcp?.injectIntoAgents ?? false)),
+  },
+}));
 
 export const MutableDaemonConfigPatchSchema = z
   .object({
     relay: MutableRelayConfigSchema.partial().optional(),
     agentTools: z.object({ enabled: z.boolean().optional() }).optional(),
+    tools: MutableDaemonToolsConfigPatchSchema.optional(),
+    mcp: z.object({ injectIntoAgents: z.boolean().optional() }).optional(),
     usage: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
       .optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
-    metadataGeneration: MutableMetadataGenerationConfigSchema.partial().optional(),
+    metadataGeneration: MutableMetadataGenerationConfigSchema.extend({
+      providers: z.array(MutableStructuredGenerationProviderSchema).optional(),
+    }).optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
     enableTerminalAgentHooks: z.boolean().optional(),
     idleRuntimeCleanup: z.boolean().optional(),
@@ -139,7 +182,7 @@ export const MutableDaemonConfigPatchSchema = z
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     features: SpeechSettingsPatchSchema.optional(),
-    replyRules: z.array(ReplyRuleSchema).optional(),
+    replyRules: z.array(WireReplyRuleSchema).optional(),
   })
   .partial()
   .passthrough();

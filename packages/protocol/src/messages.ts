@@ -93,7 +93,7 @@ export {
   type NotificationPreferences,
   type NotificationPreferencesInput,
 } from "./notification-preferences.js";
-import { ReplyRuleSchema } from "./reply-rule.js";
+import { WireReplyRuleSchema } from "./reply-rule.js";
 export { ReplyRuleSchema, type ReplyRule } from "./reply-rule.js";
 import { z } from "zod";
 import { defineSyncCollectionSchemas } from "./sync/schemas.js";
@@ -205,17 +205,24 @@ export {
 // Mutable daemon config schemas (shared between server store and client)
 // ---------------------------------------------------------------------------
 
+export type WireDaemonConfig = z.infer<typeof WireDaemonConfigSchema>;
 export { DAEMON_PERMISSIONS, DaemonPermissionSchema, type DaemonPermission };
 
 export const HexColorSchema = z
   .string()
   .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
 
-import {
-  MutableDaemonConfigSchema,
-  MutableDaemonConfigPatchSchema,
-} from "./mutable-daemon-config.js";
+import { WireDaemonConfigSchema, MutableDaemonConfigPatchSchema } from "./mutable-daemon-config.js";
 export {
+  BUILTIN_TOOL_GROUPS,
+  DEFAULT_DAEMON_TOOL_GROUPS,
+  type BuiltInToolGroup,
+  type MutableDaemonToolGroups,
+  type MutableDaemonToolsConfig,
+  type MutableDaemonToolsConfigPatch,
+  MutableDaemonToolGroupsSchema,
+  MutableDaemonToolsConfigSchema,
+  MutableDaemonToolsConfigPatchSchema,
   MutableDaemonConfigSchema,
   MutableDaemonConfigPatchSchema,
   type MutableDaemonConfig,
@@ -1467,13 +1474,11 @@ const ImageAttachmentSchema = z.object({
 export const ActiveTurnBehaviorSchema = z.enum(["interrupt", "steer"]);
 export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
 /** Any sender may also queue: wait until the recipient's running turn ends. */
-export const AgentActiveTurnBehaviorSchema = z.enum(["interrupt", "steer", "queue"]);
-export type AgentActiveTurnBehavior = z.infer<typeof AgentActiveTurnBehaviorSchema>;
 /**
  * What a send does when the agent is mid-turn. "queue" holds the message until the agent is idle;
  * only daemons advertising agentSendQueue accept it.
  */
-export const AgentSendBehaviorSchema = z.enum(["queue", "steer", "interrupt"]);
+export const AgentSendBehaviorSchema = z.enum(["interrupt", "steer", "queue"]);
 export type AgentSendBehavior = z.infer<typeof AgentSendBehaviorSchema>;
 /** What agent sends do when the target is mid-turn unless the sender chooses. */
 export const DEFAULT_AGENT_SEND_BEHAVIOR: AgentSendBehavior = "steer";
@@ -2127,7 +2132,7 @@ export const ProviderInspectRequestMessageSchema = z.object({
   provider: z.string().min(1),
   cwd: z.string().optional(),
   callerAgentId: z.string().optional(),
-  settings: ProviderInspectSettingsSchema.optional(),
+  settings: ProviderInspectSettingsSchema.strip().optional(),
 });
 
 export const ProviderInspectResultSchema = z.object({
@@ -2175,7 +2180,7 @@ export const DaemonConfigEditRequestSchema = z.object({
 });
 export const DaemonConfigEditResponseSchema = z.object({
   type: z.literal("daemon.config.edit.response"),
-  payload: z.object({ requestId: z.string(), config: MutableDaemonConfigSchema }),
+  payload: z.object({ requestId: z.string(), config: WireDaemonConfigSchema }),
 });
 
 export const SetDaemonConfigRequestMessageSchema = z.object({
@@ -2192,7 +2197,7 @@ export const DaemonNotificationRulesGetRequestSchema = z.object({
 export const DaemonNotificationRulesSetRequestSchema = z.object({
   type: z.literal("daemon.notifications.rules.set.request"),
   requestId: z.string(),
-  replyRules: z.array(ReplyRuleSchema),
+  replyRules: z.array(WireReplyRuleSchema),
 });
 
 export const ReadProjectConfigRequestMessageSchema = z.object({
@@ -5218,7 +5223,7 @@ export const ShutdownDeclinedStatusPayloadSchema = z.object({
 export const DaemonConfigChangedStatusPayloadSchema = z
   .object({
     status: z.literal("daemon_config_changed"),
-    config: MutableDaemonConfigSchema,
+    config: WireDaemonConfigSchema,
   })
   .passthrough();
 
@@ -6068,8 +6073,6 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     // An undo stopped this archive before it finished; `error` carries the reason.
     canceled: z.boolean().optional(),
     archivedAgentIds: z.array(z.string()).optional(),
-    removedDirectory: z.boolean().optional(),
-    directoryLeftBehind: z.object({ path: z.string(), reason: z.string() }).optional(),
   }),
 });
 
@@ -6631,7 +6634,7 @@ export const GetDaemonConfigResponseMessageSchema = z.object({
   payload: z
     .object({
       requestId: z.string(),
-      config: MutableDaemonConfigSchema,
+      config: WireDaemonConfigSchema,
     })
     .passthrough(),
 });
@@ -6666,7 +6669,7 @@ export const DaemonNotificationRulesGetResponseSchema = z.object({
   type: z.literal("daemon.notifications.rules.get.response"),
   payload: z.object({
     requestId: z.string(),
-    replyRules: z.array(ReplyRuleSchema),
+    replyRules: z.array(WireReplyRuleSchema),
   }),
 });
 
@@ -6674,7 +6677,7 @@ export const DaemonNotificationRulesSetResponseSchema = z.object({
   type: z.literal("daemon.notifications.rules.set.response"),
   payload: z.object({
     requestId: z.string(),
-    replyRules: z.array(ReplyRuleSchema),
+    replyRules: z.array(WireReplyRuleSchema),
   }),
 });
 
@@ -6814,7 +6817,7 @@ export const SetDaemonConfigResponseMessageSchema = z.object({
   payload: z
     .object({
       requestId: z.string(),
-      config: MutableDaemonConfigSchema,
+      config: WireDaemonConfigSchema,
     })
     .passthrough(),
 });

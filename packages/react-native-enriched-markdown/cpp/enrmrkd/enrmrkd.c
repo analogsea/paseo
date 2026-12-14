@@ -3765,6 +3765,11 @@ static int md_collect_marks(MD_CTX *ctx, const MD_LINE *lines,
           if (tmp < line->end && !ISUNICODEWHITESPACE(tmp) &&
               !ISUNICODEPUNCT(tmp))
             flags &= ~MD_MARK_POTENTIAL_CLOSER;
+          /* Tildes surrounded by whitespace are literal, as in 10:00 ~ 12:00. */
+          if (tmp >= line->end || ISUNICODEWHITESPACE(tmp))
+            flags &= ~MD_MARK_POTENTIAL_OPENER;
+          if (off == line->beg || ISUNICODEWHITESPACEBEFORE(off))
+            flags &= ~MD_MARK_POTENTIAL_CLOSER;
           if (flags != 0)
             ADD_MARK(ch, off, tmp, flags);
         }

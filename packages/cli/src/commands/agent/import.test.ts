@@ -111,7 +111,7 @@ it("import listing rejects IDs and labels while regular import still requires an
 });
 
 it("parses agent import --list without a provider or session ID", async () => {
-  const program = createCli().exitOverride();
+  const program = (await createCli()).exitOverride();
   const agent = program.commands.find((command) => command.name() === "agent")!;
   const command = agent.commands.find((child) => child.name() === "import")!;
   let parsedId: string | undefined;

@@ -48,11 +48,13 @@ export function DesktopPermissionRow({
           <ThemedCheck />
           <Text style={styles.permissionStatusText}>{labels.granted}</Text>
         </View>
-      ) : action !== "none" ? (
-        <Button variant="outline" onPress={onRequest} disabled={isRequesting}>
-          {isRequesting ? labels.requesting : actionLabel}
-        </Button>
-      ) : null}
+      ) : (
+        action !== "none" && (
+          <Button variant="outline" onPress={onRequest} disabled={isRequesting}>
+            {isRequesting ? labels.requesting : actionLabel}
+          </Button>
+        )
+      )}
     </SettingsRow>
   );
 }

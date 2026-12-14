@@ -425,8 +425,8 @@ export function renderProviderImagePathAsAssistantMarkdown(image: {
   altText?: string | null;
 }): AgentTimelineItem | null {
   const source = nonEmptyString(image.path);
-  const resolved = source && !isDataImageSource(source) ? markdownImageSource(source):null;
-  return resolved ? imageMessage(resolved,image.altText):null;
+  const resolved = source && !isDataImageSource(source) ? markdownImageSource(source) : null;
+  return resolved ? imageMessage(resolved, image.altText) : null;
 }
 
 export async function renderProviderImageOutputAsAssistantMarkdown(
@@ -441,11 +441,11 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
     text,
     ...(messageId ? { messageId } : {}),
   });
+  const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
   if (source && !isDataImageSource(source)) {
     const resolvedSource = markdownImageSource(source);
     if (resolvedSource) {
-      const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
       // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
       return assistantMessage(
         `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
@@ -476,7 +476,6 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
     return assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE);
   }
 
-  const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
   return assistantMessage(
     `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
   );

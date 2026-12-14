@@ -982,6 +982,7 @@ export class VoiceAssistantWebSocketServer {
           request.prompt,
           {
             clientMessageId: request.messageIds[0],
+            queuedHumanTexts: request.humanTexts,
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
               : {}),
@@ -1026,12 +1027,16 @@ export class VoiceAssistantWebSocketServer {
               ...send,
               providerSwitch: batch.providerSwitch,
               messageId: batch.messageIds[0]!,
+              queuedHumanTexts: batch.humanTexts,
             })
           : await sendPreparedPromptToAgent({
               ...send,
               replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
-              runOptions: { clientMessageId: batch.messageIds[0] },
+              runOptions: {
+                clientMessageId: batch.messageIds[0],
+                queuedHumanTexts: batch.humanTexts,
+              },
             });
         if (dispatch.disposition === "turn_started")
           await waitForQueuedRunStart(agentManager, batch.recipientId, dispatch.started);
@@ -1097,7 +1102,6 @@ export class VoiceAssistantWebSocketServer {
     this.passwordStore = this.resolvePasswordStore(auth, daemonConfigStore);
     this.daemonConfigStore = daemonConfigStore;
     this.unsubscribePasswordChange = this.bindPasswordReloadListener();
-    this.mcpBaseUrl = mcpBaseUrl;
     this.assignOptionalServices({
       speech,
       terminalManager,
@@ -3966,10 +3970,15 @@ export class VoiceAssistantWebSocketServer {
       assistantMessage,
       permissionRequest: findLatestPermissionRequest(agent.pendingPermissions),
       ...(params.reason === "finished"
-        ? { preview: await this.agentManager.getNotificationPreview(params.agentId).catch((err) => {
-              this.logger.warn({ err, agentId: params.agentId }, "Could not load notification preview");
+        ? {
+            preview: await this.agentManager.getNotificationPreview(params.agentId).catch((err) => {
+              this.logger.warn(
+                { err, agentId: params.agentId },
+                "Could not load notification preview",
+              );
               return undefined;
-            }) }
+            }),
+          }
         : {}),
     });
 

@@ -675,6 +675,7 @@ export class TerminalSessionController {
         throw new Error(`Workspace ${workspaceId} is not active or does not exist`);
       }
 
+      const { rows, cols } = msg.size ?? {};
       const session = await this.terminalManager.createTerminal({
         cwd,
         workspaceId,
@@ -682,8 +683,8 @@ export class TerminalSessionController {
         command: msg.command,
         args: msg.args,
         defaultColors: msg.defaultColors,
-        rows: msg.size?.rows,
-        cols: msg.size?.cols,
+        rows,
+        cols,
       });
       if (msg.defaultColors && ownership.currentSource) {
         claimInitialTerminalPaletteOwner(session, ownership.currentSource);

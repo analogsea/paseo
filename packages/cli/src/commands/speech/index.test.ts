@@ -66,7 +66,9 @@ describe("registered speech CLI command", () => {
     vi.mocked(connectToDaemon).mockResolvedValueOnce(client);
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
-    await createCli().parseAsync([
+    await (
+      await createCli()
+    ).parseAsync([
       "node",
       "paseo",
       "speech",

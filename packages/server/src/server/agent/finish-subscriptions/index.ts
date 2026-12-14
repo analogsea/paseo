@@ -355,7 +355,9 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     signal: AbortSignal,
   ): Promise<void> {
     const { reason, result } = notice;
-    const requests = result?.final?.pendingPermissions ?? [];
+    const final = result?.final;
+    const serverId = record.serverId ?? deps.serverId;
+    const requests = final?.pendingPermissions ?? [];
     for (const id of permissions)
       if (!requests.some((request) => request.id === id)) permissions.delete(id);
     const surface = (await deps.callerSurface?.(record.callerAgentId)) ?? {};
@@ -363,7 +365,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     for (const request of reason === "needs permission" ? requests : [undefined]) {
       if (signal.aborted) return;
       if (request && permissions.has(request.id)) continue;
-      const title = result?.final?.title ?? record.childAgentId;
+      const title = final?.title ?? record.childAgentId;
       const receipt = await deps.messages().enqueue({
         recipientId: record.callerAgentId,
         // A restart can observe the same outcome again while its notice is still queued.
@@ -373,7 +375,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           surface,
           remote: record.serverId !== undefined,
           childAgentId: record.childAgentId,
-          serverId: record.serverId ?? deps.serverId,
+          serverId,
           title,
           reason,
           lastAssistantMessage: result?.lastMessage ?? null,
@@ -384,7 +386,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         source: {
           kind: "agent-notification",
           agentId: record.childAgentId,
-          serverId: record.serverId ?? deps.serverId,
+          serverId,
           title,
           event: finishNotificationEvents[reason],
         },
@@ -607,6 +609,20 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           serverId: normalizeServerId(input.serverId),
           id: randomUUID(),
         };
+        // A retry reuses the queue's original receipt. Only the original registration
+        // owns the dispatch decision, even after restoration. Rejecting a conflicting
+        // retry must not cancel it.
+        if (pendingDispatch && record.messageId && !record.serverId) {
+          const group = watches.get(key(record));
+          if (
+            group &&
+            [...group].some((watch) =>
+              watch.records.some((prior) => prior.messageId === record.messageId),
+            )
+          ) {
+            return { accept() {}, async reject() {} };
+          }
+        }
         await deps.store.put(record);
         const registration = attachPending(record);
         if (!pendingDispatch) registration.accept();

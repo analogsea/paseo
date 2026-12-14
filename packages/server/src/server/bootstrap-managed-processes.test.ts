@@ -35,7 +35,6 @@ describe("daemon managed process bootstrap", () => {
         corsAllowedOrigins: [],
         hostnames: true,
         agentToolsEnabled: false,
-        staticDir,
         agentClients: createTestAgentClients(),
         agentStoragePath: path.join(paseoHome, "agents"),
         relayEnabled: false,

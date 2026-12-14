@@ -443,13 +443,13 @@ test("different safety controls do not join an in-progress archive", async () =>
     archivedWorkspaceIds: string[];
     removedDirectory: boolean;
   }>();
-  const archive = operations.archive("workspace", () => running.promise, "protected");
+  const archive = operations.archive("workspace", () => running.promise, false, "protected");
   const another = vi.fn(async () => ({
     archivedAgentIds: [],
     archivedWorkspaceIds: [],
     removedDirectory: true,
   }));
-  await expect(operations.archive("workspace", another, "forced")).rejects.toThrow(
+  await expect(operations.archive("workspace", another, false, "different-guard")).rejects.toThrow(
     "different safety options",
   );
   expect(another).not.toHaveBeenCalled();

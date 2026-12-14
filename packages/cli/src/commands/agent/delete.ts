@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { renderTable } from "../../output/index.js";
+import { renderTable } from "../../output/table.js";
 import { getErrorMessage } from "../../utils/errors.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";

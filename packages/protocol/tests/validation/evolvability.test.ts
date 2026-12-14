@@ -87,8 +87,33 @@ describe("wire schemas never reject unknown keys", () => {
   it("has no strict object in any app↔daemon message", () => {
     const outbound = findStrictObjectPaths(WSOutboundMessageSchema);
     expect(outbound.filter((path) => !path.startsWith(BROWSER_AUTOMATION_REQUEST))).toEqual([]);
-    expect(findStrictObjectPaths(WSInboundMessageSchema)).toEqual([]);
+    // The CLI sends the same browser operation to the daemon that the daemon
+    // sends to its host. Require identical targeting checks in both directions.
+    const cliRequest = "|session.message|browser.command.execute.request";
+    const targeting = outbound.filter((path) => path.startsWith(BROWSER_AUTOMATION_REQUEST));
+    expect(targeting).toContain(BROWSER_AUTOMATION_REQUEST);
+    expect(findStrictObjectPaths(WSInboundMessageSchema).sort()).toEqual(
+      targeting.map((path) => path.replace(BROWSER_AUTOMATION_REQUEST, cliRequest)).sort(),
+    );
     expect(findStrictObjectPaths(PaseoConfigRawSchema)).toEqual([]);
+  });
+
+  it("rejects misplaced browser targets before dispatching a CLI command", () => {
+    const execute = {
+      type: "browser.command.execute.request",
+      requestId: "req",
+      command: { command: "list_tabs", args: {} },
+    };
+    expect(SessionInboundMessageSchema.safeParse(execute).success).toBe(true);
+    expect(SessionInboundMessageSchema.safeParse({ ...execute, tabId: "old-target" }).success).toBe(
+      false,
+    );
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        ...execute,
+        command: { command: "list_tabs", args: { workspaceId: "old-workspace" } },
+      }).success,
+    ).toBe(false);
   });
 
   it("accepts a field added by a newer daemon in the generated client validator and in Zod", () => {

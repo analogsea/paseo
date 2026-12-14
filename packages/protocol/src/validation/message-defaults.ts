@@ -9,6 +9,7 @@ export type DefaultsLiteral = string | number | boolean;
 export type DefaultsNode =
   | { readonly k: "d"; readonly v: unknown; readonly i?: DefaultsNode }
   | { readonly k: "p"; readonly v: unknown; readonly i?: DefaultsNode }
+  | { readonly k: "drop" }
   | { readonly k: "f"; readonly from: string }
   | { readonly k: "o"; readonly p: Readonly<Record<string, DefaultsNode>> }
   | { readonly k: "a"; readonly e: DefaultsNode }
@@ -59,6 +60,13 @@ function applyObjectDefaults(
   let next: Record<string, unknown> | null = null;
   for (const [key, child] of Object.entries(props)) {
     const current = value[key];
+    if (child.k === "drop") {
+      if (Object.hasOwn(value, key)) {
+        if (!next) next = { ...value };
+        delete next[key];
+      }
+      continue;
+    }
     if (child.k === "f") {
       const fallback = current === undefined || current === null ? value[child.from] : undefined;
       if (fallback !== undefined) {

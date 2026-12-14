@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/workflows",
-  "version": "0.1.0",
+  "version": "0.44.1",
   "description": "Durable, subject-keyed workflow state machine, IR, DSL, and YAML compiler for Paseo",
   "license": "Apache-2.0",
   "files": [
@@ -44,7 +44,7 @@
     "build": "tsc -p tsconfig.json --incremental false",
     "build:clean": "npm run clean && npm run build",
     "prepack": "npm run build:clean",
-    "typecheck": "tsgo --noEmit && tsgo -p tsconfig.typecheck.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.typecheck.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {

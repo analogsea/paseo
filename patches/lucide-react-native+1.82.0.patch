@@ -5,7 +5,7 @@ index 0000000..989cc85
 +++ b/node_modules/lucide-react-native/dist/types/context.d.ts
 @@ -0,0 +1,4 @@
 +/**
-+ * Added by patches/lucide-react-native+1.50.0.patch: the package builds this entry but does not export it.
++ * Added by patches/lucide-react-native+1.82.0.patch: the package builds this entry but does not export it.
 + */
 +export { LucideProvider, useLucideContext } from "./lucide-react-native";
 diff --git a/node_modules/lucide-react-native/package.json b/node_modules/lucide-react-native/package.json

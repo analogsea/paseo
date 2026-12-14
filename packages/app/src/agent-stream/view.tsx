@@ -542,7 +542,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       enabled: outlineRail.enabled && streamRenderStrategy.shouldFillTimelineGaps(),
     });
 
-    const workspaceRoot = context.cwd?.trim() || "";
+    const workspaceRoot = (context.cwd ?? "").trim();
     const { revealDirectory } = useFileExplorerActions({
       serverId: resolvedServerId,
       workspaceId: context.workspaceId,
@@ -1896,7 +1896,8 @@ function PermissionRequestCard({
         <QuestionFormCard
           permission={permission}
           onRespond={handleResponse}
-          isResponding={isRespondingMutation} responseHeld={responseHeld}
+          isResponding={isRespondingMutation}
+          responseHeld={responseHeld}
           responseError={responseError}
         />
       </MarkdownOccurrenceContext.Provider>
@@ -1956,9 +1957,15 @@ function PermissionRequestCard({
   return (
     <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
       <View style={permissionStyles.container}>
-        <Text selectable style={permissionStyles.title}>{title}</Text>
+        <Text selectable style={permissionStyles.title}>
+          {title}
+        </Text>
 
-        {description ? <Text selectable style={permissionStyles.description}>{description}</Text> : null}
+        {description ? (
+          <Text selectable style={permissionStyles.description}>
+            {description}
+          </Text>
+        ) : null}
 
         {planMarkdown ? (
           <PlanCard

@@ -3,6 +3,11 @@
   "version": "0.44.1",
   "description": "Paseo CLI - control your AI coding agents from the command line",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/cli"
+  },
   "bin": {
     "paseo": "bin/paseo"
   },
@@ -17,7 +22,7 @@
   },
   "scripts": {
     "clean": "node ../../scripts/clean-package-dist.mjs",
-    "build": "tsc -p tsconfig.json --incremental false",
+    "build": "node scripts/build.mjs",
     "build:clean": "npm run clean && npm run build",
     "prepack": "npm run build:clean",
     "typecheck": "tsc --noEmit",

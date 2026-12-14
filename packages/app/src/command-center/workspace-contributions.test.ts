@@ -492,26 +492,27 @@ describe("workspace command center contributions", () => {
   });
   it("renders each pane focus and move shortcut in its existing command row", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
-    fixture.value.shortcuts = {
-      focusPaneLeft: [["mod", "1"]],
-      focusPaneRight: [["mod", "2"]],
-      focusPaneUp: [["mod", "3"]],
-      focusPaneDown: [["mod", "4"]],
-      moveTabLeft: [["mod", "5"]],
-      moveTabRight: [["mod", "6"]],
-      moveTabUp: [["mod", "7"]],
-      moveTabDown: [["mod", "8"]],
+    const shortcuts: Record<string, string[][]> = {
+      "paseo/workspace.pane.focus.left": [["mod", "1"]],
+      "paseo/workspace.pane.focus.right": [["mod", "2"]],
+      "paseo/workspace.pane.focus.up": [["mod", "3"]],
+      "paseo/workspace.pane.focus.down": [["mod", "4"]],
+      "paseo/workspace.pane.move-tab.left": [["mod", "5"]],
+      "paseo/workspace.pane.move-tab.right": [["mod", "6"]],
+      "paseo/workspace.pane.move-tab.up": [["mod", "7"]],
+      "paseo/workspace.pane.move-tab.down": [["mod", "8"]],
     };
+    fixture.value.shortcutKeys = (id) => shortcuts[id];
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
     const expected = [
-      ["pane:focus-left", fixture.value.shortcuts.focusPaneLeft],
-      ["pane:focus-right", fixture.value.shortcuts.focusPaneRight],
-      ["pane:focus-up", fixture.value.shortcuts.focusPaneUp],
-      ["pane:focus-down", fixture.value.shortcuts.focusPaneDown],
-      ["pane:move-tab-left", fixture.value.shortcuts.moveTabLeft],
-      ["pane:move-tab-right", fixture.value.shortcuts.moveTabRight],
-      ["pane:move-tab-up", fixture.value.shortcuts.moveTabUp],
-      ["pane:move-tab-down", fixture.value.shortcuts.moveTabDown],
+      ["pane:focus-left", shortcuts["paseo/workspace.pane.focus.left"]],
+      ["pane:focus-right", shortcuts["paseo/workspace.pane.focus.right"]],
+      ["pane:focus-up", shortcuts["paseo/workspace.pane.focus.up"]],
+      ["pane:focus-down", shortcuts["paseo/workspace.pane.focus.down"]],
+      ["pane:move-tab-left", shortcuts["paseo/workspace.pane.move-tab.left"]],
+      ["pane:move-tab-right", shortcuts["paseo/workspace.pane.move-tab.right"]],
+      ["pane:move-tab-up", shortcuts["paseo/workspace.pane.move-tab.up"]],
+      ["pane:move-tab-down", shortcuts["paseo/workspace.pane.move-tab.down"]],
     ] as const;
     for (const [id, shortcutKeys] of expected) {
       expect(contributions.find((item) => item.id === id)?.presentation).toMatchObject({

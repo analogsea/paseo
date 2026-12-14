@@ -28,7 +28,8 @@ import { readReplyRules, writeReplyRules } from "../../notification-policy.js";
 import type { Logger } from "pino";
 
 import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-types.js";
-import type { AgentManager } from "../agent-manager.js";
+import { serializeSnapshotWithMetadata } from "../mcp-shared.js";
+import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import {
   AgentActiveTurnBehaviorSchema,
   AgentProfileSchema,
@@ -46,17 +47,14 @@ import {
   isToolAllowedInScope,
   type BuiltInToolName,
 } from "./tool-metadata.js";
-import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import {
   AgentFeatureSchema,
-  AgentPermissionRequestPayloadSchema,
   AgentPendingPermissionPayloadSchema,
-  AgentListItemPayloadSchema,
   AgentPermissionResponseSchema,
   AgentSnapshotPayloadSchema,
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
-import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
+import { buildStoredAgentPayload } from "../agent-projections.js";
 import {
   AgentDiscoveryItemSchema,
   toAgentMcpListItem,
@@ -65,9 +63,8 @@ import {
   WorkspaceDiscoveryItemSchema,
   WorkspaceInspectPayloadSchema,
 } from "../discovery-projections.js";
-import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
-import { AgentNotFoundError, loadAgentHistory } from "../agent-loading.js";
+import { AgentNotFoundError } from "../agent-loading.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
   archiveByScope,
@@ -114,7 +111,7 @@ import {
   toScheduleSummary,
 } from "../mcp-shared.js";
 import { listPendingAgentPermissions } from "../permission-list.js";
-import { getAgentActivity, getAgentStatus, queryAgentDirectory } from "../agent-query-service.js";
+import { getAgentActivity, getAgentStatus } from "../agent-query-service.js";
 import {
   type PromptDispatchDisposition,
   sendPromptToAgent,
@@ -268,7 +265,6 @@ interface ProviderSummary {
 }
 
 // MCP clients time out a silent tool call after 60 s, so progress goes out well inside that.
-const SPEAK_PROGRESS_INTERVAL_MS = 10_000;
 
 const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -844,7 +840,8 @@ function createToolCatalog(
       return undefined;
     return finishSubscriptions().register(
       {
-        childAgentId: child.id, messageId,
+        childAgentId: child.id,
+        messageId,
         callerAgentId,
         serverId: destination,
         requireParentOwnership: notifyOnFinish === undefined,
@@ -1429,7 +1426,7 @@ function createToolCatalog(
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional().describe(
-      'Leave this out unless the message cannot wait. Default "queue": the message waits until the agent\'s running turn ends. "steer": the message joins the running turn when supported, otherwise it waits for the turn to finish. "interrupt": the running turn stops and a new turn starts with the message. A steer or interrupt carries the messages you queued before it, in order.',
+      'Default "steer" joins the running turn when supported and waits otherwise. "queue" waits for the turn to end. "interrupt" replaces the turn. A steer or interrupt carries earlier agent messages in order.',
     ),
     notifyOnFinish: z
       .boolean()
@@ -2441,10 +2438,10 @@ function createToolCatalog(
   const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
     "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
 
-  async function assertQueueRecipientExists(agentId: string): Promise<void> {
-    if (!agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
-      throw new PaseoToolInputError(`Agent ${agentId} not found`);
-    }
+  async function requireQueueRecipient(agentId: string) {
+    const recipient = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
+    if (!recipient) throw new PaseoToolInputError("Agent " + agentId + " not found");
+    return recipient;
   }
 
   registerTool(
@@ -2453,7 +2450,7 @@ function createToolCatalog(
       title: "Send agent prompt",
       description:
         scope === "agent"
-          ? "Send a message to another agent. The response returns at once. Its guidance says whether the message waits for the running turn to end, joins it, or interrupts it, and how to deliver a waiting message now. Leave activeTurnBehavior out unless the message cannot wait. The recipient reads your messages in the order you sent them. When steering is unavailable, the message waits for the turn to finish. Finish notifications default on for direct children and include the last response when available. Paseo supplies caller identity."
+          ? "Send a message to another agent. The response returns at once. Its guidance says whether the message waits for the running turn to end, joins it, or interrupts it, and how to deliver a waiting message now. By default the message joins the running turn. The recipient reads your messages in the order you sent them. When steering is unavailable, the message waits for the turn to finish. Finish notifications default on for direct children and include the last response when available. Paseo supplies caller identity."
           : "Send a prompt to an agent. A running turn takes the prompt when it can steer. Use interrupt to replace the turn.",
       inputSchema: sendAgentPromptInputSchema,
       outputSchema: {
@@ -2478,20 +2475,17 @@ function createToolCatalog(
       activeTurnBehavior: legacyActiveTurnBehavior,
     }) => {
       const activeTurnBehavior: AgentSendBehavior =
-        legacyActiveTurnBehavior ?? ifRunning ?? (callerAgentId ? "queue" : "steer");
+        legacyActiveTurnBehavior ?? ifRunning ?? "steer";
       const agentId = await resolveToolAgentId(requestedAgentId);
-      if (sessionMode !== undefined) await callerPolicy.assertSelfWithinCeiling({agentId,modeId:sessionMode});
+      if (sessionMode !== undefined)
+        await callerPolicy.assertSelfWithinCeiling({ agentId, modeId: sessionMode });
       const useQueue = Boolean(callerAgentId) || activeTurnBehavior === "queue";
-      if(useQueue) await assertQueueRecipientExists(agentId);
+      const recipient = useQueue ? await requireQueueRecipient(agentId) : undefined;
       const messageId = callerAgentId ? randomUUID() : undefined;
-      const recipient = callerAgentId
-        ? (agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId)))
-        : undefined;
-      if (callerAgentId && !recipient) {
-        throw new PaseoToolInputError(`Agent ${agentId} not found`);
-      }
       const notification =
-        recipient && (await prepareSendNotification(recipient, undefined, notifyOnFinish,messageId));
+        callerAgentId && recipient
+          ? await prepareSendNotification(recipient, undefined, notifyOnFinish, messageId)
+          : undefined;
       function confirmDispatch(_disposition: PromptDispatchDisposition): void {
         notification?.accept();
       }
@@ -2520,7 +2514,9 @@ function createToolCatalog(
             messageId: receipt.messageId,
             activeTurnBehavior: receipt.activeTurnBehavior,
             status: agentManager.getAgent(agentId)?.lifecycle ?? "idle",
-            guidance: notification ? `${guidance} ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}` : guidance,
+            guidance: notification
+              ? `${guidance} ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}`
+              : guidance,
           },
         };
       }
@@ -2539,7 +2535,7 @@ function createToolCatalog(
                 }
               : undefined,
             sessionMode,
-            activeTurnBehavior: activeTurnBehavior ?? "steer",
+            activeTurnBehavior,
             onDispatch: confirmDispatch,
           })
           .catch((error) => {
@@ -2602,15 +2598,6 @@ function createToolCatalog(
       return response;
     },
   );
-
-  // Match the WebSocket snapshot: idle agents can still own background work.
-  function projectLiveAgent(agent: ManagedAgent) {
-    return projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent);
-  }
-
-  function projectStoredAgent(record: StoredAgentRecord) {
-    return projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record);
-  }
 
   registerTool(
     "get_agent_status",
@@ -2705,24 +2692,18 @@ function createToolCatalog(
       includeBackground = false,
       limit = 20,
     }) => {
-      const agents = await queryAgentDirectory({
-        dependencies: {
-          agentManager,
-          agentStorage,
-          providerSnapshotManager,
-          workspaceRegistry: options.workspaceRegistry,
-          logger: childLogger,
-        },
-        query: {
-          includeBackground,
-          includeArchived,
-          cwd,
-          callerAgentId,
-          sinceHours,
-          statuses,
-          limit,
-        },
+      const result = await getAgentDirectory().queryAgents({
+        query: query?.trim() || undefined,
+        order: "attention",
+        workspaceId: workspaceId?.trim() || undefined,
+        cwd: cwd?.trim() || undefined,
+        statuses,
+        labels,
+        includeArchived,
+        includeBackground,
+        limit,
       });
+
       return {
         content: [],
         structuredContent: ensureValidJson({
@@ -3937,11 +3918,14 @@ function createToolCatalog(
       },
     },
     async () => {
-      const visibleAgents = [];
-      for(const agent of agentManager.listAgents()) {
-        if(await callerPolicy.isDescendant({agentId:agent.id,labels:agent.labels})) visibleAgents.push(agent);
+      const visibleAgents: ReturnType<AgentManager["listAgents"]> = [];
+      for (const agent of agentManager.listAgents()) {
+        if (await callerPolicy.isDescendant({ agentId: agent.id, labels: agent.labels }))
+          visibleAgents.push(agent);
       }
-      const permissions = listPendingAgentPermissions({ agentManager:{listAgents:()=>visibleAgents} });
+      const permissions = listPendingAgentPermissions({
+        agentManager: { listAgents: () => visibleAgents },
+      });
 
       return {
         content: [],

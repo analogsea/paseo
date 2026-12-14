@@ -697,25 +697,25 @@ it.each(["live", "replay"] as const)(
       toolName: "web_search",
       query: "IANA example domains",
     });
-      expect(completed.paseo).toMatchObject({
-        name: "paseo.send_agent_prompt",
-        mcp: { server: "paseo", tool: "send_agent_prompt" },
-        detail: { type: "unknown", input: { agentId: "agent-1", prompt: "Hello" }, output: null },
-      });
-      expect(completed.paseo.detail).not.toHaveProperty("input.toolSummary");
-      expect(completed.mcp).toMatchObject({
-        name: "local_tools.echo_message",
-        mcp: { server: "local_tools", tool: "echo_message" },
-        detail: { type: "unknown", input: { message: "hello" }, output: null },
-      });
-      expect(completed.mcp.detail).not.toHaveProperty("input.toolSummary");
-      expect(completed.ambiguous).toMatchObject({
-        name: "mcp_paseo_get_agent_status",
-        detail: { type: "unknown", input: { agentId: "agent-1" }, output: null },
-      });
-      // Two servers could own this name, so Paseo claims neither.
-      expect(completed.ambiguous).not.toHaveProperty("mcp");
-      expect(completed.shell).not.toHaveProperty("mcp");
+    expect(completed.paseo).toMatchObject({
+      name: "paseo.send_agent_prompt",
+      mcp: { server: "paseo", tool: "send_agent_prompt" },
+      detail: { type: "unknown", input: { agentId: "agent-1", prompt: "Hello" }, output: null },
+    });
+    expect(completed.paseo.detail).not.toHaveProperty("input.toolSummary");
+    expect(completed.mcp).toMatchObject({
+      name: "local_tools.echo_message",
+      mcp: { server: "local_tools", tool: "echo_message" },
+      detail: { type: "unknown", input: { message: "hello" }, output: null },
+    });
+    expect(completed.mcp.detail).not.toHaveProperty("input.toolSummary");
+    expect(completed.ambiguous).toMatchObject({
+      name: "mcp_paseo_get_agent_status",
+      detail: { type: "unknown", input: { agentId: "agent-1" }, output: null },
+    });
+    // Two servers could own this name, so Paseo claims neither.
+    expect(completed.ambiguous).not.toHaveProperty("mcp");
+    expect(completed.shell).not.toHaveProperty("mcp");
     if (source === "live") {
       expect(calls()).toContainEqual(
         expect.objectContaining({

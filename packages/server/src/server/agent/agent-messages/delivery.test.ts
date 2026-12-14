@@ -1724,72 +1724,72 @@ test("a person's prompt after Stop runs alone and reopens the held messages", as
   await recipient.delivery.close();
 });
 
-test("discarding a deferred direct steer preserves earlier queued reports after Stop", async () => {
+async function deferDirectSteer(recipient: ReturnType<typeof createRecipient>) {
+  const result = await recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      prompt: "later direct steer",
+      messageId: "direct",
+      activeTurnBehavior: "steer",
+    },
+    async () => {
+      throw new AgentTurnBusyError("The provider declined the steer");
+    },
+  );
+  expect(result.disposition).toBe("queued");
+  expect((await recipient.delivery.list("recipient")).items.map((item) => item.id)).toEqual([
+    "earlier-report",
+    "direct",
+  ]);
+}
+
+test("withdrawing a deferred steer after Stop preserves the earlier queued report", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "earlier-report");
-  const held = Promise.withResolvers<"discarded">();
-  const deferred = await recipient.delivery.sendDirect(
-    { recipientId: "recipient", prompt: "later direct steer" },
-    async () => ({
-      disposition: "deferred",
-      held: held.promise,
-      withdrawHeld() {
-        held.resolve("discarded");
-        return true;
-      },
-    }),
-  );
+  await deferDirectSteer(recipient);
   await recipient.stop();
-  held.resolve("discarded");
-  await deferred.held;
-  const { prompt } = await recipient.person("continue", "after-stop");
-  expect(parseAgentMessages(String(prompt)).map((message) => message.id)).toEqual([
-    "earlier-report",
-    "after-stop",
+  expect(await recipient.delivery.withdraw("recipient", "direct")).toMatchObject({
+    status: "withdrawn",
+  });
+  expect((await recipient.delivery.list("recipient")).items).toMatchObject([
+    { id: "earlier-report", held: true },
   ]);
+  const { prompt } = await recipient.person("continue", "after-stop");
+  expect(prompt).toBe("continue");
+  await recipient.endTurn();
+  await recipient.tick();
+  expect(recipient.ids()).toEqual(["earlier-report"]);
   await recipient.delivery.close();
 });
 
-test("an explicit interrupt carries the prefix of a deferred direct steer", async () => {
+test("an explicit agent interrupt releases earlier reports without stealing the deferred human steer", async () => {
   const recipient = createRecipient();
-  const first = recipient.send("queue", "earlier-report");
-  const held = Promise.withResolvers<"discarded">();
-  await recipient.delivery.sendDirect(
-    { recipientId: "recipient", prompt: "later direct steer" },
-    async () => ({
-      disposition: "deferred",
-      held: held.promise,
-      withdrawHeld() {
-        held.resolve("discarded");
-        return true;
-      },
-    }),
-  );
+  recipient.send("queue", "earlier-report");
+  await deferDirectSteer(recipient);
   recipient.send("interrupt", "explicit-interrupt");
   await recipient.settle();
-  expect(recipient.sent).toEqual([
-    { ids: [first, "explicit-interrupt"], behavior: "interrupt", idleOnly: false, mode: undefined },
-  ]);
+  expect(recipient.ids()).toEqual(["earlier-report", "explicit-interrupt"]);
+  await recipient.endTurn();
+  await recipient.tick();
+  expect(recipient.ids()).toEqual(["earlier-report", "explicit-interrupt", "direct"]);
   await recipient.delivery.close();
 });
 
-test("shutdown drains the prefix of a direct steer that never reached the provider", async () => {
-  const recipient = createRecipient();
-  const first = recipient.send("queue", "earlier-report");
-  const held = Promise.withResolvers<"discarded">();
-  await recipient.delivery.sendDirect(
-    { recipientId: "recipient", prompt: "later direct steer" },
-    async () => ({
-      disposition: "deferred",
-      held: held.promise,
-      withdrawHeld() {
-        held.resolve("discarded");
-        return true;
-      },
-    }),
-  );
+test("shutdown persists both the earlier report and the deferred steer for replay", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const recipient = createRecipient({ store });
+  recipient.send("queue", "earlier-report");
+  await deferDirectSteer(recipient);
   await recipient.delivery.close();
-  expect(recipient.ids()).toEqual([first]);
+  expect((await store.listByRecipient("recipient")).map((row) => row.id)).toEqual([
+    "earlier-report",
+    "direct",
+  ]);
+  const restored = createRecipient({ store, running: false });
+  await restored.delivery.start();
+  await restored.tick();
+  expect(restored.ids()).toEqual(["earlier-report", "direct"]);
+  await restored.delivery.close();
 });
 
 test("a turn that ends on its own still releases the queue", async () => {
@@ -3669,55 +3669,33 @@ test("deliver preserves queued batches across AgentTurnBusyError on steer and tr
   await delivery.close();
 });
 
-test("promote (Send now) with steer on a non-steering provider still replaces the running turn", async () => {
-  const sent: Array<{ ids: readonly string[]; behavior: string; replaceRunning: boolean }> = [];
-  const delivery = createAgentMessageDelivery({
-    store: createMemoryAgentMessageQueueStore(),
-    isRunning: () => true,
-    canSteer: () => false,
-    dispatch: async (request) => {
-      sent.push({
-        ids: request.messageIds,
-        behavior: request.activeTurnBehavior,
-        replaceRunning: request.replaceRunning,
-      });
-      return "turn_started";
-    },
-    onError: (error) => {
-      throw error;
-    },
-  });
-
-  const userQueued = await delivery.enqueue({
-    recipientId: "acp-agent",
-    messageId: "human-q1",
+test("promoting a steer on a non-steering provider waits for idle unless interrupted", async () => {
+  const recipient = createRecipient({ canSteer: false });
+  const delivery = recipient.delivery;
+  const human = await delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "human",
     text: "User queued prompt",
     activeTurnBehavior: "queue",
   });
-  const finishQueued = await delivery.enqueue({
-    recipientId: "acp-agent",
-    messageId: "finish-q1",
+  const finish = await delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "finish",
     source: { kind: "agent-notification", agentId: "worker", event: "finished" },
     text: "Worker finished",
     activeTurnBehavior: "steer",
   });
-
-  // Auto finish steer fell back to queue on non-steering ACP; nothing sent yet.
-  expect(sent).toEqual([]);
-
-  // Human clicks "Send now" (promote with composer default "steer") on human-q1 and later finish-q1.
-  await expect(delivery.promote("acp-agent", "human-q1", "steer")).resolves.toMatchObject({
-    status: "promoted",
-  });
-  await expect(userQueued.dispatched).resolves.toBe("turn_started");
-  expect(sent[0]).toEqual({ ids: ["human-q1"], behavior: "steer", replaceRunning: true });
-
-  await expect(delivery.promote("acp-agent", "finish-q1", "steer")).resolves.toMatchObject({
-    status: "promoted",
-  });
-  await expect(finishQueued.dispatched).resolves.toBe("turn_started");
-  expect(sent[1]).toEqual({ ids: ["finish-q1"], behavior: "steer", replaceRunning: true });
-
+  for (const id of ["human", "finish"]) {
+    const promotion = await delivery.promote("recipient", id, "steer");
+    expect(promotion.status).toBe("promoted");
+    if (promotion.status === "promoted") expect(await promotion.dispatched).toEqual([]);
+    expect(recipient.sent).toEqual([]);
+  }
+  await recipient.endTurn();
+  await recipient.tick();
+  await expect(human.dispatched).resolves.toBe("turn_started");
+  await expect(finish.dispatched).resolves.toBe("turn_started");
+  expect(recipient.ids()).toEqual(["human", "finish"]);
   await delivery.close();
 });
 

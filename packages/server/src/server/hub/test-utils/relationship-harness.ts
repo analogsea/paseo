@@ -9,8 +9,6 @@ import { promisify } from "node:util";
 import { Writable } from "node:stream";
 import pino from "pino";
 import { WebSocket } from "ws";
-import { Client as McpSdkClient } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
   AgentSnapshotPayload,
   HubExecutionAgentCreateResponse,
@@ -249,6 +247,7 @@ class ControlledAgentClient implements AgentClient {
   private creationObserved = deferred<void>();
   creations = 0;
   resumes = 0;
+  latestTools: AgentLaunchContext["paseoTools"];
   createdConfigs: AgentSessionConfig[] = [];
 
   constructor(
@@ -256,7 +255,10 @@ class ControlledAgentClient implements AgentClient {
     private readonly internalClient: AgentClient,
   ) {
     this.provider = client.provider;
-    this.capabilities = client.capabilities;
+    this.capabilities = {
+      ...client.capabilities,
+      supportsNativePaseoTools: client.capabilities.supportsMcpServers,
+    };
   }
 
   holdCreation(): void {
@@ -285,6 +287,7 @@ class ControlledAgentClient implements AgentClient {
       return this.internalClient.createSession(config, launchContext, options);
     }
     this.creations++;
+    this.latestTools = launchContext?.paseoTools;
     this.createdConfigs.push({ ...config });
     this.creationObserved.resolve();
     await this.gate?.promise;
@@ -1514,7 +1517,6 @@ export class HubRelationshipHarness {
       corsAllowedOrigins: [],
       hostnames: true,
       agentToolsEnabled: this.mcpEnabled,
-      staticDir,
       agentClients: this.agentClients ?? {
         ...createTestAgentClients(),
         codex: this.codex,
@@ -1565,44 +1567,25 @@ export class HubRelationshipHarness {
     return this.withClient(action, permissions);
   }
 
-  async spawnSubagentViaLatestMcp(input: {
+  async spawnSubagentViaNativeTool(input: {
     provider: string;
     title: string;
     initialPrompt: string;
     modeId?: string;
     notifyOnFinish?: boolean;
   }): Promise<{ agentId: string }> {
-    const paseoMcp = this.latestProviderCreateConfig()?.mcpServers?.paseo;
-    if (!paseoMcp || paseoMcp.type !== "http") {
-      throw new Error("Latest created agent did not receive an HTTP Paseo MCP configuration");
-    }
-    const client = new McpSdkClient({ name: "hub-test-mcp-client", version: "1.0.0" });
-    const transport = new StreamableHTTPClientTransport(new URL(paseoMcp.url), {
-      requestInit: paseoMcp.headers ? { headers: paseoMcp.headers } : undefined,
+    const tools = this.codex.latestTools;
+    if (!tools) throw new Error("Expected native Paseo tools on the root agent");
+    const { modeId, ...args } = input;
+    const result = await tools.executeTool("create_agent", {
+      ...args,
+      ...(modeId ? { settings: { modeId } } : {}),
     });
-    await client.connect(transport);
-    try {
-      const result = await client.callTool({
-        name: "create_agent",
-        arguments: {
-          provider: input.provider,
-          title: input.title,
-          initialPrompt: input.initialPrompt,
-          ...(input.notifyOnFinish !== undefined ? { notifyOnFinish: input.notifyOnFinish } : {}),
-          ...(input.modeId ? { settings: { modeId: input.modeId } } : {}),
-        },
-      });
-      if (result.isError) {
-        throw new Error(`MCP create_agent failed: ${JSON.stringify(result)}`);
-      }
-      const structured = result.structuredContent as { agentId?: unknown } | undefined;
-      if (typeof structured?.agentId !== "string") {
-        throw new Error(`MCP create_agent returned no agentId: ${JSON.stringify(result)}`);
-      }
-      return { agentId: structured.agentId };
-    } finally {
-      await client.close();
+    const structured = result.structuredContent as { agentId?: unknown } | undefined;
+    if (result.isError || typeof structured?.agentId !== "string") {
+      throw new Error(`create_agent failed: ${JSON.stringify(result)}`);
     }
+    return { agentId: structured.agentId };
   }
 
   private withClient<T>(

@@ -116,6 +116,9 @@ export type CliConfigOverrides = Partial<{
   relayEnabled: boolean;
   relayUseTls: boolean;
   agentToolsEnabled: boolean;
+  toolsEnabled: boolean;
+  mcpEnabled: boolean;
+  mcpInjectIntoAgents: boolean;
   webUiEnabled: boolean;
   hostnames: HostnamesConfig;
 }>;
@@ -574,22 +577,11 @@ function resolveToolsEnabledFromCli(cli: CliConfigOverrides | undefined): boolea
   return undefined;
 }
 
-function resolveToolsEnabledFromPersisted(
-  persisted: ReturnType<typeof loadPersistedConfig>,
-): boolean {
-  const explicit = persisted.daemon?.tools?.enabled;
-  if (explicit !== undefined) return explicit;
-  // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
-  const legacyMcp = persisted.daemon?.mcp;
-  if (legacyMcp?.enabled === false || legacyMcp?.injectIntoAgents === false) return false;
-  return true;
-}
-
 function resolveToolsConfig(
   cli: CliConfigOverrides | undefined,
   persisted: ReturnType<typeof loadPersistedConfig>,
 ): ResolvedDaemonToolsConfig {
-  const enabled = resolveToolsEnabledFromCli(cli) ?? resolveToolsEnabledFromPersisted(persisted);
+  const enabled = resolveAgentToolsEnabled(persisted, cli);
   return {
     enabled,
     groups: normalizeDaemonToolGroups(
@@ -616,8 +608,14 @@ function resolveAgentToolsEnabled(
   cli: CliConfigOverrides | undefined,
 ): boolean {
   const legacyEnabled =
-    (persisted.daemon?.mcp?.enabled ?? true) && (persisted.daemon?.mcp?.injectIntoAgents ?? false);
-  return cli?.agentToolsEnabled ?? persisted.daemon?.agentTools?.enabled ?? legacyEnabled;
+    (persisted.daemon?.mcp?.enabled ?? true) && (persisted.daemon?.mcp?.injectIntoAgents ?? true);
+  return (
+    cli?.agentToolsEnabled ??
+    resolveToolsEnabledFromCli(cli) ??
+    persisted.daemon?.agentTools?.enabled ??
+    persisted.daemon?.tools?.enabled ??
+    legacyEnabled
+  );
 }
 
 function resolveStaticLoadConfigSettings(
@@ -626,13 +624,9 @@ function resolveStaticLoadConfigSettings(
   persisted: ReturnType<typeof loadPersistedConfig>,
 ) {
   const tools = resolveToolsConfig(cli, persisted);
-  // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
-  const mcpEnabled =
-    cli?.mcpEnabled ??
-    (persisted.daemon?.tools?.enabled !== undefined ? true : persisted.daemon?.mcp?.enabled) ??
-    true;
   return {
-    agentToolsEnabled: resolveAgentToolsEnabled(persisted, cli),
+    tools,
+    agentToolsEnabled: tools.enabled,
     usageEnabled: resolveUsageEnabled(persisted),
     browserToolsEnabled: tools.groups.browser,
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
@@ -661,8 +655,6 @@ export type ResolvedDaemonSettings = Pick<
   | "hostnames"
   | "trustedProxies"
   | "tools"
-  | "mcpEnabled"
-  | "mcpInjectIntoAgents"
   | "agentToolsEnabled"
   | "usageEnabled"
   | "browserToolsEnabled"

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
@@ -24,10 +24,12 @@ import {
   existsSync,
   readFileSync,
   realpathSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "fs";
 import { join } from "path";
+import * as gitCommands from "./run-git-command.js";
 import { createServer, type AddressInfo, type Socket } from "net";
 import { tmpdir } from "os";
 import { createRealpathAwarePathMatcher } from "./path";
@@ -570,6 +572,186 @@ process.exitCode = 1;`,
       }
     },
   );
+
+  describe("non-force worktree removal retry", () => {
+    let worktreePath: string;
+    let removeAttempts: string[][];
+
+    beforeEach(async () => {
+      ({ worktreePath } = await createLegacyWorktreeForTest({
+        branchName: "clean-removal",
+        cwd: repoDir,
+        baseBranch: "main",
+        worktreeSlug: "clean-removal",
+        paseoHome,
+      }));
+      removeAttempts = [];
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function remove() {
+      return deletePaseoWorktree({ cwd: repoDir, worktreePath, paseoHome, force: false });
+    }
+
+    function injectDirtyRemoveError(
+      options: {
+        fail?: (attempt: number) => boolean;
+        beforeAttempt?: (attempt: number) => void;
+      } = {},
+    ) {
+      const run = gitCommands.runGitCommand;
+      vi.spyOn(gitCommands, "runGitCommand").mockImplementation(async (args, runOptions) => {
+        if (args.includes("worktree") && args.includes("remove") && args.includes(worktreePath)) {
+          removeAttempts.push(args);
+          options.beforeAttempt?.(removeAttempts.length);
+          if (options.fail?.(removeAttempts.length) ?? removeAttempts.length === 1) {
+            throw new Error(
+              `Git command failed: git ${args.join(" ")} (exit code: 128, signal: none)\nfatal: '${worktreePath}' contains modified or untracked files, use --force to delete it`,
+            );
+          }
+        }
+        return run(args, runOptions);
+      });
+    }
+
+    function readStatus() {
+      return execFileSync(
+        "git",
+        ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+        { cwd: worktreePath, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
+      );
+    }
+
+    function injectDirtyStatusOnce() {
+      const run = gitCommands.runGitCommand;
+      let injected = false;
+      const fakeStatus = vi.fn(() => " M file.txt\n");
+      vi.spyOn(gitCommands, "runGitCommand").mockImplementation(async (args, options) => {
+        const result = await run(args, options);
+        if (!injected && args[0] === "status" && options.cwd === worktreePath) {
+          injected = true;
+          return { ...result, stdout: fakeStatus() };
+        }
+        return result;
+      });
+      return fakeStatus;
+    }
+
+    it("removes the original checkout after a transient preflight dirty result", async () => {
+      const fakeStatus = injectDirtyStatusOnce();
+
+      await remove();
+
+      expect(fakeStatus).toHaveBeenCalledOnce();
+      expect(existsSync(worktreePath)).toBe(false);
+    });
+
+    it("retries a transient native dirty rejection with the same non-force command", async () => {
+      injectDirtyRemoveError();
+
+      await remove();
+
+      const command = [
+        "-c",
+        "status.showUntrackedFiles=all",
+        "worktree",
+        "remove",
+        "--",
+        worktreePath,
+      ];
+      expect(removeAttempts).toEqual([command, command]);
+      expect(existsSync(worktreePath)).toBe(false);
+    });
+
+    it("keeps the checkout when the native dirty rejection persists", async () => {
+      injectDirtyRemoveError({ fail: () => true });
+
+      await expect(remove()).rejects.toThrow("contains modified or untracked files");
+
+      const command = [
+        "-c",
+        "status.showUntrackedFiles=all",
+        "worktree",
+        "remove",
+        "--",
+        worktreePath,
+      ];
+      expect(removeAttempts).toEqual([command, command]);
+      expect(readStatus()).toBe("");
+    });
+
+    it("preserves genuinely untracked data found during preflight", async () => {
+      injectDirtyRemoveError({ fail: () => false });
+      const added = join(worktreePath, "keep.txt");
+      writeFileSync(added, "keep");
+
+      await expect(remove()).rejects.toThrow("The worktree has uncommitted changes.");
+
+      expect(removeAttempts).toEqual([]);
+      expect(readStatus()).toBe("?? keep.txt\n");
+      expect(readFileSync(added, "utf8")).toBe("keep");
+    });
+
+    it("does not retry when the checkout becomes dirty before confirmation", async () => {
+      const added = join(worktreePath, "keep.txt");
+      injectDirtyRemoveError({ beforeAttempt: () => writeFileSync(added, "keep") });
+
+      await expect(remove()).rejects.toThrow("contains modified or untracked files");
+
+      expect(removeAttempts).toHaveLength(1);
+      expect(readStatus()).toBe("?? keep.txt\n");
+      expect(readFileSync(added, "utf8")).toBe("keep");
+    });
+
+    it("leaves dirty files that appear during the native retry", async () => {
+      const added = join(worktreePath, "keep.txt");
+      injectDirtyRemoveError({
+        beforeAttempt: (attempt) => {
+          if (attempt === 2) writeFileSync(added, "keep");
+        },
+      });
+
+      await expect(remove()).rejects.toThrow("contains modified or untracked files");
+
+      expect(removeAttempts).toHaveLength(2);
+      expect(readStatus()).toBe("?? keep.txt\n");
+      expect(readFileSync(added, "utf8")).toBe("keep");
+    });
+
+    it("does not retry a clean checkout whose HEAD changed", async () => {
+      const originalHead = await readWorktreeHead(worktreePath);
+      injectDirtyRemoveError({
+        beforeAttempt: () => {
+          execFileSync("git", ["commit", "--allow-empty", "-m", "new HEAD"], { cwd: worktreePath });
+        },
+      });
+
+      await expect(remove()).rejects.toThrow("contains modified or untracked files");
+
+      expect(removeAttempts).toHaveLength(1);
+      expect(readStatus()).toBe("");
+      expect(await readWorktreeHead(worktreePath)).not.toBe(originalHead);
+    });
+
+    it("does not retry against a replacement checkout at the same path", async () => {
+      const moved = join(tempDir, "moved-worktree");
+      injectDirtyRemoveError({
+        beforeAttempt: () => {
+          renameSync(worktreePath, moved);
+          cpSync(moved, worktreePath, { recursive: true });
+        },
+      });
+
+      await expect(remove()).rejects.toThrow("contains modified or untracked files");
+
+      expect(removeAttempts).toHaveLength(1);
+      expect(existsSync(worktreePath)).toBe(true);
+      expect(existsSync(moved)).toBe(true);
+    });
+  });
 
   it("deletes a worktree whose .git admin dir has already been removed", async () => {
     const created = await createLegacyWorktreeForTest({

@@ -26,10 +26,12 @@
     "test": "install-electron && node --test scripts/after-pack.test.mjs && vitest run --exclude \"e2e/**\" --exclude scripts/after-pack.test.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:e2e:lifecycle": "npm run build:main && node ./e2e/daemon-lifecycle.e2e.mjs",
-    "test:e2e:window-startup": "npm run build:main && node ./e2e/window-startup.e2e.mjs"
+    "test:e2e:window-startup": "npm run build:main && node ./e2e/window-startup.e2e.mjs",
+    "build:package": "npm run build:main && electron-builder --config electron-builder.yml"
   },
   "dependencies": {
     "@getpaseo/cli": "*",
+    "@getpaseo/client": "*",
     "@getpaseo/server": "*",
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.12",

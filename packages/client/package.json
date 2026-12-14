@@ -3,6 +3,11 @@
   "version": "0.44.1",
   "description": "Paseo client SDK package",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/client"
+  },
   "files": [
     "dist",
     "!dist/**/*.map",
@@ -33,6 +38,14 @@
     "./internal/hosts": {
       "types": "./dist/hosts/index.d.ts",
       "default": "./dist/hosts/index.js"
+    },
+    "./internal/daemon-client-core": {
+      "types": "./dist/daemon-client-core.d.ts",
+      "default": "./dist/daemon-client-core.js"
+    },
+    "./node/lean": {
+      "types": "./dist/node/lean.d.ts",
+      "default": "./dist/node/lean.js"
     }
   },
   "publishConfig": {
@@ -46,7 +59,8 @@
     "typecheck": "tsc --noEmit",
     "typecheck:examples": "tsc -p tsconfig.examples.json --noEmit",
     "test": "vitest run",
-    "measure:diff-materialization": "tsx scripts/measure-diff-materialization.ts"
+    "measure:diff-materialization": "tsx scripts/measure-diff-materialization.ts",
+    "build:only": "tsc -p tsconfig.json --incremental false"
   },
   "dependencies": {
     "@getpaseo/protocol": "0.44.1",

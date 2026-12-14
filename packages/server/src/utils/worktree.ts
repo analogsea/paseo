@@ -1,6 +1,6 @@
 import { promisify } from "util";
 import { constants as fsConstants, type Dirent, realpath } from "fs";
-import { copyFile, mkdir, readdir, rm, rmdir, stat } from "fs/promises";
+import { copyFile, lstat, mkdir, readdir, rm, rmdir, stat } from "fs/promises";
 import { join, basename, dirname, isAbsolute, resolve, sep } from "path";
 import net from "node:net";
 import { createHash } from "node:crypto";
@@ -24,6 +24,7 @@ export {
 import { type PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
 import {
   createPaseoWorktreeChangeRequestHint,
+  getGitDirForWorktreeRoot,
   hasPaseoWorktreeMetadata,
   findPaseoWorktreeRootForCwd,
   normalizeBaseRefName,
@@ -1587,25 +1588,28 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     await assertWorktreeBelongsToRepo(cwd, resolvedWorktree);
   }
 
+  let recheckCleanWorktree: (() => Promise<boolean>) | undefined;
   if (await pathExists(resolvedWorktree)) {
-    const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
+    const preparation = await prepareAndTryPluginWorktreeRemove({
       cwd,
       resolvedWorktree,
       teardownCwds,
       worktreeManagers,
       worktreeManagerPluginId,
+      ownershipOptions: { paseoHome, worktreesRoot: worktreesBaseRoot },
       removeReason,
       force,
       untrusted,
       signal,
     });
-    if (removedByPlugin) {
+    if (preparation.removedByPlugin) {
       await pruneWorktreesBestEffort(cwd);
       return;
     }
+    recheckCleanWorktree = preparation.recheckCleanWorktree;
   }
 
-  if (!force) return removeCleanWorktree(cwd, resolvedWorktree);
+  if (!force) return removeCleanWorktree(cwd, resolvedWorktree, recheckCleanWorktree);
 
   if (cwd) {
     try {
@@ -1625,7 +1629,75 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   await pruneWorktreesBestEffort(cwd);
 }
 
-async function assertCleanWorktree(worktreePath: string): Promise<void> {
+// Git may report a dirty checkout even though an immediate fresh status is clean.
+// A retry must remain bound to the same linked checkout, branch and retained commit.
+async function readWorktreeRemovalIdentity(
+  cwd: string,
+  worktreePath: string,
+): Promise<string | null> {
+  const [checkout, gitFile, adminPath, registration] = await Promise.all([
+    lstat(worktreePath, { bigint: true }),
+    lstat(join(worktreePath, ".git"), { bigint: true }),
+    getGitDirForWorktreeRoot(worktreePath),
+    readGitWorktreeEntries(cwd),
+  ]);
+  if (!checkout.isDirectory() || !gitFile.isFile() || !registration.exact) return null;
+  const canonicalPath = normalizePathForIdentity(worktreePath);
+  const entry = registration.entries.find(
+    ({ path }) => normalizePathForIdentity(path) === canonicalPath,
+  );
+  if (!entry?.head || entry.unusable) return null;
+  const admin = await lstat(adminPath, { bigint: true });
+  if (!admin.isDirectory()) return null;
+
+  return JSON.stringify([
+    canonicalPath,
+    entry.head,
+    entry.branchName,
+    adminPath,
+    `${checkout.dev}:${checkout.ino}:${checkout.birthtimeNs}`,
+    `${gitFile.dev}:${gitFile.ino}:${gitFile.ctimeNs}`,
+    `${admin.dev}:${admin.ino}:${admin.birthtimeNs}`,
+  ]);
+}
+
+async function createCleanWorktreeRecheck(
+  cwd: string,
+  worktreePath: string,
+  ownershipOptions: WorktreeRootOptions,
+): Promise<(() => Promise<boolean>) | undefined> {
+  const readIdentity = () => readWorktreeRemovalIdentity(cwd, worktreePath).catch(() => null);
+  const identity = await readIdentity();
+  if (!identity) return;
+
+  return async () => {
+    const [ownership, metadata] = await Promise.all([
+      isPaseoOwnedWorktreeCwd(worktreePath, ownershipOptions).catch(() => null),
+      readPaseoWorktreeMetadata(worktreePath).catch(() => null),
+    ]);
+    if (
+      !ownership?.allowed ||
+      !ownership.worktreePath ||
+      !areEquivalentPaths(ownership.worktreePath, worktreePath) ||
+      !metadata ||
+      metadata.worktreeManagerPluginId
+    ) {
+      return false;
+    }
+
+    if ((await readIdentity()) !== identity) return false;
+    const clean = await assertCleanWorktree(worktreePath).then(
+      () => true,
+      () => false,
+    );
+    return clean && (await readIdentity()) === identity;
+  };
+}
+
+async function assertCleanWorktree(
+  worktreePath: string,
+  recheckCleanWorktree?: () => Promise<boolean>,
+): Promise<void> {
   if (!(await pathExists(join(worktreePath, ".git")))) {
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
@@ -1635,18 +1707,40 @@ async function assertCleanWorktree(worktreePath: string): Promise<void> {
   ).catch(() => {
     throw new Error("Git could not check the worktree for uncommitted changes.");
   });
-  if (status.stdout.length > 0) {
+  if (status.truncated) {
+    throw new Error("Git could not check the worktree for uncommitted changes.");
+  }
+  if (status.stdout.length > 0 && !(await recheckCleanWorktree?.())) {
     throw new Error("The worktree has uncommitted changes.");
   }
 }
 
-async function removeCleanWorktree(cwd: string | null, worktreePath: string): Promise<void> {
+async function removeCleanWorktree(
+  cwd: string | null,
+  worktreePath: string,
+  recheckCleanWorktree?: () => Promise<boolean>,
+): Promise<void> {
   if (!(await pathExists(worktreePath))) return;
   if (!cwd) throw new Error("The worktree repository could not be located.");
   const options = { cwd, timeout: 120_000, envOverlay: { LC_ALL: "C" } };
+  const remove = () =>
+    runGitCommand(
+      ["-c", "status.showUntrackedFiles=all", "worktree", "remove", "--", worktreePath],
+      options,
+    );
   try {
-    await runGitCommand(["worktree", "remove", worktreePath], options);
+    await remove();
   } catch (error) {
+    const dirtyRejection =
+      error instanceof Error &&
+      error.message.endsWith(
+        ` (exit code: 128, signal: none)\nfatal: '${worktreePath}' contains modified or untracked files, use --force to delete it`,
+      );
+    if (dirtyRejection) {
+      if (!(await recheckCleanWorktree?.())) throw error;
+      await remove();
+      return;
+    }
     if (
       !(error instanceof Error) ||
       !error.message.endsWith(
@@ -1722,42 +1816,47 @@ async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
 async function prepareAndTryPluginWorktreeRemove(options: {
   cwd: string | null;
   resolvedWorktree: string;
-  teardownCwds?: string[];
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
+  teardownCwds?: string[];
+  ownershipOptions: WorktreeRootOptions;
   removeReason: "archive" | "rollback";
   force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
-}): Promise<boolean> {
+}): Promise<{ removedByPlugin: boolean; recheckCleanWorktree?: () => Promise<boolean> }> {
   const {
     cwd,
     resolvedWorktree,
-    teardownCwds,
     worktreeManagers,
     worktreeManagerPluginId,
+    teardownCwds,
+    ownershipOptions,
     removeReason,
     force,
     untrusted,
     signal,
   } = options;
   for (const teardownCwd of teardownCwds ?? [resolvedWorktree]) {
-    await runWorktreeTeardownCommands({
-      worktreePath: resolvedWorktree,
-      teardownCwd,
-    });
+    await runWorktreeTeardownCommands({ worktreePath: resolvedWorktree, teardownCwd });
   }
-  if (!force) await assertCleanWorktree(resolvedWorktree);
-
-  const effectiveManagerPluginId =
+  const managerPluginId =
     worktreeManagerPluginId !== undefined
       ? worktreeManagerPluginId
-      : ((await readPaseoWorktreeMetadata(resolvedWorktree).catch(() => null))
-          ?.worktreeManagerPluginId ?? null);
-  if (effectiveManagerPluginId) {
+      : await readPaseoWorktreeMetadata(resolvedWorktree).then(
+          (metadata) => metadata?.worktreeManagerPluginId ?? null,
+          () => undefined,
+        );
+  const recheckCleanWorktree =
+    !force && managerPluginId === null && cwd
+      ? await createCleanWorktreeRecheck(cwd, resolvedWorktree, ownershipOptions)
+      : undefined;
+  if (!force) await assertCleanWorktree(resolvedWorktree, recheckCleanWorktree);
+
+  if (managerPluginId) {
     await assertNoNestedLinkedWorktrees(resolvedWorktree);
   }
-  const branch = effectiveManagerPluginId
+  const branch = managerPluginId
     ? await getCurrentBranch(resolvedWorktree).catch(() => null)
     : null;
   const commit = await readWorktreeHead(resolvedWorktree);
@@ -1766,8 +1865,8 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       cwd: resolvedWorktree,
     });
   }
-  if (!effectiveManagerPluginId || !worktreeManagers) {
-    return false;
+  if (!managerPluginId || !worktreeManagers) {
+    return { removedByPlugin: false, recheckCleanWorktree };
   }
   const removedByPlugin = await worktreeManagers.removeWorktree(
     {
@@ -1778,17 +1877,15 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       force,
       untrusted,
     },
-    { preferredPluginId: effectiveManagerPluginId, signal },
+    { preferredPluginId: managerPluginId, signal },
   );
-  if (removedByPlugin === null) {
-    return false;
-  }
+  if (removedByPlugin === null) return { removedByPlugin: false };
   if (await pathExists(resolvedWorktree)) {
     throw new Error(
       `Plugin ${removedByPlugin.pluginId} worktree.remove reported removed, but the directory still exists: ${resolvedWorktree}`,
     );
   }
-  return true;
+  return { removedByPlugin: true };
 }
 
 export async function rollbackCreatedPaseoWorktree(
@@ -2659,7 +2756,8 @@ async function prepareWorktreeBranchOffAtRepositoryRoot(
   const checkoutRef = branchExists ? source.branchName : (source.startPoint ?? baseRef);
   if (!previous) {
     await refreshRemoteBaseRef(cwd, baseRef, remoteBaseRefreshTimeoutMs);
-    if (checkoutRef !== baseRef) await refreshRemoteBaseRef(cwd, checkoutRef, remoteBaseRefreshTimeoutMs);
+    if (checkoutRef !== baseRef)
+      await refreshRemoteBaseRef(cwd, checkoutRef, remoteBaseRefreshTimeoutMs);
   }
   return { baseRef, branchExists, checkoutRef };
 }

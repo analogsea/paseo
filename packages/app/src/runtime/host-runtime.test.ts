@@ -6852,6 +6852,11 @@ describe("timeline response publication ownership", () => {
       ]),
     });
     await waitForHostOnline(store, host.serverId);
+    await vi.waitFor(() =>
+      expect(useSessionStore.getState().sessions[host.serverId]?.hasRestoredCachedDirectory).toBe(
+        true,
+      ),
+    );
     const makeOwner = () =>
       store.createViewedTimelineOwner(host.serverId, {
         observe,

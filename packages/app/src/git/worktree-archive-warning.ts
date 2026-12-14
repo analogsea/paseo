@@ -74,7 +74,7 @@ export function createWorktreeArchiveWarningLabels(
 }
 
 export const DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS: WorktreeArchiveWarningLabels =
-  createWorktreeArchiveWarningLabels((key, options) => i18n.t(key, options));
+  createWorktreeArchiveWarningLabels((key, options) => i18n.t(key, options ?? {}));
 
 /**
  * Reads the worktree's uncommitted changes and unpushed commits from its host. A directory the

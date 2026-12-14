@@ -301,26 +301,26 @@ export function createWorkspaceProvisioningService(deps: {
         throw new Error(`Workspace directory was removed: ${normalizedCwd}`);
       }
       const checkout = await workspaceGitService.getCheckout(normalizedCwd);
-    let project: PersistedProjectRecord;
-    if (projectId) {
-      project = await refreshProjectKind(
-        await requireActiveProject(projectId),
-        normalizedCwd,
-        checkout,
-      );
-    } else if (
-      context?.inheritWorktreeProject &&
-      checkout.isPaseoOwnedWorktree &&
-      checkout.mainRepoRoot
-    ) {
-      project = await resolveSourceProjectForWorktree({
-        sourceCwd: normalizedCwd,
-        repoRoot: checkout.mainRepoRoot,
-      });
-    } else {
-      // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
-      project = await findOrCreateProjectForDirectory(normalizedCwd);
-    }
+      let project: PersistedProjectRecord;
+      if (projectId) {
+        project = await refreshProjectKind(
+          await requireActiveProject(projectId),
+          normalizedCwd,
+          checkout,
+        );
+      } else if (
+        context?.inheritWorktreeProject &&
+        checkout.isPaseoOwnedWorktree &&
+        checkout.mainRepoRoot
+      ) {
+        project = await resolveSourceProjectForWorktree({
+          sourceCwd: normalizedCwd,
+          repoRoot: checkout.mainRepoRoot,
+        });
+      } else {
+        // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
+        project = await findOrCreateProjectForDirectory(normalizedCwd);
+      }
       const create = async () => {
         const baseMetadata =
           checkout.isGit && checkout.isPaseoOwnedWorktree

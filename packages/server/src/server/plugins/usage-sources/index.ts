@@ -46,6 +46,7 @@ interface KnownReport {
 }
 
 interface AgentScopeReports {
+  pendingDiscovery?: true;
   sessionIdentity: string;
   reports: Map<string, KnownReport>;
 }
@@ -178,6 +179,22 @@ export class UsageSourceRegistry {
   private readonly discoveryReportedSources = new Set<string>();
   private readonly byTarget = new Map<string, TargetScope>();
   private readonly targetDiscovery = new Map<string, Promise<Map<string, KnownReport>>>();
+  private activeDiscoveries = 0;
+  private readonly discoveryWaiters: Array<() => void> = [];
+
+  /** Start immediately when a slot is free. Hand each released slot to the oldest waiter. */
+  private async limitDiscovery<T>(start: () => Promise<T>): Promise<T> {
+    if (this.activeDiscoveries < 6) this.activeDiscoveries++;
+    else await new Promise<void>((resolve) => this.discoveryWaiters.push(resolve));
+    try {
+      return await start();
+    } finally {
+      const next = this.discoveryWaiters.shift();
+      if (next) next();
+      else this.activeDiscoveries--;
+    }
+  }
+  private readonly discoveryFailures = new Map<string, { until: number; error: unknown }>();
   private readonly discoveryCache = new Map<
     string,
     { expiresAtMs: number; epoch: number; accounts: DiscoveredAccount[] }
@@ -202,7 +219,7 @@ export class UsageSourceRegistry {
   // which also decides the host list, so working does not add an agent's account to it.
   private readonly observedAgents = new Map<
     string,
-    Map<string, { sessionKey: string; reports: Promise<Map<string, KnownReport>> }>
+    Map<string, { sessionIdentity: string; reports: Promise<Map<string, KnownReport>> }>
   >();
 
   constructor(
@@ -211,7 +228,7 @@ export class UsageSourceRegistry {
     private readonly logger: Pick<Logger, "warn"> = { warn: console.warn },
     private readonly agents: AgentUsageLookup = { hasAgent: () => false, usageSession: () => null },
     private readonly deadlineMs = 20_000,
-    private readonly discoveryTtlMs = 0,
+    private readonly discoveryTtlMs?: number,
   ) {}
 
   register(source: UsageSource): void {
@@ -251,6 +268,8 @@ export class UsageSourceRegistry {
         (this.discoveryEpochBySource.get(sourceId) ?? 0) + 1,
       );
       const keyPrefix = `${sourceId}\0`;
+      for (const key of this.discoveryFailures.keys())
+        if (key.startsWith(keyPrefix)) this.discoveryFailures.delete(key);
       for (const key of this.discoveryCache.keys()) {
         if (key.startsWith(keyPrefix)) {
           this.discoveryCache.delete(key);
@@ -276,6 +295,7 @@ export class UsageSourceRegistry {
     for (const id of sourceIds) {
       this.discoveryEpochBySource.set(id, (this.discoveryEpochBySource.get(id) ?? 0) + 1);
     }
+    this.discoveryFailures.clear();
     this.discoveryCache.clear();
     this.discoveryInFlight.clear();
     this.discoveryKeyEpoch.clear();
@@ -297,10 +317,16 @@ export class UsageSourceRegistry {
    */
   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
     if (!observationHasData(observation) || !this.hasMergeableCache(observation.sourceId)) return;
-    const reports =
-      this.listeners.size > 0 || this.byTarget.size > 0
-        ? await this.observedReports(agentId, observation.sourceId)
-        : (this.byAgent.get(agentId)?.reports ?? new Map<string, KnownReport>());
+    const session = structuredClone(this.agents.usageSession(agentId));
+    if (!session) return;
+    const listed = this.byAgent.get(agentId);
+    const cached =
+      listed?.sessionIdentity === agentSessionIdentity(session) && !listed.pendingDiscovery
+        ? listed.reports
+        : undefined;
+    if (!cached && !this.listeners.size && !this.byTarget.size) return;
+    const reports = cached ?? (await this.observedReports(agentId, observation.sourceId, session));
+    if (!this.sessionMatches(agentId, session)) return;
     for (const [id, report] of reports) {
       if (
         report.source.id === observation.sourceId &&
@@ -327,17 +353,12 @@ export class UsageSourceRegistry {
   private async observedReports(
     agentId: string,
     sourceId: string,
+    session: AgentUsageSession,
   ): Promise<Map<string, KnownReport>> {
-    const listed = this.byAgent.get(agentId)?.reports;
-    if (listed) return listed;
-    const session = this.agents.usageSession(agentId);
-    if (!session) {
-      this.observedAgents.delete(agentId);
-      return new Map();
-    }
+    const sessionIdentity = agentSessionIdentity(session);
     let bySource = this.observedAgents.get(agentId);
     const observed = bySource?.get(sourceId);
-    if (observed?.sessionKey === session.sessionKey) return observed.reports;
+    if (observed?.sessionIdentity === sessionIdentity) return observed.reports;
     const source = this.sources.get(sourceId);
     if (!source) return new Map();
     const reports = this.discoverSource(source, {
@@ -350,7 +371,7 @@ export class UsageSourceRegistry {
         offline: true,
       },
     });
-    const entry = { sessionKey: session.sessionKey, reports };
+    const entry = { sessionIdentity, reports };
     if (!bySource) {
       bySource = new Map();
       this.observedAgents.set(agentId, bySource);
@@ -539,7 +560,7 @@ export class UsageSourceRegistry {
     agentId: string,
     options: ListUsageReportsOptions,
   ): Promise<UsageReportEntry[]> {
-    const session = this.agents.usageSession(agentId);
+    const session = structuredClone(this.agents.usageSession(agentId));
     if (!session) {
       this.byAgent.delete(agentId);
       this.mergeKnown();
@@ -553,6 +574,7 @@ export class UsageSourceRegistry {
       sources.map(async (source) => {
         const discoveredReports = new Map<string, UsageReport>();
         const reports = await this.discoverSource(source, {
+          sidebar: true,
           scope: {
             kind: "session",
             provider: session.provider,
@@ -599,7 +621,7 @@ export class UsageSourceRegistry {
       previous: Map<string, KnownReport> | undefined;
     }> = [];
     for (const agentId of this.byAgent.keys()) {
-      const session = this.agents.usageSession(agentId);
+      const session = structuredClone(this.agents.usageSession(agentId));
       if (!session) {
         this.byAgent.delete(agentId);
         continue;
@@ -640,6 +662,7 @@ export class UsageSourceRegistry {
         const discoveredReports = discoveredBySource.get(source.id)!;
         scopeTasksBySource.get(source.id)!.push(
           this.discoverSource(source, {
+            sidebar: true,
             ...entry,
             forceRefresh: options.forceRefresh,
             previous: previousScopes.get(key),
@@ -653,6 +676,7 @@ export class UsageSourceRegistry {
         const discoveredReports = discoveredBySource.get(source.id)!;
         agentTasksBySource.get(source.id)!.push(
           this.discoverSource(source, {
+            sidebar: true,
             scope: {
               kind: "session",
               provider: session.provider,
@@ -1019,8 +1043,19 @@ export class UsageSourceRegistry {
   }
 
   private pruneAgents(): void {
-    for (const id of this.byAgent.keys()) {
-      if (!this.agents.hasAgent(id)) this.byAgent.delete(id);
+    for (const [id, entry] of this.byAgent) {
+      const current = this.agents.hasAgent(id) ? this.agents.usageSession(id) : null;
+      if (!current) this.byAgent.delete(id);
+      else if (entry.sessionIdentity !== agentSessionIdentity(current)) {
+        // Keep polling this agent, but drop all report inputs tied to its old credentials
+        // before the targeted report path can read the merged index.
+        this.byAgent.set(id, {
+          sessionIdentity: agentSessionIdentity(current),
+          pendingDiscovery: true,
+          reports: new Map(),
+        });
+        this.observedAgents.delete(id);
+      }
     }
     for (const id of this.observedAgents.keys()) {
       if (!this.agents.hasAgent(id)) this.observedAgents.delete(id);
@@ -1030,11 +1065,7 @@ export class UsageSourceRegistry {
 
   private sessionMatches(agentId: string, session: AgentUsageSession): boolean {
     const current = this.agents.usageSession(agentId);
-    return (
-      current?.sessionKey === session.sessionKey &&
-      current.provider === session.provider &&
-      current.model === session.model
-    );
+    return current !== null && agentSessionIdentity(current) === agentSessionIdentity(session);
   }
 
   private writeAgentSourceReports(
@@ -1049,6 +1080,7 @@ export class UsageSourceRegistry {
       entry = { sessionIdentity: identity, reports: new Map() };
       this.byAgent.set(agentId, entry);
     }
+    delete entry.pendingDiscovery;
     replacePrefixed(entry.reports, `${sourceId}:`, reports);
   }
 
@@ -1157,46 +1189,52 @@ export class UsageSourceRegistry {
     return preserved;
   }
 
+  private discoveryLifetime(sourceScope: UsageScope, sidebar: boolean): number {
+    // Reuse account discovery while polling the sidebar for active chats. A standalone
+    // host lookup still observes account edits on the next request.
+    return (
+      this.discoveryTtlMs ??
+      (sidebar && (sourceScope.kind === "session" || this.byAgent.size) ? 15 * 60_000 : 0)
+    );
+  }
   private async resolveDiscoveredAccounts(
     source: UsageSource,
     sourceScope: UsageScope,
     forceRefresh: boolean,
+    sidebar: boolean,
   ): Promise<DiscoveredAccount[]> {
+    const ttl = this.discoveryLifetime(sourceScope, sidebar);
     const sourceEpoch = this.discoveryEpochBySource.get(source.id) ?? 0;
     const baseKey = `${source.id}\0${stableJsonStringify(sourceScope)}`;
     const cacheKey = `${baseKey}\0${sourceEpoch}`;
     const now = this.now();
 
-    if (!forceRefresh && this.discoveryTtlMs > 0) {
+    const failure = this.discoveryFailures.get(cacheKey);
+    if (failure && now < failure.until) throw failure.error;
+    if (failure) this.discoveryFailures.delete(cacheKey);
+    if (!forceRefresh && ttl > 0) {
       const cached = this.discoveryCache.get(cacheKey);
       if (cached && cached.epoch === sourceEpoch && now < cached.expiresAtMs) {
         return cached.accounts;
       }
-      const existing = this.discoveryInFlight.get(baseKey);
-      if (existing && existing.epoch === sourceEpoch) {
-        return existing.promise;
-      }
-    } else if (forceRefresh) {
-      this.discoveryCache.delete(cacheKey);
-      const existing = this.discoveryInFlight.get(baseKey);
-      if (existing && existing.epoch === sourceEpoch && existing.forced) {
-        return existing.promise;
-      }
+    }
+    const existing = this.discoveryInFlight.get(baseKey);
+    if (forceRefresh) this.discoveryCache.delete(cacheKey);
+    if (existing?.epoch === sourceEpoch && (!forceRefresh || existing.forced))
+      return existing.promise;
+    if (forceRefresh) {
       this.discoveryKeyEpoch.set(baseKey, (this.discoveryKeyEpoch.get(baseKey) ?? 0) + 1);
       this.discoveryInFlight.delete(baseKey);
-    } else {
-      const existing = this.discoveryInFlight.get(baseKey);
-      if (existing && existing.epoch === sourceEpoch) {
-        return existing.promise;
-      }
     }
 
     const keyEpoch = this.discoveryKeyEpoch.get(baseKey) ?? 0;
-    const pending = Promise.resolve(source.discover(sourceScope))
+    const start = () => source.discover(sourceScope);
+    const pending = (sidebar ? this.limitDiscovery(start) : Promise.resolve(start()))
       .then((rawAccounts) => {
         const accounts = DiscoveredAccountsSchema.parse(rawAccounts);
         if (
-          this.discoveryTtlMs > 0 &&
+          ttl > 0 &&
+          (accounts.length > 0 || this.discoveryTtlMs !== undefined) &&
           (this.discoveryEpochBySource.get(source.id) ?? 0) === sourceEpoch &&
           (this.discoveryKeyEpoch.get(baseKey) ?? 0) === keyEpoch &&
           this.sources.get(source.id) === source
@@ -1211,12 +1249,22 @@ export class UsageSourceRegistry {
             }
           }
           this.discoveryCache.set(cacheKey, {
-            expiresAtMs: this.now() + this.discoveryTtlMs,
+            expiresAtMs: this.now() + ttl,
             epoch: sourceEpoch,
             accounts,
           });
         }
         return accounts;
+      })
+      .catch((error: unknown) => {
+        if (sidebar && this.discoveryInFlight.get(baseKey)?.promise === pending) {
+          if (this.discoveryFailures.size >= DISCOVERY_CACHE_MAX) {
+            const oldest = this.discoveryFailures.keys().next().value;
+            if (oldest !== undefined) this.discoveryFailures.delete(oldest);
+          }
+          this.discoveryFailures.set(cacheKey, { until: this.now() + 30_000, error });
+        }
+        throw error;
       })
       .finally(() => {
         const current = this.discoveryInFlight.get(baseKey);
@@ -1239,6 +1287,7 @@ export class UsageSourceRegistry {
     {
       scope,
       forceRefresh = false,
+      sidebar = false,
       harness,
       previous = new Map(),
       discoveredReports,
@@ -1246,7 +1295,7 @@ export class UsageSourceRegistry {
     }: Pick<
       DiscoverOptions,
       "scope" | "forceRefresh" | "harness" | "previous" | "discoveredReports" | "onSource"
-    >,
+    > & { sidebar?: boolean },
   ): Promise<Map<string, KnownReport>> {
     const reports = new Map<string, KnownReport>();
     const sourceReports = new Map<string, UsageReport>();
@@ -1261,7 +1310,12 @@ export class UsageSourceRegistry {
           }
         : scope;
     try {
-      const accounts = await this.resolveDiscoveredAccounts(source, sourceScope, forceRefresh);
+      const accounts = await this.resolveDiscoveredAccounts(
+        source,
+        sourceScope,
+        forceRefresh,
+        sidebar,
+      );
       for (const account of accounts) {
         const id = `${source.id}:${account.key}`;
         const known = reports.get(id);
@@ -1756,7 +1810,7 @@ function loginReportKey(sourceId: string, input: unknown): string {
 }
 
 function agentSessionIdentity(session: AgentUsageSession): string {
-  return `${session.sessionKey}\0${session.provider}\0${session.model ?? ""}`;
+  return createHash("sha256").update(stableJsonStringify(session)).digest("hex");
 }
 
 function canonicalJson(value: unknown): string {

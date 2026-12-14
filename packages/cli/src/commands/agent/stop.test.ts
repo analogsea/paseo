@@ -8,7 +8,8 @@ import {
 } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
 import { runStopCommand } from "./stop.js";
-import { render, withOutput } from "../../output/index.js";
+import { render } from "../../output/render.js";
+import { withOutput } from "../../output/index.js";
 
 const daemonTarget = { kind: "endpoint" as const, host: "daemon.test:12345" };
 const agentId = "agent-running";

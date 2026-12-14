@@ -1,12 +1,16 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, BackHandler, Linking, Pressable, Text, View } from "react-native";
 import { WebView, type WebViewNavigation, type WebViewProps } from "react-native-webview";
-import { ArrowLeft, ArrowRight, RotateCw, X } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import ArrowRight from "lucide-react-native/icons/arrow-right";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
-import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import { normalizeWorkspaceBrowserUrl, useBrowserStore } from "@/desktop/browser/store";
 import {
@@ -41,7 +45,7 @@ type WebViewOpenWindowEvent = Parameters<NonNullable<WebViewProps["onOpenWindow"
 // URLs that fail the whitelist straight to Linking.openURL, bypassing the guard.
 const ORIGIN_WHITELIST = ["*"];
 
-const UrlInput = withUnistyles(EditingTextInput, (theme) => ({
+const UrlInput = withUnistyles(FormTextInput, (theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
 }));
 const ArrowLeftIcon = withUnistyles(ArrowLeft, mutedIconColorMapping);

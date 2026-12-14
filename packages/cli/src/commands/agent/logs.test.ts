@@ -723,7 +723,6 @@ describe("runFollowMode", () => {
     expect(harness.closeCalls).toBe(1);
     expect(harness.connectionListenerCount).toBe(0);
   });
-
 });
 
 describe("structured timeline options", () => {

@@ -88,6 +88,12 @@ describe("server config", () => {
     const configPath = path.join(paseoHome, "config.json");
 
     await writeFile(configPath, JSON.stringify({ daemon: { mcp: { enabled: true } } }));
+    expect(loadConfig(paseoHome, { env: {} }).agentToolsEnabled).toBe(true);
+
+    await writeFile(
+      configPath,
+      JSON.stringify({ daemon: { mcp: { enabled: true, injectIntoAgents: false } } }),
+    );
     expect(loadConfig(paseoHome, { env: {} }).agentToolsEnabled).toBe(false);
 
     await writeFile(

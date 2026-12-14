@@ -973,6 +973,10 @@ function isClaudeLocalCommandStdout(value: unknown): boolean {
   return normalized !== null && LOCAL_COMMAND_STDOUT_PATTERN.test(normalized);
 }
 
+function shouldSkipClaudeText(text: string): boolean {
+  return !text || text === INTERRUPT_TOOL_USE_PLACEHOLDER || isClaudeTranscriptNoiseText(text);
+}
+
 function isClaudeTranscriptNoiseText(value: unknown): boolean {
   return (
     isClaudeInterruptPlaceholderText(value) ||
@@ -3658,7 +3662,7 @@ class ClaudeAgentSession implements AgentSession {
       this.processingSdkMessages === 0 &&
       // A lazy session has no process-local work to lose. Require a roster only
       // after a query or child exists; opening an old chat need not launch Claude.
-      ((!this.query && !this.queryPumpPromise && !this.childProcess) ||
+      ((!this.query && this.activeQueryPumps === 0 && !this.childProcess) ||
         this.runtimeSafety.canStopRuntime())
     );
   }
@@ -3778,7 +3782,11 @@ class ClaudeAgentSession implements AgentSession {
     } catch (error) {
       throw RewindNotAppliedError.from(error);
     }
-    if (!this.getRewindKeptTurn(input.messageId)?.structuredOutput && await this.rewindConversationInPlace(input.messageId)) return { kind: "at_target" };
+    if (
+      !this.getRewindKeptTurn(input.messageId)?.structuredOutput &&
+      (await this.rewindConversationInPlace(input.messageId))
+    )
+      return { kind: "at_target" };
     if (target.kind === "fresh-session") {
       this.startFreshConversationSession();
       return { kind: "after", retainedMessageId: null };
@@ -4299,9 +4307,11 @@ class ClaudeAgentSession implements AgentSession {
       const anchor = this.rewindTurnAnchors[previous];
       const attachment = anchor?.structuredOutput;
       const retained = attachment
-        ? attachment.attachmentId ?? await this.resolveStructuredOutputRewindAnchor(anchor.userMessageId)
+        ? (attachment.attachmentId ??
+          (await this.resolveStructuredOutputRewindAnchor(anchor.userMessageId)))
         : anchor?.assistantMessageId;
-      if (attachment && !retained) throw new Error("Claude's structured reply is missing from its transcript");
+      if (attachment && !retained)
+        throw new Error("Claude's structured reply is missing from its transcript");
       if (retained) {
         return {
           kind: "fork",
@@ -4468,12 +4478,22 @@ class ClaudeAgentSession implements AgentSession {
     }
     // Control requests also launch Claude. Read the query for its whole lifetime
     // so turns initiated by Claude reach subscribers before Paseo sends a prompt.
-    void this.runQueryPump(query).catch((error) => {
-      this.logger.trace(
-        { agentId: this.agentId, provider: "claude", sessionId: this.claudeSessionId, err: error },
-        "provider.claude.query_pump.exit_unexpected",
-      );
-    });
+    this.activeQueryPumps++;
+    void this.runQueryPump(query)
+      .finally(() => {
+        this.activeQueryPumps--;
+      })
+      .catch((error) => {
+        this.logger.trace(
+          {
+            agentId: this.agentId,
+            provider: "claude",
+            sessionId: this.claudeSessionId,
+            err: error,
+          },
+          "provider.claude.query_pump.exit_unexpected",
+        );
+      });
 
     const fastMode = this.resolveFastModeSetting();
     const ultracode = this.independentUltracode ? this.resolveUltracodeSetting() : undefined;
@@ -5203,6 +5223,8 @@ class ClaudeAgentSession implements AgentSession {
       { type: "background_work", provider: "claude", items: null },
     ]);
   }
+
+  private activeQueryPumps = 0;
 
   private async runQueryPump(activeQuery: Query): Promise<void> {
     let consecutiveInterruptAbortRecoveries = 0;
@@ -6729,27 +6751,31 @@ class ClaudeAgentSession implements AgentSession {
         );
         return;
       }
-      await withClaudeReplayHistory(historyPath, async (history) => {
-        const providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] =
-          [];
-        const replay = await this.ingestPersistedSidechains(history, providerSubagentEvents);
-        const timeline = await this.ingestPersistedHistory(
-          history.parentEntries,
-          replay,
-          providerSubagentEvents,
-        );
-        if (providerSubagentEvents.length > 0) {
-          this.persistedProviderSubagentEvents = [
-            ...this.persistedProviderSubagentEvents,
-            ...providerSubagentEvents,
-          ];
-          this.historyPending = true;
-        }
-        if (timeline.length > 0) {
-          this.persistedHistory = [...this.persistedHistory, ...timeline];
-          this.historyPending = true;
-        }
-      }, { pendingRewind });
+      await withClaudeReplayHistory(
+        historyPath,
+        async (history) => {
+          const providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] =
+            [];
+          const replay = await this.ingestPersistedSidechains(history, providerSubagentEvents);
+          const timeline = await this.ingestPersistedHistory(
+            history.parentEntries,
+            replay,
+            providerSubagentEvents,
+          );
+          if (providerSubagentEvents.length > 0) {
+            this.persistedProviderSubagentEvents = [
+              ...this.persistedProviderSubagentEvents,
+              ...providerSubagentEvents,
+            ];
+            this.historyPending = true;
+          }
+          if (timeline.length > 0) {
+            this.persistedHistory = [...this.persistedHistory, ...timeline];
+            this.historyPending = true;
+          }
+        },
+        { pendingRewind },
+      );
     } catch (error) {
       this.resetPersistedHistoryReplayState();
       if (historyPath && isMissingTranscriptError({ error, historyPath })) {
@@ -6981,11 +7007,7 @@ class ClaudeAgentSession implements AgentSession {
     const suppressReasoning = options?.suppressReasoning ?? false;
 
     if (typeof content === "string") {
-      if (
-        !content ||
-        content === INTERRUPT_TOOL_USE_PLACEHOLDER ||
-        isClaudeTranscriptNoiseText(content)
-      ) {
+      if (shouldSkipClaudeText(content)) {
         return [];
       }
       if (suppressText) {
@@ -7035,7 +7057,7 @@ class ClaudeAgentSession implements AgentSession {
   ): void {
     const { items, userTextParts, textMessageType, suppressText } = context;
     const text = typeof block.text === "string" ? block.text : "";
-    if (!text || text === INTERRUPT_TOOL_USE_PLACEHOLDER || isClaudeTranscriptNoiseText(text)) {
+    if (shouldSkipClaudeText(text)) {
       return;
     }
     if (textMessageType === "user_message") {
@@ -7086,7 +7108,12 @@ class ClaudeAgentSession implements AgentSession {
       case "bash_code_execution_tool_result":
       case "text_editor_code_execution_tool_result":
       case "advisor_tool_result":
-        await this.handleToolResult(block, context.items, context.toolUseResult, context.observedAt);
+        await this.handleToolResult(
+          block,
+          context.items,
+          context.toolUseResult,
+          context.observedAt,
+        );
         break;
       default:
         break;
@@ -8071,16 +8098,13 @@ function convertClaudeHistoryEntryPreamble(
     return { shortCircuit: [] };
   }
 
-  const message = entry?.message;
+  const message = entry.message;
   if (!message || !("content" in message)) {
     return { shortCircuit: [] };
   }
 
   const content = message.content;
-  if (
-    (entry.type === "user" || entry.type === "assistant") &&
-    isClaudeTranscriptNoiseContent(content)
-  ) {
+  if (isClaudeTranscriptNoiseContent(content)) {
     return { shortCircuit: [] };
   }
 

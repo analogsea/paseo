@@ -738,15 +738,17 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
             : t("settings.host.daemon.update.hint")
         }
       >
-        {!desktopManaged ? <Button
-          variant="outline"
-          leftIcon={updateIcon}
-          onPress={handleUpdate}
-          disabled={isUpdating || !daemonClient || !isConnected}
-          testID="host-page-update-button"
-        >
-          {buttonLabel}
-        </Button> : null}
+        {!desktopManaged ? (
+          <Button
+            variant="outline"
+            leftIcon={updateIcon}
+            onPress={handleUpdate}
+            disabled={isUpdating || !daemonClient || !isConnected}
+            testID="host-page-update-button"
+          >
+            {buttonLabel}
+          </Button>
+        ) : null}
       </SettingsRow>
       {updateState.status === "complete" ? (
         <InlineAlert

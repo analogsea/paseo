@@ -12,7 +12,7 @@ Paseo no longer serves `/mcp/agents` or injects its own MCP server into agent se
 
 ## Configuration
 
-`daemon.agentTools.enabled` controls provider-native Paseo tools and generated CLI guidance. It defaults to `false` in a new configuration. Enable it in **Settings → your host → Agents → Enable Paseo tools**, or configure:
+`daemon.agentTools.enabled` controls provider-native Paseo tools and generated CLI guidance. It defaults to `true` on new and upgraded hosts without a saved choice. Browser tools remain off by default. Change it in **Settings → your host → Agents → Enable Paseo tools**, or configure:
 
 ```json
 {
@@ -25,7 +25,7 @@ Paseo no longer serves `/mcp/agents` or injects its own MCP server into agent se
 
 Use [configuration reload](/docs/configuration#apply-changes) after editing the file, then start or reload an agent to pick up its new catalog and launch context. Reloading daemon configuration does not restart the daemon.
 
-Legacy persisted `daemon.mcp` values are migration input only. When `daemon.agentTools.enabled` is absent, the effective value is `(daemon.mcp.enabled ?? true) && (daemon.mcp.injectIntoAgents ?? false)`. An explicit `agentTools.enabled` wins, including `false`; a daemon launch override takes precedence over the persisted value. Old settings do not restore an MCP endpoint.
+Legacy persisted `daemon.mcp` values are migration input only. When both `daemon.agentTools.enabled` and `daemon.tools.enabled` are absent, the effective value is `(daemon.mcp.enabled ?? true) && (daemon.mcp.injectIntoAgents ?? true)`. An explicit `agentTools.enabled` wins, including `false`; a daemon launch override takes precedence over the persisted value. Old settings do not restore an MCP endpoint.
 
 ## Limit Paseo tools by provider
 

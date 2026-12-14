@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { isHumanOutput, type ListResult } from "../../output/index.js";
+import { type ListResult } from "../../output/index.js";
 import { scheduleSchema } from "./schema.js";
 import {
   connectScheduleClient,

@@ -173,6 +173,25 @@ index cec249f..6a60104 100644
          return _types.ColorScheme.Dark;
        default:
          return _types.ColorScheme.Unspecified;
+@@ -182,9 +182,16 @@
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme((0, _utils.schemeToTheme)(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = (0, _utils.schemeToTheme)(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([_NativePlatform.UnistyleDependency.Theme, _NativePlatform.UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if ((0, _utils.isServer)()) {
 diff --git a/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.js b/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.js
 index 266b795..0a6d6aa 100644
 --- a/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.js
@@ -336,6 +355,25 @@ index 0e6fac4..2d06cfd 100644
          return ColorScheme.Dark;
        default:
          return ColorScheme.Unspecified;
+@@ -178,9 +178,16 @@
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme(schemeToTheme(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = schemeToTheme(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if (isServer()) {
 diff --git a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx b/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
 index ae055ce..e487b58 100644
 --- a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
@@ -541,3 +579,78 @@ index 980b0c2..6e038db 100644
                  return ColorScheme.Dark
              default:
                  return ColorScheme.Unspecified
+@@ -216,9 +216,18 @@
+             return
+         }
+ 
+-        this.rootElement?.classList.remove(this.themeName ?? '')
+-        this.setTheme(schemeToTheme(this.colorScheme) as AppThemeName)
++        // Drop the manual theme's class and publish the adaptive state before the theme changes,
++        // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++        const manualTheme = this.themeName
++        const adaptiveTheme = schemeToTheme(this.colorScheme) as AppThemeName
++
++        this.rootElement?.classList.remove(manualTheme ?? '')
++        this.services.state.themeName = adaptiveTheme
+         this.services.state.hasAdaptiveThemes = isEnabled
++
++        if (adaptiveTheme !== manualTheme) {
++            this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName])
++        }
+     }
+ 
+     setRootViewBackgroundColor = (color: string) => {
+diff --git a/node_modules/react-native-unistyles/src/types/breakpoints.ts b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+--- a/node_modules/react-native-unistyles/src/types/breakpoints.ts
++++ b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+@@ -23,6 +23,10 @@
+ // Helper type to check if the base styles (without variants) are truly empty or just {}
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false
+
++// Distribute over scalar | breakpoint unions before checking for objects.
++type ResolveStyleValue<V> = V extends object
++    ? V extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<V>
++    : V;
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R
+     ? (...args: A) => ParseNestedObject<R, false>
+     : T extends object
+@@ -45,14 +49,10 @@
+             : T extends { compoundVariants: object }
+               ? ParseNestedObject<Omit<T, 'compoundVariants'>, false>
+               : {
+-                    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object
+-                        ? T[K] extends OpaqueColorValue
+-                            ? ColorValue
+-                            : ExtractBreakpoints<T[K]>
+-                        : T[K] extends string
++                    [K in keyof T as K extends '_web' ? never : K]: T[K] extends string
+                           ? ShouldFlatten extends true
+                               ? string
+                               : T[K]
+-                          : T[K]
++                          : ResolveStyleValue<T[K]>
+                 }
+       : T
+diff --git a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+--- a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
++++ b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+@@ -9,6 +9,10 @@
+     [K in keyof T]: ExtractBreakpoints<T[K]>;
+ } : T;
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false;
++// Distribute over scalar | breakpoint unions before checking for objects.
++type ResolveStyleValue<V> = V extends object
++    ? V extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<V>
++    : V;
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R ? (...args: A) => ParseNestedObject<R, false> : T extends object ? T extends {
+     variants: infer R;
+     compoundVariants: infer C;
+@@ -17,7 +21,7 @@
+ } ? IsEmptyObject<ParseNestedObject<Omit<T, 'variants'>, false>> extends true ? ParseVariants<FlattenVariants<R, false>> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> extends never ? ParseVariants<FlattenVariants<R, true>> & ParseNestedObject<Omit<T, 'variants'>, false> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> : T extends {
+     compoundVariants: object;
+ } ? ParseNestedObject<Omit<T, 'compoundVariants'>, false> : {
+-    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object ? T[K] extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<T[K]> : T[K] extends string ? ShouldFlatten extends true ? string : T[K] : T[K];
++    [K in keyof T as K extends '_web' ? never : K]: T[K] extends string ? ShouldFlatten extends true ? string : T[K] : ResolveStyleValue<T[K]>;
+ } : T;
+ type FlattenVariants<T, ShouldFlatten> = T extends object ? {
+     [K in keyof T]: T[K] extends object ? {

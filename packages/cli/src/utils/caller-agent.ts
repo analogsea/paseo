@@ -1,5 +1,3 @@
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
-
 interface CallerLookupClient {
   fetchAgent(options: {
     agentId: string;

@@ -1,10 +1,15 @@
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHosts } from "@/runtime/host-runtime";
 import { usePanelStore } from "@/stores/panel-store";
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { ScrollView, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { usePathname, useRootNavigationState } from "expo-router";
-import { useIsFocused, useNavigation, type ParamListBase } from "expo-router/react-navigation";
+import {
+  usePreventRemove,
+  useIsFocused,
+  useNavigation,
+  type ParamListBase,
+} from "expo-router/react-navigation";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { isWeb } from "@/constants/platform";
 import { useStore } from "zustand";
@@ -15,7 +20,8 @@ import {
 import { settingsPresentation as selection } from "./session";
 import {
   attachSettingsNativeTransitions,
-  attachSettingsRootBackGuard,
+  shouldGuardSettingsRoot,
+  handleSettingsRootRemoval,
   presentSettingsWebContent,
 } from "./content-presentation";
 export {
@@ -77,17 +83,15 @@ export function useSettingsContentPresented(isRoot = false) {
     });
   }, [navigation]);
 
-  useEffect(() => {
-    return attachSettingsRootBackGuard({
-      isWebPlatform: isWeb,
-      isRoot,
-      isCompact,
-      canOpenSidebar,
-      navigation,
-      isSidebarOpen: isMobileSidebarOpen,
-      onOpenSidebar: openMobileSidebar,
-    });
-  }, [canOpenSidebar, isCompact, isRoot, navigation]);
+  const shouldGuard = shouldGuardSettingsRoot({
+    isWebPlatform: isWeb,
+    isRoot,
+    isCompact,
+    canOpenSidebar,
+  });
+  usePreventRemove(shouldGuard, ({ data, repeat }) => {
+    handleSettingsRootRemoval(data.action.type, isMobileSidebarOpen(), openMobileSidebar, repeat);
+  });
 
   return useCallback(() => {
     presentSettingsWebContent({

@@ -158,10 +158,6 @@ export function curateProjectedActivityEntries(
   items: readonly AgentTimelineItem[],
   options?: ActivityCuratorOptions,
 ): ActivityEntry[] {
-  if (items.length === 0) {
-    return [];
-  }
-
   const maxItems = options?.maxItems ?? DEFAULT_MAX_ITEMS;
   const recentItems = maxItems > 0 && items.length > maxItems ? items.slice(-maxItems) : items;
 

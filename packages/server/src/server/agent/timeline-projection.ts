@@ -845,7 +845,7 @@ export class TimelineProjection {
         ? this.wholeTurnWindow({ start: requestedStart, end: low, extendRight: true })
         : { start: requestedStart, end: low };
       let selectedEnd = endSeq;
-      if (window.end > low)
+      if (input.wholeTurns)
         selectedEnd =
           window.end === this.rows.length
             ? input.bounds.maxSeq

@@ -8,7 +8,8 @@ import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
 import {
   RewindNotAppliedError,
-  type AgentUsage, type AgentClient,
+  type AgentUsage,
+  type AgentClient,
   type AgentPersistenceHandle,
   type AgentSession,
   type AgentSessionConfig,
@@ -143,7 +144,9 @@ describe("AgentManager conversation rewind", () => {
 
   test("replaces a token reading from a rewound turn with the provider's", async () => {
     const { manager, session, agentId, prompt } = await createConversationHarness();
-    await prompt("A"); await prompt("B"); await prompt("C");
+    await prompt("A");
+    await prompt("B");
+    await prompt("C");
     let reading: AgentUsage | undefined = { inputTokens: 900, tokenReadingTurnId: "dropped" };
     Object.assign(session, { readLastUsage: async () => reading });
     await manager.rewind(agentId, "C", "conversation");

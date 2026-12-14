@@ -34,6 +34,12 @@ export class VoiceSessions {
     private readonly demandChanged: () => void,
   ) {}
 
+  isActiveForAgent(agentId: string): boolean {
+    return [...this.sources.values()].some(
+      (source) => !source.closing && source.voice.isActiveForAgent(agentId),
+    );
+  }
+
   get hasDemand(): boolean {
     return [...this.sources.values()].some((source) => !source.closing);
   }

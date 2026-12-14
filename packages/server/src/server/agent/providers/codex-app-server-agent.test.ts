@@ -9634,6 +9634,7 @@ describe("Codex app-server provider", () => {
         item: {
           type: "tool_call",
           callId: "mcp-browser-screenshot",
+          mcp: { server: "paseo", tool: "browser_screenshot" },
           name: "paseo.browser_screenshot",
           status: "completed",
           error: null,
@@ -11337,9 +11338,7 @@ describe("Codex interrupt recovery", () => {
     };
   }
 
-  test("waits cleanly for a 5-second healthy interrupt without killing app-server", async ({
-    onTestFinished,
-  }) => {
+  test("waits cleanly for a 5-second healthy interrupt without killing app-server", async () => {
     const harness = setup();
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn();
@@ -11449,9 +11448,7 @@ describe("Codex interrupt recovery", () => {
     }
   });
 
-  test("retries turn/interrupt once on active turn id mismatch without killing", async ({
-    onTestFinished,
-  }) => {
+  test("retries turn/interrupt once on active turn id mismatch without killing", async () => {
     let attempts = 0;
     const appServer = createFakeCodexAppServer({
       "turn/interrupt": (params) => {
@@ -11614,9 +11611,7 @@ describe("Codex interrupt recovery", () => {
     }
   });
 
-  test("second Stop stops cleanly on SIGTERM without SIGKILL when process honors SIGTERM", async ({
-    onTestFinished,
-  }) => {
+  test("second Stop stops cleanly on SIGTERM without SIGKILL when process honors SIGTERM", async () => {
     const harness = setup();
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn();
@@ -11630,9 +11625,7 @@ describe("Codex interrupt recovery", () => {
     expect(harness.canceled()[0]).toMatchObject({ turnId: expect.any(String) });
   });
 
-  test("rejects and keeps the foreground slot when exit is unconfirmed on second Stop", async ({
-    onTestFinished,
-  }) => {
+  test("rejects and keeps the foreground slot when exit is unconfirmed on second Stop", async () => {
     const harness = setup();
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn();
@@ -11660,9 +11653,7 @@ describe("Codex interrupt recovery", () => {
     );
   });
 
-  test("settles interrupt and clears slot if app-server dies unexpectedly during first Stop", async ({
-    onTestFinished,
-  }) => {
+  test("settles interrupt and clears slot if app-server dies unexpectedly during first Stop", async () => {
     const harness = setup();
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn();

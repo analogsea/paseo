@@ -26,7 +26,7 @@ export interface AssistantImageFileAcquisitionPort {
   readFileConditional(
     cwd: string,
     path: string,
-    options?: { ifRevision?: string; maxBytes?:number },
+    options?: { ifRevision?: string; maxBytes?: number },
   ): Promise<ConditionalFileReadResult>;
   findAttachment?(input: FindAttachmentInput): Promise<AttachmentMetadata | null>;
   persist(input: {
@@ -301,11 +301,10 @@ async function readAssistantImageFile(input: {
   }
 
   let file: FileReadResult;
-  const conditional = await port.readFileConditional(
-    cwd,
-    path,
-    {maxBytes:ASSISTANT_IMAGE_MAX_BYTES,...(cached && verifiedAttachment ? { ifRevision:cached.revision } : {})},
-  );
+  const conditional = await port.readFileConditional(cwd, path, {
+    maxBytes: ASSISTANT_IMAGE_MAX_BYTES,
+    ...(cached && verifiedAttachment ? { ifRevision: cached.revision } : {}),
+  });
   if (conditional.status === "not_modified") {
     const stillExists =
       verifiedAttachment &&
@@ -322,7 +321,9 @@ async function readAssistantImageFile(input: {
       };
     }
     await fileCache.delete(target);
-    const fullConditional = await port.readFileConditional(cwd, path,{maxBytes:ASSISTANT_IMAGE_MAX_BYTES});
+    const fullConditional = await port.readFileConditional(cwd, path, {
+      maxBytes: ASSISTANT_IMAGE_MAX_BYTES,
+    });
     if (fullConditional.status !== "modified") {
       throw new Error(unavailableMessage);
     }

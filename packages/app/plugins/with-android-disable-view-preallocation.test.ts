@@ -60,6 +60,16 @@ describe("withAndroidDisableViewPreallocation", () => {
     }
   });
 
+  it("keeps an adjacent font import on its own line", () => {
+    const fontImport = "import com.facebook.react.common.assets.ReactFontManager";
+    const source = MAIN_APPLICATION.replace("\n\n", `\n${fontImport}\n\n`);
+    const configured = configureDisableViewPreallocation(source);
+    expect(configured.split("\n")).toContain(fontImport);
+    expect(configured.split("\n")).toContain(
+      "import com.facebook.react.internal.featureflags.ReactNativeFeatureFlags",
+    );
+  });
+
   it("produces the same file when prebuild runs twice", () => {
     const once = configureDisableViewPreallocation(MAIN_APPLICATION);
 

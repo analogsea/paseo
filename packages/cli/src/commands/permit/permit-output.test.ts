@@ -1,5 +1,8 @@
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
-import type { AgentPendingPermissionPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  AgentPendingPermissionPayload,
+} from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import { render } from "../../output/render.js";
 import { permitResponseSchema, toPermissionResponseItem } from "./allow.js";
@@ -29,7 +32,7 @@ describe("permit ls output", () => {
       title: "Allow the diagnostic echo?",
     };
 
-    const result = listPendingPermissions([{ ...agent, pendingPermissions: [question] }]);
+    const result = listPendingPermissions([{ agentId, status: "running", request: question }]);
 
     expect(render(result, { format: "table" })).toContain("Allow the diagnostic echo?");
     expect(JSON.parse(render(result, { format: "json" }))).toMatchObject([
@@ -97,9 +100,9 @@ describe("permit ls agent directory read", () => {
     } as AgentSnapshotPayload;
     const client = fakeClient([[{ id: agentId } as AgentSnapshotPayload], [backgroundAgent]], true);
 
-    const result = listPendingPermissions(await fetchPermitAgents(client));
+    const result = await fetchPermitAgents(client);
 
-    expect(result.data.map((item) => item.agentId)).toEqual([backgroundAgent.id]);
+    expect(result.map((item) => item.id)).toEqual([agentId, backgroundAgent.id]);
     expect(client.calls).toEqual([
       expect.objectContaining({ filter: { includeArchived: true, includeBackground: true } }),
       expect.objectContaining({ page: expect.objectContaining({ cursor: "cursor-1" }) }),
@@ -107,7 +110,7 @@ describe("permit ls agent directory read", () => {
   });
 
   it("leaves background out on hosts without background workspaces", async () => {
-    const client = fakeClient([[agent]], false);
+    const client = fakeClient([[{ id: agentId } as AgentSnapshotPayload]], false);
 
     await fetchPermitAgents(client);
 

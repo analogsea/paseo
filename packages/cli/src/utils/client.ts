@@ -76,7 +76,7 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   );
   let details: unknown = permissionDenied
     ? "Permission denied while accessing the selected daemon or probing this system. Check this command's filesystem, process and network access."
-    : describeConnectionRemedy(code, options.target);
+    : describeConnectionRemedy(code, options.target, message);
   if (error && typeof error === "object" && "details" in error && error.details !== undefined) {
     details = error.details;
   }

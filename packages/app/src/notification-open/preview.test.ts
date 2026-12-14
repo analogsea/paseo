@@ -21,7 +21,7 @@ const preview = {
 const row = (seq: number, text: string): StreamItem => ({
   kind: "assistant_message",
   id: `row-${seq}`,
-  timelineCursor: { epoch: "epoch", seq },
+  timelineCursor: { epoch: "epoch", seq, anchorSeq: seq },
   text,
   timestamp: new Date(preview.timestamp),
 });
@@ -83,7 +83,7 @@ describe("notification receipt presentation", () => {
     const tail = [
       {
         ...row(10, "Old cached history"),
-        timelineCursor: { epoch: "old", seq: 10 },
+        timelineCursor: { epoch: "old", seq: 10, anchorSeq: 10 },
       },
     ];
     expect(project(tail).head).toHaveLength(1);

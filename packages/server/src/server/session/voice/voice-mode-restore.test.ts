@@ -10,7 +10,6 @@ import { AgentStorage } from "../../agent/agent-storage.js";
 import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
 import type { SpeechToTextProvider } from "../../speech/speech-provider.js";
 import type { TurnDetectionProvider } from "../../speech/turn-detection-provider.js";
-import { buildVoiceModeSystemPrompt } from "../../voice-config.js";
 import { VoiceSession } from "./voice-session.js";
 
 const logger = createTestLogger();
@@ -79,15 +78,13 @@ test("a failed restore while disabling voice mode does not leave the voice promp
   });
 
   await voiceSession.handleSetVoiceMode(true, agent.id, "req-on");
-  expect((await storage.get(agent.id))?.config?.systemPrompt).not.toBe("Base instructions.");
+  expect((await storage.get(agent.id))?.config?.systemPrompt).toBe("Base instructions.");
 
   providerDropped = true;
   await voiceSession.handleSetVoiceMode(false, agent.id, "req-off");
 
   const stored = await storage.get(agent.id);
-  expect(stored?.config?.systemPrompt).toBe(
-    buildVoiceModeSystemPrompt("Base instructions.", false),
-  );
+  expect(stored?.config?.systemPrompt).toBe("Base instructions.");
   expect(stored?.config?.toolPolicy).toBeUndefined();
 
   providerDropped = false;
@@ -96,7 +93,5 @@ test("a failed restore while disabling voice mode does not leave the voice promp
     agentStorage: storage,
     logger,
   });
-  expect(reopened.config.systemPrompt).toBe(
-    buildVoiceModeSystemPrompt("Base instructions.", false),
-  );
+  expect(reopened.config.systemPrompt).toBe("Base instructions.");
 });

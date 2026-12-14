@@ -913,8 +913,8 @@ export function SidebarFooter({
             />
           ) : null}
           <View style={styles.footerSpacer} />
-              <SidebarUpdateButton Button={FooterIconButton} />
-              <SidebarForkUpdateButton Button={FooterIconButton} />
+          <SidebarUpdateButton Button={FooterIconButton} />
+          <SidebarForkUpdateButton Button={FooterIconButton} />
           {isInline("help") ? <SidebarHelpMenu /> : null}
           {overflow.length > 0 ? (
             <SidebarFooterOverflowMenu

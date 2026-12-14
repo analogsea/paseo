@@ -314,6 +314,7 @@ function emitNodeExpr(node, sharedRefs, allowRef = true) {
       ? `{ k: ${JSON.stringify(node.k)}, v: ${JSON.stringify(node.v)}, i: ${emitNodeExpr(node.i, sharedRefs)} }`
       : `{ k: ${JSON.stringify(node.k)}, v: ${JSON.stringify(node.v)} }`;
   }
+  if (node.k === "drop") return '{ k: "drop" }';
   if (node.k === "f") {
     return `{ k: "f", from: ${JSON.stringify(node.from)} }`;
   }

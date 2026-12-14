@@ -96,7 +96,7 @@ const SidebarLabelFilterSchema = z.object({
 // Not strict: a newer build saves fields this one does not know, and a strict schema would
 // reset the whole arrangement when someone goes back a version.
 const SidebarViewPersistedStateSchema = z.object({
-  workspaceSort: z.enum([...SIDEBAR_SORTS,"alphabetical"]).optional(),
+  workspaceSort: z.enum([...SIDEBAR_SORTS, "alphabetical"]).optional(),
   showBackground: z.boolean().optional(),
   groupMode: PersistedSidebarGroupModeSchema.optional(),
   hostFilters: z.array(z.string()).optional(),

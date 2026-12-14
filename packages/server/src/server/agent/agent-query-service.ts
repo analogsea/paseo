@@ -8,7 +8,7 @@ import type {
 import type { Logger } from "pino";
 import { expandUserPath } from "../path-utils.js";
 import { AgentDirectory } from "./directory.js";
-import { ensureAgentLoaded } from "./agent-loading.js";
+import { loadAgentHistory } from "./agent-loading.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage } from "./agent-storage.js";
 import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
@@ -58,7 +58,11 @@ async function projectLiveAgent(dependencies: AgentQueryServiceDependencies, age
     dependencies.logger,
   );
   const backgroundWork = dependencies.agentManager.getAgentBackgroundWorkSummary(agent.id);
-  return backgroundWork ? { ...snapshot, backgroundWork } : snapshot;
+  return {
+    ...snapshot,
+    ...(backgroundWork ? { backgroundWork } : {}),
+    waitingOn: dependencies.agentManager.getAgentWaitingOn(agent.id),
+  };
 }
 
 export async function queryAgentDirectory(
@@ -91,6 +95,7 @@ export async function queryAgentDirectory(
         registeredProviders,
         (provider, own) => dependencies.agentManager.effectiveOptionsFor(provider, own),
         dependencies.agentManager.getAgentBackgroundWorkSummary(record.id),
+        dependencies.agentManager.getAgentWaitingOn(record.id),
       ),
     isProviderVisible: () => true,
     isStoredProviderAvailable: (record) =>
@@ -148,6 +153,7 @@ export async function getAgentStatus(input: AgentStatusServiceInput): Promise<Ag
     new Set(dependencies.providerSnapshotManager.listRegisteredProviderIds()),
     (provider, own) => dependencies.agentManager.effectiveOptionsFor(provider, own),
     dependencies.agentManager.getAgentBackgroundWorkSummary(record.id),
+    dependencies.agentManager.getAgentWaitingOn(record.id),
   );
   return {
     status: snapshot.status,
@@ -159,16 +165,16 @@ export async function getAgentActivity(
   input: AgentActivityServiceInput,
 ): Promise<AgentActivityResult> {
   const { dependencies, agentId, limit } = input;
-  await ensureAgentLoaded(agentId, {
+  const source = await loadAgentHistory(agentId, {
     agentManager: dependencies.agentManager,
     agentStorage: dependencies.agentStorage,
     logger: dependencies.logger,
   });
-  const timeline = dependencies.agentManager.getTimeline(agentId);
-  const snapshot = dependencies.agentManager.getAgent(agentId);
+  const timeline = await dependencies.agentManager.getTimeline(agentId);
   return {
     agentId,
-    currentModeId: snapshot?.currentModeId ?? null,
+    currentModeId:
+      (source.kind === "live" ? source.agent.currentModeId : source.record.lastModeId) ?? null,
     ...summarizeAgentActivity(timeline, limit),
   };
 }

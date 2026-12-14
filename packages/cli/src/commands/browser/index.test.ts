@@ -79,7 +79,9 @@ describe("registered browser CLI commands", () => {
       vi.mocked(connectToDaemon).mockResolvedValueOnce(client);
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
-      await createCli().parseAsync([
+      await (
+        await createCli()
+      ).parseAsync([
         "node",
         "paseo",
         "browser",

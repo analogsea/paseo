@@ -436,44 +436,41 @@ describe("OpenCode v2 metrics through the session", () => {
         metadata: { paseoOutputSchema: { type: "object", properties: { ok: { const: true } } } },
         time: { created: 100 },
       },
-      ...Array.from(
-        { length: 80 },
-        (_, stepIndex): SessionMessageInfo => ({
-          id: `long-step-${stepIndex}`,
-          type: "assistant",
-          agent: "build",
-          model: { providerID: "test", id: "model" },
-          time: {
-            created: 101 + stepIndex * 10,
-            firstToken: 102 + stepIndex * 10,
-            streamed: 105 + stepIndex * 10,
-            completed: 106 + stepIndex * 10,
-          },
-          content:
-            stepIndex === 5
-              ? [
-                  {
-                    type: "tool",
-                    id: "so-call",
-                    name: STRUCTURED_OUTPUT_TOOL,
-                    state: {
-                      status: "completed",
-                      input: { ok: true },
-                      content: [{ type: "text", text: "ok" }],
-                      metadata: { paseoStructuredOutput: { ok: true } },
-                    },
-                    time: {
-                      created: 102 + stepIndex * 10,
-                      ran: 103 + stepIndex * 10,
-                      completed: 104 + stepIndex * 10,
-                    },
+      ...Array.from({ length: 80 }, (_, stepIndex): SessionMessageInfo => ({
+        id: `long-step-${stepIndex}`,
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "model" },
+        time: {
+          created: 101 + stepIndex * 10,
+          firstToken: 102 + stepIndex * 10,
+          streamed: 105 + stepIndex * 10,
+          completed: 106 + stepIndex * 10,
+        },
+        content:
+          stepIndex === 5
+            ? [
+                {
+                  type: "tool",
+                  id: "so-call",
+                  name: STRUCTURED_OUTPUT_TOOL,
+                  state: {
+                    status: "completed",
+                    input: { ok: true },
+                    content: [{ type: "text", text: "ok" }],
+                    metadata: { paseoStructuredOutput: { ok: true } },
                   },
-                ]
-              : [{ type: "text", text: "y".repeat(4096) }],
-          tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
-          cost: 0.001,
-        }),
-      ),
+                  time: {
+                    created: 102 + stepIndex * 10,
+                    ran: 103 + stepIndex * 10,
+                    completed: 104 + stepIndex * 10,
+                  },
+                },
+              ]
+            : [{ type: "text", text: "y".repeat(4096) }],
+        tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 0.001,
+      })),
       {
         id: "long-idle",
         type: "idle",

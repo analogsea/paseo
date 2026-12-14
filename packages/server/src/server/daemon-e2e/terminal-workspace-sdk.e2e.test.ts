@@ -60,7 +60,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   expect(result.entries).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ id: b.id, workspaceId: second, cwd: nested }),
-      expect.objectContaining({ id: c.id, workspaceId: second, cwd: daemon.staticDir }),
+      expect.objectContaining({ id: c.id, workspaceId: second, cwd: daemon.workDir }),
     ]),
   );
   expect(result.entries).toHaveLength(2);

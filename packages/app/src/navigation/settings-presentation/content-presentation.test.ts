@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   attachSettingsNativeTransitions,
-  attachSettingsRootBackGuard,
+  shouldGuardSettingsRoot,
+  handleSettingsRootRemoval,
   presentSettingsWebContent,
-  type SettingsBeforeRemoveEvent,
   type SettingsTransitionEvent,
 } from "./content-presentation";
 
@@ -12,40 +12,19 @@ function createTestNavigationAdapter() {
     transitionStart: new Set<(event: SettingsTransitionEvent) => void>(),
     transitionEnd: new Set<(event: SettingsTransitionEvent) => void>(),
   };
-  const beforeRemoveListeners = new Set<(event: SettingsBeforeRemoveEvent) => void>();
-
   function addListener(
     event: "transitionStart" | "transitionEnd",
     listener: (event: SettingsTransitionEvent) => void,
-  ): () => void;
-  function addListener(
-    event: "beforeRemove",
-    listener: (event: SettingsBeforeRemoveEvent) => void,
-  ): () => void;
-  function addListener(
-    event: "transitionStart" | "transitionEnd" | "beforeRemove",
-    listener:
-      | ((event: SettingsTransitionEvent) => void)
-      | ((event: SettingsBeforeRemoveEvent) => void),
-  ): () => void {
-    if (event === "beforeRemove") {
-      const fn = listener as (event: SettingsBeforeRemoveEvent) => void;
-      beforeRemoveListeners.add(fn);
-      return () => {
-        beforeRemoveListeners.delete(fn);
-      };
-    }
-    const fn = listener as (event: SettingsTransitionEvent) => void;
-    transitionListeners[event].add(fn);
+  ) {
+    transitionListeners[event].add(listener);
     return () => {
-      transitionListeners[event].delete(fn);
+      transitionListeners[event].delete(listener);
     };
   }
 
   return {
     transitionListenerCount: (event: "transitionStart" | "transitionEnd") =>
       transitionListeners[event].size,
-    beforeRemoveListenerCount: () => beforeRemoveListeners.size,
     navigation: {
       addListener,
     },
@@ -53,18 +32,6 @@ function createTestNavigationAdapter() {
       for (const listener of transitionListeners[event]) {
         listener({ data: { closing } });
       }
-    },
-    emitBeforeRemove(type: string) {
-      let prevented = false;
-      for (const listener of beforeRemoveListeners) {
-        listener({
-          data: { action: { type } },
-          preventDefault: () => {
-            prevented = true;
-          },
-        });
-      }
-      return prevented;
     },
   };
 }
@@ -138,57 +105,44 @@ describe("settings content presentation", () => {
   });
 
   it("opens the sidebar over compact native Settings root on Back when closed", () => {
-    const adapter = createTestNavigationAdapter();
-    let sidebarOpen = false;
-    let openCalls = 0;
-    const detachBack = attachSettingsRootBackGuard({
-      isWebPlatform: false,
-      isRoot: true,
-      isCompact: true,
-      canOpenSidebar: true,
-      navigation: adapter.navigation,
-      isSidebarOpen: () => sidebarOpen,
-      onOpenSidebar: () => {
-        openCalls += 1;
-        sidebarOpen = true;
-      },
-    });
-
-    expect(adapter.emitBeforeRemove("NAVIGATE")).toBe(false);
-    expect(adapter.emitBeforeRemove("POP_TO")).toBe(false);
-    expect(openCalls).toBe(0);
-
-    expect(adapter.emitBeforeRemove("GO_BACK")).toBe(true);
-    expect(openCalls).toBe(1);
-    expect(sidebarOpen).toBe(true);
-
-    // When the sidebar is already open, beforeRemove does not block removal.
-    expect(adapter.emitBeforeRemove("POP")).toBe(false);
-    expect(openCalls).toBe(1);
-
-    sidebarOpen = false;
-    expect(adapter.emitBeforeRemove("POP")).toBe(true);
-    expect(openCalls).toBe(2);
-
-    detachBack();
+    expect(
+      shouldGuardSettingsRoot({
+        isWebPlatform: false,
+        isRoot: true,
+        isCompact: true,
+        canOpenSidebar: true,
+      }),
+    ).toBe(true);
+    const actions: string[] = [];
+    let open = false;
+    const remove = (action: string) =>
+      handleSettingsRootRemoval(
+        action,
+        open,
+        () => {
+          open = true;
+          actions.push("sidebar");
+        },
+        () => actions.push("repeat"),
+      );
+    remove("NAVIGATE");
+    remove("POP_TO");
+    remove("GO_BACK");
+    expect(open).toBe(true);
+    remove("POP");
+    open = false;
+    remove("POP");
+    expect(actions).toEqual(["repeat", "repeat", "sidebar", "repeat", "sidebar"]);
   });
 
   it("does not guard detail screens, wide layouts, hostless state, or web", () => {
-    const adapter = createTestNavigationAdapter();
     for (const input of [
       { isWebPlatform: true, isRoot: true, isCompact: true, canOpenSidebar: true },
       { isWebPlatform: false, isRoot: false, isCompact: true, canOpenSidebar: true },
       { isWebPlatform: false, isRoot: true, isCompact: false, canOpenSidebar: true },
       { isWebPlatform: false, isRoot: true, isCompact: true, canOpenSidebar: false },
     ]) {
-      const detach = attachSettingsRootBackGuard({
-        ...input,
-        navigation: adapter.navigation,
-        isSidebarOpen: () => false,
-        onOpenSidebar: () => {},
-      });
-      expect(adapter.beforeRemoveListenerCount()).toBe(0);
-      detach();
+      expect(shouldGuardSettingsRoot(input)).toBe(false);
     }
   });
 });

@@ -164,7 +164,7 @@ import {
   type ResolvedDaemonSettings,
   type CliConfigOverrides,
 } from "./config.js";
-import { isPaseoToolPolicyEnabled, resolvePaseoToolPolicy } from "./agent/paseo-tool-policy.js";
+import { resolvePaseoToolPolicy } from "./agent/paseo-tool-policy.js";
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
@@ -258,27 +258,6 @@ import { ManagedPluginSources } from "./plugins/managed-source.js";
 
 const DOWNLOAD_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
-
-function resolveLocalHttpHost(host: string): string {
-  if (host === "0.0.0.0") {
-    return "127.0.0.1";
-  }
-  if (host === "::" || host === "[::]") {
-    return "::1";
-  }
-  return host;
-}
-
-function createTerminalActivityUrl(listenTarget: ListenTarget | null): string | null {
-  if (!listenTarget || listenTarget.type !== "tcp") {
-    return null;
-  }
-  const host = resolveLocalHttpHost(listenTarget.host);
-  return new URL(
-    "/api/terminal-activity",
-    `http://${formatHostForHttpUrl(host)}:${listenTarget.port}`,
-  ).toString();
-}
 
 const TerminalActivityReportSchema = z.object({
   terminalId: z.string().min(1),
@@ -379,6 +358,7 @@ export interface PaseoDaemonConfig {
   allowedHosts?: HostnamesConfig;
   hostnames?: HostnamesConfig;
   trustedProxies?: true | string[];
+  tools?: ResolvedDaemonToolsConfig;
   agentToolsEnabled?: boolean;
   usageEnabled?: boolean;
   browserToolsEnabled?: boolean;
@@ -396,7 +376,6 @@ export interface PaseoDaemonConfig {
   plugins?: Record<string, PluginSource>;
   pluginRegistries?: PluginRegistries;
   pluginRegistryUrl?: string;
-  staticDir: string;
   isDev?: boolean;
   agentClients: Partial<Record<AgentProvider, AgentClient>>;
   agentStoragePath: string;
@@ -556,9 +535,12 @@ function isListenOverridden(config: PaseoDaemonConfig): boolean {
 
 function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): MutableDaemonConfig {
   const providers = config.providerOverrides ?? {};
+  const tools = resolveDaemonToolsFromConfigOptions(config);
+  tools.enabled = config.agentToolsEnabled ?? tools.enabled;
   const initialConfig: MutableDaemonConfig = {
     relay: createInitialRelayConfig(config),
-    agentTools: { enabled: config.agentToolsEnabled ?? false },
+    tools: { ...tools },
+    agentTools: { enabled: tools.enabled },
     ...(config.hostnames !== undefined ? { hostnames: config.hostnames } : {}),
     cors: { allowedOrigins: config.corsAllowedOrigins },
     trustedProxies: config.trustedProxies ?? ["loopback"],
@@ -1100,7 +1082,7 @@ async function assemblePaseoDaemon({
     if (git) configureGitProcessPolicy(git);
   });
   const hasActiveVoiceTools = (agentId: string): boolean =>
-    wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
+    wsServer?.resolveVoiceCallerContext(agentId) != null;
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const spendLedger = new SpendLedger({
     paseoHome: config.paseoHome,
@@ -1531,6 +1513,7 @@ async function assemblePaseoDaemon({
     clearWorkspaceArchiving,
     killTerminalsForWorkspace: (workspaceId) =>
       killTerminalsForWorkspace({ terminalManager, sessionLogger: logger }, workspaceId),
+    stopWorkspaceSetup: (workspaceId) => workspaceSetupRuntime.stop(workspaceId),
     logger,
   });
   const hubRelationships = new HubRelationshipController({
@@ -1908,16 +1891,19 @@ async function assemblePaseoDaemon({
   const setAgentProviderToolsEnabled = (enabled: boolean) => {
     agentProviderRuntime.setPaseoToolCatalogFactory(
       enabled || voiceToolsEnabled
-        ? () => createPaseoAgentToolManifest(createAgentToolHostDependencies({ voiceOnly: !enabled }))
+        ? () =>
+            createPaseoAgentToolManifest(createAgentToolHostDependencies({ voiceOnly: !enabled }))
         : null,
     );
   };
   agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog, voiceToolsEnabled);
   dependencies.onAgentToolCatalog?.(createAgentToolCatalog);
-  agentManager.setAgentToolsEnabled(config.agentToolsEnabled !== false);
-  setAgentProviderToolsEnabled(config.agentToolsEnabled !== false);
+  agentManager.setAgentToolsEnabled(getCurrentToolsConfig().enabled);
+  setAgentProviderToolsEnabled(getCurrentToolsConfig().enabled);
   loopbackAgentEndpoint = createLoopbackAgentEndpoint({
-    handleAgentMcpRequest: (_req, res) => { res.sendStatus(404); },
+    handleAgentMcpRequest: (_req, res) => {
+      res.sendStatus(404);
+    },
     handleTerminalActivityRequest,
   });
 
@@ -2173,9 +2159,9 @@ async function assemblePaseoDaemon({
       unsubscribeObservedUsage();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await agentProviderRuntime.shutdown().catch(() => undefined);
-    await closeCursorSdkStores().catch((err) =>
-      logger.warn({ err }, "Could not close the Cursor SDK store"),
-    );
+      await closeCursorSdkStores().catch((err) =>
+        logger.warn({ err }, "Could not close the Cursor SDK store"),
+      );
 
       await keepAwake.stop();
       await listeners.stop();
@@ -2254,9 +2240,9 @@ async function assemblePaseoDaemon({
         );
         await agentStorage.flush().catch(() => undefined);
       }
-    await closeCursorSdkStores().catch((err) =>
-      logger.warn({ err }, "Could not close the Cursor SDK store"),
-    );
+      await closeCursorSdkStores().catch((err) =>
+        logger.warn({ err }, "Could not close the Cursor SDK store"),
+      );
       await withTimeout({
         promise: tunnelManager.closeAll(),
         timeoutMs: AGENT_CLOSE_TIMEOUT_MS,

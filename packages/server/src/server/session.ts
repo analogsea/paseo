@@ -1,3 +1,4 @@
+import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 import { agentLaunchSettingsMismatches } from "@getpaseo/protocol/agent-launch-settings";
 import type { CursorSkillTarget } from "./agent/cursor-skill-catalog.js";
 import { DiffSession } from "./diff/index.js";
@@ -11,7 +12,7 @@ import {
   matchesAgentSnapshotFilters,
   type BackgroundVisibility,
 } from "./agent/directory.js";
-import {isFinishNotificationParent} from "./agent/finish-subscriptions/index.js";
+import { isFinishNotificationParent } from "./agent/finish-subscriptions/index.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import {
   closeWorkspaceServiceTunnels,
@@ -235,8 +236,8 @@ import {
 } from "./agent/agent-sdk-types.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import {
+  FULL_AGENT_ID_PATTERN,
   resolveAgentIdentifierFrom,
-  type AgentIdentifierResolution,
 } from "./agent/resolve-agent-identifier.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import {
@@ -892,6 +893,27 @@ function resolveWorkspaceLabelService(
   return service ?? null;
 }
 
+type WorkspaceCreationRequest = Extract<
+  SessionInboundMessage,
+  { type: "workspace.create.request" }
+>;
+function withWorkspaceNamingImages(
+  creationRequest: WorkspaceCreationRequest,
+  request: WorkspaceCreationRequest,
+): WorkspaceCreationRequest {
+  if (creationRequest.firstAgentContext && request.agent?.images?.length) {
+    // Derive the count after the public hook validates and strips private fields.
+    creationRequest = {
+      ...creationRequest,
+      firstAgentContext: withInlineImageCount(
+        creationRequest.firstAgentContext,
+        request.agent.images,
+      ),
+    };
+  }
+  return creationRequest;
+}
+
 function withInlineImageCount(
   context: FirstAgentContext,
   images: AgentCreateRequest["images"],
@@ -1471,7 +1493,12 @@ export class Session {
         setThinking: (agentId, thinkingOptionId, mutationOptions) =>
           agentManager.setAgentThinkingOption(agentId, thinkingOptionId, mutationOptions),
         trySetThinkingAndOptions: (agentId, thinkingOptionId, patch, mutationOptions) =>
-          agentManager.setAgentThinkingAndOptions(agentId, thinkingOptionId, patch, mutationOptions),
+          agentManager.setAgentThinkingAndOptions(
+            agentId,
+            thinkingOptionId,
+            patch,
+            mutationOptions,
+          ),
       },
       logger: this.sessionLogger,
     });
@@ -1623,6 +1650,7 @@ export class Session {
       clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
       killTerminalsForWorkspace: (workspaceId) =>
         this.terminalController.killTerminalsForWorkspace(workspaceId),
+      stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
@@ -2575,7 +2603,7 @@ export class Session {
 
     this.unsubscribeAgentEvents = this.agentManager.subscribe(
       (event) => {
-        if (event.type === "commands_changed" || event.type === "provider_subagent") {
+        if (isProviderMetadataEvent(event)) {
           this.forwardProviderMetadata(event);
           return;
         }
@@ -2663,7 +2691,25 @@ export class Session {
 
         // An internal agent streams only to clients subscribed to it by id;
         // session-wide prompts would surface it everywhere.
-        const internal = this.agentManager.getAgent(event.agentId)?.internal === true;
+        const managed = this.agentManager.getAgent(event.agentId);
+        const internal = managed?.internal === true;
+        if (
+          !internal &&
+          managed?.provider === "opencode" &&
+          event.event.type === "permission_requested" &&
+          isVoicePermissionAllowed(event.event.request, managed.config.toolPolicy) &&
+          this.voiceSessions.isActiveForAgent(event.agentId)
+        ) {
+          const requestId = event.event.request.id;
+          void this.agentManager
+            .respondToPermission(event.agentId, requestId, { behavior: "allow" })
+            .catch((err) =>
+              this.sessionLogger.warn(
+                { err, agentId: event.agentId, requestId },
+                "Failed to approve native voice playback",
+              ),
+            );
+        }
         const streamEventWithTimestamp =
           event.timestamp !== undefined ? event : { ...event, timestamp: new Date().toISOString() };
         this.agentUpdates.runAfterUpdates(event.agentId, () => {
@@ -2697,6 +2743,13 @@ export class Session {
       // listings see them; everything else above filters them out.
       { replayState: false, includeInternal: true },
     );
+  }
+
+  private async forwardAgentUpdate(agentId: string): Promise<void> {
+    const target = await this.resolveVisibleAgent(agentId);
+    if ("error" in target) return;
+    if (target.agent) await this.agentUpdates.forwardLiveAgent(target.agent);
+    else if (target.record) await this.agentUpdates.forwardStoredAgent(target.record);
   }
 
   private async forwardBackgroundWork(agentId: string): Promise<void> {
@@ -6590,15 +6643,15 @@ export class Session {
         });
       }
       return await this.agentManager.resumeAgentFromPersistence(
-          withStoredClaudePromptSnapshot(handle, matched?.record.persistence),
-          effectiveOverrides,
-          undefined,
-          {
-            workspaceId: matched?.record.workspaceId,
-            internal: matched?.record.internal,
-            approveProjectResources: true,
-          },
-          { purpose: "interactive" },
+        withStoredClaudePromptSnapshot(handle, matched?.record.persistence),
+        effectiveOverrides,
+        undefined,
+        {
+          workspaceId: matched?.record.workspaceId,
+          internal: matched?.record.internal,
+          approveProjectResources: true,
+        },
+        { purpose: "interactive" },
       );
     } catch (error) {
       if (matched?.didUnarchive && matched.originalArchivedAt) {
@@ -7548,55 +7601,12 @@ export class Session {
     if (FULL_AGENT_ID_PATTERN.test(trimmed)) {
       const record = await this.agentStorage.get(trimmed);
       if (record && !record.internal) return { ok: true, agentId: trimmed };
-      return { ok: false, notFound: true, error: `Agent not found: ${trimmed}` };
     }
-
-    // Explicit identifier resolution admits archived agents by ID prefix.
-    const stored = await this.agentStorage.listAll();
-    const storedRecords = stored.filter((record) => !record.internal);
-    const knownIds = new Set<string>();
-    for (const record of storedRecords) {
-      knownIds.add(record.id);
-    }
-    for (const agent of this.agentManager.listAgents()) {
-      knownIds.add(agent.id);
-    }
-
-    if (knownIds.has(trimmed)) {
-      return { ok: true, agentId: trimmed };
-    }
-
-    const prefixMatches = Array.from(knownIds).filter((id) => id.startsWith(trimmed));
-    if (prefixMatches.length === 1) {
-      return { ok: true, agentId: prefixMatches[0] };
-    }
-    if (prefixMatches.length > 1) {
-      return {
-        ok: false,
-        notFound: false,
-        error: `Agent identifier "${trimmed}" is ambiguous (${prefixMatches
-          .slice(0, 5)
-          .map((id) => id.slice(0, 8))
-          .join(", ")}${prefixMatches.length > 5 ? ", …" : ""})`,
-      };
-    }
-
-    const titleMatches = storedRecords.filter((record) => record.title === trimmed);
-    if (titleMatches.length === 1) {
-      return { ok: true, agentId: titleMatches[0].id };
-    }
-    if (titleMatches.length > 1) {
-      return {
-        ok: false,
-        notFound: false,
-        error: `Agent title "${trimmed}" is ambiguous (${titleMatches
-          .slice(0, 5)
-          .map((r) => r.id.slice(0, 8))
-          .join(", ")}${titleMatches.length > 5 ? ", …" : ""})`,
-      };
-    }
-
-    return { ok: false, notFound: true, error: `Agent not found: ${trimmed}` };
+    return resolveAgentIdentifierFrom(trimmed, {
+      stored: await this.agentStorage.listAll(),
+      live: this.agentManager.listAgents({ includeInternal: true }),
+      isRetiredInternalAgent: (id) => Boolean(this.agentManager.getRetiredInternalAgent(id)),
+    });
   }
 
   /**
@@ -9516,6 +9526,7 @@ export class Session {
       creationRequest = { ...transformed, type, requestId };
       verifyWorkspaceHookAction(request, creationRequest);
     }
+    creationRequest = withWorkspaceNamingImages(creationRequest, request);
     const callerContext = creationRequest.callerContext;
     if (callerContext !== undefined) {
       const callerAgentId = callerContext.agentId;
@@ -11410,7 +11421,7 @@ export class Session {
     }
   }
 
-  /** Agent messages wait for the current turn by default. */
+  /** Modern agent messages steer by default and wait when steering is unavailable. */
   private agentSenderBehavior(
     requested: AgentActiveTurnBehavior | undefined,
   ): AgentMessageBehavior {
@@ -11419,7 +11430,7 @@ export class Session {
     // meaning wait for the turn to end, so only their interrupt stays an interrupt.
     if (!this.supports(CLIENT_CAPS.agentActiveTurnBehaviors))
       return requested === "interrupt" ? "interrupt" : "queue";
-    return requested ?? "queue";
+    return requested ?? "steer";
   }
 
   private async handleAgentProviderSwitchRequest(
@@ -11663,6 +11674,9 @@ export class Session {
     return this.finishSubscriptions();
   }
 
+  private async resolveMessageTarget(agentId: string) {
+    return this.agentManager.getAgent(agentId) ?? (await this.agentStorage.get(agentId));
+  }
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
@@ -11693,13 +11707,8 @@ export class Session {
 
       const skillReferences = cursorSkillReferences(msg.attachments);
       if (skillReferences.length) {
-        const live = this.agentManager.getAgent(agentId);
-        const stored = live ? null : await this.agentStorage.get(agentId);
-        assertCursorSkillTarget(
-          msg.attachments,
-          live?.provider ?? stored?.provider,
-          msg.sourceAgentId,
-        );
+        const target = await this.resolveMessageTarget(agentId);
+        assertCursorSkillTarget(msg.attachments, target?.provider, msg.sourceAgentId);
       }
       const { prompt, uploadedImages } = await resolveAgentPrompt({
         paseoHome: this.paseoHome,
@@ -11717,7 +11726,9 @@ export class Session {
         },
         "agent.session.send_agent_message",
       );
-      const requested = msg.sourceAgentId ? this.agentSenderBehavior(msg.activeTurnBehavior) : msg.activeTurnBehavior ?? "interrupt";
+      const requested = msg.sourceAgentId
+        ? this.agentSenderBehavior(msg.activeTurnBehavior)
+        : (msg.activeTurnBehavior ?? "interrupt");
       let notificationRegistered = false;
       let disposition: PromptDispatchDisposition | undefined;
       const request = {
@@ -11738,41 +11749,55 @@ export class Session {
         const attachments = await this.queuedAttachments(msg);
         const messageId = msg.messageId ?? uuidv4();
         const serverId = this.serverId ?? "self";
-        const notifyOnFinish = msg.sourceAgentId && (msg.notifyOnFinish ??
-          ((!msg.sourceAgentServerId || msg.sourceAgentServerId===serverId) &&
-            isFinishNotificationParent({agentId:msg.sourceAgentId,serverId},
-            (this.agentManager.getAgent(agentId) ?? await this.agentStorage.get(agentId))?.labels,serverId)));
-        const notification = notifyOnFinish && msg.sourceAgentId
-          ? await this.requireFinishSubscriptions().register({
-            childAgentId:agentId,callerAgentId:msg.sourceAgentId,messageId,
-            requireParentOwnership:msg.notifyOnFinish===undefined,
-          },true) : undefined;
-        const receipt = await this.agentMessages.enqueue({
-          onDispatch: () => notification?.accept(),
-          recipientId: agentId,
-          messageId,
-          fingerprint,
-          text: msg.text,
-          attachments,
-          ...(msg.sourceAgentId
-            ? {
-                source: {
-                  kind: "agent-message" as const,
-                  agentId: msg.sourceAgentId,
-                  serverId: msg.sourceAgentServerId,
-                  title: !msg.sourceAgentServerId
-                    ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
-                    : undefined,
+        const notifyOnFinish =
+          msg.sourceAgentId &&
+          (msg.notifyOnFinish ??
+            ((!msg.sourceAgentServerId || msg.sourceAgentServerId === serverId) &&
+              isFinishNotificationParent(
+                { agentId: msg.sourceAgentId, serverId },
+                (await this.resolveMessageTarget(agentId))?.labels,
+                serverId,
+              )));
+        const notification =
+          notifyOnFinish && msg.sourceAgentId
+            ? await this.requireFinishSubscriptions().register(
+                {
+                  childAgentId: agentId,
+                  callerAgentId: msg.sourceAgentId,
+                  messageId,
+                  requireParentOwnership: msg.notifyOnFinish === undefined,
                 },
-              }
-            : {}),
-          activeTurnBehavior: requested,
-          sessionMode: msg.sessionMode,
-          clearPendingPermissions: false,
-        }).catch(async (error: unknown) => {
-          await notification?.reject();
-          throw error;
-        });
+                true,
+              )
+            : undefined;
+        const receipt = await this.agentMessages
+          .enqueue({
+            onDispatch: () => notification?.accept(),
+            recipientId: agentId,
+            messageId,
+            fingerprint,
+            text: msg.text,
+            attachments,
+            ...(msg.sourceAgentId
+              ? {
+                  source: {
+                    kind: "agent-message" as const,
+                    agentId: msg.sourceAgentId,
+                    serverId: msg.sourceAgentServerId,
+                    title: !msg.sourceAgentServerId
+                      ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
+                      : undefined,
+                  },
+                }
+              : {}),
+            activeTurnBehavior: requested,
+            sessionMode: msg.sessionMode,
+            clearPendingPermissions: false,
+          })
+          .catch(async (error: unknown) => {
+            await notification?.reject();
+            throw error;
+          });
         queuedReceipt = receipt;
         notificationRegistered = Boolean(notification);
         void receipt.dispatched.catch(async (error) => {
@@ -12011,9 +12036,7 @@ export class Session {
       });
     } catch (error) {
       if (sourceSignal.aborted) return;
-      const isAbort =
-        error instanceof Error &&
-        (error.name === "AbortError" || error.message.toLowerCase().includes("aborted"));
+      const isAbort = isWaitAbort(error);
       if (!isAbort) {
         const message = errorToFriendlyMessage(error);
         this.sessionLogger.error({ err: error, agentId }, "wait_for_finish_request failed");
@@ -12503,4 +12526,17 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
     unique.push(command);
   }
   return unique;
+}
+
+function isWaitAbort(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "AbortError" || error.message.toLowerCase().includes("aborted"))
+  );
+}
+
+function isProviderMetadataEvent(
+  event: AgentManagerEvent,
+): event is Extract<AgentManagerEvent, { type: "commands_changed" | "provider_subagent" }> {
+  return event.type === "commands_changed" || event.type === "provider_subagent";
 }

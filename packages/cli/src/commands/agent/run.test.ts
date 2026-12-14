@@ -6,7 +6,7 @@ import { Command } from "commander";
 import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
-import { renderError, toCommandError } from "../../output/index.js";
+import { renderError, toCommandError } from "../../output/render.js";
 import { resolveCallerAgentId as resolveRunCallerAgentId } from "../../utils/caller-agent.js";
 import {
   addRunOptions,

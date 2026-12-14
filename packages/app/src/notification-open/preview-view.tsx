@@ -8,8 +8,6 @@ import { useSessionStore } from "@/stores/session-store";
 import { useNotificationReceipt, type NotificationReceipt } from "./preview";
 import { recordNotificationOpenStage } from "./trace";
 
-const ignorePreviewLink = () => {};
-
 export function NotificationWorkspaceFallback({
   serverId,
   workspaceId,
@@ -51,7 +49,12 @@ export function NotificationMessagePreview({ receipt }: { receipt: NotificationR
     <View style={styles.message} testID="notification-message-preview">
       <Text style={styles.label}>{t("nativeNotifications.preview.label")}</Text>
       <AssistantFileLinkResolverProvider client={null}>
-        <MarkdownRenderer text={receipt.preview.text} selectable onLinkPress={ignorePreviewLink} />
+        <MarkdownRenderer
+          text={receipt.preview.text}
+          selectable
+          disableLinks
+          destinations="https"
+        />
       </AssistantFileLinkResolverProvider>
       {receipt.preview.truncated ? (
         <Text style={styles.label}>{t("nativeNotifications.preview.truncated")}</Text>

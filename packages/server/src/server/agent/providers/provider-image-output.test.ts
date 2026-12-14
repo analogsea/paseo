@@ -6,7 +6,8 @@ import {
   rmSync,
   utimesSync,
   statSync,
-  readFileSync, writeFileSync,
+  readFileSync,
+  writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -581,7 +582,7 @@ describe("materializing from the original file", () => {
       observedAt: new Date(Date.now() + 60_000),
     });
     writeFileSync(originalPath, "overwritten later");
-    expect(path.basename(path.dirname(result.path))).toMatch(/^paseo-attachments-/);
+    expect(path.dirname(result.path)).toBe(attachmentsDir());
     expect(readFileSync(result.path).toString()).toBe("full resolution original");
   });
 

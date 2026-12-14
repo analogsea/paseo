@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render } from "../../output/index.js";
+import { render } from "../../output/render.js";
 import { WorkspaceDescriptorPayloadSchema } from "@getpaseo/protocol/messages";
 import { toWorkspaceRow, workspaceSchema } from "./shared.js";
 

@@ -31,9 +31,7 @@ import {
 import {
   createIdleAgent,
   createMockIdleAgent,
-  expectSessionRowNotArchived,
   fetchAgentArchivedAt,
-  openSessions,
 } from "../support/helpers/archive-tab";
 import {
   archiveWorkspaceFromDaemon,
@@ -755,15 +753,14 @@ function projectDirNameFromCwd(cwd: string): string {
   return prefix + withoutRoot.replace(/[\\/]+/g, "-");
 }
 
-async function openHistoricalWorkspaceFromHistory(
+async function openHistoricalWorkspaceFromAgent(
   page: Page,
   fixture: HistoricalRecoveryFixture,
 ): Promise<void> {
   await gotoAppShell(page);
   await waitForSidebarHydration(page);
-  await openSessions(page);
-  await expectSessionRowNotArchived(page, fixture.agent.title);
-  await page.getByTestId(`agent-row-${fixture.serverId}-${fixture.agent.id}`).click();
+  expect(await fetchAgentArchivedAt(fixture.client, fixture.agent.id)).toBeNull();
+  await page.goto(buildHostAgentDetailRoute(fixture.serverId, fixture.agent.id));
   await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
@@ -787,9 +784,9 @@ historicalRecoveryTest.describe("Worktree restore from a persisted historical sn
   historicalRecoveryTest.describe.configure({ timeout: 120_000 });
 
   historicalRecoveryTest(
-    "recoverable History entries expose Restore without mutating either record",
+    "recoverable historical agent routes expose Restore without mutating either record",
     async ({ page, historicalRecovery }) => {
-      await openHistoricalWorkspaceFromHistory(page, historicalRecovery);
+      await openHistoricalWorkspaceFromAgent(page, historicalRecovery);
       expect(
         await fetchAgentArchivedAt(historicalRecovery.client, historicalRecovery.agent.id),
       ).toBeNull();
@@ -863,7 +860,7 @@ historicalRecoveryTest.describe("Worktree restore from a persisted historical sn
     "restore failure stays visible and permits a successful retry",
     async ({ page, historicalRecovery }) => {
       const { agent, worktree, tempRepo, serverId } = historicalRecovery;
-      await openHistoricalWorkspaceFromHistory(page, historicalRecovery);
+      await openHistoricalWorkspaceFromAgent(page, historicalRecovery);
       const displacedProjectPath = `${tempRepo.path}-temporarily-unavailable`;
       await rename(tempRepo.path, displacedProjectPath);
 

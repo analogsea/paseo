@@ -355,12 +355,13 @@ async function fetchRemoteRef(
   cwd: string,
   { remote, branch }: RemoteBranch,
   destination: string,
+  timeout = 15_000,
 ): Promise<void> {
   try {
     await runGitCommand(["fetch", remote, `+refs/heads/${branch}:${destination}`], {
       cwd,
       envOverlay: await buildBackgroundFetchEnvOverlay(),
-      timeout: 15_000,
+      timeout,
     });
   } catch {
     // Offline and authentication failures leave the cached ref usable.
@@ -368,8 +369,12 @@ async function fetchRemoteRef(
 }
 
 /** Fetches a remote tracking base ref from its remote. Local branches, tags, and commits are left alone. */
-export async function refreshRemoteBaseRef(cwd: string, baseRef: string): Promise<void> {
+export async function refreshRemoteBaseRef(
+  cwd: string,
+  baseRef: string,
+  timeout?: number,
+): Promise<void> {
   const target = await resolveBaseRefBranch(cwd, baseRef);
   if (!target?.remote) return;
-  await fetchRemoteRef(cwd, { remote: target.remote, branch: target.branch }, baseRef);
+  await fetchRemoteRef(cwd, { remote: target.remote, branch: target.branch }, baseRef, timeout);
 }

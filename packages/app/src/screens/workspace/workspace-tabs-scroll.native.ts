@@ -6,5 +6,6 @@ export function useWorkspaceTabsScroll(
   _enabled: boolean,
   _activeTabKey: string | null,
 ): RefObject<ScrollView | null> {
-  return useRef<ScrollView>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  return scrollRef;
 }

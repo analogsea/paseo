@@ -452,26 +452,25 @@ export type PluginWorkspacePanelContribution<
       identity?: (params: Readonly<ZodOutput<Schema>>) => string;
       Component: ComponentType<PluginWorkspacePanelProps<ZodOutput<Schema>>>;
     }
-  :
-      | (PluginWorkspacePanelBase<Text> & {
-          // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
-          /** @deprecated Omit context. */
-          context?: "workspace";
-          params?: undefined;
-          /**
-           * Maps `params` (`{}`) to a tab-coalescing key. Omit to keep one tab per workspace.
-           */
-          identity?: (params: Readonly<PluginWorkspacePanelParams>) => string;
-          Component: ComponentType<PluginWorkspacePanelProps>;
-        })
-      | (PluginWorkspacePanelBase<Text> & {
-          // COMPAT(pluginAgentPanelAlias): added in v0.13.0, remove after 2027-04-23
-          /** @deprecated Register with `addAgentPanel`. */
-          context: "agent";
-          params?: undefined;
-          identity?: undefined;
-          Component: ComponentType<PluginAgentPanelProps>;
-        });
+  : | (PluginWorkspacePanelBase<Text> & {
+        // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
+        /** @deprecated Omit context. */
+        context?: "workspace";
+        params?: undefined;
+        /**
+         * Maps `params` (`{}`) to a tab-coalescing key. Omit to keep one tab per workspace.
+         */
+        identity?: (params: Readonly<PluginWorkspacePanelParams>) => string;
+        Component: ComponentType<PluginWorkspacePanelProps>;
+      })
+    | (PluginWorkspacePanelBase<Text> & {
+        // COMPAT(pluginAgentPanelAlias): added in v0.13.0, remove after 2027-04-23
+        /** @deprecated Register with `addAgentPanel`. */
+        context: "agent";
+        params?: undefined;
+        identity?: undefined;
+        Component: ComponentType<PluginAgentPanelProps>;
+      });
 
 export type PluginAgentPanelContribution<
   Text extends PluginText = string,

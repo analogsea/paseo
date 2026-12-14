@@ -166,7 +166,7 @@ function createServer(
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    asAgentStorage({onRecordChange: () => () => {}, }),
+    asAgentStorage({ onRecordChange: () => () => {} }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
@@ -455,6 +455,7 @@ describe("VoiceAssistantWebSocketServer terminal attention notifications", () =>
       ["ws-on", workspaceRecord({ workspaceId: "ws-on", notifications: "on" })],
     ]);
     const workspaceRegistry = createStub<WorkspaceRegistry>({
+      subscribeToMutations: () => () => {},
       get: vi.fn(async (workspaceId) => records.get(workspaceId) ?? null),
     });
     const { server, pushNotifications } = createServer(manager, workspaceRegistry);

@@ -837,7 +837,7 @@ the author API, selection, `DocumentFrame`, and the version requirement. The exa
 ## HtmlFrame
 
 `HtmlFrame` (`packages/app/src/html-frame`) runs HTML in a sandboxed frame for plugins; the
-[public reference](../public-docs/plugins/reference.md#htmlframe) owns the author API. It reuses the
+[public reference](../../public-docs/plugins/reference.md#htmlframe) owns the author API. It reuses the
 file preview hardening: `file-panels/html-preview-csp.ts` builds the policy,
 `html-preview-navigation.ts` guards the native WebView. Web uses a `sandbox="allow-scripts"`
 `srcdoc` iframe verified with a per-mount bootstrap token before flushing queued host messages,
@@ -1053,7 +1053,7 @@ reply text once, forks at its message, and shows its duration and stats. Read th
 
 A provider-only fact about a tool call goes in the item's `metadata`, which transformers already
 receive. Do not add a shared tool-call field for it. OMP's intent string is
-[`metadata.intent`](../public-docs/plugins/reference.md#timeline-items).
+[`metadata.intent`](../../public-docs/plugins/reference.md#timeline-items).
 
 Transformers run synchronously and must be deterministic. When several transformers match, the
 first one that returns a result owns that source item. Plugin and registration ordering is stable.

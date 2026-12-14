@@ -17,7 +17,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { SidebarFooterMenuTrigger } from "./sidebar-footer-menu-trigger";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { useHardwareKeyboardPresent } from "@/keyboard";
@@ -102,7 +102,7 @@ export function SidebarHelpMenu() {
 export function SidebarHelpMenuItems() {
   const { t } = useTranslation();
   const shortcutsAvailable = useHardwareKeyboardPresent();
-  const shortcutKeys = useShortcutKeys("show-shortcuts");
+  const shortcutKeys = useShortcutKeys("paseo/shortcuts-dialog.toggle");
   const shortcutTrailing = useMemo(
     () => (shortcutKeys ? <Shortcut chord={shortcutKeys} /> : null),
     [shortcutKeys],

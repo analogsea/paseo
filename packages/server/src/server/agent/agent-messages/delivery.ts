@@ -4,6 +4,7 @@ import {
   type PromptDispatchDisposition,
   type PromptDispatchResult,
 } from "../agent-prompt.js";
+import { cursorSkillPromptText } from "../cursor-skill-tokens.js";
 import { randomUUID } from "node:crypto";
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import { isLeadingSlashCommand } from "@getpaseo/protocol/timeline-turn";
@@ -116,6 +117,8 @@ interface Inbox {
   stops: number;
 }
 interface DispatchRequest {
+  /** Each human row separately, before envelope formatting and without pasted attachments. */
+  humanTexts: readonly string[];
   recipientId: string;
   messageIds: readonly string[];
   prompt: AgentPromptInput;
@@ -570,6 +573,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       },
       messageIds: idsOf(messages),
       prompt: formatBatch(batch),
+      humanTexts: batch.flatMap(({ message, resolved }) =>
+        message.source ? [] : [cursorSkillPromptText(resolved.prompt)],
+      ),
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
@@ -1386,7 +1392,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         providerSwitch: direct.providerSwitch,
         unarchive: direct.unarchive,
         clearPendingPermissions: direct.clearPendingPermissions,
-        activeTurnBehavior: input.defer ? "queue" : direct.activeTurnBehavior ?? "interrupt",
+        activeTurnBehavior: input.defer ? "queue" : (direct.activeTurnBehavior ?? "interrupt"),
         fingerprint: direct.fingerprint,
         onDispatch: direct.onDispatch,
       },
@@ -1477,7 +1483,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             }
             result = await send(prepareDirectPrompt(direct));
           } catch (error) {
-            if (error instanceof AgentTurnBusyError && direct.activeTurnBehavior === "steer" && !stopped() && !closed) {
+            if (
+              error instanceof AgentTurnBusyError &&
+              direct.activeTurnBehavior === "steer" &&
+              !stopped() &&
+              !closed
+            ) {
               try {
                 const receipt = await enqueueDirect({ direct, defer: true });
                 resolve({ disposition: "queued", receipt });

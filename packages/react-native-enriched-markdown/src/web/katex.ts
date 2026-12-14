@@ -78,5 +78,5 @@ export function loadKaTeX(): Promise<KaTeXInstance | null> {
         return null;
       });
   }
-  return katexInstance;
+  return katexLoadPromise;
 }

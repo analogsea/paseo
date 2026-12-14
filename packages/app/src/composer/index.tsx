@@ -1861,7 +1861,8 @@ function ComposerContentImpl({
 
   const enqueueMessage = useCallback(
     async (text: string, queuedAttachments: ComposerAttachment[]) => {
-      if(!canSubmitSelectedSkills(queuedAttachments)) throw new Error("Update the Paseo host to send selected Cursor skills.");
+      if (!canSubmitSelectedSkills(queuedAttachments))
+        throw new Error("Update the Paseo host to send selected Cursor skills.");
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
@@ -1881,7 +1882,7 @@ function ComposerContentImpl({
         },
       });
     },
-    [canSubmitSelectedSkills,client, serverId, stagedSwitch, supportsForgeSearch, t],
+    [canSubmitSelectedSkills, client, serverId, stagedSwitch, supportsForgeSearch, t],
   );
 
   const sendMessageWithContent = useCallback(

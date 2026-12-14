@@ -2376,7 +2376,12 @@ async function mcpToolResultImagesToTimeline(item: unknown): Promise<AgentTimeli
 
 async function threadItemToTimelineEntries(
   item: unknown,
-  options: { inFlight?:boolean; cwd: string | null; skillTexts: CodexSkillTextSource; turnId: string | undefined },
+  options: {
+    inFlight?: boolean;
+    cwd: string | null;
+    skillTexts: CodexSkillTextSource;
+    turnId: string | undefined;
+  },
 ): Promise<AgentTimelineItem[]> {
   const timelineItem = await threadItemToTimeline(item, options);
   if (!timelineItem) {
@@ -3607,20 +3612,18 @@ const CodexNotificationSchema = z.union([
       method: z.literal("account/rateLimits/updated"),
       params: z.object({ rateLimits: z.unknown() }).passthrough(),
     })
-    .transform(
-      ({ params }): ParsedCodexNotification => ({
-        kind: "rate_limits_updated",
-        rateLimits: params.rateLimits,
-        threadId: null,
-      }),
-    ),
-  z.object({ method: z.literal("account/rateLimits/updated"), params: z.unknown() }).transform(
-    ({ method, params }): ParsedCodexNotification => ({
+    .transform(({ params }): ParsedCodexNotification => ({
+      kind: "rate_limits_updated",
+      rateLimits: params.rateLimits,
+      threadId: null,
+    })),
+  z
+    .object({ method: z.literal("account/rateLimits/updated"), params: z.unknown() })
+    .transform(({ method, params }): ParsedCodexNotification => ({
       kind: "invalid_payload",
       method,
       params,
-    }),
-  ),
+    })),
   z
     .object({ method: z.string(), params: z.unknown() })
     .transform(({ method, params }): ParsedCodexNotification => ({
@@ -4164,12 +4167,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async establishConnection(): Promise<void> {
-    if (this.initialResumePurpose === "history") {
-      this.stagedHistory = await this.readArchivedHistory();
-      this.connectionState = "history-ready";
-      return;
-    }
+  private async startConnection() {
     const connectAbort = new AbortController();
     const onStartupAbort = () => connectAbort.abort(this.startupAbort.signal.reason);
     if (this.startupAbort.signal.aborted) {
@@ -4195,7 +4193,16 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (this.connectAbort === connectAbort) this.connectAbort = null;
       this.startupAbort.signal.removeEventListener("abort", onStartupAbort);
     }
-    const { client, initialized } = startedConnection;
+    return startedConnection;
+  }
+
+  private async establishConnection(): Promise<void> {
+    if (this.initialResumePurpose === "history") {
+      this.stagedHistory = await this.readArchivedHistory();
+      this.connectionState = "history-ready";
+      return;
+    }
+    const { client, initialized } = await this.startConnection();
     if (this.closed) {
       await client.dispose();
       throw this.createClosedError();
@@ -5236,9 +5243,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
 
       const isLiteralFollowUp =
-        typeof prompt === "string" &&
-        this.pendingLiteralFollowUpPrompt !== null &&
-        prompt === this.pendingLiteralFollowUpPrompt;
+        typeof prompt === "string" && prompt === this.pendingLiteralFollowUpPrompt;
       this.pendingLiteralFollowUpPrompt = null;
 
       let effectivePrompt: CodexPromptInput = prompt;
@@ -5797,7 +5802,10 @@ export class CodexAppServerAgentSession implements AgentSession {
         resolution: response,
       });
     };
-    if (followUpPrompt) { this.pendingLiteralFollowUpPrompt = followUpPrompt; return { followUpPrompt, complete }; }
+    if (followUpPrompt) {
+      this.pendingLiteralFollowUpPrompt = followUpPrompt;
+      return { followUpPrompt, complete };
+    }
     complete();
   }
 

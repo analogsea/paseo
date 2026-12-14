@@ -19,6 +19,25 @@ const { state, patchConfig, toast } = vi.hoisted(() => ({
   toast: { error: vi.fn() },
 }));
 
+vi.mock("@/components/settings", () => ({
+  SettingsRow: ({
+    label,
+    hint,
+    children,
+    testID,
+  }: {
+    testID?: string;
+    label: React.ReactNode;
+    hint?: React.ReactNode;
+    children?: React.ReactNode;
+  }) => (
+    <div data-testid={testID}>
+      <span>{label}</span>
+      <span>{hint}</span>
+      {children}
+    </div>
+  ),
+}));
 vi.mock("react-native", () => ({
   Text: ({ children }: { children?: React.ReactNode }) =>
     React.createElement("span", null, children),

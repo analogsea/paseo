@@ -52,7 +52,7 @@ function configureDisableViewPreallocation(source) {
   let contents = source;
   for (const name of IMPORTS) {
     if (!contents.includes(`import ${name}\n`)) {
-      contents = contents.replace(/^package .*\n/m, (line) => `${line}\nimport ${name}`);
+      contents = contents.replace(/^package .*\n/m, (line) => `${line}import ${name}\n`);
     }
   }
   return contents.replace(ANCHOR, (line, indent) => `${line}${overrideBlock(indent)}`);
