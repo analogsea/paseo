@@ -187,10 +187,28 @@ HEAD_SHA=$(git -C "$REPLAY_PATH" commit-tree -S "$CANDIDATE^{tree}" -p "$CANDIDA
   -m "chore(rebase): bind candidate to frozen dev for routine CI (do not merge)")
 # The replay's origin is the frozen bare; push from the GitHub-origin checkout.
 git fetch "$REPLAY_PATH" "$HEAD_SHA"
+# Use a fresh disposable worktree on Linux with zstd, strace, Xvfb, xdotool and browser libraries.
+git worktree add --detach "$LOCAL_CHECK_PATH" "$HEAD_SHA"
+RUNNER="$PWD/.github/scripts/rebase-local.mjs"
+TREE=$(git rev-parse "$HEAD_SHA^{tree}")
+(
+  cd "$LOCAL_CHECK_PATH" || exit 1
+  export PATH="$(mise where npm:npm@12.2.3)/node_modules/.bin:$(mise where node@26.13.1)/bin:$PATH"
+  node "$RUNNER" "$DEV_SHA" "$HEAD_SHA" "$TREE"
+) >"$LOCAL_CHECK_LOG" 2>&1 || exit 1
 git push origin "$HEAD_SHA:refs/heads/rebase-candidate/$NAME"
 gh pr create -R iExalt/paseo --draft --base dev --head "rebase-candidate/$NAME" \
   --label do-not-merge --title "chore(rebase): routine CI for candidate (do not merge)" --body "…"
 ```
+
+Set absolute paths for the new checkout and an external log. Install the pinned
+tools with Mise first. This rebase rehearsal runs every portable Routine and Deep
+command, including the browser suite. Use an isolated instance with a clean PATH
+and no provider credentials. Review the inventory and final passing record for
+this base, head and replay tree before pushing. Every changed input requires a
+fresh run. On a host with restricted process visibility,
+require the marked-child cleanup test in hosted Routine quality. Keep Ubuntu provisioning and elevated scans on hosted Deep and verify
+the production Mac launch at release. Local results cannot replace hosted gates.
 
 Frozen dev is then an ancestor of the PR head, so GitHub's merge tree is the replay
 tree. Open at most one such draft; never merge it, mark it ready or enable

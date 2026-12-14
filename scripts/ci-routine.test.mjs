@@ -502,3 +502,66 @@ test("workflow aggregate rejects every incomplete result without ineffective cac
   assert.match(activate.run, /11\.20\.0/);
   assert.ok(action.runs.steps.some((step) => step.uses === "./.github/actions/setup-build-npm"));
 });
+
+test("local rebase inventory retains both Routine plans and every Deep command", async () => {
+  const { inventory } = await import("../.github/scripts/rebase-local.mjs");
+  const routine = await import("../.github/scripts/ci-routine.mjs");
+  const deep = await import("../.github/scripts/ci-deep.mjs");
+  const files = ["packages/server/package.json"];
+  const steps = inventory(routine, deep, files, filters);
+  for (const [gate, paths] of [
+    ["pull_request", files],
+    ["rebase", null],
+  ]) {
+    const selection = selectChecks(paths, filters);
+    for (const lane of lanes) {
+      const actual = steps.filter((s) => s.lane === lane && s.gates.includes(gate));
+      const pairs = ({ command, args }) => [command, args];
+      assert.deepEqual(actual.map(pairs), planLane(selection, lane).map(pairs));
+      assert.ok(actual.every((s) => !s.hosted));
+    }
+  }
+  for (const lane of ["integration", "browser", "electron"]) {
+    const actual = steps.filter((s) => s.lane === "deep-" + lane);
+    assert.deepEqual(
+      actual.map((s) => [s.command, s.args]),
+      deep.deepCommands(lane),
+    );
+    assert.ok(actual.every((s) => Boolean(s.hosted) === (s.command === "sudo")));
+  }
+});
+
+test("local lanes see the installation but never a previous lane's generated outputs", async () => {
+  const { withLane } = await import("../.github/scripts/rebase-local.mjs");
+  const source = mkdtempSync(join(tmpdir(), "lane-test-"));
+  try {
+    const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8" });
+    git("init", "-q");
+    writeFileSync(join(source, ".gitignore"), "node_modules/\ndist/\n");
+    git("add", ".gitignore");
+    git(
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--no-gpg-sign",
+      "-qm",
+      "fixture",
+    );
+    const head = git("rev-parse", "HEAD").trim();
+    mkdirSync(join(source, "node_modules"));
+    writeFileSync(join(source, "node_modules", "installed"), "clean");
+    withLane(source, head, (cwd) => {
+      mkdirSync(join(cwd, "dist"));
+      writeFileSync(join(cwd, "dist", "marker"), "old");
+      writeFileSync(join(cwd, "node_modules", "installed"), "dirty");
+    });
+    withLane(source, head, (cwd) => {
+      assert.equal(readFileSync(join(cwd, "node_modules", "installed"), "utf8"), "clean");
+      assert.ok(!readdirSync(cwd).includes("dist"));
+    });
+  } finally {
+    rmSync(source, { force: true, recursive: true });
+  }
+});
