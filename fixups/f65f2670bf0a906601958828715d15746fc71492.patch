@@ -22248,7 +22248,7 @@ index 62d4c5ff1..a8ec30b34 100644
    Pick<
      AgentManager,
 diff --git a/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts b/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
-index 4bf227f31..41f37ee2a 100644
+index 4bf227f31..dd1178ed4 100644
 --- a/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
 +++ b/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
 @@ -1,9 +1,16 @@
@@ -22270,16 +22270,17 @@ index 4bf227f31..41f37ee2a 100644
  
  import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
  import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
-@@ -15,6 +22,8 @@ import {
+@@ -15,6 +22,9 @@ import {
  import type { CreateAgentOptions } from "./test-utils/index.js";
  import type { CreateAgentWorktreeTarget } from "./messages.js";
  import { createRealpathAwarePathMatcher } from "../utils/path.js";
++import { deferred } from "./test-fixtures/reconciliation-registries.js";
 +import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 +import * as worktreeUtils from "../utils/worktree.js";
  import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
  
  let ctx: DaemonTestContext;
-@@ -50,10 +59,16 @@ function createGitRepo(): string {
+@@ -50,10 +60,16 @@ function createGitRepo(): string {
    return repoDir;
  }
  
@@ -22297,7 +22298,7 @@ index 4bf227f31..41f37ee2a 100644
    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add nested app"], {
      cwd: repoDir,
-@@ -269,58 +284,120 @@ test("create_agent_request auto-archives a nested workspace from an existing Pas
+@@ -269,58 +285,120 @@ test("create_agent_request auto-archives a nested workspace from an existing Pas
    }
  }, 30000);
  
@@ -22385,8 +22386,8 @@ index 4bf227f31..41f37ee2a 100644
 +    };
 +    expect(await readActiveWorkspaces()).toEqual(paths);
 +
-+    const setupStarted = Promise.withResolvers<void>();
-+    const releaseSetup = Promise.withResolvers<void>();
++    const setupStarted = deferred();
++    const releaseSetup = deferred();
 +    const runSetup = worktreeUtils.runWorktreeSetupCommands;
 +    const setup = vi
 +      .spyOn(worktreeUtils, "runWorktreeSetupCommands")
@@ -23544,6 +23545,67 @@ index e836d0f32..4110684dc 100644
        }
        return Promise.reject(
          new Error("An archive with different force settings is already running."),
+diff --git a/packages/server/src/server/workspace-archive-record-scoped.e2e.test.ts b/packages/server/src/server/workspace-archive-record-scoped.e2e.test.ts
+index 754ca5b20..0fb6918f5 100644
+--- a/packages/server/src/server/workspace-archive-record-scoped.e2e.test.ts
++++ b/packages/server/src/server/workspace-archive-record-scoped.e2e.test.ts
+@@ -424,10 +424,41 @@ test.each([
+   expect(status()).toBe("?? late-untracked.txt\n");
+ 
+   const target = command === "workspace" ? workspace.id : path.basename(cwd);
+-  const archived = JSON.parse(
+-    await runCli([command, "archive", target, "--json", ...(force ? ["--force"] : [])], repoDir),
+-  );
+-  expect(archived.status).toBe("archived");
++  const args = [command, "archive", target, "--json", ...(force ? ["--force"] : [])];
++  let archived: Pick<
++    Awaited<ReturnType<DaemonClient["archiveWorkspace"]>>,
++    "removedDirectory" | "directoryLeftBehind"
++  >;
++  if (command === "workspace" && !force) {
++    const head = () => execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" });
++    const originalHead = head();
++    const originalActive = await activeWorkspaceIds();
++    const refusal: { error: { code: string; message: string } } | null = await runCli(
++      args,
++      repoDir,
++    ).then(
++      () => null,
++      (failure: { stderr: string }) => JSON.parse(failure.stderr),
++    );
++    expect(refusal?.error).toMatchObject({
++      code: "WORKSPACE_ARCHIVE_FAILED",
++      message: expect.stringContaining("Uncommitted or untracked paths:\n?? late-untracked.txt"),
++    });
++    expect(refusal?.error.message).toContain("Commits absent from remote-tracking refs:");
++    expect(await activeWorkspaceIds()).toEqual(originalActive);
++    expect(originalActive).toContain(workspace.id);
++    expect(head()).toBe(originalHead);
++    expect(status()).toBe("?? late-untracked.txt\n");
++    expect(readFileSync(lateFile, "utf8")).toBe("disposable fixture\n");
++
++    const response = await ctx.client.archiveWorkspace(workspace.id);
++    expect(response).toMatchObject({ error: null, archivedAt: expect.any(String) });
++    archived = response;
++  } else {
++    const response = JSON.parse(await runCli(args, repoDir));
++    expect(response.status).toBe("archived");
++    archived = response;
++  }
+   expect(await activeWorkspaceIds()).not.toContain(workspace.id);
+   expect(await activeWorkspaceIds()).toContain(sibling.workspace.id);
+   expect(existsSync(sibling.workspace.workspaceDirectory)).toBe(true);
+@@ -478,6 +509,10 @@ test.each(["worktree", "workspace"] as const)(
+   "%s archive immediately removes the deleted worktree from a warm CLI listing",
+   async (command) => {
+     const repoDir = createGitRepo();
++    const origin = path.join(makeTempDir("workspace-archive-origin-"), "origin.git");
++    execFileSync("git", ["init", "--bare", "-b", "main", origin], { stdio: "pipe" });
++    execFileSync("git", ["remote", "add", "origin", origin], { cwd: repoDir, stdio: "pipe" });
++    execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir, stdio: "pipe" });
+     const created = await ctx.client.createWorkspace({
+       source: {
+         kind: "worktree",
 diff --git a/packages/server/src/server/workspace-archive-service.ts b/packages/server/src/server/workspace-archive-service.ts
 index 12d196254..05b03b4fa 100644
 --- a/packages/server/src/server/workspace-archive-service.ts
@@ -23838,23 +23900,497 @@ index a502d7575..1d6fdff27 100644
 -  await fetchRemoteRef(cwd, { remote: target.remote, branch: target.branch }, baseRef);
 +  await fetchRemoteRef(cwd, { remote: target.remote, branch: target.branch }, baseRef, timeout);
  }
+diff --git a/packages/server/src/utils/worktree-metadata.ts b/packages/server/src/utils/worktree-metadata.ts
+index 0e2a3224f..121c0aab3 100644
+--- a/packages/server/src/utils/worktree-metadata.ts
++++ b/packages/server/src/utils/worktree-metadata.ts
+@@ -156,7 +156,7 @@ export async function pinPaseoWorktreeBranchIdentityIfMissing(
+   });
+ }
+ 
+-async function getGitDirForWorktreeRoot(worktreeRoot: string): Promise<string> {
++export async function getGitDirForWorktreeRoot(worktreeRoot: string): Promise<string> {
+   const gitPath = join(worktreeRoot, ".git");
+   let info;
+   try {
+diff --git a/packages/server/src/utils/worktree.test.ts b/packages/server/src/utils/worktree.test.ts
+index d31300505..210e282ea 100644
+--- a/packages/server/src/utils/worktree.test.ts
++++ b/packages/server/src/utils/worktree.test.ts
+@@ -1,4 +1,4 @@
+-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
++import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
+ import {
+   createWorktree as createWorktreePrimitive,
+   deriveWorktreeProjectHash,
+@@ -24,10 +24,12 @@ import {
+   existsSync,
+   readFileSync,
+   realpathSync,
++  renameSync,
+   symlinkSync,
+   writeFileSync,
+ } from "fs";
+ import { join } from "path";
++import * as gitCommands from "./run-git-command.js";
+ import { createServer, type AddressInfo, type Socket } from "net";
+ import { tmpdir } from "os";
+ import { createRealpathAwarePathMatcher } from "./path";
+@@ -571,6 +573,186 @@ process.exitCode = 1;`,
+     },
+   );
+ 
++  describe("non-force worktree removal retry", () => {
++    let worktreePath: string;
++    let removeAttempts: string[][];
++
++    beforeEach(async () => {
++      ({ worktreePath } = await createLegacyWorktreeForTest({
++        branchName: "clean-removal",
++        cwd: repoDir,
++        baseBranch: "main",
++        worktreeSlug: "clean-removal",
++        paseoHome,
++      }));
++      removeAttempts = [];
++    });
++
++    afterEach(() => {
++      vi.restoreAllMocks();
++    });
++
++    function remove() {
++      return deletePaseoWorktree({ cwd: repoDir, worktreePath, paseoHome, force: false });
++    }
++
++    function injectDirtyRemoveError(
++      options: {
++        fail?: (attempt: number) => boolean;
++        beforeAttempt?: (attempt: number) => void;
++      } = {},
++    ) {
++      const run = gitCommands.runGitCommand;
++      vi.spyOn(gitCommands, "runGitCommand").mockImplementation(async (args, runOptions) => {
++        if (args.includes("worktree") && args.includes("remove") && args.includes(worktreePath)) {
++          removeAttempts.push(args);
++          options.beforeAttempt?.(removeAttempts.length);
++          if (options.fail?.(removeAttempts.length) ?? removeAttempts.length === 1) {
++            throw new Error(
++              `Git command failed: git ${args.join(" ")} (exit code: 128, signal: none)\nfatal: '${worktreePath}' contains modified or untracked files, use --force to delete it`,
++            );
++          }
++        }
++        return run(args, runOptions);
++      });
++    }
++
++    function readStatus() {
++      return execFileSync(
++        "git",
++        ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
++        { cwd: worktreePath, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
++      );
++    }
++
++    function injectDirtyStatusOnce() {
++      const run = gitCommands.runGitCommand;
++      let injected = false;
++      const fakeStatus = vi.fn(() => " M file.txt\n");
++      vi.spyOn(gitCommands, "runGitCommand").mockImplementation(async (args, options) => {
++        const result = await run(args, options);
++        if (!injected && args[0] === "status" && options.cwd === worktreePath) {
++          injected = true;
++          return { ...result, stdout: fakeStatus() };
++        }
++        return result;
++      });
++      return fakeStatus;
++    }
++
++    it("removes the original checkout after a transient preflight dirty result", async () => {
++      const fakeStatus = injectDirtyStatusOnce();
++
++      await remove();
++
++      expect(fakeStatus).toHaveBeenCalledOnce();
++      expect(existsSync(worktreePath)).toBe(false);
++    });
++
++    it("retries a transient native dirty rejection with the same non-force command", async () => {
++      injectDirtyRemoveError();
++
++      await remove();
++
++      const command = [
++        "-c",
++        "status.showUntrackedFiles=all",
++        "worktree",
++        "remove",
++        "--",
++        worktreePath,
++      ];
++      expect(removeAttempts).toEqual([command, command]);
++      expect(existsSync(worktreePath)).toBe(false);
++    });
++
++    it("keeps the checkout when the native dirty rejection persists", async () => {
++      injectDirtyRemoveError({ fail: () => true });
++
++      await expect(remove()).rejects.toThrow("contains modified or untracked files");
++
++      const command = [
++        "-c",
++        "status.showUntrackedFiles=all",
++        "worktree",
++        "remove",
++        "--",
++        worktreePath,
++      ];
++      expect(removeAttempts).toEqual([command, command]);
++      expect(readStatus()).toBe("");
++    });
++
++    it("preserves genuinely untracked data found during preflight", async () => {
++      injectDirtyRemoveError({ fail: () => false });
++      const added = join(worktreePath, "keep.txt");
++      writeFileSync(added, "keep");
++
++      await expect(remove()).rejects.toThrow("The worktree has uncommitted changes.");
++
++      expect(removeAttempts).toEqual([]);
++      expect(readStatus()).toBe("?? keep.txt\n");
++      expect(readFileSync(added, "utf8")).toBe("keep");
++    });
++
++    it("does not retry when the checkout becomes dirty before confirmation", async () => {
++      const added = join(worktreePath, "keep.txt");
++      injectDirtyRemoveError({ beforeAttempt: () => writeFileSync(added, "keep") });
++
++      await expect(remove()).rejects.toThrow("contains modified or untracked files");
++
++      expect(removeAttempts).toHaveLength(1);
++      expect(readStatus()).toBe("?? keep.txt\n");
++      expect(readFileSync(added, "utf8")).toBe("keep");
++    });
++
++    it("leaves dirty files that appear during the native retry", async () => {
++      const added = join(worktreePath, "keep.txt");
++      injectDirtyRemoveError({
++        beforeAttempt: (attempt) => {
++          if (attempt === 2) writeFileSync(added, "keep");
++        },
++      });
++
++      await expect(remove()).rejects.toThrow("contains modified or untracked files");
++
++      expect(removeAttempts).toHaveLength(2);
++      expect(readStatus()).toBe("?? keep.txt\n");
++      expect(readFileSync(added, "utf8")).toBe("keep");
++    });
++
++    it("does not retry a clean checkout whose HEAD changed", async () => {
++      const originalHead = await readWorktreeHead(worktreePath);
++      injectDirtyRemoveError({
++        beforeAttempt: () => {
++          execFileSync("git", ["commit", "--allow-empty", "-m", "new HEAD"], { cwd: worktreePath });
++        },
++      });
++
++      await expect(remove()).rejects.toThrow("contains modified or untracked files");
++
++      expect(removeAttempts).toHaveLength(1);
++      expect(readStatus()).toBe("");
++      expect(await readWorktreeHead(worktreePath)).not.toBe(originalHead);
++    });
++
++    it("does not retry against a replacement checkout at the same path", async () => {
++      const moved = join(tempDir, "moved-worktree");
++      injectDirtyRemoveError({
++        beforeAttempt: () => {
++          renameSync(worktreePath, moved);
++          cpSync(moved, worktreePath, { recursive: true });
++        },
++      });
++
++      await expect(remove()).rejects.toThrow("contains modified or untracked files");
++
++      expect(removeAttempts).toHaveLength(1);
++      expect(existsSync(worktreePath)).toBe(true);
++      expect(existsSync(moved)).toBe(true);
++    });
++  });
++
+   it("deletes a worktree whose .git admin dir has already been removed", async () => {
+     const created = await createLegacyWorktreeForTest({
+       branchName: "orphan-delete-branch",
 diff --git a/packages/server/src/utils/worktree.ts b/packages/server/src/utils/worktree.ts
-index 8359d3ce1..8540796df 100644
+index 8359d3ce1..fcc721225 100644
 --- a/packages/server/src/utils/worktree.ts
 +++ b/packages/server/src/utils/worktree.ts
-@@ -1645,7 +1645,10 @@ async function removeCleanWorktree(cwd: string | null, worktreePath: string): Pr
+@@ -1,6 +1,6 @@
+ import { promisify } from "util";
+ import { constants as fsConstants, type Dirent, realpath } from "fs";
+-import { copyFile, mkdir, readdir, rm, rmdir, stat } from "fs/promises";
++import { copyFile, lstat, mkdir, readdir, rm, rmdir, stat } from "fs/promises";
+ import { join, basename, dirname, isAbsolute, resolve, sep } from "path";
+ import net from "node:net";
+ import { createHash } from "node:crypto";
+@@ -24,6 +24,7 @@ export {
+ import { type PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
+ import {
+   createPaseoWorktreeChangeRequestHint,
++  getGitDirForWorktreeRoot,
+   hasPaseoWorktreeMetadata,
+   findPaseoWorktreeRootForCwd,
+   normalizeBaseRefName,
+@@ -1587,25 +1588,28 @@ async function deletePaseoWorktreeAtRepositoryRoot({
+     await assertWorktreeBelongsToRepo(cwd, resolvedWorktree);
+   }
+ 
++  let recheckCleanWorktree: (() => Promise<boolean>) | undefined;
+   if (await pathExists(resolvedWorktree)) {
+-    const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
++    const preparation = await prepareAndTryPluginWorktreeRemove({
+       cwd,
+       resolvedWorktree,
+       teardownCwds,
+       worktreeManagers,
+       worktreeManagerPluginId,
++      ownershipOptions: { paseoHome, worktreesRoot: worktreesBaseRoot },
+       removeReason,
+       force,
+       untrusted,
+       signal,
+     });
+-    if (removedByPlugin) {
++    if (preparation.removedByPlugin) {
+       await pruneWorktreesBestEffort(cwd);
+       return;
+     }
++    recheckCleanWorktree = preparation.recheckCleanWorktree;
+   }
+ 
+-  if (!force) return removeCleanWorktree(cwd, resolvedWorktree);
++  if (!force) return removeCleanWorktree(cwd, resolvedWorktree, recheckCleanWorktree);
+ 
+   if (cwd) {
+     try {
+@@ -1625,7 +1629,75 @@ async function deletePaseoWorktreeAtRepositoryRoot({
+   await pruneWorktreesBestEffort(cwd);
+ }
+ 
+-async function assertCleanWorktree(worktreePath: string): Promise<void> {
++// Git may report a dirty checkout even though an immediate fresh status is clean.
++// A retry must remain bound to the same linked checkout, branch and retained commit.
++async function readWorktreeRemovalIdentity(
++  cwd: string,
++  worktreePath: string,
++): Promise<string | null> {
++  const [checkout, gitFile, adminPath, registration] = await Promise.all([
++    lstat(worktreePath, { bigint: true }),
++    lstat(join(worktreePath, ".git"), { bigint: true }),
++    getGitDirForWorktreeRoot(worktreePath),
++    readGitWorktreeEntries(cwd),
++  ]);
++  if (!checkout.isDirectory() || !gitFile.isFile() || !registration.exact) return null;
++  const canonicalPath = normalizePathForIdentity(worktreePath);
++  const entry = registration.entries.find(
++    ({ path }) => normalizePathForIdentity(path) === canonicalPath,
++  );
++  if (!entry?.head || entry.unusable) return null;
++  const admin = await lstat(adminPath, { bigint: true });
++  if (!admin.isDirectory()) return null;
++
++  return JSON.stringify([
++    canonicalPath,
++    entry.head,
++    entry.branchName,
++    adminPath,
++    `${checkout.dev}:${checkout.ino}:${checkout.birthtimeNs}`,
++    `${gitFile.dev}:${gitFile.ino}:${gitFile.ctimeNs}`,
++    `${admin.dev}:${admin.ino}:${admin.birthtimeNs}`,
++  ]);
++}
++
++async function createCleanWorktreeRecheck(
++  cwd: string,
++  worktreePath: string,
++  ownershipOptions: WorktreeRootOptions,
++): Promise<(() => Promise<boolean>) | undefined> {
++  const readIdentity = () => readWorktreeRemovalIdentity(cwd, worktreePath).catch(() => null);
++  const identity = await readIdentity();
++  if (!identity) return;
++
++  return async () => {
++    const [ownership, metadata] = await Promise.all([
++      isPaseoOwnedWorktreeCwd(worktreePath, ownershipOptions).catch(() => null),
++      readPaseoWorktreeMetadata(worktreePath).catch(() => null),
++    ]);
++    if (
++      !ownership?.allowed ||
++      !ownership.worktreePath ||
++      !areEquivalentPaths(ownership.worktreePath, worktreePath) ||
++      !metadata ||
++      metadata.worktreeManagerPluginId
++    ) {
++      return false;
++    }
++
++    if ((await readIdentity()) !== identity) return false;
++    const clean = await assertCleanWorktree(worktreePath).then(
++      () => true,
++      () => false,
++    );
++    return clean && (await readIdentity()) === identity;
++  };
++}
++
++async function assertCleanWorktree(
++  worktreePath: string,
++  recheckCleanWorktree?: () => Promise<boolean>,
++): Promise<void> {
+   if (!(await pathExists(join(worktreePath, ".git")))) {
+     throw new Error("Git could not check the worktree for uncommitted changes.");
+   }
+@@ -1635,18 +1707,40 @@ async function assertCleanWorktree(worktreePath: string): Promise<void> {
+   ).catch(() => {
+     throw new Error("Git could not check the worktree for uncommitted changes.");
+   });
+-  if (status.stdout.length > 0) {
++  if (status.truncated) {
++    throw new Error("Git could not check the worktree for uncommitted changes.");
++  }
++  if (status.stdout.length > 0 && !(await recheckCleanWorktree?.())) {
+     throw new Error("The worktree has uncommitted changes.");
+   }
+ }
+ 
+-async function removeCleanWorktree(cwd: string | null, worktreePath: string): Promise<void> {
++async function removeCleanWorktree(
++  cwd: string | null,
++  worktreePath: string,
++  recheckCleanWorktree?: () => Promise<boolean>,
++): Promise<void> {
+   if (!(await pathExists(worktreePath))) return;
    if (!cwd) throw new Error("The worktree repository could not be located.");
    const options = { cwd, timeout: 120_000, envOverlay: { LC_ALL: "C" } };
-   try {
--    await runGitCommand(["worktree", "remove", worktreePath], options);
-+    await runGitCommand(
++  const remove = () =>
++    runGitCommand(
 +      ["-c", "status.showUntrackedFiles=all", "worktree", "remove", "--", worktreePath],
 +      options,
 +    );
+   try {
+-    await runGitCommand(["worktree", "remove", worktreePath], options);
++    await remove();
    } catch (error) {
++    const dirtyRejection =
++      error instanceof Error &&
++      error.message.endsWith(
++        ` (exit code: 128, signal: none)\nfatal: '${worktreePath}' contains modified or untracked files, use --force to delete it`,
++      );
++    if (dirtyRejection) {
++      if (!(await recheckCleanWorktree?.())) throw error;
++      await remove();
++      return;
++    }
      if (
        !(error instanceof Error) ||
-@@ -2659,7 +2662,8 @@ async function prepareWorktreeBranchOffAtRepositoryRoot(
+       !error.message.endsWith(
+@@ -1722,42 +1816,47 @@ async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
+ async function prepareAndTryPluginWorktreeRemove(options: {
+   cwd: string | null;
+   resolvedWorktree: string;
+-  teardownCwds?: string[];
+   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
+   worktreeManagerPluginId?: string | null;
++  teardownCwds?: string[];
++  ownershipOptions: WorktreeRootOptions;
+   removeReason: "archive" | "rollback";
+   force: boolean;
+   untrusted: boolean;
+   signal?: AbortSignal;
+-}): Promise<boolean> {
++}): Promise<{ removedByPlugin: boolean; recheckCleanWorktree?: () => Promise<boolean> }> {
+   const {
+     cwd,
+     resolvedWorktree,
+-    teardownCwds,
+     worktreeManagers,
+     worktreeManagerPluginId,
++    teardownCwds,
++    ownershipOptions,
+     removeReason,
+     force,
+     untrusted,
+     signal,
+   } = options;
+   for (const teardownCwd of teardownCwds ?? [resolvedWorktree]) {
+-    await runWorktreeTeardownCommands({
+-      worktreePath: resolvedWorktree,
+-      teardownCwd,
+-    });
++    await runWorktreeTeardownCommands({ worktreePath: resolvedWorktree, teardownCwd });
+   }
+-  if (!force) await assertCleanWorktree(resolvedWorktree);
+-
+-  const effectiveManagerPluginId =
++  const managerPluginId =
+     worktreeManagerPluginId !== undefined
+       ? worktreeManagerPluginId
+-      : ((await readPaseoWorktreeMetadata(resolvedWorktree).catch(() => null))
+-          ?.worktreeManagerPluginId ?? null);
+-  if (effectiveManagerPluginId) {
++      : await readPaseoWorktreeMetadata(resolvedWorktree).then(
++          (metadata) => metadata?.worktreeManagerPluginId ?? null,
++          () => undefined,
++        );
++  const recheckCleanWorktree =
++    !force && managerPluginId === null && cwd
++      ? await createCleanWorktreeRecheck(cwd, resolvedWorktree, ownershipOptions)
++      : undefined;
++  if (!force) await assertCleanWorktree(resolvedWorktree, recheckCleanWorktree);
++
++  if (managerPluginId) {
+     await assertNoNestedLinkedWorktrees(resolvedWorktree);
+   }
+-  const branch = effectiveManagerPluginId
++  const branch = managerPluginId
+     ? await getCurrentBranch(resolvedWorktree).catch(() => null)
+     : null;
+   const commit = await readWorktreeHead(resolvedWorktree);
+@@ -1766,8 +1865,8 @@ async function prepareAndTryPluginWorktreeRemove(options: {
+       cwd: resolvedWorktree,
+     });
+   }
+-  if (!effectiveManagerPluginId || !worktreeManagers) {
+-    return false;
++  if (!managerPluginId || !worktreeManagers) {
++    return { removedByPlugin: false, recheckCleanWorktree };
+   }
+   const removedByPlugin = await worktreeManagers.removeWorktree(
+     {
+@@ -1778,17 +1877,15 @@ async function prepareAndTryPluginWorktreeRemove(options: {
+       force,
+       untrusted,
+     },
+-    { preferredPluginId: effectiveManagerPluginId, signal },
++    { preferredPluginId: managerPluginId, signal },
+   );
+-  if (removedByPlugin === null) {
+-    return false;
+-  }
++  if (removedByPlugin === null) return { removedByPlugin: false };
+   if (await pathExists(resolvedWorktree)) {
+     throw new Error(
+       `Plugin ${removedByPlugin.pluginId} worktree.remove reported removed, but the directory still exists: ${resolvedWorktree}`,
+     );
+   }
+-  return true;
++  return { removedByPlugin: true };
+ }
+ 
+ export async function rollbackCreatedPaseoWorktree(
+@@ -2659,7 +2756,8 @@ async function prepareWorktreeBranchOffAtRepositoryRoot(
    const checkoutRef = branchExists ? source.branchName : (source.startPoint ?? baseRef);
    if (!previous) {
      await refreshRemoteBaseRef(cwd, baseRef, remoteBaseRefreshTimeoutMs);
