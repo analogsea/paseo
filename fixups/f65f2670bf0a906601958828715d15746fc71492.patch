@@ -22174,6 +22174,54 @@ index 62d4c5ff1..a8ec30b34 100644
  > &
    Pick<
      AgentManager,
+diff --git a/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts b/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
+index 4bf227f31..3053afeee 100644
+--- a/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
++++ b/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
+@@ -276,6 +276,19 @@ test("failed nested worktree creation cleans up the created workspace and backin
+     repoDir,
+   });
+   await ctx.client.waitForFinish(source.agentId, 10000);
++  const matchesSource = createRealpathAwarePathMatcher(source.worktreePath);
++  const readWorktrees = async () => {
++    const listed = await ctx.client.getPaseoWorktreeList({ cwd: source.repoDir });
++    return {
++      error: listed.error,
++      paths: listed.worktrees.map(({ worktreePath }) =>
++        matchesSource(worktreePath) ? source.worktreePath : worktreePath,
++      ),
++    };
++  };
++  const sourceOnly = { error: null, paths: [source.worktreePath] };
++  await expect.poll(readWorktrees, { timeout: 10000, interval: 100 }).toEqual(sourceOnly);
++  const before = readdirSync(path.dirname(source.worktreePath)).sort();
+   const nestedCwd = path.join(source.worktreePath, "packages", "app");
+ 
+   await expect(
+@@ -290,20 +303,9 @@ test("failed nested worktree creation cleans up the created workspace and backin
+     }),
+   ).rejects.toThrow();
+ 
+-  await expect
+-    .poll(
+-      async () => {
+-        const listed = await ctx.client.getPaseoWorktreeList({ cwd: source.repoDir });
+-        return (
+-          listed.worktrees.length === 1 &&
+-          createRealpathAwarePathMatcher(source.worktreePath)(
+-            listed.worktrees[0]?.worktreePath ?? "",
+-          )
+-        );
+-      },
+-      { timeout: 10000, interval: 100 },
+-    )
+-    .toBe(true);
++  await expect.poll(readWorktrees, { timeout: 10000, interval: 100 }).toEqual(sourceOnly);
++  expect(readdirSync(path.dirname(source.worktreePath)).sort()).toEqual(before);
++  expect(existsSync(nestedCwd)).toBe(true);
+   await expect
+     .poll(
+       async () => {
 diff --git a/packages/server/src/server/session.test.ts b/packages/server/src/server/session.test.ts
 index a88bf21b4..df7aad389 100644
 --- a/packages/server/src/server/session.test.ts
