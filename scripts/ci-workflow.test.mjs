@@ -771,6 +771,151 @@ test("Nix desktop packaging resolves the workspace-local builder", () => {
   }
 });
 
+test("one request covers routine recovery but never changes signing or interrupts sessions", async () => {
+  const { nextAction } = await import("../.github/scripts/release-recovery.mjs");
+  const grant = {
+    repository: "analogsea/paseo",
+    scope: "combined",
+    target: "a".repeat(40),
+    version: "0.45.0",
+    actions: ["continue-rebase", "repair-pr", "replace-job", "install-desktop"],
+    maxReplacements: 2,
+  };
+  const state = {
+    repository: grant.repository,
+    scope: grant.scope,
+    target: grant.target,
+    version: grant.version,
+    hold: false,
+    scopeChanged: false,
+    riskChanged: false,
+    signingChange: false,
+    withinBudget: true,
+    failure: "none",
+    releasePrReady: false,
+  };
+  const decide = (overrides = {}, authority = grant) =>
+    nextAction({ grant: authority, state: { ...state, ...overrides } });
+  assert.equal(decide(), "continue-rebase");
+  assert.equal(decide({ failure: "executed" }), "reproduce");
+  assert.equal(decide({ failure: "executed", reproduced: true }), "repair-pr");
+  assert.equal(decide({ signingChange: true }), "pause");
+  assert.equal(decide({ hold: true }), "pause");
+  assert.equal(decide({ version: "0.46.0" }), "pause");
+  assert.equal(decide({ target: "b".repeat(40) }), "pause");
+  state.rebaseVerified = true;
+  assert.equal(decide(), "wait-for-pr");
+  state.releasePrReady = true;
+  assert.equal(decide(), "wait-for-checks");
+  state.releaseChecksPassed = true;
+  const head = "b".repeat(40),
+    source = "c".repeat(40);
+  const run = {
+    id: 22,
+    run_attempt: 1,
+    event: "workflow_dispatch",
+    head_branch: "dev",
+    path: ".github/workflows/release.yml",
+    head_sha: head,
+    status: "completed",
+    conclusion: "failure",
+  };
+  const job = {
+    id: 33,
+    run_id: 22,
+    run_attempt: 1,
+    head_sha: head,
+    status: "completed",
+    conclusion: "cancelled",
+    runner_id: 0,
+    steps: [],
+  };
+  const loss = {
+    failure: "allocation",
+    annotationJobId: 33,
+    inputsVerified: true,
+    requiredJob: true,
+    dependenciesVerified: true,
+    dependentConclusions: ["skipped"],
+    binding: { mode: "publish", runId: 22, head, source },
+    run,
+    job,
+    annotations: [
+      { message: "The job was not acquired by Runner of type hosted even after multiple attempts" },
+    ],
+    tag: "paseo-v0.45.0",
+    tagSha: source,
+    draft: true,
+    retriesUsed: 1,
+  };
+  assert.equal(decide(loss), "replace-job");
+  const dry = {
+    ...loss,
+    binding: { ...loss.binding, mode: "dry-run", source: head },
+    tag: "paseo-dryrun-22",
+    draft: false,
+    tagSha: undefined,
+    publicationAbsent: true,
+    releaseChecksPassed: false,
+  };
+  assert.equal(decide(dry), "pause");
+  assert.equal(decide(dry, { ...grant, actions: [...grant.actions, "dry-run"] }), "replace-job");
+  const releaseOnly = { ...grant, scope: "release-only", target: undefined };
+  const only = { scope: "release-only", target: undefined, rebaseVerified: undefined };
+  assert.equal(decide({ ...loss, ...only }, releaseOnly), "replace-job");
+  assert.equal(decide({ ...loss, ...only }), "pause");
+  assert.equal(decide({ ...loss, rebaseVerified: false }), "pause");
+  assert.equal(
+    decide(
+      { ...dry, publicationAbsent: false },
+      { ...grant, actions: [...grant.actions, "dry-run"] },
+    ),
+    "pause",
+  );
+  assert.equal(
+    decide({ ...dry, ...only }, { ...releaseOnly, actions: [...grant.actions, "dry-run"] }),
+    "replace-job",
+  );
+  assert.equal(decide(loss, { ...grant, actions: [] }), "pause");
+  for (const bad of [
+    { annotationJobId: 44 },
+    { inputsVerified: false },
+    { requiredJob: false },
+    { dependenciesVerified: false },
+    { dependentConclusions: ["success"] },
+    { annotations: [] },
+    { retriesUsed: 2 },
+    { withinBudget: false },
+    { tagSha: head },
+    { draft: false },
+    { run: { ...run, id: 88 } },
+    { riskChanged: true },
+    { scopeChanged: true },
+  ]) {
+    assert.equal(decide({ ...loss, ...bad }), "pause");
+  }
+  for (const bad of [
+    { steps: [{ conclusion: "failure" }] },
+    { conclusion: "success" },
+    { conclusion: "skipped" },
+    { runner_id: 7 },
+    { run_attempt: 2 },
+    { run_id: 77 },
+  ]) {
+    assert.equal(decide({ ...loss, job: { ...job, ...bad } }), "pause");
+  }
+  assert.equal(decide(), "wait-for-release-proof");
+  state.publishedLatest = true;
+  assert.equal(decide(), "wait-for-release-proof");
+  state.smokePassed = true;
+  assert.equal(decide(), "wait-for-helpers");
+  assert.equal(decide({ helpersExited: true }), "pause");
+  assert.equal(decide({ helpersExited: true, installSafe: true }), "install-desktop");
+  state.desktopRunning = true;
+  assert.equal(decide(), "desktop-verified-daemon-pending");
+  assert.equal(decide({ daemonCurrent: true }), "complete");
+});
+
 test("Nix refresh commits only its two files through the signed commit API", () => {
   const workflow = load(
     readFileSync(new URL(".github/workflows/release-please.yml", repoRoot), "utf8"),

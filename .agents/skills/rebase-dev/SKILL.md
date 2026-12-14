@@ -1,6 +1,6 @@
 ---
 name: rebase-dev
-description: Plan, compact fork history before preparation, prepare, rehearse, execute or verify an upstream rebase of iExalt/paseo dev. Use for fork upstream rebases and rebase-dev workflow operations. Production publication requires a separate user go.
+description: Plan, compact fork history before preparation, prepare, rehearse, execute or verify an upstream rebase of iExalt/paseo dev. Use for fork upstream rebases and rebase-dev workflow operations. Production requires an explicit go, including one in a bounded grant.
 ---
 
 # Rebase fork dev
@@ -20,6 +20,15 @@ push dev directly, move backup refs, publish a release, or merge a release PR as
 part of this skill. Stop after two failed attempts at the same outcome and walk
 the whole procedure and its dependencies before another attempt. Report a refused
 action and continue independent work; never change routes to bypass it.
+
+For a combined request, use the grant in `release-and-update-paseo`. It can
+supply the production go and writer coordination decision up front. Record
+each covered attempt. After a failure verify whether the push happened before
+retrying. If publication is possible, reconcile the live refs and verify the
+backup first. Never repeat a successful push. For a confirmed pre-push failure
+within the grant, repair and repeat all invalidated rehearsal and validation
+gates before the next authorized attempt. Keep the same approved target and
+release. Preserve any holds, and escalate signing policy or risk changes.
 
 ## Plan
 

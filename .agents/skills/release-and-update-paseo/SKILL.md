@@ -1,6 +1,6 @@
 ---
 name: release-and-update-paseo
-description: Cut a fork (iExalt/paseo) release by merging the release-please PR, wait until GitHub publishes it as Latest, then install it on this Mac with update-nix-paseo. Use for "release and update", "ship and install", "cut X.Y.Z and update Paseo", or "/release-and-update-paseo".
+description: Cut a fork (analogsea/paseo) release by merging the release-please PR, wait until GitHub publishes it as Latest, then install it on this Mac with update-nix-paseo. Use for "release and update", "ship and install", "cut X.Y.Z and update Paseo", or "/release-and-update-paseo".
 user-invocable: true
 ---
 
@@ -8,16 +8,72 @@ user-invocable: true
 
 Load `release-stable` and `update-nix-paseo` at the steps that call them.
 
-## 1. Merge the release PR
+## Scope and recovery
 
-When the user invokes this skill by name or asks to release and update Paseo,
-that request approves publishing the current pending release from `iExalt/paseo`'s
-`dev` branch and installing it on this Mac. If the user names a version, the
-approval applies only to that version.
+Record the operator's exact authorization in the existing private evidence record.
+For a combined request, seek one grant up front naming analogsea/paseo, the upstream
+target, production rebase and writer coordination, the exact release version,
+release PR merge, tag, publication and Mac installation. List permitted repair PRs,
+resolution changes, guarded production attempts, dry runs, allocation replacements,
+time and spend limits, holds and expiry. Count active work and hosted waiting
+separately. A skill invocation supplies no missing authority. Honor a narrower
+request. Never infer release approval from a plan or a version observed in CI.
 
-Follow `release-stable` steps 1 to 3. If there is no pending release PR, say so
-and stop. Use the approval from this request in place of the separate confirmation
-in `release-stable` step 4. Confirm the version and the required checks on the PR
+Own ordinary diagnosis and repairs through verification and installation. Preserve
+failed inputs and logs. For jobs that ran, require a reproducer, a failing regression
+before repair, a pass afterward and the required suites. Use controlled clocks for
+timers and readiness signals for races. Review and land authorized repairs, then
+refresh every affected proof. Stop the affected action for signing policy changes,
+new risk, scope changes, an operator hold, missing authority or exhausted limits.
+Never move a tag, replace a published artifact or bypass a check to recover.
+
+For each bounded run, use this read-only decision check at each transition. Run
+`mise exec -- node .github/scripts/release-recovery.mjs < "$RECEIPT"` from the repo.
+Keep the JSON outside Git. Start with this shape and fill it from the grant and
+current observations. The example pauses until the inputs are verified.
+
+```json
+{
+  "grant": {
+    "repository": "analogsea/paseo",
+    "scope": "combined",
+    "target": "",
+    "version": "",
+    "actions": [],
+    "maxReplacements": 0
+  },
+  "state": {
+    "repository": "analogsea/paseo",
+    "scope": "combined",
+    "target": "",
+    "version": "",
+    "hold": true,
+    "scopeChanged": false,
+    "riskChanged": false,
+    "signingChange": false,
+    "withinBudget": false,
+    "failure": "none"
+  }
+}
+```
+
+Use the frozen upstream SHA for a combined target. For a release alone, set both
+scopes to `release-only` and omit target. Map only explicit permissions to
+`continue-rebase`, `repair-pr`, `replace-job`, `dry-run` and `install-desktop`.
+A result recommends the next step within those permissions. It cannot approve a
+dispatch or merge. Record `failure` as `executed` and set `reproduced` only after
+reproducing a failure. Keep the gate closed through repair and verification.
+For a release-only request, omit rebase work and follow the gates below directly.
+
+## 1. Complete the requested rebase and merge the release PR
+
+For a combined request, follow `rebase-dev` through publication verification.
+If the release PR is missing, keep the release pending and continue the rebase.
+Set `rebaseVerified` only after verification succeeds. Then follow `release-stable`
+steps 1 to 3. If the PR is still absent, inspect Release Please on the verified
+dev SHA. Repair ordinary failures in scope. Never invent a release or merge a
+different version. Record `releasePrReady` and `releaseChecksPassed` against the
+current approved head. Confirm the version and the required checks on the PR
 head you will merge, including the `deep (*)` lanes, then squash-merge. Record
 the version, the PR number and its `mergedAt` time.
 
@@ -30,33 +86,66 @@ dry run or a re-dispatch after a failure, is also a `workflow_dispatch` run. The
 dispatch can lag the merge by a few minutes, so poll for up to 10 minutes:
 
 ```zsh
-gh api 'repos/iExalt/paseo/actions/workflows/release.yml/runs?event=workflow_dispatch&per_page=10' \
+gh api 'repos/analogsea/paseo/actions/workflows/release.yml/runs?event=workflow_dispatch&per_page=10' \
   --jq '.workflow_runs[] | select(.triggering_actor.login == "github-actions[bot]")
         | [.id, .created_at, .status, .conclusion] | @tsv'
 ```
 
 With no run after 10 minutes, inspect the `dispatch` job of the `release-please.yml`
-run on the merge commit, report it and stop.
+run on the merge commit. Diagnose and repair in scope. Rule out a delayed or
+duplicate dispatch before any authorized replacement.
 
 The run shares the `paseo-release` concurrency group, so it may queue behind an
 earlier one. Recent release runs took 20 to 25 minutes. Watch it in the background
 with a 60-minute bound, and wait for the watcher's exit instead of polling:
 
 ```zsh
-gh run watch <run-id> -R iExalt/paseo --exit-status --interval 60
+gh run watch <run-id> -R analogsea/paseo --exit-status --interval 60
 ```
 
-On failure, follow `release-stable` step 5 and stop before updating. On success,
+On failure, inspect the failed job and follow the recovery rules above. For a
+suspected allocation loss, use `failure: "allocation"`. Freeze `binding` at dispatch
+with `runId`, workflow `head`, release `source` SHA and `mode` (publish or dry-run).
+Read the current Actions REST run and job into `run` and `job`, and the check-run
+annotations into `annotations` with `annotationJobId`. Verify the repository,
+latest attempt, immutable inputs and version. For publication verify the draft
+and tag target. For a dry run verify the empty dispatch tag, matching source
+and workflow head, and absence of publication (`publicationAbsent`). Use the
+computed `paseo-dryrun-<run-id>` tag. Its draft may not exist yet. Record `draft`,
+`tag`, `tagSha`, `inputsVerified` and cumulative `retriesUsed`. Require a matching
+allocation annotation and zero executed steps. Cancellation alone proves nothing.
+
+GitHub also reruns dependent jobs. Trace all downstream jobs in the frozen
+workflow and read all attempts, including jobs from earlier attempts that
+already succeeded. Record `requiredJob`, `dependenciesVerified` and the complete
+`dependentConclusions` array. Permit only a required job with no downstream jobs
+or only skipped dependents. Never replay a successful upload or replace an
+optional job whose output was bypassed.
+
+Only for `replace-job`, reserve one attempt in the record, recheck the live binding
+and run `gh run rerun "$RUN_ID" -R analogsea/paseo --job "$JOB_ID"` automatically.
+Preserve successful jobs. Never rerun a whole workflow for capacity. Watch the
+new attempt and require actual execution and success for every required proof.
+A dry run cannot satisfy publication. Keep release proof pending until the real
+smoke jobs pass and the intended version is published. On success,
 require both checks to pass:
 
-- `gh release view paseo-vX.Y.Z -R iExalt/paseo --json isDraft,publishedAt` shows
+- `gh release view paseo-vX.Y.Z -R analogsea/paseo --json isDraft,publishedAt` shows
   `isDraft: false`.
-- `gh api repos/iExalt/paseo/releases/latest --jq .tag_name` prints `paseo-vX.Y.Z`.
+- `gh api repos/analogsea/paseo/releases/latest --jq .tag_name` prints `paseo-vX.Y.Z`.
   The Nix updater reads this endpoint.
 
 ## 3. Update this Mac
 
-Follow `update-nix-paseo` for version X.Y.Z. The updater resolves Latest through the
+Set `smokePassed` and `publishedLatest` from the completed checks and readbacks.
+Follow `update-nix-paseo` for version X.Y.Z. If live helpers defer replacement,
+wait within the grant for their exit, then recheck active sessions, app identity
+and safe quit conditions. Record `helpersExited` and `installSafe` before resuming.
+Never kill helpers to force replacement. Verify the running desktop version
+(`desktopRunning`) separately from `daemonCurrent`. A busy daemon stays pending.
+Any disruptive restart requires separate explicit approval.
+
+The updater resolves Latest through the
 github.com redirect, which can lag the API by a moment. If `upd check` reports a
 latest release other than X.Y.Z, run it once more after a minute, then stop and
 report; do not stage an older release.
