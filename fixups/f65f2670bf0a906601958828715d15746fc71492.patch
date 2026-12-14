@@ -17533,6 +17533,71 @@ index 3f0eef72d..5a393fe5c 100644
  import { DaemonClient } from "../test-utils/daemon-client.js";
  import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
  import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
+diff --git a/packages/server/src/server/agent/create-agent-lifecycle-dispatch.test.ts b/packages/server/src/server/agent/create-agent-lifecycle-dispatch.test.ts
+index 2c6a859fd..29b485934 100644
+--- a/packages/server/src/server/agent/create-agent-lifecycle-dispatch.test.ts
++++ b/packages/server/src/server/agent/create-agent-lifecycle-dispatch.test.ts
+@@ -157,7 +157,13 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string)
+     dispatch,
+     events,
+     marker: path.join(repoDir, markerName),
+-    createdWorktree: { worktree, workspace },
++    createdWorktree: {
++      worktree,
++      workspace,
++      created: true,
++      intent: { kind: "branch-off" as const, baseBranch: "main", branchName: slug },
++      repoRoot: repoDir,
++    },
+     archived,
+     assertWorkspaceAutomationAllowed,
+   };
+@@ -201,6 +207,20 @@ test("failed create cleanup skips teardown commands for an unapproved cross-repo
+   expect(existsSync(marker)).toBe(false);
+ });
+ 
++test("failed create archives the new workspace while preserving a reused checkout", async () => {
++  const { dispatch, createdWorktree, archived, assertWorkspaceAutomationAllowed } =
++    await createUntrustedWorktreeFixture("failed-create-reused", "reused-teardown.log");
++
++  await dispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
++    createdWorktree: { ...createdWorktree, created: false },
++    createdAgentId: null,
++  });
++
++  expect(archived.has(createdWorktree.workspace.workspaceId)).toBe(true);
++  expect(existsSync(path.join(createdWorktree.worktree.worktreePath, "paseo.json"))).toBe(true);
++  expect(assertWorkspaceAutomationAllowed).not.toHaveBeenCalled();
++});
++
+ test("first-turn auto-archive skips teardown commands for an unapproved cross-repository checkout", async () => {
+   const { dispatch, events, marker, createdWorktree, archived, assertWorkspaceAutomationAllowed } =
+     await createUntrustedWorktreeFixture("auto-archive-untrusted", "auto-archive-teardown.log");
+diff --git a/packages/server/src/server/agent/create-agent-lifecycle-dispatch.ts b/packages/server/src/server/agent/create-agent-lifecycle-dispatch.ts
+index ce3a5919b..383585c63 100644
+--- a/packages/server/src/server/agent/create-agent-lifecycle-dispatch.ts
++++ b/packages/server/src/server/agent/create-agent-lifecycle-dispatch.ts
+@@ -47,6 +47,7 @@ interface CreateAgentLifecycleDispatchDependencies {
+   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;
+   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
+   killTerminalsForWorkspace: (workspaceId: string) => Promise<void>;
++  stopWorkspaceSetup?: ArchiveDependencies["stopWorkspaceSetup"];
+   logger: pino.Logger;
+   lifecycle: Pick<PluginLifecycle, "before"> | null;
+ }
+@@ -191,10 +192,12 @@ export class CreateAgentLifecycleDispatch {
+         markWorkspaceArchiving: this.dependencies.markWorkspaceArchiving,
+         clearWorkspaceArchiving: this.dependencies.clearWorkspaceArchiving,
+         killTerminalsForWorkspace: this.dependencies.killTerminalsForWorkspace,
++        stopWorkspaceSetup: this.dependencies.stopWorkspaceSetup,
+         sessionLogger: this.dependencies.logger,
+       },
+       {
+         scope: { kind: "workspace", workspaceId: createdWorktree.workspace.workspaceId },
++        preserveCheckout: !createdWorktree.created,
+         requestId: randomUUID(),
+       },
+     );
 diff --git a/packages/server/src/server/agent/discovery-projections.ts b/packages/server/src/server/agent/discovery-projections.ts
 index 95833ac97..ad326ab6c 100644
 --- a/packages/server/src/server/agent/discovery-projections.ts
@@ -20638,7 +20703,7 @@ index 8386f59af..82659723c 100644
          agentStoragePath: path.join(paseoHome, "agents"),
          relayEnabled: true,
 diff --git a/packages/server/src/server/bootstrap.ts b/packages/server/src/server/bootstrap.ts
-index 6fffe743c..eee3d195f 100644
+index 6fffe743c..88cfd6847 100644
 --- a/packages/server/src/server/bootstrap.ts
 +++ b/packages/server/src/server/bootstrap.ts
 @@ -164,7 +164,7 @@ import {
@@ -20717,7 +20782,15 @@ index 6fffe743c..eee3d195f 100644
    const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
    const spendLedger = new SpendLedger({
      paseoHome: config.paseoHome,
-@@ -1908,16 +1890,19 @@ async function assemblePaseoDaemon({
+@@ -1531,6 +1513,7 @@ async function assemblePaseoDaemon({
+     clearWorkspaceArchiving,
+     killTerminalsForWorkspace: (workspaceId) =>
+       killTerminalsForWorkspace({ terminalManager, sessionLogger: logger }, workspaceId),
++    stopWorkspaceSetup: (workspaceId) => workspaceSetupRuntime.stop(workspaceId),
+     logger,
+   });
+   const hubRelationships = new HubRelationshipController({
+@@ -1908,16 +1891,19 @@ async function assemblePaseoDaemon({
    const setAgentProviderToolsEnabled = (enabled: boolean) => {
      agentProviderRuntime.setPaseoToolCatalogFactory(
        enabled || voiceToolsEnabled
@@ -20741,7 +20814,7 @@ index 6fffe743c..eee3d195f 100644
      handleTerminalActivityRequest,
    });
  
-@@ -2173,9 +2158,9 @@ async function assemblePaseoDaemon({
+@@ -2173,9 +2159,9 @@ async function assemblePaseoDaemon({
        unsubscribeObservedUsage();
        await pluginRuntime.stopAllPlugins().catch(() => undefined);
        await agentProviderRuntime.shutdown().catch(() => undefined);
@@ -20754,7 +20827,7 @@ index 6fffe743c..eee3d195f 100644
  
        await keepAwake.stop();
        await listeners.stop();
-@@ -2254,9 +2239,9 @@ async function assemblePaseoDaemon({
+@@ -2254,9 +2240,9 @@ async function assemblePaseoDaemon({
          );
          await agentStorage.flush().catch(() => undefined);
        }
@@ -22175,32 +22248,99 @@ index 62d4c5ff1..a8ec30b34 100644
    Pick<
      AgentManager,
 diff --git a/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts b/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
-index 4bf227f31..3053afeee 100644
+index 4bf227f31..41f37ee2a 100644
 --- a/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
 +++ b/packages/server/src/server/session.create-agent-worktree-autoarchive.e2e.test.ts
-@@ -276,6 +276,19 @@ test("failed nested worktree creation cleans up the created workspace and backin
-     repoDir,
-   });
-   await ctx.client.waitForFinish(source.agentId, 10000);
-+  const matchesSource = createRealpathAwarePathMatcher(source.worktreePath);
-+  const readWorktrees = async () => {
-+    const listed = await ctx.client.getPaseoWorktreeList({ cwd: source.repoDir });
-+    return {
-+      error: listed.error,
-+      paths: listed.worktrees.map(({ worktreePath }) =>
-+        matchesSource(worktreePath) ? source.worktreePath : worktreePath,
-+      ),
-+    };
-+  };
-+  const sourceOnly = { error: null, paths: [source.worktreePath] };
-+  await expect.poll(readWorktrees, { timeout: 10000, interval: 100 }).toEqual(sourceOnly);
-+  const before = readdirSync(path.dirname(source.worktreePath)).sort();
-   const nestedCwd = path.join(source.worktreePath, "packages", "app");
+@@ -1,9 +1,16 @@
+ import { execFileSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
++import {
++  existsSync,
++  mkdirSync,
++  mkdtempSync,
++  readdirSync,
++  realpathSync,
++  writeFileSync,
++} from "node:fs";
+ import { rm } from "node:fs/promises";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+-import { afterEach, beforeEach, expect, test } from "vitest";
++import { afterEach, beforeEach, expect, test, vi } from "vitest";
  
-   await expect(
-@@ -290,20 +303,9 @@ test("failed nested worktree creation cleans up the created workspace and backin
-     }),
-   ).rejects.toThrow();
+ import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
+ import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
+@@ -15,6 +22,8 @@ import {
+ import type { CreateAgentOptions } from "./test-utils/index.js";
+ import type { CreateAgentWorktreeTarget } from "./messages.js";
+ import { createRealpathAwarePathMatcher } from "../utils/path.js";
++import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
++import * as worktreeUtils from "../utils/worktree.js";
+ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+ 
+ let ctx: DaemonTestContext;
+@@ -50,10 +59,16 @@ function createGitRepo(): string {
+   return repoDir;
+ }
+ 
+-function createGitRepoWithNestedDirectory(): string {
++function createGitRepoWithNestedDirectory(setup?: string[]): string {
+   const repoDir = createGitRepo();
+   mkdirSync(path.join(repoDir, "packages", "app"), { recursive: true });
+   writeFileSync(path.join(repoDir, "packages", "app", ".gitkeep"), "");
++  if (setup) {
++    writeFileSync(
++      path.join(repoDir, "packages", "app", "paseo.json"),
++      JSON.stringify({ worktree: { setup } }),
++    );
++  }
+   execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add nested app"], {
+     cwd: repoDir,
+@@ -269,58 +284,120 @@ test("create_agent_request auto-archives a nested workspace from an existing Pas
+   }
+ }, 30000);
+ 
+-test("failed nested worktree creation cleans up the created workspace and backing directory", async () => {
+-  const repoDir = createGitRepoWithNestedDirectory();
+-  const source = await createAgentInBranchOffWorktree({
+-    branchName: "nested-failure-source",
+-    repoDir,
+-  });
+-  await ctx.client.waitForFinish(source.agentId, 10000);
+-  const nestedCwd = path.join(source.worktreePath, "packages", "app");
+-
+-  await expect(
+-    ctx.client.createAgent({
+-      config: { provider: "unknown-provider", cwd: nestedCwd },
+-      worktree: {
+-        mode: "branch-off",
+-        newBranch: "nested-failure-cleanup",
+-        base: "main",
+-      },
+-      initialPrompt: "This agent cannot be created.",
+-    }),
+-  ).rejects.toThrow();
++test.each([
++  { scenario: "without setup", setup: undefined },
++  { scenario: "with running setup", setup: ["true"] },
++])(
++  "failed nested worktree creation cleans up the workspace and checkout $scenario",
++  async ({ setup: commands }) => {
++    const repoDir = createGitRepoWithNestedDirectory(commands);
++    const source = await createAgentInBranchOffWorktree({
++      branchName: "nested-failure-source",
++      repoDir,
++    });
++    const sibling = await createAgentInBranchOffWorktree({
++      branchName: "nested-failure-sibling",
++      repoDir,
++    });
++    await ctx.client.waitForFinish(source.agentId, 10000);
++    await ctx.client.waitForFinish(sibling.agentId, 10000);
++    const worktreesRoot = path.dirname(source.worktreePath);
++    const failedPath = path.join(worktreesRoot, "nested-failure-cleanup");
++    const nestedCwd = path.join(source.worktreePath, "packages", "app");
  
 -  await expect
 -    .poll(
@@ -22216,12 +22356,117 @@ index 4bf227f31..3053afeee 100644
 -      { timeout: 10000, interval: 100 },
 -    )
 -    .toBe(true);
-+  await expect.poll(readWorktrees, { timeout: 10000, interval: 100 }).toEqual(sourceOnly);
-+  expect(readdirSync(path.dirname(source.worktreePath)).sort()).toEqual(before);
-+  expect(existsSync(nestedCwd)).toBe(true);
-   await expect
-     .poll(
-       async () => {
+-  await expect
+-    .poll(
+-      async () => {
+-        const workspaces = await ctx.client.fetchWorkspaces();
+-        return (
+-          workspaces.entries.length === 1 &&
+-          createRealpathAwarePathMatcher(source.worktreePath)(
+-            workspaces.entries[0]?.workspaceDirectory ?? "",
++    const readWorktreeList = async () => {
++      const listed = await ctx.client.getPaseoWorktreeList({ cwd: repoDir });
++      return {
++        error: listed.error,
++        paths: listed.worktrees.map(({ worktreePath }) => realpathSync(worktreePath)).sort(),
++      };
++    };
++    const before = readdirSync(worktreesRoot).sort();
++    expect(before).toEqual(["nested-failure-sibling", "nested-failure-source"]);
++    const paths = [source.worktreePath, sibling.worktreePath]
++      .map((entry) => realpathSync(entry))
++      .sort();
++    expect(await readWorktreeList()).toEqual({ error: null, paths });
++    const readActiveWorkspaces = async () => {
++      const result = await ctx.client.fetchWorkspaces();
++      return result.entries
++        .map(({ workspaceDirectory }) => realpathSync(workspaceDirectory ?? ""))
++        .sort();
++    };
++    expect(await readActiveWorkspaces()).toEqual(paths);
++
++    const setupStarted = Promise.withResolvers<void>();
++    const releaseSetup = Promise.withResolvers<void>();
++    const runSetup = worktreeUtils.runWorktreeSetupCommands;
++    const setup = vi
++      .spyOn(worktreeUtils, "runWorktreeSetupCommands")
++      .mockImplementation(async (options) => {
++        if (
++          !createRealpathAwarePathMatcher(path.join(failedPath, "packages", "app"))(
++            options.worktreePath,
+           )
+-        );
+-      },
+-      { timeout: 10000, interval: 100 },
+-    )
+-    .toBe(true);
++        ) {
++          return runSetup(options);
++        }
++        const temporaryFile = path.join(options.worktreePath, "setup-in-progress");
++        writeFileSync(temporaryFile, "");
++        const release = () => releaseSetup.resolve();
++        options.signal?.addEventListener("abort", release, { once: true });
++        setupStarted.resolve();
++        try {
++          await releaseSetup.promise;
++        } finally {
++          options.signal?.removeEventListener("abort", release);
++          await rm(temporaryFile, { force: true });
++        }
++        return [];
++      });
++    const resolveCreateConfig = ProviderSnapshotManager.prototype.resolveCreateConfig;
++    const creation = vi
++      .spyOn(ProviderSnapshotManager.prototype, "resolveCreateConfig")
++      .mockImplementation(async function (this: ProviderSnapshotManager, input) {
++        if (commands && input.provider === "unknown-provider") await setupStarted.promise;
++        return resolveCreateConfig.call(this, input);
++      });
++
++    try {
++      await expect(
++        ctx.client.createAgent({
++          config: { provider: "unknown-provider", cwd: nestedCwd },
++          worktree: {
++            mode: "branch-off",
++            newBranch: "nested-failure-cleanup",
++            base: "main",
++          },
++          initialPrompt: "This agent cannot be created.",
++        }),
++      ).rejects.toThrow("Provider unknown-provider is not configured");
++
++      expect(readdirSync(worktreesRoot).sort()).toEqual(before);
++      expect(await readWorktreeList()).toEqual({ error: null, paths });
++      const registered = execFileSync("git", ["worktree", "list", "--porcelain", "-z"], {
++        cwd: repoDir,
++        encoding: "utf8",
++      });
++      const registeredPaths = registered
++        .split("\0")
++        .filter((entry) => entry.startsWith("worktree "))
++        .map((entry) => realpathSync(entry.slice("worktree ".length)));
++      expect(registeredPaths.sort()).toEqual([realpathSync(repoDir), ...paths].sort());
++      expect(existsSync(nestedCwd)).toBe(true);
++      expect(existsSync(sibling.worktreePath)).toBe(true);
++      expect(await readActiveWorkspaces()).toEqual(paths);
++    } finally {
++      releaseSetup.resolve();
++      creation.mockRestore();
++      setup.mockRestore();
++    }
+ 
+-  await ctx.client.archivePaseoWorktree({ worktreePath: source.worktreePath });
+-}, 30000);
++    await ctx.client.archivePaseoWorktree({ worktreePath: source.worktreePath });
++    await ctx.client.archivePaseoWorktree({ worktreePath: sibling.worktreePath });
++  },
++  30000,
++);
+ 
+ test("create_agent_request with autoArchive archives its local workspace while retaining the checkout", async () => {
+   const repoDir = createGitRepo();
 diff --git a/packages/server/src/server/session.test.ts b/packages/server/src/server/session.test.ts
 index a88bf21b4..df7aad389 100644
 --- a/packages/server/src/server/session.test.ts
@@ -22236,7 +22481,7 @@ index a88bf21b4..df7aad389 100644
      clientId: options.clientId ?? "test-client",
      onMessage: (message) => messages.push(message),
 diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
-index 77a01afb8..820b89092 100644
+index 77a01afb8..f1300046f 100644
 --- a/packages/server/src/server/session.ts
 +++ b/packages/server/src/server/session.ts
 @@ -1,3 +1,4 @@
@@ -22305,7 +22550,15 @@ index 77a01afb8..820b89092 100644
        },
        logger: this.sessionLogger,
      });
-@@ -2575,7 +2602,7 @@ export class Session {
+@@ -1623,6 +1650,7 @@ export class Session {
+       clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
+       killTerminalsForWorkspace: (workspaceId) =>
+         this.terminalController.killTerminalsForWorkspace(workspaceId),
++      stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
+       logger: this.sessionLogger,
+     });
+     this.providerSnapshotManager = providerSnapshotManager;
+@@ -2575,7 +2603,7 @@ export class Session {
  
      this.unsubscribeAgentEvents = this.agentManager.subscribe(
        (event) => {
@@ -22314,7 +22567,7 @@ index 77a01afb8..820b89092 100644
            this.forwardProviderMetadata(event);
            return;
          }
-@@ -2663,7 +2690,25 @@ export class Session {
+@@ -2663,7 +2691,25 @@ export class Session {
  
          // An internal agent streams only to clients subscribed to it by id;
          // session-wide prompts would surface it everywhere.
@@ -22341,7 +22594,7 @@ index 77a01afb8..820b89092 100644
          const streamEventWithTimestamp =
            event.timestamp !== undefined ? event : { ...event, timestamp: new Date().toISOString() };
          this.agentUpdates.runAfterUpdates(event.agentId, () => {
-@@ -2699,6 +2744,13 @@ export class Session {
+@@ -2699,6 +2745,13 @@ export class Session {
      );
    }
  
@@ -22355,7 +22608,7 @@ index 77a01afb8..820b89092 100644
    private async forwardBackgroundWork(agentId: string): Promise<void> {
      const target = await this.resolveVisibleAgent(agentId);
      if ("error" in target) return;
-@@ -6590,15 +6642,15 @@ export class Session {
+@@ -6590,15 +6643,15 @@ export class Session {
          });
        }
        return await this.agentManager.resumeAgentFromPersistence(
@@ -22380,7 +22633,7 @@ index 77a01afb8..820b89092 100644
        );
      } catch (error) {
        if (matched?.didUnarchive && matched.originalArchivedAt) {
-@@ -7548,55 +7600,12 @@ export class Session {
+@@ -7548,55 +7601,12 @@ export class Session {
      if (FULL_AGENT_ID_PATTERN.test(trimmed)) {
        const record = await this.agentStorage.get(trimmed);
        if (record && !record.internal) return { ok: true, agentId: trimmed };
@@ -22441,7 +22694,7 @@ index 77a01afb8..820b89092 100644
    }
  
    /**
-@@ -9516,6 +9525,7 @@ export class Session {
+@@ -9516,6 +9526,7 @@ export class Session {
        creationRequest = { ...transformed, type, requestId };
        verifyWorkspaceHookAction(request, creationRequest);
      }
@@ -22449,7 +22702,7 @@ index 77a01afb8..820b89092 100644
      const callerContext = creationRequest.callerContext;
      if (callerContext !== undefined) {
        const callerAgentId = callerContext.agentId;
-@@ -11410,7 +11420,7 @@ export class Session {
+@@ -11410,7 +11421,7 @@ export class Session {
      }
    }
  
@@ -22458,7 +22711,7 @@ index 77a01afb8..820b89092 100644
    private agentSenderBehavior(
      requested: AgentActiveTurnBehavior | undefined,
    ): AgentMessageBehavior {
-@@ -11419,7 +11429,7 @@ export class Session {
+@@ -11419,7 +11430,7 @@ export class Session {
      // meaning wait for the turn to end, so only their interrupt stays an interrupt.
      if (!this.supports(CLIENT_CAPS.agentActiveTurnBehaviors))
        return requested === "interrupt" ? "interrupt" : "queue";
@@ -22467,7 +22720,7 @@ index 77a01afb8..820b89092 100644
    }
  
    private async handleAgentProviderSwitchRequest(
-@@ -11663,6 +11673,9 @@ export class Session {
+@@ -11663,6 +11674,9 @@ export class Session {
      return this.finishSubscriptions();
    }
  
@@ -22477,7 +22730,7 @@ index 77a01afb8..820b89092 100644
    private async handleSendAgentMessageRequest(
      msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
    ): Promise<void> {
-@@ -11693,13 +11706,8 @@ export class Session {
+@@ -11693,13 +11707,8 @@ export class Session {
  
        const skillReferences = cursorSkillReferences(msg.attachments);
        if (skillReferences.length) {
@@ -22493,7 +22746,7 @@ index 77a01afb8..820b89092 100644
        }
        const { prompt, uploadedImages } = await resolveAgentPrompt({
          paseoHome: this.paseoHome,
-@@ -11717,7 +11725,9 @@ export class Session {
+@@ -11717,7 +11726,9 @@ export class Session {
          },
          "agent.session.send_agent_message",
        );
@@ -22504,7 +22757,7 @@ index 77a01afb8..820b89092 100644
        let notificationRegistered = false;
        let disposition: PromptDispatchDisposition | undefined;
        const request = {
-@@ -11738,41 +11748,55 @@ export class Session {
+@@ -11738,41 +11749,55 @@ export class Session {
          const attachments = await this.queuedAttachments(msg);
          const messageId = msg.messageId ?? uuidv4();
          const serverId = this.serverId ?? "self";
@@ -22594,7 +22847,7 @@ index 77a01afb8..820b89092 100644
          queuedReceipt = receipt;
          notificationRegistered = Boolean(notification);
          void receipt.dispatched.catch(async (error) => {
-@@ -12011,9 +12035,7 @@ export class Session {
+@@ -12011,9 +12036,7 @@ export class Session {
        });
      } catch (error) {
        if (sourceSignal.aborted) return;
@@ -22605,7 +22858,7 @@ index 77a01afb8..820b89092 100644
        if (!isAbort) {
          const message = errorToFriendlyMessage(error);
          this.sessionLogger.error({ err: error, agentId }, "wait_for_finish_request failed");
-@@ -12504,3 +12526,16 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
+@@ -12504,3 +12527,16 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
    }
    return unique;
  }
@@ -23440,6 +23693,79 @@ index 211bcf145..f202256b6 100644
      const runGitCommand = vi.fn(async (args: string[], runOptions?: { cwd?: string }) => {
        if (args[0] === "rev-parse" && args.includes("--git-common-dir")) {
          return { stdout: `${GIT_DIR}\n`, stderr: "", truncated: false, exitCode: 0, signal: null };
+diff --git a/packages/server/src/server/worktree-session.ts b/packages/server/src/server/worktree-session.ts
+index 7deb43e02..67005b2bf 100644
+--- a/packages/server/src/server/worktree-session.ts
++++ b/packages/server/src/server/worktree-session.ts
+@@ -2,6 +2,7 @@ import { commandRunHook } from "./command-run-hook.js";
+ import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+ import type { Logger } from "pino";
+ import { basename } from "node:path";
++import { setTimeout as delay } from "node:timers/promises";
+ import {
+   type FirstAgentContext,
+   type SessionInboundMessage,
+@@ -366,7 +367,11 @@ export async function createPaseoWorktreeWorkflow(
+     return createdWorktree;
+   }
+ 
+-  setTimeout(() => {
++  const runSetup = async (signal: AbortSignal) => {
++    // Register before yielding so archive can stop a setup that has not started yet.
++    await delay(0);
++    if (signal.aborted) return;
++
+     if (input.firstAgentContext) {
+       dependencies.autoNameWorkspaceBranchForFirstAgent({
+         workspace,
+@@ -379,27 +384,26 @@ export async function createPaseoWorktreeWorkflow(
+         "Failed to warm workspace git data after creating worktree",
+       );
+     });
+-    const runSetup = (signal: AbortSignal) =>
+-      runWorktreeSetupInBackground(
+-        dependencies,
+-        {
+-          requestCwd: input.cwd,
+-          repoRoot: createdWorktree.repoRoot,
+-          workspaceId: workspace.workspaceId,
+-          worktree: createdWorktree.worktree,
+-          shouldBootstrap: createdWorktree.created,
+-          slug,
+-          worktreePath: createdWorktree.worktree.worktreePath,
+-          workspaceCwd: workspace.cwd,
+-        },
+-        signal,
+-      );
+-    if (dependencies.startWorkspaceSetup) {
+-      dependencies.startWorkspaceSetup(workspace.workspaceId, runSetup);
+-    } else {
+-      void runSetup(new AbortController().signal);
+-    }
+-  }, 0);
++    await runWorktreeSetupInBackground(
++      dependencies,
++      {
++        requestCwd: input.cwd,
++        repoRoot: createdWorktree.repoRoot,
++        workspaceId: workspace.workspaceId,
++        worktree: createdWorktree.worktree,
++        shouldBootstrap: createdWorktree.created,
++        slug,
++        worktreePath: createdWorktree.worktree.worktreePath,
++        workspaceCwd: workspace.cwd,
++      },
++      signal,
++    );
++  };
++  if (dependencies.startWorkspaceSetup) {
++    dependencies.startWorkspaceSetup(workspace.workspaceId, runSetup);
++  } else {
++    void runSetup(new AbortController().signal);
++  }
+ 
+   return createdWorktree;
+ }
 diff --git a/packages/server/src/terminal/terminal-session-controller.ts b/packages/server/src/terminal/terminal-session-controller.ts
 index b49ccfee2..6f8de830f 100644
 --- a/packages/server/src/terminal/terminal-session-controller.ts
