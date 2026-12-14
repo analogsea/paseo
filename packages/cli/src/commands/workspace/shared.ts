@@ -52,6 +52,7 @@ export function toWorkspaceRow(workspace: WorkspaceDescriptorPayload): Workspace
   else if (workspace.workspaceKind === "local_checkout") kind = "local_checkout";
   return {
     descriptor: workspace,
+    status: workspace.status,
     workspaceId: workspace.id,
     project: workspace.projectDisplayName,
     name: workspace.name,

@@ -119,7 +119,7 @@ function createServer(
     setAgentAttentionCallback: vi.fn(),
     getAgent: vi.fn(() => ({ workspaceId: WORKSPACE_ID, pendingPermissions: new Map() })),
     getLastAssistantMessage: vi.fn(async () => null),
-    getNotificationPreview: vi.fn(() => undefined),
+    getNotificationPreview: vi.fn(async () => undefined),
     getMetricsSnapshot: vi.fn(() => ({
       total: 0,
       byLifecycle: {},
@@ -144,7 +144,11 @@ function createServer(
     createStub<pino.Logger>(logger),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    asAgentStorage({onRecordChange: () => () => {},  get: vi.fn(async () => agentStorageRecord), ...agentStorageOverrides }),
+    asAgentStorage({
+      onRecordChange: () => () => {},
+      get: vi.fn(async () => agentStorageRecord),
+      ...agentStorageOverrides,
+    }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
@@ -960,7 +964,7 @@ it("shutdown prevents an attention send paused after snapshot persistence", asyn
   });
   const publication = asInternals<WebSocketServerInternals>(server).broadcastAgentAttention.call(
     server,
-    { agentId: "agent-1", reason: "finished" },
+    { agentId: "agent-1", reason: "finished", finishedTurnId: "completed-turn" },
   );
   await started;
   try {
@@ -1042,7 +1046,7 @@ it("shutdown waits for an already launched attention send to acknowledge cancell
   });
   const publication = asInternals<WebSocketServerInternals>(server).broadcastAgentAttention.call(
     server,
-    { agentId: "agent-1", reason: "finished" },
+    { agentId: "agent-1", reason: "finished", finishedTurnId: "completed-turn" },
   );
   await started;
   let closed = false;

@@ -383,7 +383,15 @@ async function archiveByScopeWithPriority(
       if (target.backing !== null) {
         const removal = await maybeRemoveDirectory(
           dependencies,
-          { requestId: request.requestId, checkpoint, force: request.guard ? request.guard.force === true : request.force ?? false, protectChanges: !!request.guard && !request.guard.force, onlyIfEmpty: request.onlyIfEmpty },
+          {
+            requestId: request.requestId,
+            checkpoint,
+            force: request.guard
+              ? request.guard.force === true
+              : (request.force ?? request.onlyIfEmpty ?? false),
+            protectChanges: !!request.guard && !request.guard.force,
+            onlyIfEmpty: request.onlyIfEmpty,
+          },
           target,
           archivedWorkspaceIds,
         );
@@ -695,7 +703,13 @@ async function archiveTargetRecords(
 
 async function maybeRemoveDirectory(
   dependencies: ArchiveDependencies,
-  request: { requestId:string; force:boolean; protectChanges: boolean; checkpoint: () => void; onlyIfEmpty?: boolean },
+  request: {
+    requestId: string;
+    force: boolean;
+    protectChanges: boolean;
+    checkpoint: () => void;
+    onlyIfEmpty?: boolean;
+  },
   target: ArchiveTarget,
   archivedWorkspaceIds: string[],
 ): Promise<{
@@ -798,43 +812,43 @@ async function maybeRemoveDirectory(
       return { removedDirectory: false };
     }
 
-  // Last chance to keep the directory. Teardown commands already ran, so a cancel here restores
-  // a workspace whose teardown hooks fired; that beats deleting what the user asked to keep.
-  request.checkpoint();
-  try {
-    if (request.protectChanges) await assertWorktreeChangesPublished(backing.path);
+    // Last chance to keep the directory. Teardown commands already ran, so a cancel here restores
+    // a workspace whose teardown hooks fired; that beats deleting what the user asked to keep.
     request.checkpoint();
-    await deletePaseoWorktree({
-      cwd: backing.mainRepoRoot,
-      worktreePath: backing.path,
-      teardownCwds: [],
-      worktreesRoot: backing.paseoWorktreesRoot ?? undefined,
-      paseoHome: dependencies.paseoHome,
-      worktreesBaseRoot: dependencies.paseoWorktreesBaseRoot,
-      registryProven: backing.registryProven,
-      worktreeManagers: dependencies.worktreeManagers,
-      worktreeManagerPluginId: backing.worktreeManagerPluginId,
-      removeReason: "archive",
-      force: request.force,
-      untrusted: untrustedBacking,
-    });
-    dependencies.workspaceGitService.invalidateWorktrees();
-    dependencies.github.invalidate({ cwd: backing.path });
-    return { removedDirectory: true };
-  } catch (error) {
-    if (error instanceof WorkspaceArchiveCanceledError) throw error;
-    dependencies.sessionLogger?.warn(
-      { err: error, targetPath: backing.path, requestId: request.requestId },
-      "Worktree disk removal failed during archive; workspace already archived",
-    );
-    return {
-      removedDirectory: false,
-      directoryLeftBehind: {
-        path: backing.path,
-        reason: error instanceof Error ? error.message : String(error),
-      },
-    };
-  }
+    try {
+      if (request.protectChanges) await assertWorktreeChangesPublished(backing.path);
+      request.checkpoint();
+      await deletePaseoWorktree({
+        cwd: backing.mainRepoRoot,
+        worktreePath: backing.path,
+        teardownCwds: [],
+        worktreesRoot: backing.paseoWorktreesRoot ?? undefined,
+        paseoHome: dependencies.paseoHome,
+        worktreesBaseRoot: dependencies.paseoWorktreesBaseRoot,
+        registryProven: backing.registryProven,
+        worktreeManagers: dependencies.worktreeManagers,
+        worktreeManagerPluginId: backing.worktreeManagerPluginId,
+        removeReason: "archive",
+        force: request.force,
+        untrusted: untrustedBacking,
+      });
+      dependencies.workspaceGitService.invalidateWorktrees();
+      dependencies.github.invalidate({ cwd: backing.path });
+      return { removedDirectory: true };
+    } catch (error) {
+      if (error instanceof WorkspaceArchiveCanceledError) throw error;
+      dependencies.sessionLogger?.warn(
+        { err: error, targetPath: backing.path, requestId: request.requestId },
+        "Worktree disk removal failed during archive; workspace already archived",
+      );
+      return {
+        removedDirectory: false,
+        directoryLeftBehind: {
+          path: backing.path,
+          reason: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
   });
 }
 

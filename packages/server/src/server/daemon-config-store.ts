@@ -34,6 +34,8 @@ type ProviderOverride = import("./agent/provider-launch-config.js").ProviderOver
 interface SupportedMutableConfigPatch {
   relay?: { enabled?: boolean; requireProtectedSecurity?: boolean; keepAwake?: boolean };
   agentTools?: { enabled?: boolean };
+  tools?: MutableDaemonConfigPatch["tools"];
+  mcp?: MutableDaemonConfigPatch["mcp"];
   usage?: { enabled: boolean };
   // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
   browserTools?: { enabled?: boolean };
@@ -294,6 +296,13 @@ const RELOADABLE_PATHS = [
   "daemon.relay.requireProtectedSecurity",
   "daemon.relay.keepAwake",
   "daemon.agentTools.enabled",
+  "daemon.mcp.injectIntoAgents",
+  "daemon.mcp.enabled",
+  "daemon.tools.enabled",
+  "daemon.tools.groups.orchestration",
+  "daemon.tools.groups.schedules",
+  "daemon.tools.groups.changeRequests",
+  "daemon.tools.groups.browser",
   "daemon.usage.enabled",
   "daemon.browserTools.enabled",
   "daemon.hostnames",
@@ -323,6 +332,13 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.relay.requireProtectedSecurity", "relay.requireProtectedSecurity"],
   ["daemon.relay.keepAwake", "relay.keepAwake"],
   ["daemon.agentTools.enabled", "agentTools.enabled"],
+  ["daemon.mcp.injectIntoAgents", "mcp.injectIntoAgents"],
+  ["daemon.mcp.enabled", "mcp.enabled"],
+  ["daemon.tools.enabled", "tools.enabled"],
+  ["daemon.tools.groups.orchestration", "tools.groups.orchestration"],
+  ["daemon.tools.groups.schedules", "tools.groups.schedules"],
+  ["daemon.tools.groups.changeRequests", "tools.groups.changeRequests"],
+  ["daemon.tools.groups.browser", "tools.groups.browser"],
   ["daemon.usage.enabled", "usage.enabled"],
   ["daemon.browserTools.enabled", "browserTools.enabled"],
   ["daemon.hostnames", "hostnames"],
@@ -436,19 +452,25 @@ function mergePatchedToolGroups(
 function syncToolsConfigOnMerged(
   merged: MutableDaemonConfig,
   current: MutableDaemonConfig,
-  patch: Pick<SupportedMutableConfigPatch, "tools" | "mcp" | "browserTools">,
+  patch: Pick<SupportedMutableConfigPatch, "tools" | "mcp" | "browserTools" | "agentTools">,
 ): void {
   const hasToolsChange =
+    patch.agentTools?.enabled !== undefined ||
     patch.tools !== undefined ||
     patch.mcp?.injectIntoAgents !== undefined ||
     patch.browserTools?.enabled !== undefined;
   if (!hasToolsChange) return;
   const currentTools = resolveDaemonToolsFromMutableConfig(current);
   const nextTools = {
-    enabled: patch.tools?.enabled ?? patch.mcp?.injectIntoAgents ?? currentTools.enabled,
+    enabled:
+      patch.agentTools?.enabled ??
+      patch.tools?.enabled ??
+      patch.mcp?.injectIntoAgents ??
+      currentTools.enabled,
     groups: mergePatchedToolGroups(currentTools.groups, patch),
   };
   merged.tools = nextTools;
+  merged.agentTools = { enabled: nextTools.enabled };
   // COMPAT(legacyToolsConfig): added in v0.18.2, keep legacy wire fields synced for older clients.
   merged.mcp = { ...merged.mcp, injectIntoAgents: nextTools.enabled };
   merged.browserTools = { ...merged.browserTools, enabled: nextTools.groups.browser };
@@ -456,7 +478,7 @@ function syncToolsConfigOnMerged(
 
 function mergeToolsDaemonPatch(
   next: NonNullable<PersistedConfig["daemon"]>,
-  patch: Pick<SupportedMutableConfigPatch, "tools" | "mcp" | "browserTools">,
+  patch: Pick<SupportedMutableConfigPatch, "tools" | "mcp" | "browserTools" | "agentTools">,
 ): void {
   if (patch.tools !== undefined) {
     next.tools = {
@@ -507,6 +529,8 @@ function pickToolsPatch(
 
 function pickToolPatch(patch: MutableDaemonConfigPatch) {
   return {
+    ...pickToolsPatch(patch.tools),
+    ...(patch.mcp ? { mcp: patch.mcp } : {}),
     ...(patch.agentTools?.enabled !== undefined
       ? { agentTools: { enabled: patch.agentTools.enabled } }
       : {}),
@@ -1306,6 +1330,10 @@ function mergeMutableAgentPatch(
   return Object.keys(next).length > 0 ? (next as PersistedConfig["agents"]) : undefined;
 }
 
+function resolveAgentToolsEnabled(patch: Omit<SupportedMutableConfigPatch, "removeProviders">) {
+  return patch.agentTools?.enabled ?? patch.tools?.enabled ?? patch.mcp?.injectIntoAgents;
+}
+
 function mergeMutableDaemonPatch(
   persistedDaemon: PersistedConfig["daemon"],
   patch: Omit<SupportedMutableConfigPatch, "removeProviders">,
@@ -1321,8 +1349,11 @@ function mergeMutableDaemonPatch(
   if (patch.relay?.keepAwake !== undefined) {
     next.relay = { ...next.relay, keepAwake: patch.relay.keepAwake };
   }
-  if (patch.agentTools?.enabled !== undefined) {
-    next.agentTools = { ...next.agentTools, enabled: patch.agentTools.enabled };
+  mergeToolsDaemonPatch(next, patch);
+  const enabled = resolveAgentToolsEnabled(patch);
+  if (enabled !== undefined) {
+    next.agentTools = { ...next.agentTools, enabled };
+    next.tools = { ...next.tools, enabled };
   }
   if (patch.usage) next.usage = patch.usage;
   if (patch.autoArchiveAfterMerge !== undefined) {

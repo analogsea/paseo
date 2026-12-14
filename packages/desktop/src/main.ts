@@ -1263,7 +1263,8 @@ async function bootstrap(): Promise<void> {
   });
   ensureNotificationCenterRegistration();
   registerDaemonManager(DESKTOP_INSTALLATION, {
-    attachments:desktopAttachments, quitForRelaunch: () => quitLifecycle.quitForRelaunch(),
+    attachments: desktopAttachments,
+    quitForRelaunch: () => quitLifecycle.quitForRelaunch(),
   });
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerDialogHandlers();

@@ -1,3 +1,4 @@
+import { WorkspaceNotificationsSchema } from "@getpaseo/protocol/messages";
 import { posix, win32 } from "node:path";
 import { isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import {
@@ -22,6 +23,7 @@ import { agentQueryMatchClass, matchesAgentSnapshotFilters } from "./directory.j
 import { AgentStatusEnum } from "./mcp-shared.js";
 
 export const WorkspaceDiscoveryItemSchema = z.object({
+  notifications: WorkspaceNotificationsSchema.optional(),
   workspaceId: z.string(),
   projectId: z.string(),
   project: z.string(),
@@ -83,6 +85,7 @@ export function toWorkspaceMcpListItem(
   const hasMetadata = Boolean(workspace.metadata && Object.keys(workspace.metadata).length > 0);
   return {
     workspaceId: workspace.id,
+    notifications: workspace.notifications ?? "on",
     projectId: workspace.projectId,
     project: workspace.projectDisplayName,
     name: workspace.name,

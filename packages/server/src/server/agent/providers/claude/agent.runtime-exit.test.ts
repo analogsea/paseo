@@ -54,13 +54,17 @@ function createQueryMock(events: unknown[], options: QueryMockOptions = {}): Que
   } as Query;
 }
 
-function createAcknowledgingQuery(prompt: ClaudeQueryInput["prompt"], events: unknown[]): Query {
+function createAcknowledgingQuery(
+  prompt: ClaudeQueryInput["prompt"],
+  events: unknown[],
+  options: QueryMockOptions = {},
+): Query {
   if (typeof prompt === "string") throw new Error("Expected a streaming prompt");
   const submitted = prompt[Symbol.asyncIterator]().next();
-  const query = createQueryMock([
-    { ...(events[0] as object), claude_code_version: "2.1.310" },
-    ...events.slice(1),
-  ]);
+  const query = createQueryMock(
+    [{ ...(events[0] as object), claude_code_version: "2.1.310" }, ...events.slice(1)],
+    options,
+  );
   const nextEvent = query.next.bind(query);
   let acknowledged = false;
   query.next = async () => {
@@ -406,7 +410,9 @@ describe("Claude runtime exit", () => {
     let capturedOptions: Options | undefined;
     const queryFactory = vi.fn(({ options, prompt }: ClaudeQueryInput) => {
       capturedOptions = options;
-      return createAcknowledgingQuery(prompt, BACKGROUND_SHELL_TURN_EVENTS);
+      return createAcknowledgingQuery(prompt, BACKGROUND_SHELL_TURN_EVENTS, {
+        tail: new Promise(() => {}),
+      });
     });
     const child = createChildProcessStub();
     vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);

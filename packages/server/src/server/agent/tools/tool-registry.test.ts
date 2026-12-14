@@ -1,7 +1,7 @@
 import { DAEMON_PERMISSIONS } from "@getpaseo/protocol/messages";
 import pino from "pino";
 import { describe, expect, test } from "vitest";
-import { createAgentMcpServer } from "../mcp-server.js";
+
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
@@ -157,7 +157,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     });
   });
 
-  test("filters built-in groups consistently in both native catalog and MCP server adapter", async () => {
+  test("filters every built-in group in the native catalog", () => {
     const deps = createMinimalDeps({
       callerAgentId: "agent-1",
       toolsConfig: {
@@ -171,12 +171,9 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       },
     });
     const catalog = createPaseoToolCatalog(deps);
-    const mcpServer = await createAgentMcpServer(deps);
-    const mcpRegisteredNames = Object.keys(
-      (mcpServer as unknown as { _registeredTools: Record<string, unknown> })._registeredTools,
-    ).sort();
-
-    expect([...catalog.tools.keys()].sort()).toEqual(mcpRegisteredNames);
+    for (const tool of catalog.tools.values()) {
+      expect(["schedules", "plugin"]).toContain(tool.group);
+    }
     expect(catalog.getTool("list_agents")).toBeUndefined();
     expect(catalog.getTool("subscribe_change_request")).toBeUndefined();
     expect(catalog.getTool("browser_list_tabs")).toBeUndefined();

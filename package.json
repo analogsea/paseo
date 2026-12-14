@@ -33,7 +33,8 @@
     "packages/relay",
     "packages/website",
     "packages/desktop",
-    "packages/cli"
+    "packages/cli",
+    "packages/workflows"
   ],
   "scripts": {
     "dev": "npm run dev:server",
@@ -67,6 +68,7 @@
     "build:server": "npm run build:server-deps && npm run build --workspace=@getpaseo/server && npm run build --workspace=@getpaseo/cli",
     "build:server:clean": "npm run build:server-deps:clean && npm run build:clean --workspace=@getpaseo/server && npm run build:clean --workspace=@getpaseo/cli",
     "build:daemon-web-ui": "node scripts/build-daemon-web-ui.mjs",
+    "build:app-test-deps": "npm run build:app-deps && npm exec --offline --workspace=@getpaseo/app -- playwright install --only-shell chromium",
     "build:app-deps": "npm run build:highlight && npm run build:client && npm run build:plugin && npm run build --workspace=@getpaseo/expo-two-way-audio",
     "build:app-deps:clean": "npm run build:highlight:clean && npm run build:client:clean && npm run build:plugin:clean && npm run build --workspace=@getpaseo/expo-two-way-audio",
     "watch:protocol": "npm run watch --workspace=@getpaseo/protocol",
@@ -128,7 +130,13 @@
     "release:reconcile": "node scripts/reconcile-release.mjs",
     "qa:web": "node scripts/qa-web.mjs",
     "probe": "playwright test -c packages/app/e2e/probe/playwright.probe.config.ts",
-    "desktop:sandbox": "node packages/desktop/scripts/desktop-sandbox.mjs"
+    "desktop:sandbox": "node packages/desktop/scripts/desktop-sandbox.mjs",
+    "build:workflows": "npm run build --workspace=@getpaseo/workflows",
+    "build:workflows:clean": "npm run build:clean --workspace=@getpaseo/workflows",
+    "gpui:install": "node scripts/gpui.mjs install",
+    "gpui:bundle": "node scripts/gpui.mjs bundle",
+    "build:gpui": "node scripts/gpui.mjs build",
+    "dev:gpui": "node scripts/gpui.mjs run"
   },
   "devDependencies": {
     "@types/ws": "^8.18.2",
@@ -146,6 +154,7 @@
     "jsdom": "31.0.1",
     "knip": "^6.49.0",
     "lefthook": "^2.2.4",
+    "lockfile-lint": "5.1.1",
     "opentype.js": "2.0.0",
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",
@@ -191,7 +200,7 @@
     "esbuild@0.28.2": true,
     "fsevents@2.3.3": true,
     "lefthook@2.2.4": true,
-    "node-pty@1.1.0": true,
+    "node-pty@1.2.0-beta.15": true,
     "protobufjs@7.6.6": true,
     "unrs-resolver@1.12.2": true,
     "workerd@1.20261123.1": true,

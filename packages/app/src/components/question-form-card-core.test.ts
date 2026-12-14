@@ -212,7 +212,6 @@ describe("question form card core", () => {
     expect(answers["Roll it out?"]).toBe("Not yet");
   });
 
-
   test("draws a preview as an image only when it is one Markdown image", () => {
     expect(parseImageOnlyPreview("![Blue](mockups/blue.png)")).toBe("![Blue](mockups/blue.png)");
     expect(parseImageOnlyPreview("\n  ![](https://example.com/a.png)  \n")).toBe(

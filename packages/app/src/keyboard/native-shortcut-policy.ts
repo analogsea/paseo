@@ -1,19 +1,15 @@
 import { usesDesktopBindings } from "./internal/conventions";
-import type { KeyboardFocusScope } from "@/keyboard/actions";
-import {
-  type ChordState,
-  type KeyboardShortcutInput,
-  matchesKeyboardShortcutContext,
-  type ParsedShortcutBinding,
-} from "@/keyboard/keyboard-shortcuts";
+import type { KeyboardFocusScope, KeyboardShortcutInput } from "./internal/key-event";
+import type { RegistryChordState, EffectiveKeybinding } from "./internal/keybinding-registry";
+import { rankWhen } from "./internal/when";
 import type { KeyCombo } from "@/keyboard/shortcut-string";
 
 /**
  * Native code decides synchronously, inside the platform key dispatch, whether a
  * hardware key belongs to Paseo. It cannot ask JS, so JS publishes the combos
  * that can match right now, split by whether a text input has focus. Native
- * mirrors `matchesCombo` in keyboard-shortcuts.ts against these entries; JS
- * still makes the final match with `resolveKeyboardShortcut`.
+ * mirrors `matchesCombo` in key-event.ts against these entries; JS
+ * still makes the final match with `dispatchKeyDown`.
  */
 export interface NativeShortcutCombo {
   /** DOM `code`, or `Digit` for any of Digit1-9 and Numpad1-9. */
@@ -66,7 +62,7 @@ function hasCommandModifier(combo: NativeShortcutCombo): boolean {
 
 function toNativeCombo(
   combo: KeyCombo,
-  binding: ParsedShortcutBinding,
+  binding: EffectiveKeybinding,
   isMac: boolean,
   typing: boolean,
 ): NativeShortcutCombo {
@@ -116,13 +112,14 @@ function addCombo(target: Map<string, NativeShortcutCombo>, combo: NativeShortcu
 /**
  * Splits the bindings that can match at the current chord step into the two
  * sets native checks. A binding lands in `always` when web's own context rule
- * (`matchesKeyboardShortcutContext`) accepts it with focus in the current
+ * (`rankWhen`) accepts it with focus in the current
  * typing scope; otherwise in `whenNotTyping` when web accepts it with focus
  * outside any text input.
  */
 export function buildNativeShortcutPolicy(input: {
-  bindings: readonly ParsedShortcutBinding[];
-  chordState?: ChordState;
+  bindings: readonly EffectiveKeybinding[];
+  chordState?: RegistryChordState;
+  activeScopes?: readonly string[];
   isMac: boolean;
   commandCenterOpen: boolean;
   typingScope: NativeTypingScope;
@@ -139,20 +136,16 @@ export function buildNativeShortcutPolicy(input: {
   const idleContext = contextFor(false);
 
   const step = input.chordState?.step ?? 0;
-  const candidates =
-    step > 0 && input.chordState
-      ? input.chordState.candidateIndices
-      : bindings.map((_, index) => index);
-
+  const candidates = step > 0 ? new Set(input.chordState?.candidateIds) : null;
   const always = new Map<string, NativeShortcutCombo>();
   const whenNotTyping = new Map<string, NativeShortcutCombo>();
-  for (const index of candidates) {
-    const binding = bindings[index];
-    const combo = binding?.parsedChord[step];
-    if (!binding || !combo) continue;
-    if (matchesKeyboardShortcutContext(binding.when, typingContext)) {
+  for (const binding of bindings) {
+    if (candidates && !candidates.has(binding.id)) continue;
+    const combo = binding.parsedChord[step];
+    if (!combo) continue;
+    if (rankWhen(binding.when, typingContext, input.activeScopes ?? []) !== null) {
       addCombo(always, toNativeCombo(combo, binding, isMac, true));
-    } else if (matchesKeyboardShortcutContext(binding.when, idleContext)) {
+    } else if (rankWhen(binding.when, idleContext, input.activeScopes ?? []) !== null) {
       addCombo(whenNotTyping, toNativeCombo(combo, binding, isMac, false));
     }
   }

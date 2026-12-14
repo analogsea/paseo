@@ -460,8 +460,6 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     agentMessages: options.agentMessages ?? createAgentMessageDeliveryStub(),
     agentQueue: options.agentQueue,
     browserToolsBroker: options.browserToolsBroker,
-    messageReceipts: createMessageReceiptsStub(),
-    agentMessages: createAgentMessageDeliveryStub(),
     creationService: createTestCreationService(),
     clientId: options.clientId ?? "test-client",
     onMessage: (message) => messages.push(message),

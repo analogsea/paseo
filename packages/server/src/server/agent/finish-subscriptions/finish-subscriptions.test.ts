@@ -131,8 +131,9 @@ class Delivery implements FinishMessages {
       dispatched: acknowledgment.promise,
     };
   }
+  pendingDispatch?: Promise<unknown>;
   dispatchOf() {
-    return undefined;
+    return this.pendingDispatch;
   }
   hasPending() {
     return false;
@@ -155,6 +156,7 @@ async function scenario(
   retryDelayMs = 1,
   followLimitMs?: number,
   surface: FinishNotificationSurface = { native: true },
+  pendingDispatch?: Promise<unknown>,
 ) {
   const home = directory ?? (await mkdtemp(join(tmpdir(), "finish-recovery-")));
   if (!directory) homes.push(home);
@@ -171,6 +173,7 @@ async function scenario(
   };
   const observation = new Observation();
   const delivery = new Delivery();
+  delivery.pendingDispatch = pendingDispatch;
   let active = true;
   const service = createFinishSubscriptions({
     store,
@@ -250,6 +253,32 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   const restarted = await scenario(first.home);
   expect(restarted.observation.waits).toHaveLength(0);
 });
+
+test.each([false, true])(
+  "a retried queued message owns one finish decision (restart %s)",
+  async (restart) => {
+    const first = await scenario();
+    const request = { ...intent, messageId: "retry" };
+    const original = await first.service.register(request, true);
+    const dispatched = deferred<"steered">();
+    if (restart) await first.service.close();
+    const state = restart
+      ? await scenario(first.home, 0, 1, undefined, undefined, dispatched.promise)
+      : first;
+    await state.service.register(request, true);
+    const conflict = await state.service.register(request, true);
+    await conflict.reject();
+    expect(await state.store.list()).toHaveLength(1);
+    if (restart) dispatched.resolve("steered");
+    else original.accept();
+    await until(() => state.observation.waits.length === 1);
+    state.observation.waits[0]!.result.resolve(outcome());
+    await until(() => state.delivery.prompts.length === 1);
+    state.delivery.acknowledgments[0]!.resolve("steered");
+    await expectSettled(state);
+    expect(state.delivery.prompts).toHaveLength(1);
+  },
+);
 
 test("restart coalesces predecessor and queued candidate into one settled notification", async () => {
   const first = await scenario();
@@ -2246,7 +2275,7 @@ describe("finish notification guidance", () => {
         reason: "finished",
         lastAssistantMessage: "a".repeat(4001),
       }),
-      formatFinishNotificationBody({ ...child, surface, reason: "is still working" }),
+      formatFinishNotificationBody({ ...child, surface, reason: "finished", followLimit: true }),
     ];
     for (const [index, hint] of hints.entries()) expect(notices[index]).toContain(hint);
   });

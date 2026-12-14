@@ -37,6 +37,8 @@ const AppPreferencesSchema = z.strictObject({
     changeRequest: z.boolean(),
     services: z.boolean(),
     labels: z.boolean(),
+    waitingCount: z.boolean().default(true),
+    heartbeats: z.boolean().default(true),
   }),
   sidebarChecksDisplay: z.enum(["iconAndText", "icon", "none"]),
   sidebarNavItems: z.array(z.strictObject({ key: safeIdentifier, visible: z.boolean() })).max(100),

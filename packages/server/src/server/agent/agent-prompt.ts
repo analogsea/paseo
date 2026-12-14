@@ -1,4 +1,10 @@
 import {
+  hasHeldMessages,
+  holdMessage,
+  type HeldDispatchResult,
+  type HeldMessageOutcome,
+} from "./held-messages.js";
+import {
   prepareAgentMessage,
   type AgentMessageDelivery,
   type AgentPromptSource,
@@ -26,11 +32,20 @@ export type AgentRunController = Pick<
   | "replaceAgentRun"
   | "steerOrDeferBehindActiveTurn"
   | "streamAgent"
+  | "subscribe"
+  | "waitForAgentRunStart"
 > & {
   reloadAgentSession(agentId: string): Promise<unknown>;
 };
 
-export class AgentTurnBusyError extends Error {}
+export class AgentTurnBusyError extends Error {
+  constructor(
+    message: string,
+    readonly turnId?: string,
+  ) {
+    super(message);
+  }
+}
 
 /** The turn a steer targeted ended or changed before the provider took the steer. */
 export class AgentTurnChangedError extends Error {}
@@ -42,11 +57,15 @@ export interface StartAgentRunOptions {
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
   skipPluginReload?: boolean;
+  holdIfBusy?: boolean;
   admit?: () => boolean;
   /** Called after selecting the run, before consuming its events. */
-  onDispatch?: (disposition: PromptDispatchDisposition) => void;
+  onDispatch?: (
+    disposition: PromptDispatchDisposition | "queued" | "deferred",
+    held?: Promise<HeldMessageOutcome>,
+  ) => void;
   replaceRunning?: boolean;
-  activeTurnBehavior?: ActiveTurnBehavior;
+  activeTurnBehavior?: import("@getpaseo/protocol/messages").AgentSendBehavior;
   runOptions?: AgentRunOptions;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
@@ -88,20 +107,25 @@ export type PromptDispatchResult =
   | { disposition: "turn_started"; started: Promise<void> }
   | { disposition: Exclude<PromptDispatchDisposition, "turn_started"> };
 
-async function steerOrReplaceActiveRun(
+type RunResult =
+  | PromptDispatchResult
+  | {
+      disposition: "deferred" | "queued";
+      held: Promise<HeldMessageOutcome>;
+      withdrawHeld(): boolean;
+    };
+type SteerDispatch =
+  | { kind: "steered" }
+  /** No turn to steer into, so start one. Background work alone is not a turn to interrupt. */
+  | { kind: "start" }
+  | { kind: "defer"; turnId: string };
+
+async function steerActiveRun(
   agentManager: AgentRunController,
   agentId: string,
   prompt: AgentPromptInput,
   options: StartAgentRunOptions | undefined,
-  promptStart: ForegroundPromptStart,
-): Promise<
-  | { disposition: "steered" }
-  | {
-      disposition: "turn_started";
-      iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
-    }
-  | null
-> {
+): Promise<SteerDispatch | null> {
   if (options?.activeTurnBehavior !== "steer") {
     return null;
   }
@@ -119,18 +143,14 @@ async function steerOrReplaceActiveRun(
           ...(options.replaceRunning === false ? { allowReplace: false } : {}),
         }
       : undefined;
-  const result = await agentManager.steerOrDeferBehindActiveTurn(
-    agentId,
-    prompt,
-    steerOptions,
-  );
+  const result = await agentManager.steerOrDeferBehindActiveTurn(agentId, prompt, steerOptions);
   if (result.status === "steered") {
-    return { disposition: "steered" };
+    return { kind: "steered" };
   }
   if (result.status === "busy") {
-    throw new AgentTurnBusyError(`Agent ${agentId} is running`);
+    return { kind: "defer", turnId: result.turnId };
   }
-  return null;
+  return { kind: "start" };
 }
 
 async function startOrReplaceRun(
@@ -171,30 +191,65 @@ async function startAgentRunWithPluginRecovery(
   logger: Logger,
   options: StartAgentRunOptions | undefined,
   promptStart: ForegroundPromptStart,
-): Promise<PromptDispatchResult> {
+): Promise<RunResult> {
   if (options?.skipPluginReload) {
-    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
+    return await dispatchWithStartRetry(
+      agentManager,
+      agentId,
+      prompt,
+      logger,
+      options,
+      promptStart,
+    );
   }
   try {
     await agentManager.reloadStalePluginSession(agentId);
-    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
+    return await dispatchWithStartRetry(
+      agentManager,
+      agentId,
+      prompt,
+      logger,
+      options,
+      promptStart,
+    );
   } catch (error) {
     if (!isStaleProviderSessionError(error)) throw error;
     logger.info({ agentId, err: error }, "Provider session went stale; reopening from persistence");
     // The live session belongs to a retired plugin runtime. Reload swaps in a
     // fresh session on the current runtime while preserving history and labels.
     await agentManager.reloadAgentSession(agentId);
-    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
+    return await dispatchWithStartRetry(
+      agentManager,
+      agentId,
+      prompt,
+      logger,
+      options,
+      promptStart,
+    );
   }
 }
 
+export function startAgentRun(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options: StartAgentRunOptions & { idleOnly: true; activeTurnBehavior?: never },
+): Promise<PromptDispatchResult>;
+export function startAgentRun(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options?: StartAgentRunOptions,
+): Promise<RunResult>;
 export async function startAgentRun(
   agentManager: AgentRunController,
   agentId: string,
   prompt: AgentPromptInput,
   logger: Logger,
   options?: StartAgentRunOptions,
-): Promise<PromptDispatchResult> {
+): Promise<RunResult> {
   const snapshot = agentManager.getAgent(agentId);
   logger.trace(
     {
@@ -244,33 +299,140 @@ export async function startAgentRun(
   }
 }
 
-async function startAgentRunInner(
+async function dispatchWithStartRetry(
   agentManager: AgentRunController,
   agentId: string,
   prompt: AgentPromptInput,
   logger: Logger,
   options: StartAgentRunOptions | undefined,
   promptStart: ForegroundPromptStart,
-): Promise<PromptDispatchResult> {
-  const snapshot = agentManager.getAgent(agentId);
-  const steered = options?.idleOnly
-    ? null
-    : await steerOrReplaceActiveRun(agentManager, agentId, prompt, options, promptStart);
+): Promise<RunResult> {
+  try {
+    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
+  } catch (error) {
+    const waitForActiveTurn =
+      (options?.activeTurnBehavior === "steer" || options?.activeTurnBehavior === "queue") &&
+      !options.idleOnly;
+    if (!waitForActiveTurn || !(error instanceof AgentTurnBusyError) || error.turnId) throw error;
+    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
+  }
+}
+
+async function startAgentRunInner(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options: StartAgentRunOptions = {},
+  promptStart: ForegroundPromptStart,
+): Promise<RunResult> {
   if (
-    options?.idleOnly &&
+    options.idleOnly &&
     agentManager.hasInFlightRun(agentId, {
       ignoreSwitchReservationToken: options.switchReservationToken,
     })
   ) {
     throw new AgentTurnBusyError(`Agent ${agentId} is running`);
   }
-  if (steered?.disposition === "steered") {
-    options?.onDispatch?.("steered");
-    return steered;
+  if (options.activeTurnBehavior === "queue" && shouldQueue(agentManager, agentId)) {
+    return holdBehindActiveTurn(agentManager, agentId, prompt, logger, options, "queued");
   }
-  const { iterator, replaced } = steered
-    ? { iterator: steered.iterator, replaced: true }
-    : await startOrReplaceRun(agentManager, agentId, prompt, options, promptStart);
+  const steer = await trySteering(agentManager, agentId, prompt, options);
+  if (steer?.kind === "steered") {
+    options.onDispatch?.("steered");
+    return { disposition: "steered" };
+  }
+  if (steer?.kind === "defer") {
+    if (options.admit || options.holdIfBusy === false)
+      throw new AgentTurnBusyError(
+        `Agent ${agentId} cannot steer into the active turn`,
+        steer.turnId,
+      );
+    return holdBehindActiveTurn(
+      agentManager,
+      agentId,
+      prompt,
+      logger,
+      options,
+      "deferred",
+      steer.turnId,
+    );
+  }
+  if (steer?.kind === "start" && shouldWaitForHeldMessages(agentManager, agentId, options)) {
+    return holdBehindActiveTurn(agentManager, agentId, prompt, logger, options, "deferred");
+  }
+  const startOptions = steer ? { ...options, replaceRunning: false } : options;
+  const { iterator, replaced } = await startOrReplaceRun(
+    agentManager,
+    agentId,
+    prompt,
+    startOptions,
+    promptStart,
+  );
+  drainStartedRun({
+    agentManager,
+    agentId,
+    prompt,
+    logger,
+    startOptions,
+    promptStart,
+    iterator,
+    replaced,
+  });
+  return { disposition: "turn_started", started: promptStart.started };
+}
+
+function shouldWaitForHeldMessages(
+  agentManager: AgentRunController,
+  agentId: string,
+  options: StartAgentRunOptions | undefined,
+): boolean {
+  // An earlier deferred prompt may be taking the newly available turn. The queue itself
+  // redispatches with an admission callback and must be able to start that run.
+  return !options?.admit && options?.holdIfBusy !== false && hasHeldMessages(agentManager, agentId);
+}
+
+async function trySteering(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  options: StartAgentRunOptions | undefined,
+): Promise<SteerDispatch | null> {
+  if (options?.idleOnly) return null;
+  const steerOptions =
+    options?.activeTurnBehavior === "queue"
+      ? { ...options, activeTurnBehavior: "steer" as const }
+      : options;
+  try {
+    const steer = await steerActiveRun(agentManager, agentId, prompt, steerOptions);
+    if (steer?.kind !== "start" || !agentManager.hasInFlightRun(agentId)) return steer;
+  } catch (error) {
+    if (options?.admit || !(error instanceof AgentTurnChangedError)) throw error;
+  }
+  await agentManager.waitForAgentRunStart(agentId).catch(() => undefined);
+  return await steerActiveRun(agentManager, agentId, prompt, steerOptions);
+}
+
+function drainStartedRun({
+  agentManager,
+  agentId,
+  prompt,
+  logger,
+  startOptions,
+  promptStart,
+  iterator,
+  replaced,
+}: {
+  agentManager: AgentRunController;
+  agentId: string;
+  prompt: AgentPromptInput;
+  logger: Logger;
+  startOptions: StartAgentRunOptions | undefined;
+  promptStart: ForegroundPromptStart;
+  iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
+  replaced: boolean;
+}): void {
+  const snapshot = agentManager.getAgent(agentId);
   logger.trace(
     {
       agentId,
@@ -280,7 +442,7 @@ async function startAgentRunInner(
     },
     "agent.session.start_stream.iterator_returned",
   );
-  options?.onDispatch?.("turn_started");
+  startOptions?.onDispatch?.("turn_started");
   void (async () => {
     try {
       try {
@@ -292,7 +454,13 @@ async function startAgentRunInner(
           "Provider session went stale; reopening from persistence",
         );
         await agentManager.reloadAgentSession(agentId);
-        const retry = await startOrReplaceRun(agentManager, agentId, prompt, options, promptStart);
+        const retry = await startOrReplaceRun(
+          agentManager,
+          agentId,
+          prompt,
+          startOptions,
+          promptStart,
+        );
         await drainAgentRunIterator(retry.iterator);
       }
       logger.trace(
@@ -318,7 +486,58 @@ async function startAgentRunInner(
       promptStart.end();
     }
   })();
-  return { disposition: "turn_started", started: promptStart.started };
+}
+
+function shouldQueue(agentManager: AgentRunController, agentId: string): boolean {
+  const agent = agentManager.getAgent(agentId);
+  return (
+    agentManager.hasInFlightRun(agentId) ||
+    Boolean(agent?.activeTurnId) ||
+    (agent?.pendingPermissions.size ?? 0) > 0 ||
+    hasHeldMessages(agentManager, agentId)
+  );
+}
+
+function holdBehindActiveTurn(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options: StartAgentRunOptions,
+  disposition: "deferred" | "queued",
+  busyTurnId?: string,
+): RunResult {
+  const agent = agentManager.getAgent(agentId);
+  const turnId = busyTurnId ?? agent?.activeForegroundTurnId ?? agent?.activeTurnId ?? null;
+  const { outcome: held, withdraw: withdrawHeld } = holdMessage(
+    agentManager,
+    agentId,
+    {
+      kind: disposition,
+      turnId,
+      messageId: options.runOptions?.clientMessageId,
+      async dispatch(): Promise<HeldDispatchResult> {
+        const result = await startAgentRun(agentManager, agentId, prompt, logger, {
+          ...options,
+          activeTurnBehavior: "steer",
+          onDispatch: undefined,
+          holdIfBusy: false,
+        }).catch((error) => {
+          if (error instanceof AgentTurnBusyError && error.turnId) {
+            return { disposition: "busy" as const, turnId: error.turnId };
+          }
+          throw error;
+        });
+        if (result.disposition === "busy") return { kind: "busy", turnId: result.turnId };
+        if (result.disposition === "turn_started")
+          await waitForAgentRunStartWithTimeout(agentManager, agentId, result.started);
+        return { kind: "settled" };
+      },
+    },
+    logger,
+  );
+  options.onDispatch?.(disposition, held);
+  return { disposition, held, withdrawHeld };
 }
 
 /**
@@ -343,7 +562,7 @@ export interface SendPromptToAgentParams {
   admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
   beforeDispatch?: () => Promise<void>;
-  onDispatch?: StartAgentRunOptions["onDispatch"];
+  onDispatch?: (disposition: PromptDispatchDisposition) => void;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   agentId: string;
@@ -582,18 +801,30 @@ export async function sendPreparedPromptToAgent(
   if (!params.idleOnly && params.admit?.() === false) {
     throw new Error("Queued agent message was withdrawn");
   }
-  return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
-    replaceRunning: params.replaceRunning ?? !params.idleOnly,
-    idleOnly: params.idleOnly,
-    admit: params.admit,
-    onDispatch: params.onDispatch,
-    activeTurnBehavior: params.activeTurnBehavior,
-    clearPendingPermissions: params.clearPendingPermissions,
-    runOptions: params.runOptions,
-    uploadedImages: params.uploadedImages,
-    uploadedImagesByMessageId: params.uploadedImagesByMessageId,
-    publishPromptBeforeTurnStart: params.publishPromptBeforeTurnStart,
-  });
+  const result = await startAgentRun(
+    params.agentManager,
+    params.agentId,
+    params.prompt,
+    params.logger,
+    {
+      holdIfBusy: false,
+      replaceRunning: params.replaceRunning ?? !params.idleOnly,
+      idleOnly: params.idleOnly,
+      admit: params.admit,
+      onDispatch: (disposition) => {
+        if (disposition !== "queued" && disposition !== "deferred")
+          params.onDispatch?.(disposition);
+      },
+      activeTurnBehavior: params.activeTurnBehavior,
+      clearPendingPermissions: params.clearPendingPermissions,
+      runOptions: params.runOptions,
+      uploadedImages: params.uploadedImages,
+      uploadedImagesByMessageId: params.uploadedImagesByMessageId,
+      publishPromptBeforeTurnStart: params.publishPromptBeforeTurnStart,
+    },
+  );
+  if ("held" in result) throw new Error("The message delivery queue owns deferred sends");
+  return result;
 }
 
 export async function startCreatedAgentInitialPrompt(

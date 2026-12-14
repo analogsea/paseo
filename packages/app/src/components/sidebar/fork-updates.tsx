@@ -1,5 +1,7 @@
 import { useCallback, useEffect, type ComponentType } from "react";
-import { CircleAlert, CircleArrowUp, LoaderCircle } from "lucide-react-native";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
+import CircleArrowUp from "lucide-react-native/icons/circle-arrow-up";
+import LoaderCircle from "lucide-react-native/icons/loader-circle";
 import { useTranslation } from "react-i18next";
 import Animated, {
   cancelAnimation,

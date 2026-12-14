@@ -143,18 +143,18 @@ export function SubagentsTrack({
             />
           </ComposerTrackActions>
         ) : null}
-      <SubagentsTrackRows
-        rows={rows}
-        workspaceId={workspaceId}
-        currentProjectId={currentProjectId}
-        hostBadges={hostBadges}
-        serverId={serverId}
-        onOpenSubagent={onOpenSubagent}
-        onOpenProviderSubagent={onOpenProviderSubagent}
-        sheetTabFor={sheetTabFor}
-        onArchiveSubagent={onArchiveSubagent}
-        onDetachSubagent={onDetachSubagent}
-      />
+        <SubagentsTrackRows
+          rows={rows}
+          workspaceId={workspaceId}
+          currentProjectId={currentProjectId}
+          hostBadges={hostBadges}
+          serverId={serverId}
+          onOpenSubagent={onOpenSubagent}
+          onOpenProviderSubagent={onOpenProviderSubagent}
+          sheetTabFor={sheetTabFor}
+          onArchiveSubagent={onArchiveSubagent}
+          onDetachSubagent={onDetachSubagent}
+        />
       </ComposerTrackPill>
     </>
   );

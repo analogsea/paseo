@@ -23,8 +23,8 @@ const LUCIDE_ICON_ID_PREFIX = "\0lucide-icon:";
 const LUCIDE_STUB_SOURCE = `import { createElement } from "react";
 function lucideIconStub(file) {
   const name = file.split("-").map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join("");
-  return function LucideIconStub({ color, size }) {
-    return createElement("span", { "data-icon": name, color, size });
+  return function LucideIconStub({ color, size, testID }) {
+    return createElement("span", { "data-icon": name, "data-testid": testID, color, size });
   };
 }`;
 
@@ -80,10 +80,14 @@ export default defineConfig({
     },
     {
       name: "bundle-expo-runtime",
-      // Expo initializes import.meta through a literal require of TypeScript.
+      // Expo uses a literal require in both its source and compiled runtime.
       // Bundle that boundary so Node need not resolve Metro's extensionless require.
       async transform(_source, id) {
-        if (!id.endsWith("/expo/src/winter/runtime.ts")) return;
+        if (
+          !id.endsWith("/expo/src/winter/runtime.ts") &&
+          !id.endsWith("/expo/build/winter/runtime.js")
+        )
+          return;
         const result = await build({
           entryPoints: [id],
           bundle: true,
@@ -93,22 +97,6 @@ export default defineConfig({
           write: false,
         });
         return { code: result.outputFiles[0].text, map: null };
-      },
-    },
-    {
-      name: "markdown-wasm-commonjs-export",
-      transform(source, id) {
-        // The ESM package contains a CommonJS WASM factory. Metro handles the
-        // interop; Vite needs an ESM export instead of the CommonJS trailer.
-        // Vite can request the file with a version query (`md4c.js?v=<hash>`), so match the
-        // path without it.
-        if (!id.split("?")[0].endsWith("/lib/module/web/wasm/md4c.js")) return;
-        const trailer = source.lastIndexOf("\nif (typeof exports === 'object'");
-        if (trailer < 0) throw new Error("Markdown WASM CommonJS trailer was not found");
-        return {
-          code: `${source.slice(0, trailer)}\nexport default createMd4cModule;`,
-          map: null,
-        };
       },
     },
     {
@@ -245,6 +233,7 @@ export default defineConfig({
       deps: {
         fallbackCJS: true,
         inline: [
+          /\/node_modules\/expo\//,
           "react-native-enriched-markdown",
           "zustand",
           "@tanstack/react-query",

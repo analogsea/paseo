@@ -23,6 +23,11 @@ export const coreTests = [
   ".github/scripts/android-size-report.test.mjs",
 ];
 export const helperTests = [
+  "scripts/check-web-export-size.test.mjs",
+  "scripts/precompress-assets.test.mjs",
+  "scripts/release-checksums.test.mjs",
+  "scripts/trace-daemon.test.mjs",
+
   "scripts/changelog-utils.test.mjs",
   "packages/desktop/scripts/after-pack.test.mjs",
   "scripts/agent-adb.test.mjs",
@@ -128,7 +133,8 @@ export function planCommands(selection, cwd = root) {
         /\.(?:cjs|css|html|js|json|jsonc|jsx|md|mjs|ts|tsx|yaml|yml)$/.test(file) &&
         existsSync(resolve(cwd, file)),
     );
-    if (files.length)
+    if (Buffer.byteLength(files.join(" ")) > 64000) npm("format", "format:check");
+    else if (files.length)
       npm("format", "format:check:files", ["--", ...files.map((file) => `./${file}`)]);
   }
   add("workflow expressions", "mise", [
@@ -282,7 +288,11 @@ export const laneGroups = {
   "workspaces-cli": { prerequisite: workspaceDeclarations },
   app: {
     shards: 2,
-    prerequisite: { name: "app dependencies", command: "npm", args: ["run", "build:app-deps"] },
+    prerequisite: {
+      name: "app dependencies",
+      command: "npm",
+      args: ["run", "build:app-test-deps"],
+    },
   },
   server: {
     shards: 4,

@@ -261,7 +261,7 @@ describe("daemon web UI route module", () => {
   });
 
   test("does not catch single-use download paths", async () => {
-    const app = createApp({ enabled: true, distDir, publicDir });
+    const app = createApp({ enabled: true, distDir });
 
     const res = await request(app, "GET", "/api/files/download");
 

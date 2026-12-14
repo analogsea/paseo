@@ -99,7 +99,11 @@ import {
   applyFailedStartupSettings,
   discardFailedStartupSettings,
 } from "@/composer/provider-switch";
-import { DirectorySync, type AgentDirectoryRefresh, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
+import {
+  DirectorySync,
+  type AgentDirectoryRefresh,
+  type RefreshAgentDirectoryResult,
+} from "@/runtime/directory-sync";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { createReplicaRowStore } from "@/runtime/replica-cache/row-store-factory";
@@ -3374,33 +3378,33 @@ export class HostRuntimeStore {
     // A page served before a rewind this client applied is asked for again. Seqs only grow within
     // an epoch, so the next page includes the rewind unless another one landed meanwhile.
     for (let attempt = 1; ; attempt += 1) {
-    owner?.flushStreamAgent(agentId);
-    const ownsTimeline = owner?.captureTimelineRequest(agentId, request) ?? (() => true);
-    const isCurrent: TimelineResponseGuard = (page) => {
-      if (useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner) {
-        owner?.flushStreamAgent(agentId);
-      }
-      return (
-        this.directorySyncByServer.get(serverId) === directory &&
-        useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner &&
-        isRequestCurrent() &&
-        ownsTimeline(page)
-      );
-    };
-    const page = await directory.fetchTimeline(agentId, request, isCurrent);
-    if (!isCurrent(page)) throw new TimelineRequestSupersededError();
-    if (!owner) return page;
+      owner?.flushStreamAgent(agentId);
+      const ownsTimeline = owner?.captureTimelineRequest(agentId, request) ?? (() => true);
+      const isCurrent: TimelineResponseGuard = (page) => {
+        if (useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner) {
+          owner?.flushStreamAgent(agentId);
+        }
+        return (
+          this.directorySyncByServer.get(serverId) === directory &&
+          useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner &&
+          isRequestCurrent() &&
+          ownsTimeline(page)
+        );
+      };
+      const page = await directory.fetchTimeline(agentId, request, isCurrent);
+      if (!isCurrent(page)) throw new TimelineRequestSupersededError();
+      if (!owner) return page;
       owner.flushStreamAgent(agentId);
       if (owner.applyTimelineResponse(page) !== "stale") {
-      if (
-        receipt?.serverId === serverId &&
-        receipt.agentId === agentId &&
-        !page.error &&
-        !page.hasNewer &&
-        page.direction !== "before"
-      ) {
-        confirmNotificationReceipt(receipt);
-      }
+        if (
+          receipt?.serverId === serverId &&
+          receipt.agentId === agentId &&
+          !page.error &&
+          !page.hasNewer &&
+          page.direction !== "before"
+        ) {
+          confirmNotificationReceipt(receipt);
+        }
         return page;
       }
       if (attempt === MAX_STALE_TIMELINE_PAGE_ATTEMPTS) {

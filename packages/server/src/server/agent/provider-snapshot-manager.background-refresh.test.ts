@@ -109,6 +109,7 @@ function createHarness(options: { enabled: AgentProvider[]; disabled?: AgentProv
     logger: createTestLogger(),
     providerOverrides,
     extraClients,
+    statWorkspaceDirectory: async () => ({}),
     backgroundRefresh: { intervalMs: INTERVAL_MS, timers },
   });
   const changes: ProviderSnapshotEntry[][] = [];

@@ -68,7 +68,7 @@ function trackWrites(store: AgentMessageQueueStore) {
   });
   /** Done once nothing is in flight and nothing new started for a few turns of the event loop. */
   async function settle(): Promise<void> {
-    for (let quiet = 0, seen = started; quiet < 5; ) {
+    for (let quiet = 0, seen = started; quiet < 5;) {
       await Promise.allSettled(inFlight);
       await new Promise((resolve) => setTimeout(resolve, 2));
       quiet = inFlight.size === 0 && seen === started ? quiet + 1 : 0;

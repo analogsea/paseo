@@ -64,7 +64,7 @@ export function createPasswordCheckLimiter(
 ): (password: string, hash: string) => Promise<boolean> {
   let running = 0;
   const waiting: Array<() => void> = [];
-  return async (password, hash) => {
+  return async (password, encodedHash) => {
     if (running >= limits.running) {
       if (waiting.length >= limits.waiting) {
         throw new DaemonPasswordCheckBusyError();
@@ -73,7 +73,7 @@ export function createPasswordCheckLimiter(
     }
     running += 1;
     try {
-      return await compare(password, hash);
+      return await compare(password, encodedHash);
     } finally {
       running -= 1;
       waiting.shift()?.();

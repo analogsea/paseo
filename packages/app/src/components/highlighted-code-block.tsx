@@ -17,7 +17,7 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import type { HighlightToken } from "@getpaseo/highlight";
 import { BlockCopyButton } from "@/components/markdown/block-copy-button";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
@@ -141,7 +141,7 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
     },
     [anchorTextLayout, scroller],
   );
-  const isCompact = useIsCompactFormFactor();
+
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);

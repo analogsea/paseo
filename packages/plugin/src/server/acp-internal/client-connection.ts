@@ -22,6 +22,7 @@ type SessionUpdate = ClientNotificationParamsByMethod[typeof clientMethods.sessi
 
 export interface AcpClientHandlers {
   requestPermission: ClientRequest<typeof clientMethods.session.requestPermission>;
+  createElicitation?: ClientRequest<typeof clientMethods.elicitation.create>;
   sessionUpdate(params: SessionUpdate): MaybePromise<void>;
   writeTextFile?: ClientRequest<typeof clientMethods.fs.writeTextFile>;
   readTextFile?: ClientRequest<typeof clientMethods.fs.readTextFile>;
@@ -55,6 +56,11 @@ export class AcpClientConnection {
       waitForTerminalExit,
       killTerminal,
     } = handlers;
+    const { createElicitation } = handlers;
+    if (createElicitation)
+      app.onRequest(clientMethods.elicitation.create, ({ params }) =>
+        createElicitation.call(handlers, params),
+      );
     if (writeTextFile)
       app.onRequest(clientMethods.fs.writeTextFile, ({ params }) =>
         writeTextFile.call(handlers, params),

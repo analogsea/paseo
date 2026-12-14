@@ -1,6 +1,7 @@
+import { SettingsRowTitle } from "@/components/settings/row-label";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowUpRight } from "lucide-react-native";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -194,7 +195,7 @@ function CursorSdkAccountView(props: CursorSdkAccountProps) {
 
   return (
     <View style={[settingsStyles.card, styles.card]} testID="cursor-sdk-account">
-      <Text style={settingsStyles.rowTitle}>{t("settings.providers.cursorSdk.title")}</Text>
+      <SettingsRowTitle label={t("settings.providers.cursorSdk.title")} />
       <Text style={styles.description} accessibilityLiveRegion="polite">
         {t(statusLabels[auth.status])}
       </Text>

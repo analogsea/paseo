@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 
 const ThemedPanelRight = withUnistyles(PanelRight);
@@ -37,7 +37,7 @@ function WorkspaceExplorerToggle({
   mobile,
   style,
 }: WorkspaceExplorerToggleProps) {
-  const tooltipChord = useShortcutKeys("toggle-right-sidebar");
+  const tooltipChord = useShortcutKeys("paseo/sidebar.toggle.right");
   return (
     <HeaderToggleButton
       testID="workspace-explorer-toggle"

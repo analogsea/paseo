@@ -238,7 +238,7 @@ describe("runCli", () => {
       mkdirSync(path.join(root, name));
       try {
         expect(
-          createCliParseArgv({ argv: [name], cwd: root, nodeArgv: ["node", "paseo"] }, createCli()),
+          createCliParseArgv({ argv: [name], cwd: root, nodeArgv: ["node", "paseo"] }),
         ).toEqual(["node", "paseo", name]);
       } finally {
         rmSync(root, { recursive: true, force: true });

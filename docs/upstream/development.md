@@ -31,7 +31,7 @@ the titlebar row. Production builds leave the variable unset and show no label.
 
 ## Experimental GPUI client
 
-The opt-in [GPUI target](../packages/app/gpui/README.md) runs the existing React
+The opt-in [GPUI target](../../packages/app/gpui/README.md) runs the existing React
 Native app on macOS and Linux. Its contributor guide covers setup, the renderer comparison,
 unsupported features, native checks, and experiments to pick up. It connects to
 an already-running daemon and does not replace the Electron dev command.

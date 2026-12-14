@@ -182,6 +182,7 @@ export function useAssistantFileLinkActions(): AssistantFileLinkActions {
         source,
         disposition,
         context,
+        openFailedMessage: t("workspace.linkActions.openFailed"),
         queryClient,
         formatNoFileFoundMessage: (token) => t("common.errors.noFileFound", { token }),
       });
@@ -198,8 +199,6 @@ export function useAssistantFileLinkActions(): AssistantFileLinkActions {
     [context.configRef],
   );
 
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
   const inspect = useStableEvent((source: AssistantFileLinkSource) =>
     inspectAssistantFileLink({
       source,

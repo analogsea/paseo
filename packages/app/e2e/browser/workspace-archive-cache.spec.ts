@@ -1,5 +1,5 @@
 import { expect, test } from "../support/fixtures";
-import { gotoAppShell,openSettings } from "../support/helpers/app";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { observeArchivedWorkspaces } from "../support/helpers/archive-head";
 import { openCommandCenter, selectCommandCenterTab } from "../support/helpers/command-center";
 import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
@@ -10,7 +10,6 @@ import {
   selectWorkspaceInSidebar,
 } from "../support/helpers/sidebar";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
-import { getServerId } from "../support/helpers/server-id";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 

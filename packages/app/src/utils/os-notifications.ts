@@ -181,9 +181,7 @@ export async function sendOsNotification(payload: OsNotificationPayload): Promis
         ...send?.options,
       }) as WebNotificationInstance;
       send?.shown(notification);
-      if (hasNotificationClickTarget(payload.data)) {
-        attachWebClickHandler(notification, payload.data);
-      }
+      attachWebClickHandler(notification, payload.data);
       return true;
     }
     return outcome.result;

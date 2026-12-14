@@ -51,7 +51,14 @@ export class PluginRegistry {
 
   isCompatible(entry: Pick<CatalogPlugin, "id" | "requirements">): boolean {
     try {
-      assertPluginCompatibility({ ...entry, version: this.dependencies.version === undefined ? PASEO_PLUGIN_API_VERSION : this.dependencies.version, runtime: "app" });
+      assertPluginCompatibility({
+        ...entry,
+        version:
+          this.dependencies.version === undefined
+            ? PASEO_PLUGIN_API_VERSION
+            : this.dependencies.version,
+        runtime: "app",
+      });
       return true;
     } catch {
       return false;
@@ -231,7 +238,14 @@ export class PluginRegistry {
     let installation: InstalledPlugin | undefined;
     try {
       if (!entry.clientBundle) return [];
-      assertPluginCompatibility({ ...entry, version: this.dependencies.version === undefined ? PASEO_PLUGIN_API_VERSION : this.dependencies.version, runtime: "app" });
+      assertPluginCompatibility({
+        ...entry,
+        version:
+          this.dependencies.version === undefined
+            ? PASEO_PLUGIN_API_VERSION
+            : this.dependencies.version,
+        runtime: "app",
+      });
       if (!this.isAllowed(serverId, entry.id)) {
         this.evaluationErrors.delete(key);
         return [];

@@ -158,6 +158,7 @@ test("Reload agent still matches Paseo's turns after the model was switched in b
     resolveBinary: async () => process.execPath,
     resolveVersion: async () => "2.1.337",
   });
+  client.isAvailable = async () => true;
   const manager = new AgentManager({
     clients: { claude: client },
     logger: pino({ level: "silent" }),

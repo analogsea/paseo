@@ -269,7 +269,8 @@ export function ResizeHandle({
     interaction === "web-pointer" ? (
       <View
         role="separator"
-        aria-orientation={ariaOrientation} aria-disabled={containerSize <= 0}
+        aria-orientation={ariaOrientation}
+        aria-disabled={containerSize <= 0}
         style={hitAreaStyle}
         onPointerDown={handlePointerDown}
         onPointerEnter={handlePointerEnter}
@@ -279,7 +280,8 @@ export function ResizeHandle({
       <GestureDetector gesture={touchGesture}>
         <View
           role="separator"
-          aria-orientation={ariaOrientation} aria-disabled={containerSize <= 0}
+          aria-orientation={ariaOrientation}
+          aria-disabled={containerSize <= 0}
           collapsable={false}
           style={interaction === "native-pointer" ? hitAreaStyle : touchHitAreaStyle}
           onPointerEnter={interaction === "native-pointer" ? handlePointerEnter : undefined}

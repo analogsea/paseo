@@ -207,7 +207,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       if (!previousProvider || previousProvider === provider || !selectedServerId || !workingDir) {
         return true;
       }
-      textPublication.flush();
+      useDraftStore.getState().flushDraftText(draftKey);
       const record = useDraftStore.getState().drafts[draftKey];
       if (record?.lifecycle !== "active") return true;
       const attachmentsBefore = record.input.attachments ?? [];
@@ -235,7 +235,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       replaceText,
       selectedServerId,
       setAttachments,
-      textPublication,
       workingDir,
     ],
   );

@@ -1553,6 +1553,7 @@ export function projectWorkspaceDescriptorRecord(input: {
     }),
     title: workspace.title,
     pinnedAt: workspace.pinnedAt,
+    notifications: workspace.notifications ?? "on",
     metadata: workspace.metadata,
     background: workspace.background,
     parentWorkspaceId: workspace.parentWorkspaceId,

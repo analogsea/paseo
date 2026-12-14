@@ -1,5 +1,5 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { findMountedWindowStart } from "@/agent-stream/history-window";
+import { continuesTurn } from "@/agent-stream/turn-membership";
 import { z } from "zod";
 import {
   AgentBackgroundWorkSummarySchema,
@@ -80,7 +80,12 @@ export interface CachedTimeline {
   unsettledTurn?: UnsettledTurn;
 }
 
+export interface CommittedTimeline extends CachedTimeline {
+  head?: readonly StreamItem[];
+}
+
 const PERSIST_DELAY_MS = 1_000;
+const MAX_READ_ATTEMPTS = 3;
 const MAX_TIMELINE_ITEMS = 50;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const IsoDateSchema = z.iso.datetime();
@@ -430,7 +435,7 @@ type StructuredReplicaUpsert =
   | { serverId: string; kind: "agent"; id: string; value: Agent }
   | { serverId: string; kind: "workspace"; id: string; value: WorkspaceDescriptor }
   | { serverId: string; kind: "project"; id: string; value: ProjectDescriptor }
-  | { serverId: string; kind: "timeline"; id: string; value: CachedTimeline }
+  | { serverId: string; kind: "timeline"; id: string; value: CommittedTimeline }
   | { serverId: string; kind: "checkpoint"; id: string; value: DirectoryCheckpoint };
 
 const DirectoryCursorSchema = z.strictObject({
@@ -539,20 +544,24 @@ function serializeProviderSwitchItem(
   };
 }
 
+function cursorSkillReferences(item: Extract<StreamItem, { kind: "user_message" }>) {
+  const cursorSkills = item.attachments?.flatMap((attachment) =>
+    attachment.type === "cursor_skill" ? [attachment.reference] : [],
+  );
+  return cursorSkills?.length ? { cursorSkills } : {};
+}
+
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
     case "user_message": {
-      const cursorSkills = item.attachments?.flatMap((attachment) =>
-        attachment.type === "cursor_skill" ? [attachment.reference] : [],
-      );
       return {
         ...base,
         kind: item.kind,
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
-        ...(cursorSkills?.length ? { cursorSkills } : {}),
+        ...cursorSkillReferences(item),
       };
     }
     case "assistant_message":
@@ -952,35 +961,48 @@ function isTimelineItemStoredLosslessly(item: StreamItem): boolean {
   }
 }
 
-function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
-  const canonicalItems = timeline.items.filter(
-    (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
-  );
-  const start = findMountedWindowStart({
-    items: canonicalItems,
-    minMountedCount: MAX_TIMELINE_ITEMS,
-  });
-  const items = canonicalItems
-    .slice(start)
-    .map(serializeTimelineItem)
-    .filter((item) => item !== null);
+function collectTimelineItems(timeline: CommittedTimeline) {
+  const items: StoredTimelineItem[] = [];
+  const visited: StreamItem[] = [];
+  let visitedAll = true;
+  visit: for (const segment of [timeline.head ?? [], timeline.items]) {
+    for (let index = segment.length - 1; index >= 0; index -= 1) {
+      const item = segment[index]!;
+      if (item.kind === "user_message" && isUnreconciledLocalUserMessage(item)) continue;
+      if (
+        items.length >= MAX_TIMELINE_ITEMS &&
+        !continuesTurn(item, visited[visited.length - 1]!)
+      ) {
+        visitedAll = false;
+        break visit;
+      }
+      visited.push(item);
+      const stored = serializeTimelineItem(item);
+      if (stored !== null) items.push(stored);
+    }
+  }
+  return { items, visited, visitedAll };
+}
+function serializeTimeline(timeline: CommittedTimeline): StoredTimeline | null {
+  const { items, visited, visitedAll } = collectTimelineItems(timeline);
   const range = timeline.range;
   const canPersistCoverage =
     range !== null &&
     range.retainedRanges === undefined &&
-    canonicalItems.length <= MAX_TIMELINE_ITEMS &&
-    items.length === canonicalItems.length &&
-    canonicalItems.every(
+    visitedAll &&
+    visited.length <= MAX_TIMELINE_ITEMS &&
+    items.length === visited.length &&
+    visited.every(
       (item) =>
         isTimelineItemStoredLosslessly(item) &&
         item.timelineCursor?.epoch === range.epoch &&
         item.timelineCursor.seq >= range.startSeq &&
         item.timelineCursor.seq <= range.endSeq,
     ) &&
-    canonicalItems.some((item) => item.timelineCursor?.seq === range.endSeq);
+    visited.some((item) => item.timelineCursor?.seq === range.endSeq);
   return {
     agentId: timeline.agentId,
-    items,
+    items: items.toReversed(),
     range: canPersistCoverage
       ? {
           epoch: range.epoch,
@@ -1186,8 +1208,14 @@ export class ReplicaCache {
     return { workspace, ...(project ? { project } : {}) };
   }
 
-  async readDirectory(serverId: string): Promise<CachedDirectory> {
-    const rows = await this.readRows(serverId, ["agent", "workspace", "project", "checkpoint"]);
+  async readDirectory(serverId: string): Promise<CachedDirectory | undefined> {
+    const rows = await this.readRowsOrMiss(serverId, [
+      "agent",
+      "workspace",
+      "project",
+      "checkpoint",
+    ]);
+    if (!rows) return undefined;
     const result: DirectoryReadAccumulator = {
       agents: new Map(),
       workspaces: new Map(),
@@ -1233,35 +1261,65 @@ export class ReplicaCache {
     kinds: readonly ReplicaRowKind[],
     ids?: readonly string[],
   ): Promise<ReplicaRow[]> {
+    return (await this.readRowsOrMiss(serverId, kinds, ids)) ?? [];
+  }
+
+  /**
+   * Resolves null — a miss — when the store cannot answer for the requested rows: every attempt
+   * lost a race with a commit to them, their accepted commits cannot be persisted, or the store
+   * failed. A miss is not an empty result. Directory sync accepts an empty directory as hydrated
+   * (an empty sidebar, dropped cursors) but waits for the network on a miss. With a broken store
+   * and no connection at startup that wait has no end; "loading" is the accurate state there, so
+   * keep these paths a miss. Only an inactive host answers empty, because it has no rows.
+   */
+  private async readRowsOrMiss(
+    serverId: string,
+    kinds: readonly ReplicaRowKind[],
+    ids?: readonly string[],
+  ): Promise<ReplicaRow[] | null> {
     if (!this.activeServerIds.has(serverId)) return [];
     try {
       await this.prepareStore();
-      while (this.activeServerIds.has(serverId)) {
-        // A read may only answer from rows the store already holds, so it waits for this host's
-        // accepted commits to land. A store that rejects them will keep rejecting them: fail closed
-        // rather than re-attempt the write on every pass. A write rejected for another host leaves
-        // this host's stored rows readable.
+      for (
+        let attempt = 0;
+        attempt < MAX_READ_ATTEMPTS && this.activeServerIds.has(serverId);
+        attempt += 1
+      ) {
         const read: ReplicaRead = { serverId, kinds, ids, invalidated: false };
         this.activeReads.add(read);
         try {
-          if (!(await this.syncPending()) && this.hasPendingHostChanges(serverId)) return [];
-          if (read.invalidated || this.hasPendingReadChanges(read)) continue;
-          const rows = await this.rowStore.read(serverId, kinds, ids);
-          if (
-            this.activeServerIds.has(serverId) &&
-            !read.invalidated &&
-            !this.hasPendingReadChanges(read)
-          ) {
-            return rows;
-          }
+          const rows = await this.attemptRead(read);
+          if (rows !== "retry") return rows;
         } finally {
           this.activeReads.delete(read);
         }
       }
-      return [];
+      return this.activeServerIds.has(serverId) ? null : [];
     } catch {
-      return [];
+      return null;
     }
+  }
+
+  /** One read of the store, or "retry" when a commit to the requested rows raced it. */
+  private async attemptRead(read: ReplicaRead): Promise<ReplicaRow[] | null | "retry"> {
+    if (this.hasPendingReadChanges(read)) {
+      // A read may only answer from rows the store already holds, so it waits for accepted
+      // commits of these rows to land. A store that rejects them will keep rejecting them: fail
+      // closed rather than re-attempt the write on every pass. A write rejected for other rows
+      // leaves these stored rows readable.
+      if (!(await this.syncPending()) && this.hasPendingReadChanges(read)) return null;
+    } else {
+      // Other rows' pending commits stay on their debounce, so a streaming agent does not force
+      // a persist of its timeline per read; only in-flight writes must land.
+      await this.writeQueue;
+    }
+    if (read.invalidated || this.hasPendingReadChanges(read)) return "retry";
+    const rows = await this.rowStore.read(read.serverId, read.kinds, read.ids);
+    const current =
+      this.activeServerIds.has(read.serverId) &&
+      !read.invalidated &&
+      !this.hasPendingReadChanges(read);
+    return current ? rows : "retry";
   }
 
   private async deleteInvalidRow(row: ReplicaRow): Promise<void> {
@@ -1395,7 +1453,7 @@ export class ReplicaCache {
     this.schedulePersist();
   }
 
-  commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void {
+  commitTimeline(serverId: string, agentId: string, timeline: CommittedTimeline): void {
     if (!this.activeServerIds.has(serverId)) return;
     if (timeline.agentId !== agentId) throw new Error("Timeline cache key does not match payload");
     this.queueUpsert({ serverId, kind: "timeline", id: agentId, value: timeline });
@@ -1553,17 +1611,6 @@ export class ReplicaCache {
         read.invalidated = true;
       }
     }
-  }
-
-  private hasPendingHostChanges(serverId: string): boolean {
-    if (this.pendingBaselines.has(serverId)) return true;
-    for (const row of this.pendingUpserts.values()) {
-      if (row.serverId === serverId) return true;
-    }
-    for (const row of this.pendingDeletes.values()) {
-      if (row.serverId === serverId) return true;
-    }
-    return false;
   }
 
   private drainPendingChanges(): PendingReplicaChanges {

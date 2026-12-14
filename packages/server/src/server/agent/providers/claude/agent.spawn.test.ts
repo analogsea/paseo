@@ -75,12 +75,15 @@ describe("Claude spawn override", () => {
       required: ["answer"],
       additionalProperties: false,
     };
-    const queryFactory = vi.fn(({ options }: ClaudeQueryInput) =>
-      createQueryMock([
+    const queryFactory = vi.fn(({ options, prompt }: ClaudeQueryInput) => {
+      if (typeof prompt === "string") throw new Error("Expected a streaming prompt");
+      const submitted = prompt[Symbol.asyncIterator]().next();
+      const query = createQueryMock([
         {
           type: "system",
           subtype: "init",
           session_id: "claude-structured-output-test",
+          claude_code_version: "2.1.310",
           permissionMode: "default",
           model: "opus",
         },
@@ -97,8 +100,20 @@ describe("Claude spawn override", () => {
           total_cost_usd: 0,
           ...(options.outputFormat ? { structured_output: { answer: "hello" } } : {}),
         },
-      ]),
-    );
+      ]);
+      const next = query.next.bind(query);
+      let acknowledged = false;
+      query.next = async () => {
+        if (acknowledged) return next();
+        acknowledged = true;
+        const { value } = await submitted;
+        return {
+          done: false,
+          value: { type: "command_lifecycle", command_uuid: value.uuid, state: "started" },
+        } as Awaited<ReturnType<Query["next"]>>;
+      };
+      return query;
+    });
     const client = new ClaudeAgentClient({
       logger: createTestLogger(),
       queryFactory,

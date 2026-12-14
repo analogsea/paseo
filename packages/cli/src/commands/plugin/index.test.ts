@@ -510,7 +510,7 @@ describe("plugin require and unrequire commands", () => {
       runPluginSetRequiredCommand("guard", false, { daemonTarget, offline: true }),
     ).rejects.toThrow("Offline plugin configuration requires a local daemon (--home), not --host");
   });
-  });
+});
 
 it("catalog preserves the host result and gates older hosts", async () => {
   const calls: string[] = [];

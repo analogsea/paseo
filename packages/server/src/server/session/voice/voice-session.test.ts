@@ -339,13 +339,7 @@ describe("VoiceSession streaming transcription", () => {
   test("rejects set_voice_mode and cleans up voice bridge when speak capability check fails", async () => {
     const events: string[] = [];
     const host = createFakeHost();
-    const reloadOptions: Array<unknown> = [];
-    host.reloadAgentSession = async (_agentId, _overrides, options) => {
-      reloadOptions.push(options);
-      throw new Error(
-        "Voice mode is unavailable for provider 'pi': the session does not expose Paseo's 'speak' tool",
-      );
-    };
+    host.loadAgent = async (id) => ({ id, provider: "cursor-sdk" }) as unknown as ManagedAgent;
     const voiceSession = new VoiceSession({
       host,
       logger: pino({ level: "silent" }),
@@ -369,13 +363,7 @@ describe("VoiceSession streaming transcription", () => {
 
     await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-voice-1");
 
-    expect(reloadOptions).toEqual([{ requireVoiceSpeak: true }]);
-    expect(events).toEqual([
-      `register-speak:${VOICE_AGENT_ID}`,
-      `register-ctx:${VOICE_AGENT_ID}`,
-      `unregister-speak:${VOICE_AGENT_ID}`,
-      `unregister-ctx:${VOICE_AGENT_ID}`,
-    ]);
+    expect(events).toEqual([]);
     expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
     expect(host.emitted).toContainEqual({
       type: "set_voice_mode_response",
@@ -384,13 +372,12 @@ describe("VoiceSession streaming transcription", () => {
         enabled: false,
         agentId: null,
         accepted: false,
-        error:
-          "Voice mode is unavailable for provider 'pi': the session does not expose Paseo's 'speak' tool",
+        error: "Voice playback is unavailable for this Cursor SDK session.",
       },
     });
   });
 
-  test("unregisters voice bridge before reloading when disabling voice mode", async () => {
+  test("unregisters voice bridge without reloading when disabling voice mode", async () => {
     const order: string[] = [];
     const host = createFakeHost();
     host.reloadAgentSession = async (agentId) => {
@@ -423,7 +410,7 @@ describe("VoiceSession streaming transcription", () => {
 
     await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
 
-    expect(order).toEqual(["unregister-speak", "unregister-ctx", `reload:${VOICE_AGENT_ID}`]);
+    expect(order).toEqual(["unregister-ctx", "unregister-speak"]);
   });
 
   const ownPolicy: ToolPolicy = {
@@ -438,11 +425,11 @@ describe("VoiceSession streaming transcription", () => {
   test.each([
     ["its own policy", ownPolicy],
     ["a policy left over from an unfinished voice session", buildVoiceModeToolPolicy(ownPolicy)],
-  ])("preapproves speak during voice mode and restores an agent with %s", async (_, stored) => {
+  ])("leaves provider policy unchanged for an agent with %s", async (_, stored) => {
     const reloads: Array<Partial<AgentSessionConfig> | undefined> = [];
     const { voiceSession, host } = createVoiceSession();
-    host.loadAgent = async (agentId) =>
-      ({ id: agentId, config: { toolPolicy: stored } }) as unknown as ManagedAgent;
+    const config = { toolPolicy: structuredClone(stored) };
+    host.loadAgent = async (agentId) => ({ id: agentId, config }) as unknown as ManagedAgent;
     host.reloadAgentSession = async (agentId, overrides) => {
       reloads.push(overrides);
       return { id: agentId } as unknown as ManagedAgent;
@@ -456,7 +443,9 @@ describe("VoiceSession streaming transcription", () => {
     });
 
     await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-on");
-    const voicePolicy = reloads[0]?.toolPolicy;
+    expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(true);
+    const voicePolicy = config.toolPolicy;
+    expect(voicePolicy).toEqual(stored);
 
     const speakRequests = [
       request({ name: "mcp__paseo__speak", mcp: { server: "paseo", tool: "speak" } }),
@@ -464,7 +453,7 @@ describe("VoiceSession streaming transcription", () => {
       request({ name: "paseo_speak" }),
     ];
     for (const speak of speakRequests) {
-      expect(answerFromToolPolicy(voicePolicy, speak)).toEqual({ behavior: "allow" });
+      expect(answerFromToolPolicy(voicePolicy, speak)).toEqual(answerFromToolPolicy(stored, speak));
     }
     expect(
       answerFromToolPolicy(
@@ -475,7 +464,9 @@ describe("VoiceSession streaming transcription", () => {
 
     await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
 
-    expect(reloads[1]?.toolPolicy).toEqual(ownPolicy);
+    expect(reloads).toEqual([]);
+    expect(config.toolPolicy).toEqual(stored);
+    expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
   });
 });
 

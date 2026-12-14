@@ -209,7 +209,27 @@ describe("leanProtocolCodec", () => {
   });
 
   it("applies protocol schema defaults matching strictProtocolCodec on outbound responses", () => {
+    const oldEntry = {
+      provider: "claude",
+      status: "ready",
+      models: [],
+      modes: [],
+      thinkingOptions: [],
+      supportsRuntimeThinkingChange: true,
+    };
     const legacyOutboundFrames: unknown[] = [
+      {
+        type: "session",
+        message: {
+          type: "providers_snapshot_update",
+          payload: {
+            generatedAt: "2026-01-01T00:00:00.000Z",
+            entries: [oldEntry],
+            compactSnapshot: { entries: [oldEntry], thinkingSets: [] },
+          },
+        },
+      },
+
       {
         type: "session",
         message: {
@@ -221,7 +241,9 @@ describe("leanProtocolCodec", () => {
               {
                 provider: "claude",
                 status: "ready",
-                models: [],
+                models: [
+                  { provider: "claude", id: "current", label: "Current", thinkingOptions: [] },
+                ],
                 modes: [],
                 thinkingOptions: [],
                 supportsRuntimeModeChange: true,

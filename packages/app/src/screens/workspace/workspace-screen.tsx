@@ -3529,7 +3529,6 @@ function WorkspaceScreenContent({
     isPaneRouteFocused,
     effectivePaneFocusSuspended,
     focusedPaneId,
-    isExplorerSidebarShowing,
     closingTabIds,
     hoveredCloseTabKey,
     selectTabInPane,
@@ -3720,7 +3719,8 @@ function PostUnarchiveOverlayShell({
             <WorkspaceContentProviders
               key={workspaceKey}
               workspaceKey={workspaceKey}
-              sheetPaneHost={sheetPaneHost} active={active}
+              sheetPaneHost={sheetPaneHost}
+              active={active}
             >
               {children}
             </WorkspaceContentProviders>

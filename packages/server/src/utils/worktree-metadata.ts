@@ -156,7 +156,7 @@ export async function pinPaseoWorktreeBranchIdentityIfMissing(
   });
 }
 
-async function getGitDirForWorktreeRoot(worktreeRoot: string): Promise<string> {
+export async function getGitDirForWorktreeRoot(worktreeRoot: string): Promise<string> {
   const gitPath = join(worktreeRoot, ".git");
   let info;
   try {

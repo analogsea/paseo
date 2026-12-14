@@ -566,13 +566,11 @@ export const BrowserCommandExecuteResponseSchema = z.object({
   }),
 });
 
-export const BrowserCommandCancelRequestSchema = z
-  .object({
-    type: z.literal("browser.command.cancel.request"),
-    requestId: z.string().min(1),
-    targetRequestId: z.string().min(1),
-  })
-  .strict();
+export const BrowserCommandCancelRequestSchema = z.object({
+  type: z.literal("browser.command.cancel.request"),
+  requestId: z.string().min(1),
+  targetRequestId: z.string().min(1),
+});
 
 export const BrowserCommandCancelResponseSchema = z.object({
   type: z.literal("browser.command.cancel.response"),

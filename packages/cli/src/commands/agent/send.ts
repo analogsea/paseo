@@ -74,7 +74,7 @@ export function addSendOptions(cmd: Command): Command {
     .addOption(
       new Option(
         "--behavior <behavior>",
-        "Leave out unless the message cannot wait. From an agent (PASEO_AGENT_ID set): queue (default) waits for the running turn to end, steer joins it, interrupt replaces it. From a person: steer (default) or interrupt",
+        "Steer (default) joins the running turn when supported and waits otherwise. Queue waits for the turn to end. Interrupt replaces it.",
       ).choices(["queue", "steer", "interrupt"]),
     )
     .option("--mode <id>", "Set the provider mode before sending the message")

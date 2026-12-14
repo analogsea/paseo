@@ -4,7 +4,6 @@ import {
   Pressable,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
-  Pressable,
   Text,
   View,
   useWindowDimensions,
@@ -56,8 +55,13 @@ function isValidUsedTokens(value: number): boolean {
   return Number.isFinite(value) && value >= 0;
 }
 
-function getUsagePercentage(maxTokens: number, usedTokens: number): number | null {
-  if (!isValidMaxTokens(maxTokens) || !isValidUsedTokens(usedTokens)) {
+function getUsagePercentage(maxTokens: number | null, usedTokens: number | null): number | null {
+  if (
+    maxTokens === null ||
+    usedTokens === null ||
+    !isValidMaxTokens(maxTokens) ||
+    !isValidUsedTokens(usedTokens)
+  ) {
     return null;
   }
   return (usedTokens / maxTokens) * 100;
@@ -228,8 +232,7 @@ export function ContextWindowMeter({
     setIsSheetOpen(true);
   }, []);
   const closeSheet = useCallback(() => setIsSheetOpen(false), []);
-  const percentage =
-    maxTokens !== null && usedTokens !== null ? getUsagePercentage(maxTokens, usedTokens) : null;
+  const percentage = getUsagePercentage(maxTokens, usedTokens);
   const geometry = getMeterGeometry(showPercentage, toolbarRing);
 
   const context = useMemo(

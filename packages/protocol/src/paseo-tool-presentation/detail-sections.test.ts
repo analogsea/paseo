@@ -211,23 +211,23 @@ describe("published Paseo tool-call detail entry", () => {
       if (distReady) {
         symlinkSync(existingDist, path.join(fixture, "dist"), "junction");
       } else {
-      // Build only the two entries and what they import, with the package's own
-      // compiler options, so the published layout under dist/ stays the same.
-      writeFileSync(
-        path.join(fixture, "tsconfig.json"),
-        JSON.stringify({
-          extends: path.join(packageRoot, "tsconfig.json"),
-          compilerOptions: { outDir: path.join(fixture, "dist"), incremental: false },
-          files: [
-            path.join(packageRoot, "src/paseo-tool-call-detail.ts"),
-            path.join(packageRoot, "src/paseo-tool-presentation/index.ts"),
-          ],
-          include: [],
-        }),
-      );
-      execFileSync(process.execPath, [compiler, "-p", path.join(fixture, "tsconfig.json")], {
-        stdio: "pipe",
-      });
+        // Build only the two entries and what they import, with the package's own
+        // compiler options, so the published layout under dist/ stays the same.
+        writeFileSync(
+          path.join(fixture, "tsconfig.json"),
+          JSON.stringify({
+            extends: path.join(packageRoot, "tsconfig.json"),
+            compilerOptions: { outDir: path.join(fixture, "dist"), incremental: false },
+            files: [
+              path.join(packageRoot, "src/paseo-tool-call-detail.ts"),
+              path.join(packageRoot, "src/paseo-tool-presentation/index.ts"),
+            ],
+            include: [],
+          }),
+        );
+        execFileSync(process.execPath, [compiler, "-p", path.join(fixture, "tsconfig.json")], {
+          stdio: "pipe",
+        });
       }
       writeFileSync(
         path.join(fixture, "consumer.mts"),

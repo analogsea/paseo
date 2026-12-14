@@ -1,5 +1,5 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
-import { classifyAssistantFileLink } from "@/assistant-file-links";
+import { classifyAssistantFileLink } from "@/assistant-file-links/parse";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
 import { normalizeMarkdownHtml } from "./html";
 import { adaptMarkdownMath, isOffsetInRanges } from "./math";

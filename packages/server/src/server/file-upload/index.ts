@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { appendFile, lstat, readdir, stat, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  lstat,
+  readdir,
+  stat,
+  mkdir,
+  open,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";

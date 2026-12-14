@@ -33,7 +33,7 @@ class MemoryFileAcquisitionPort implements AssistantImageFileAcquisitionPort {
   readHook: ((cwd: string, path: string) => Promise<void>) | null = null;
 
   async readFileConditional(cwd: string, path: string, _options?: { ifRevision?: string }) {
-    expect(_options).toMatchObject({maxBytes:20*1024*1024});
+    expect(_options).toMatchObject({ maxBytes: 20 * 1024 * 1024 });
     this.reads.push({ cwd, path });
     const bytes = this.bytes;
     const modifiedAt = this.modifiedAt;

@@ -76,6 +76,7 @@ await writeFile(
 await writeFile(
   join(paseoHome, "config.json"),
   JSON.stringify({
+    ...(mode === "green" ? { daemon: { tools: { enabled: false } } } : {}),
     agents: {
       resumeOnStartup: false,
       providers: {

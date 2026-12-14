@@ -83,7 +83,6 @@ describe("bootstrap provider availability", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       agentToolsEnabled: false,
-      staticDir,
       agentClients: {},
       agentStoragePath,
       relayEnabled: false,

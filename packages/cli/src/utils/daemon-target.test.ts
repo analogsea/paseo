@@ -29,7 +29,7 @@ test("slow relay connections get the full handshake budget, including status pro
   expect(defaultConnectTimeout(relay, 1_500)).toBe(90_000);
   expect(defaultConnectTimeout(direct)).toBe(15_000);
   expect(defaultConnectTimeout(direct, 1_500)).toBe(1_500);
-  });
+});
 
 test("uses the owned home when a managed agent clears inherited host selection", () => {
   expect(selectDaemonTarget({}, { PASEO_HOME: "/tmp/owned-home", PASEO_HOST: "" })).toEqual({
@@ -97,7 +97,7 @@ test("TLS guidance keeps port 80 from the bare endpoint", () => {
     error: new Error("Unexpected server response: 400"),
   });
   expect(result.details).toContain("wss://example.test:80/ws");
-  });
+});
 
 test.each(["EPERM", "EACCES"])(
   "%s preserves the permission failure without start advice",

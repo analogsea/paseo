@@ -80,7 +80,6 @@ const stripMarkdownToText = (markdown: string): string => {
   };
   text = text.replace(LINKED_IMAGE, toPlaceholder);
   text = text.replace(IMAGE, toPlaceholder);
-  text = text.replace(/\[([^\]]+)\]\((?:[^()\\]|\\.)*\)/g, "$1");
 
   // Structural prefixes.
   text = text.replace(/^\s{0,3}#{1,6}\s+/gm, "");

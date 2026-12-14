@@ -1,4 +1,6 @@
-import { useCallback, useEffect } from "react";
+import { useSettingsRowLayout } from "@/components/settings/row-density";
+import { SettingsRow } from "@/components/settings";
+import { useMemo, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { Button } from "@/components/ui/button";
@@ -55,6 +57,7 @@ function actionFor(phase: NixUpdatePhase): "check" | "update" | "restart" {
 }
 
 export function NixDesktopAppUpdateRow({ appVersion = null }: { appVersion?: string | null }) {
+  const hintStyle = useSettingsRowLayout().hint;
   const { t } = useTranslation();
   const phase = useNixUpdatePhase();
   const busy = useNixUpdateStore((state) => state.busy);
@@ -81,23 +84,25 @@ export function NixDesktopAppUpdateRow({ appVersion = null }: { appVersion?: str
   // The running version is local, so show it even when no updater call succeeded.
   const version = formatVersionWithPrefix(runningVersion ?? appVersion);
 
+  const rowHint = useMemo(
+    () => (
+      <Text style={hintStyle} testID="nix-desktop-update-status">{`${version} · ${state}`}</Text>
+    ),
+    [version, state, hintStyle],
+  );
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]} testID="nix-desktop-update-row">
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.about.forkUpdates.label")}</Text>
-        <Text style={settingsStyles.rowHint} testID="nix-desktop-update-status">
-          {`${version} · ${state}`}
-        </Text>
-      </View>
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={busy !== null || flowActive || isNixInvalid}
-        onPress={onPress}
-        testID="nix-desktop-update-action"
-      >
-        {t(`desktop.updates.nix.${action}Action`)}
-      </Button>
+    <View style={settingsStyles.rowBorder} testID="nix-desktop-update-row">
+      <SettingsRow label={t("settings.about.forkUpdates.label")} hint={rowHint}>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy !== null || flowActive || isNixInvalid}
+          onPress={onPress}
+          testID="nix-desktop-update-action"
+        >
+          {t(`desktop.updates.nix.${action}Action`)}
+        </Button>
+      </SettingsRow>
     </View>
   );
 }

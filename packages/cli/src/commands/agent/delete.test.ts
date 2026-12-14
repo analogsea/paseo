@@ -4,7 +4,7 @@ const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 
 import { runArchiveCommand } from "./archive.js";
 import { runDeleteCommand } from "./delete.js";
-import { render } from "../../output/index.js";
+import { render } from "../../output/render.js";
 
 const agent = {
   id: "11111111-1111-4111-8111-111111111111",

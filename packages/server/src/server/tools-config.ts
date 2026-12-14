@@ -22,12 +22,15 @@ export function normalizeDaemonToolGroups(
 }
 
 export function resolveDaemonToolsFromMutableConfig(
-  config: Pick<MutableDaemonConfig, "tools" | "mcp" | "browserTools">,
+  config: Pick<MutableDaemonConfig, "tools" | "mcp" | "browserTools"> & {
+    agentTools?: { enabled: boolean };
+  },
 ): ResolvedDaemonToolsConfig {
   // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
   const enabled =
+    config.agentTools?.enabled ??
     config.tools?.enabled ??
-    (config.mcp.enabled !== false && config.mcp.injectIntoAgents !== false);
+    (config.mcp?.enabled !== false && config.mcp?.injectIntoAgents !== false);
   const groups = normalizeDaemonToolGroups(config.tools?.groups, config.browserTools?.enabled);
   return { enabled, groups };
 }

@@ -9,7 +9,7 @@ import Square from "lucide-react-native/icons/square";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import { useVoiceTelemetry } from "@/contexts/voice-context";
 import { Tooltip, TooltipTrigger } from "@/components/ui/tooltip";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { VolumeMeter } from "./volume-meter";
 
@@ -33,8 +33,8 @@ export function RealtimeVoiceOverlay({
 }: RealtimeVoiceOverlayProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const muteKeys = useShortcutKeys("voice-mute-toggle");
-  const stopKeys = useShortcutKeys("voice-toggle");
+  const muteKeys = useShortcutKeys("paseo/message-input.voice-mute-toggle");
+  const stopKeys = useShortcutKeys("paseo/message-input.voice-toggle");
   const { isActiveComposer } = useComposerKeyboardScope();
   const { volume, isSpeaking } = useVoiceTelemetry();
   const muteButtonStyle = useMemo(

@@ -195,7 +195,6 @@ describe("translation resources", () => {
     const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
     const i18n = createInstance();
     await i18n.init({
-      compatibilityJSON: "v4",
       fallbackLng: "en",
       resources: Object.fromEntries(
         Object.entries({ en, ...locales }).map(([locale, resource]) => [
@@ -218,7 +217,6 @@ describe("translation resources", () => {
   it("resolves all Arabic and Russian plural forms for project removal count labels", async () => {
     const i18n = createInstance();
     await i18n.init({
-      compatibilityJSON: "v4",
       fallbackLng: "en",
       resources: {
         en: { translation: en },

@@ -24,7 +24,7 @@ function rows(startSeq: number, endSeq: number): StreamItem[] {
       id: `row-${seq}`,
       text: `prompt ${seq}`,
       timestamp: new Date(seq),
-      timelineCursor: { epoch: "epoch-1", seq },
+      timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
     };
   });
 }

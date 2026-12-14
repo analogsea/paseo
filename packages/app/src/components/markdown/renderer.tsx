@@ -45,6 +45,10 @@ export type { MarkdownDestinations };
 export type MarkdownSoftBreaks = "break" | "join";
 
 const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
+function markdownFlags(join: boolean, find: boolean) {
+  if (join) return find ? JOINED_FIND_MD4C_FLAGS : JOINED_SOFT_BREAKS_MD4C_FLAGS;
+  return find ? FIND_MD4C_FLAGS : MD4C_FLAGS;
+}
 const MD4C_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
 const JOINED_SOFT_BREAKS_MD4C_FLAGS = { ...MD4C_FLAGS, hardSoftBreaks: false };
 import { FindCodeBlock } from "./find";
@@ -54,12 +58,23 @@ const FIND_MD4C_FLAGS = { ...MD4C_FLAGS, highlight: true };
 const JOINED_FIND_MD4C_FLAGS = { ...JOINED_SOFT_BREAKS_MD4C_FLAGS, highlight: true };
 
 const markdownStyle =
-  ({ compact, muted, blockGap, imageMaxHeight }: { compact: boolean; muted: boolean; blockGap: number; imageMaxHeight?: number }) =>
+  ({
+    compact,
+    muted,
+    blockGap,
+    imageMaxHeight,
+  }: {
+    compact: boolean;
+    muted: boolean;
+    blockGap: number;
+    imageMaxHeight?: number;
+  }) =>
   (theme: Theme) =>
     createMarkdownStyles(theme, {
       compact,
       muted,
-      blockGap, imageMaxHeight,
+      blockGap,
+      imageMaxHeight,
     });
 const regularCompactLayoutStyle = markdownStyle({
   compact: false,
@@ -92,16 +107,28 @@ const compactMutedWideLayoutStyle = markdownStyle({
   blockGap: MARKDOWN_BLOCK_GAP.wide,
 });
 
-const dialogStyle = markdownStyle({compact:true, muted:false, blockGap:MARKDOWN_BLOCK_GAP.compact, imageMaxHeight:240});
-const dialogMutedStyle = markdownStyle({compact:true, muted:true, blockGap:MARKDOWN_BLOCK_GAP.compact, imageMaxHeight:240});
-function pickMarkdownStyle({ dialog,
+const dialogStyle = markdownStyle({
+  compact: true,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.compact,
+  imageMaxHeight: 240,
+});
+const dialogMutedStyle = markdownStyle({
+  compact: true,
+  muted: true,
+  blockGap: MARKDOWN_BLOCK_GAP.compact,
+  imageMaxHeight: 240,
+});
+function pickMarkdownStyle({
+  dialog,
   compact,
   muted,
   isCompactLayout,
 }: {
   compact: boolean;
   muted: boolean;
-  isCompactLayout: boolean; dialog:boolean;
+  isCompactLayout: boolean;
+  dialog: boolean;
 }) {
   if (dialog) return muted ? dialogMutedStyle : dialogStyle;
   if (!compact) return isCompactLayout ? regularCompactLayoutStyle : regularWideLayoutStyle;
@@ -121,6 +148,7 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   selectable?: boolean;
   streaming?: boolean;
   agentCommands?: boolean;
+  disableLinks?: boolean;
   /**
    * Which link and image destinations are allowed.
    * - `"host"` (default): host/workspace file links, host images, and web URLs.
@@ -152,7 +180,15 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
     [imageOccurrence, isEphemeral],
   );
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
-  if (props.find && !props.streaming) return <MarkdownFindParts {...props} imageOccurrence={imageOccurrence} ephemeralOccurrence={isEphemeral} find={props.find} />;
+  if (props.find && !props.streaming)
+    return (
+      <MarkdownFindParts
+        {...props}
+        imageOccurrence={imageOccurrence}
+        ephemeralOccurrence={isEphemeral}
+        find={props.find}
+      />
+    );
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
   // Without a head, the whole message is the first part.
   const parts =
@@ -278,6 +314,7 @@ const MarkdownPart = memo(function MarkdownPart({
   streaming = false,
   preStabilized = false,
   agentCommands: _agentCommands,
+  disableLinks = false,
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
@@ -298,23 +335,24 @@ const MarkdownPart = memo(function MarkdownPart({
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
-  const { markdown, imageSources, imageAttachments, linkRecognition, linkSource } = useMarkdownSource(
-    stabilizedText,
-    resolveHostImageContext(destinations, imageContext, environment),
-    {
-      commandNames: commandHints?.names,
-      forgeReferencePattern: activeForgeShorthand?.pattern,
-      destinations,
-    },
-    imageOccurrence,
-    ephemeralOccurrence ? { ephemeral: true } : undefined,
-  );
+  const { markdown, imageSources, imageAttachments, linkRecognition, linkSource } =
+    useMarkdownSource(
+      stabilizedText,
+      resolveHostImageContext(destinations, imageContext, environment),
+      {
+        commandNames: commandHints?.names,
+        forgeReferencePattern: activeForgeShorthand?.pattern,
+        destinations,
+      },
+      imageOccurrence,
+      ephemeralOccurrence ? { ephemeral: true } : undefined,
+    );
   const { t } = useTranslation();
   const toast = useOptionalToast();
   const { open: openLightbox, localLightbox } = useAttachmentLightbox();
   // What a link is, for pressing it and for its menu alike.
   const readLink = useStableEvent(({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
-    if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
+    if (disableLinks || (streaming && url === PENDING_MARKDOWN_LINK)) return { kind: "inert" };
     const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
     if (command) return { kind: "command", command };
     const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
@@ -383,7 +421,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 uniProps={pickMarkdownStyle({ compact, muted, dialog, isCompactLayout })}
                 flavor="github"
                 selectable={selectable}
-                md4cFlags={softBreaks === "join" ? (highlight ? JOINED_FIND_MD4C_FLAGS : JOINED_SOFT_BREAKS_MD4C_FLAGS) : (highlight ? FIND_MD4C_FLAGS : MD4C_FLAGS)}
+                md4cFlags={markdownFlags(softBreaks === "join", Boolean(highlight))}
                 linkRecognition={linkRecognition}
                 enableTaskListItemToggle={false}
                 enableLinkPreview={false}

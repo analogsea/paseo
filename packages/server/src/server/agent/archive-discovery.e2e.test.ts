@@ -4,7 +4,7 @@ import path from "node:path";
 import pino from "pino";
 import { expect, test } from "vitest";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
+
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";

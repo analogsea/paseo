@@ -52,7 +52,8 @@ export interface AgentConfigOperations {
   trySetThinkingAndOptions?(
     agentId: string,
     thinkingOptionId: string | null,
-    patch: ProviderOptionsPatch,options?:AgentConfigMutationOptions,
+    patch: ProviderOptionsPatch,
+    options?: AgentConfigMutationOptions,
   ): Promise<boolean>;
   setThinking(
     agentId: string,
@@ -233,7 +234,8 @@ export class AgentConfigSession {
       (await this.operations.trySetThinkingAndOptions?.(
         agentId,
         config.thinkingOptionId,
-        optionsPatch,options,
+        optionsPatch,
+        options,
       ))
     ) {
       return notice;
@@ -247,7 +249,7 @@ export class AgentConfigSession {
       notice ??= thinkingNotice;
     }
     if (hasOptions) {
-      await this.operations.setOptions(agentId, optionsPatch,options);
+      await this.operations.setOptions(agentId, optionsPatch, options);
     }
 
     return notice;

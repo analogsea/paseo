@@ -24,6 +24,7 @@ export const TOOL_CALL_RUN_DETAIL_MAX_HEIGHT = 400;
 const TOOL_CALL_GROUP_MAX_HEIGHT = 460;
 const EMPTY_SUMMARY: OverviewSummary = {
   thoughtCount: 0,
+  sentMessageCount: 0,
   editedFileCount: 0,
   commandCount: 0,
   readFileCount: 0,

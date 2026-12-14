@@ -731,6 +731,7 @@ test("capable remote host routes listWorkspaces, inspectWorkspace, and listAgent
         projectId: "project_older",
         project: "Older",
         name: "feat/remote",
+        notifications: "on",
         branch: "feat/remote",
         cwd: "/repo/modern/sub",
         isolation: "worktree",

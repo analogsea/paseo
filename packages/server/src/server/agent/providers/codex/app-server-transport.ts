@@ -313,7 +313,11 @@ export class CodexAppServerClient {
   }
 
   hasExited(): boolean {
-    return typeof this.child.exitCode === "number" || typeof this.child.signalCode === "string";
+    return (
+      this.exited ||
+      typeof this.child.exitCode === "number" ||
+      typeof this.child.signalCode === "string"
+    );
   }
 
   hasPendingRequests(): boolean {

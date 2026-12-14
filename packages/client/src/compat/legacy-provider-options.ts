@@ -5,6 +5,7 @@ import type {
   AgentProfile,
   AgentSnapshotPayload,
   MutableDaemonConfig,
+  WireDaemonConfig,
   ListProviderFeaturesResponseMessage,
   ProviderControlsListResponseMessage,
   ServerInfoStatusPayload,
@@ -219,7 +220,7 @@ export class LegacyProviderOptions {
     };
   }
 
-  private daemonConfig(config: MutableDaemonConfig): MutableDaemonConfig {
+  private daemonConfig(config: WireDaemonConfig): WireDaemonConfig {
     if (!config.agentProfiles) return config;
     return { ...config, agentProfiles: config.agentProfiles.map(profileWithOptions) };
   }

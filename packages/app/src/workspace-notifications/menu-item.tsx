@@ -1,6 +1,7 @@
 import { createElement, useCallback } from "react";
 import { View } from "react-native";
-import { Bell, Slash } from "lucide-react-native";
+import Bell from "lucide-react-native/icons/bell";
+import Slash from "lucide-react-native/icons/slash";
 import { withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";

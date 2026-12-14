@@ -1,3 +1,4 @@
+import { RewindNotAppliedError } from "../agent-sdk-types.js";
 import type { Logger } from "pino";
 import {
   canRequestCursorShellEnvironment,
@@ -716,6 +717,22 @@ class CursorSdkAgent implements AgentSession {
   }
 
   async revertConversation({ messageId }: { messageId: string }): Promise<void> {
+    const { fork, native } = await this.prepareRewind(messageId).catch((error) => {
+      throw RewindNotAppliedError.from(error);
+    });
+    const previous = this.native;
+    this.native = native;
+    this.chatId = fork.agentId;
+    this.journal = fork.journal;
+    this.runs = this.createRuns();
+    this.cost.onRewind();
+    if (previous) {
+      previous.apiKey = null;
+      await previous.agent[Symbol.asyncDispose]().catch(() => {});
+    }
+  }
+
+  private async prepareRewind(messageId: string) {
     if (this.closed || this.closing) throw new Error("Cursor SDK session is closing or closed.");
     if (this.runs.busy)
       throw new CursorRewindError("Stop the running Cursor SDK turn before rewinding.");
@@ -739,16 +756,7 @@ class CursorSdkAgent implements AgentSession {
       await fork.discard().catch(() => {});
       throw error;
     }
-    const previous = this.native;
-    this.native = native;
-    this.chatId = fork.agentId;
-    this.journal = fork.journal;
-    this.runs = this.createRuns();
-    this.cost.onRewind();
-    if (previous) {
-      previous.apiKey = null;
-      await previous.agent[Symbol.asyncDispose]().catch(() => {});
-    }
+    return { fork, native };
   }
 
   get controls(): AgentOptionSelectControl[] {

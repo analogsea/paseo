@@ -157,7 +157,13 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
     dispatch,
     events,
     marker: path.join(repoDir, markerName),
-    createdWorktree: { worktree, workspace },
+    createdWorktree: {
+      worktree,
+      workspace,
+      created: true,
+      intent: { kind: "branch-off" as const, baseBranch: "main", branchName: slug },
+      repoRoot: repoDir,
+    },
     archived,
     assertWorkspaceAutomationAllowed,
   };
@@ -199,6 +205,20 @@ test("failed create cleanup skips teardown commands for an unapproved cross-repo
   expect(archived.has(createdWorktree.workspace.workspaceId)).toBe(true);
   expect(existsSync(createdWorktree.worktree.worktreePath)).toBe(false);
   expect(existsSync(marker)).toBe(false);
+});
+
+test("failed create archives the new workspace while preserving a reused checkout", async () => {
+  const { dispatch, createdWorktree, archived, assertWorkspaceAutomationAllowed } =
+    await createUntrustedWorktreeFixture("failed-create-reused", "reused-teardown.log");
+
+  await dispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
+    createdWorktree: { ...createdWorktree, created: false },
+    createdAgentId: null,
+  });
+
+  expect(archived.has(createdWorktree.workspace.workspaceId)).toBe(true);
+  expect(existsSync(path.join(createdWorktree.worktree.worktreePath, "paseo.json"))).toBe(true);
+  expect(assertWorkspaceAutomationAllowed).not.toHaveBeenCalled();
 });
 
 test("first-turn auto-archive skips teardown commands for an unapproved cross-repository checkout", async () => {

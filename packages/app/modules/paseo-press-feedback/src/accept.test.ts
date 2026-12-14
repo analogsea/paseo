@@ -109,7 +109,7 @@ it.each([
     commitsOnPointerDown: false,
     accepted: false,
   },
-] as const)("press-down: $name", ({ accepted, name: _, ...overrides }) => {
+] as const)("press-down: $name", ({ accepted, name: _name, ...overrides }) => {
   const defaults = { commitsOnPointerDown: true, mouse: true, sidebar: "dock" } as const;
   expect(acceptsWorkspaceRowPressDown({ ...defaults, ...overrides })).toBe(accepted);
 });

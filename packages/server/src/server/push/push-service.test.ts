@@ -62,7 +62,11 @@ describe("PushService.sendOne", () => {
 
   test("reports Expo's ticket, and an unregistered device loses its token as for any push", async () => {
     const revoked: string[] = [];
-    const service = new PushService(logger, (token) => revoked.push(token));
+    const service = new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: (token) => revoked.push(token),
+    });
 
     respond({ tickets: [{ status: "ok", id: "ticket" }] });
     expect(await service.sendOne("ExponentPushToken[a]", payload)).toEqual({ outcome: "accepted" });
@@ -80,7 +84,11 @@ describe("PushService.sendOne", () => {
   });
 
   test("reports an Expo API error instead of throwing", async () => {
-    const service = new PushService(logger, () => undefined);
+    const service = new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: () => undefined,
+    });
     respond({ status: 502 });
     expect(await service.sendOne("ExponentPushToken[a]", payload)).toEqual({
       outcome: "failed",
@@ -90,7 +98,11 @@ describe("PushService.sendOne", () => {
 
   test("bounds preview bytes in the actual per-device Expo envelope", async () => {
     respond({ tickets: [{ status: "ok", id: "ticket" }] });
-    const service = new PushService(logger, () => undefined);
+    const service = new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: () => undefined,
+    });
     await service.sendOne("ExponentPushToken[" + "x".repeat(200) + "]", {
       title: "Finished",
       body: "A message",
@@ -123,7 +135,11 @@ describe("ordinary attention push tags", () => {
 
   test("uses a unique tag per alert, shared across its recipients, while leaving test pushes alone", async () => {
     respond({ tickets: [{ status: "ok" }, { status: "ok" }] });
-    const service = new PushService(logger, () => undefined);
+    const service = new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: () => undefined,
+    });
     const payload = {
       title: "Question",
       body: "Pending",
@@ -163,7 +179,11 @@ describe("ordinary attention push tags", () => {
 
   test("preserves the original bounded preview when a tag does not fit", async () => {
     respond({ tickets: [{ status: "ok" }] });
-    const service = new PushService(logger, () => undefined);
+    const service = new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: () => undefined,
+    });
     await service.sendPush(["token-a"], {
       title: "Finished",
       body: "Body",
@@ -192,7 +212,11 @@ describe("ordinary attention push tags", () => {
 
   test("preserves a near-limit alert without a preview by omitting the tag", async () => {
     respond({ tickets: [{ status: "ok" }] });
-    const service = new PushService(logger, () => undefined);
+    const service = new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: () => undefined,
+    });
     const title = "x".repeat(3830);
     const data = { serverId: "host", agentId: "agent", reason: "permission" };
     await service.sendPush(["token-a"], { title, body: "body", data });
@@ -209,7 +233,11 @@ describe("managed lifecycle transport", () => {
   afterEach(() => vi.unstubAllGlobals());
   test("actual Expo HTTP payload stays data-only and distinguishes alert/cancellation priority", async () => {
     respond({ tickets: [{ status: "ok", id: "accepted" }] });
-    const service = new PushService(logger, () => undefined);
+    const service = new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: () => undefined,
+    });
     const issuedAt = Date.now();
     const episode = {
       agentId: "agent",
@@ -245,7 +273,11 @@ describe("managed lifecycle transport", () => {
   });
   test("resolution is not acknowledged when Expo rejects or omits its ticket", async () => {
     respond({ tickets: [] });
-    const service = new PushService(logger, () => undefined);
+    const service = new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: () => undefined,
+    });
     const issuedAt = Date.now();
     expect(
       await service.sendLifecycle(
@@ -284,7 +316,11 @@ test("managed HTTP transport bounds existing chat preview without losing identit
       text: "🌋".repeat(1900),
       truncated: false,
     };
-    await new PushService(logger, () => undefined).sendLifecycle(
+    await new PushService({
+      logger,
+      sendRequest: (...args) => fetch(...args),
+      revokeToken: () => undefined,
+    }).sendLifecycle(
       [{ token: "token", registrationId: "11111111-1111-4111-8111-111111111111" }],
       "host",
       episode,
@@ -335,7 +371,11 @@ test("aborted lifecycle delivery cannot revoke a token from a late Expo response
   );
   const abort = new AbortController();
   const issuedAt = Date.now();
-  const service = new PushService(logger, revoked);
+  const service = new PushService({
+    logger,
+    sendRequest: (...args) => fetch(...args),
+    revokeToken: revoked,
+  });
   const operation = service.sendLifecycle(
     [{ token: "token", registrationId: "11111111-1111-4111-8111-111111111111" }],
     "host",

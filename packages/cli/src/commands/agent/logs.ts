@@ -112,8 +112,18 @@ export async function fetchOneShotTimelineItems(
   sinceTimestampMs: number | undefined,
   tailCount: number | undefined,
 ): Promise<AgentTimelineItem[]> {
-  if (tailCount === 0) return [];
-  const pages: AgentTimelineItem[][] = [];
+  const page = await readTimelinePages(client, agentId, sinceTimestampMs, tailCount);
+  return page.entries.map((entry) => entry.item);
+}
+
+async function readTimelinePages(
+  client: Pick<DaemonClient, "fetchAgentTimeline">,
+  agentId: string,
+  sinceTimestampMs: number | undefined,
+  tailCount: number | undefined,
+) {
+  if (tailCount === 0) return { agentId, entries: [], startCursor: null, endCursor: null };
+  const pages: FetchAgentTimelinePayload[] = [];
   let cursor: FetchAgentTimelineCursor | undefined;
   let epoch: string | undefined;
   let count = 0;
@@ -150,12 +160,23 @@ export async function fetchOneShotTimelineItems(
     const entries = page.entries.filter(
       (entry) => sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs,
     );
-    pages.push(entries.map((entry) => entry.item));
+    pages.push({ ...page, entries });
     count += entries.length;
     if (!page.hasOlder || (tailCount !== undefined && count >= tailCount)) break;
     cursor = page.startCursor ?? undefined;
   }
-  return pages.toReversed().flat();
+  const newest = pages[0];
+  const oldest = pages[pages.length - 1];
+  pages.reverse();
+  return {
+    ...newest,
+    startCursor: oldest.startCursor,
+    hasOlder: oldest.hasOlder,
+    ...(pages.some((page) => page.retirements)
+      ? { retirements: pages.flatMap((page) => page.retirements ?? []) }
+      : {}),
+    entries: pages.flatMap((page) => page.entries),
+  };
 }
 
 export function formatAgentActivityTranscript(
@@ -186,14 +207,6 @@ function selectTailItems(
     return [];
   }
   return timelineItems.slice(-tailCount);
-}
-
-function formatAgentLogsJson(
-  agentId: string,
-  timelineItems: AgentTimelineItem[],
-  tailCount?: number,
-): string {
-  return JSON.stringify({ agentId, items: selectTailItems(timelineItems, tailCount) }, null, 2);
 }
 
 function usesJsonOutput(options: AgentLogsOptions): boolean {
@@ -497,10 +510,8 @@ async function printTimelinePage(
   else console.log(formatAgentActivityTranscript(entries.map((entry) => entry.item)));
 }
 
-function requestsTimelinePage(options: AgentLogsOptions, json: boolean): boolean {
-  return Boolean(
-    json || options.full || options.limit !== undefined || options.before !== undefined,
-  );
+function requestsTimelinePage(options: AgentLogsOptions): boolean {
+  return Boolean(options.full || options.limit !== undefined || options.before !== undefined);
 }
 
 export async function runLogsCommand(
@@ -531,7 +542,7 @@ export async function runLogsCommand(
       console.log(pageOptions.json ? JSON.stringify(result) : JSON.stringify(result, null, 2));
       return;
     }
-    if (requestsTimelinePage(options, pageOptions.json)) {
+    if (requestsTimelinePage(options)) {
       await printTimelinePage(client, resolvedId, options, pageOptions, sinceTimestampMs);
       return;
     }
@@ -549,6 +560,7 @@ export async function runLogsCommand(
 
     // Filtered output must inspect every page: timestamps can be non-monotonic,
     // and text curation can merge entries after applying a filter.
+    const tailCount = parseTailCount(options.tail);
     let fetchTailCount = tailCount;
     if (
       tailCount !== 0 &&
@@ -556,22 +568,16 @@ export async function runLogsCommand(
     ) {
       fetchTailCount = undefined;
     }
-    let timelineItems = await fetchOneShotTimelineItems(
-      client,
-      resolvedId,
-      sinceTimestampMs,
-      fetchTailCount,
-    );
-    if (options.filter) {
-      timelineItems = timelineItems.filter((item) => matchesFilter(item, options.filter));
-    }
-
+    const page = await readTimelinePages(client, resolvedId, sinceTimestampMs, fetchTailCount);
     await client.close();
-
+    const entries = page.entries.filter((entry) => matchesFilter(entry.item, options.filter));
     if (usesJsonOutput(options)) {
-      console.log(formatAgentLogsJson(resolvedId, timelineItems, tailCount));
+      console.log(
+        JSON.stringify({ ...page, entries: tailCount ? entries.slice(-tailCount) : entries }),
+      );
       return;
     }
+    const timelineItems = entries.map((entry) => entry.item);
 
     // Use curateAgentActivity to format the transcript
     if (tailCount === 0) {

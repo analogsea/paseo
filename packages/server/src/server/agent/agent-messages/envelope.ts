@@ -291,7 +291,10 @@ export function envelopeMessage(
     prompt:
       typeof prompt === "string"
         ? marked
-        : [{ type: "text", text: marked }, ...prompt.filter((block) => block.type === "image" || block.type === "cursor_skill")],
+        : [
+            { type: "text", text: marked },
+            ...prompt.filter((block) => block.type === "image" || block.type === "cursor_skill"),
+          ],
   };
 }
 

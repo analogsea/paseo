@@ -93,7 +93,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { useHardwareKeyboardSubmit } from "@/hooks/use-hardware-keyboard-submit";
 import { claimNativeTypingScope } from "@/keyboard/native-typing-scope";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
@@ -2525,7 +2524,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                         Platform.OS === "ios" && isCompact && styles.inputWrapperCompact,
                       ]
                 }
-                testID="message-input-root" collapsable={false}
+                testID="message-input-root"
+                collapsable={false}
                 onLayout={handleComposerLayout}
               >
                 <MessageInputAutoFocus

@@ -93,7 +93,6 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
     offersSkills,
     skillsInstalled,
     setSkillsInstalled,
-    offersSkills,
     offersCli,
     cliInstalled,
     setCliInstalled,

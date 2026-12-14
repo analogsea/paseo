@@ -1,3 +1,4 @@
+import { EXPLORER_WORKSPACE_MIN_WIDTH } from "@/components/explorer-sidebar-layout";
 import { MIN_DESKTOP_CENTER_WIDTH } from "@/shell-layout/viewport-model";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 
@@ -76,14 +77,13 @@ export function resolveMenuPressOutcome(input: {
   viewportWidth: number;
 }): MenuPressOutcome {
   if (input.isCompactLayout || !input.explorerOpen) return "toggle-sidebar";
-  const sidebarFits = canDesktopAppSidebarShare({
-    contentMinimumWidth: resolveDesktopAppContentMinimum({
-      isSettingsRoute: false,
-      explorerVisible: true,
-    }),
-    requestedSidebarWidth: input.requestedSidebarWidth,
-    viewportWidth: input.viewportWidth,
-  });
+  const sidebarFits =
+    input.viewportWidth -
+      resolveDesktopSidebarWidth({
+        requestedWidth: input.requestedSidebarWidth,
+        viewportWidth: input.viewportWidth,
+      }) >=
+    EXPLORER_WORKSPACE_MIN_WIDTH;
   if (sidebarFits) return "toggle-sidebar";
   return "show-sidebar-over-explorer";
 }

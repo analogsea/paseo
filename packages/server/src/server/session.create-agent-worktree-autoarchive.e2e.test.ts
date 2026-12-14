@@ -1,9 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
@@ -15,6 +22,9 @@ import {
 import type { CreateAgentOptions } from "./test-utils/index.js";
 import type { CreateAgentWorktreeTarget } from "./messages.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
+import { deferred } from "./test-fixtures/reconciliation-registries.js";
+import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import * as worktreeUtils from "../utils/worktree.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 
 let ctx: DaemonTestContext;
@@ -50,10 +60,16 @@ function createGitRepo(): string {
   return repoDir;
 }
 
-function createGitRepoWithNestedDirectory(): string {
+function createGitRepoWithNestedDirectory(setup?: string[]): string {
   const repoDir = createGitRepo();
   mkdirSync(path.join(repoDir, "packages", "app"), { recursive: true });
   writeFileSync(path.join(repoDir, "packages", "app", ".gitkeep"), "");
+  if (setup) {
+    writeFileSync(
+      path.join(repoDir, "packages", "app", "paseo.json"),
+      JSON.stringify({ worktree: { setup } }),
+    );
+  }
   execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add nested app"], {
     cwd: repoDir,
@@ -269,58 +285,120 @@ test("create_agent_request auto-archives a nested workspace from an existing Pas
   }
 }, 30000);
 
-test("failed nested worktree creation cleans up the created workspace and backing directory", async () => {
-  const repoDir = createGitRepoWithNestedDirectory();
-  const source = await createAgentInBranchOffWorktree({
-    branchName: "nested-failure-source",
-    repoDir,
-  });
-  await ctx.client.waitForFinish(source.agentId, 10000);
-  const nestedCwd = path.join(source.worktreePath, "packages", "app");
+test.each([
+  { scenario: "without setup", setup: undefined },
+  { scenario: "with running setup", setup: ["true"] },
+])(
+  "failed nested worktree creation cleans up the workspace and checkout $scenario",
+  async ({ setup: commands }) => {
+    const repoDir = createGitRepoWithNestedDirectory(commands);
+    const source = await createAgentInBranchOffWorktree({
+      branchName: "nested-failure-source",
+      repoDir,
+    });
+    const sibling = await createAgentInBranchOffWorktree({
+      branchName: "nested-failure-sibling",
+      repoDir,
+    });
+    await ctx.client.waitForFinish(source.agentId, 10000);
+    await ctx.client.waitForFinish(sibling.agentId, 10000);
+    const worktreesRoot = path.dirname(source.worktreePath);
+    const failedPath = path.join(worktreesRoot, "nested-failure-cleanup");
+    const nestedCwd = path.join(source.worktreePath, "packages", "app");
 
-  await expect(
-    ctx.client.createAgent({
-      config: { provider: "unknown-provider", cwd: nestedCwd },
-      worktree: {
-        mode: "branch-off",
-        newBranch: "nested-failure-cleanup",
-        base: "main",
-      },
-      initialPrompt: "This agent cannot be created.",
-    }),
-  ).rejects.toThrow();
+    const readWorktreeList = async () => {
+      const listed = await ctx.client.getPaseoWorktreeList({ cwd: repoDir });
+      return {
+        error: listed.error,
+        paths: listed.worktrees.map(({ worktreePath }) => realpathSync(worktreePath)).sort(),
+      };
+    };
+    const before = readdirSync(worktreesRoot).sort();
+    expect(before).toEqual(["nested-failure-sibling", "nested-failure-source"]);
+    const paths = [source.worktreePath, sibling.worktreePath]
+      .map((entry) => realpathSync(entry))
+      .sort();
+    expect(await readWorktreeList()).toEqual({ error: null, paths });
+    const readActiveWorkspaces = async () => {
+      const result = await ctx.client.fetchWorkspaces();
+      return result.entries
+        .map(({ workspaceDirectory }) => realpathSync(workspaceDirectory ?? ""))
+        .sort();
+    };
+    expect(await readActiveWorkspaces()).toEqual(paths);
 
-  await expect
-    .poll(
-      async () => {
-        const listed = await ctx.client.getPaseoWorktreeList({ cwd: source.repoDir });
-        return (
-          listed.worktrees.length === 1 &&
-          createRealpathAwarePathMatcher(source.worktreePath)(
-            listed.worktrees[0]?.worktreePath ?? "",
+    const setupStarted = deferred();
+    const releaseSetup = deferred();
+    const runSetup = worktreeUtils.runWorktreeSetupCommands;
+    const setup = vi
+      .spyOn(worktreeUtils, "runWorktreeSetupCommands")
+      .mockImplementation(async (options) => {
+        if (
+          !createRealpathAwarePathMatcher(path.join(failedPath, "packages", "app"))(
+            options.worktreePath,
           )
-        );
-      },
-      { timeout: 10000, interval: 100 },
-    )
-    .toBe(true);
-  await expect
-    .poll(
-      async () => {
-        const workspaces = await ctx.client.fetchWorkspaces();
-        return (
-          workspaces.entries.length === 1 &&
-          createRealpathAwarePathMatcher(source.worktreePath)(
-            workspaces.entries[0]?.workspaceDirectory ?? "",
-          )
-        );
-      },
-      { timeout: 10000, interval: 100 },
-    )
-    .toBe(true);
+        ) {
+          return runSetup(options);
+        }
+        const temporaryFile = path.join(options.worktreePath, "setup-in-progress");
+        writeFileSync(temporaryFile, "");
+        const release = () => releaseSetup.resolve();
+        options.signal?.addEventListener("abort", release, { once: true });
+        setupStarted.resolve();
+        try {
+          await releaseSetup.promise;
+        } finally {
+          options.signal?.removeEventListener("abort", release);
+          await rm(temporaryFile, { force: true });
+        }
+        return [];
+      });
+    const resolveCreateConfig = ProviderSnapshotManager.prototype.resolveCreateConfig;
+    const creation = vi
+      .spyOn(ProviderSnapshotManager.prototype, "resolveCreateConfig")
+      .mockImplementation(async function (this: ProviderSnapshotManager, input) {
+        if (commands && input.provider === "unknown-provider") await setupStarted.promise;
+        return resolveCreateConfig.call(this, input);
+      });
 
-  await ctx.client.archivePaseoWorktree({ worktreePath: source.worktreePath });
-}, 30000);
+    try {
+      await expect(
+        ctx.client.createAgent({
+          config: { provider: "unknown-provider", cwd: nestedCwd },
+          worktree: {
+            mode: "branch-off",
+            newBranch: "nested-failure-cleanup",
+            base: "main",
+          },
+          initialPrompt: "This agent cannot be created.",
+        }),
+      ).rejects.toThrow("Provider unknown-provider is not configured");
+
+      expect(readdirSync(worktreesRoot).sort()).toEqual(before);
+      expect(await readWorktreeList()).toEqual({ error: null, paths });
+      const registered = execFileSync("git", ["worktree", "list", "--porcelain", "-z"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      });
+      const registeredPaths = registered
+        .split("\0")
+        .filter((entry) => entry.startsWith("worktree "))
+        .map((entry) => realpathSync(entry.slice("worktree ".length)));
+      expect(registeredPaths.sort()).toEqual([realpathSync(repoDir), ...paths].sort());
+      expect(existsSync(nestedCwd)).toBe(true);
+      expect(existsSync(sibling.worktreePath)).toBe(true);
+      expect(await readActiveWorkspaces()).toEqual(paths);
+    } finally {
+      releaseSetup.resolve();
+      creation.mockRestore();
+      setup.mockRestore();
+    }
+
+    await ctx.client.archivePaseoWorktree({ worktreePath: source.worktreePath });
+    await ctx.client.archivePaseoWorktree({ worktreePath: sibling.worktreePath });
+  },
+  30000,
+);
 
 test("create_agent_request with autoArchive archives its local workspace while retaining the checkout", async () => {
   const repoDir = createGitRepo();

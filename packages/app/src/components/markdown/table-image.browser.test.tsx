@@ -35,7 +35,7 @@ async function renderAndPressImages(markdown: string, imageAlts: string[]) {
       <EnrichedMarkdownText
         markdown={markdown}
         flavor="github"
-        renderers={WEB_RENDERERS}
+        webRenderers={WEB_RENDERERS}
         onImagePress={recordPress}
       />,
     );

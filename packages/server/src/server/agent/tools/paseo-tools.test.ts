@@ -12,7 +12,7 @@ import { SessionAuthorization } from "../../authorization/index.js";
 describe("native Paseo tool catalog", () => {
   it("applies the provider policy after the browser host gate", () => {
     const deps = {
-      agentManager: asAgentManager({}),
+      agentManager: asAgentManager({ getPluginTools: () => [] }),
       agentStorage: asAgentStorage({}),
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       browserToolsEnabled: true,
@@ -21,13 +21,15 @@ describe("native Paseo tool catalog", () => {
       logger: createTestLogger(),
     };
 
-    const catalog = createPaseoToolCatalog(deps);
+    const catalog = createPaseoToolCatalog({ ...deps, callerAgentId: "agent-1" });
+    expect(createPaseoToolCatalog(deps).getTool("browser_list_tabs")).toBeUndefined();
     expect(catalog.getTool("list_agents")).toBeUndefined();
     expect(catalog.getTool("browser_screenshot")).toBeUndefined();
     expect(catalog.getTool("browser_list_tabs")).toBeDefined();
 
     const withoutBrowserHost = createPaseoToolCatalog({
       ...deps,
+      callerAgentId: "agent-1",
       browserToolsEnabled: false,
       paseoToolPolicy: undefined,
     });

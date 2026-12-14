@@ -82,7 +82,9 @@ export class WorkspaceArchiveOperations {
     if (current?.kind === "archiving") {
       if (current.force === force) {
         if (current.guardKey === guardKey) return current.done;
-        return Promise.reject(new Error("An archive with different safety options is already in progress."));
+        return Promise.reject(
+          new Error("An archive with different safety options is already in progress."),
+        );
       }
       return Promise.reject(
         new Error("An archive with different force settings is already running."),

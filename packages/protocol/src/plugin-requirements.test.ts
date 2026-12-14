@@ -63,7 +63,7 @@ describe("requirements.app", () => {
       assertPluginCompatibility({ id: "test", requirements, version, runtime: "app" });
     expect(() => check("0.10.0")).not.toThrow();
     expect(() => check("0.9.0")).toThrow(
-      'Plugin "test" requires Paseo app >=0.10.0. Your app is 0.9.0.',
+      'Plugin "test" requires Paseo app >=0.10.0. Your app plugin API is 0.9.0.',
     );
   });
 

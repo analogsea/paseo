@@ -132,7 +132,6 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     attentionTimestamp: agent.attentionTimestamp ?? null,
     labels: agent.labels,
     lastError: agent.lastError ?? null,
-    updatedAt: agent.updatedAt,
     workspaceId: agent.workspaceId ?? null,
   };
 }
@@ -252,8 +251,6 @@ export async function listAgents(
 
     const parentId =
       options.parent !== undefined ? await resolveAgentTarget(client, options.parent) : null;
-    const labelFilters = parseLabelFilters(options.label);
-    const fetchOptions = buildAgentLsFetchOptions(options);
     let agents = await fetchAllAgents(client, fetchOptions);
 
     if (options.attention) agents = agents.filter((agent) => agent.requiresAttention === true);

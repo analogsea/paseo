@@ -1194,7 +1194,7 @@ test("stops reconnecting after a password rejection on an established connection
   expect(client.authFailureReason).toBe("incorrect_password");
   expect(client.helloRejection).toEqual({
     reason: "incorrect_password",
-    accepts: [],
+    accepts: ["password"],
   });
   expect(attempts).toBe(1);
 });
@@ -2407,6 +2407,47 @@ test.each([false, true])(
       requestId: "archive",
       workspaceId: "workspace-1",
       guard: { onlyIfEmpty: { preserveCheckout: true } },
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "archive_workspace_response",
+        payload: {
+          requestId: "archive",
+          workspaceId: "workspace-1",
+          archivedAt: "2026-10-10T00:00:00.000Z",
+          error: null,
+        },
+      }),
+    );
+    await expect(pending).resolves.toMatchObject({ error: null });
+  },
+);
+
+test.each([false, true])(
+  "sends the caller and explicit force flag under the CLI archive guard (%s)",
+  async (force) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "empty-workspace-archive-test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({ features: { guardedWorkspaceArchive: true } });
+    await connecting;
+
+    const pending = client.archiveWorkspace("workspace-1", "archive", {
+      force,
+      callerAgentId: "agent-1",
+    });
+    expect(parseSentFrame(mock.sent[0])).toEqual({
+      type: "archive_workspace_request",
+      requestId: "archive",
+      workspaceId: "workspace-1",
+      guard: { force, callerAgentId: "agent-1" },
     });
     mock.triggerMessage(
       wrapSessionMessage({
@@ -11183,7 +11224,7 @@ test("sending a message waits for slow run startup and sends once", async () => 
       },
     }),
   );
-  await expect(send).resolves.toEqual({});
+  await expect(send).resolves.toEqual({ agentId: "recipient" });
   expect(client.isConnected).toBe(true);
   const requests = transport.sent.filter(
     (frame) => JSON.parse(assertStr(frame)).type === "session",
@@ -11392,6 +11433,7 @@ describe("agent sender active-turn behaviors", () => {
     expect(request.activeTurnBehavior).toBe("queue");
     expect("sourceAgentId" in request).toBe(false);
     await expect(send).resolves.toEqual({
+      agentId: "recipient",
       deliveryStatus: "queued",
       activeTurnBehavior: "queue",
       guidance: "Queued, not delivered yet.",
@@ -11424,7 +11466,9 @@ test("queueing a message requires a host that queues, without sending anything",
   await connecting;
   await expect(
     client.sendAgentMessage("recipient", "later", { activeTurnBehavior: "queue" }),
-  ).rejects.toThrow("Update the Paseo host to queue messages");
+  ).rejects.toThrow(
+    "Update the Paseo host to queue a message behind a running turn without an agent sender.",
+  );
   expect(transport.sent).toHaveLength(0);
 });
 
@@ -12836,6 +12880,23 @@ describe("provider options across daemon versions", () => {
         }),
       );
       expect((await reading).config.agentTools.enabled).toBe(enabled);
+      const changes: unknown[] = [];
+      client.on("status", (change) => {
+        changes.push(change);
+      });
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "status",
+          payload: { status: "daemon_config_changed", config },
+        }),
+      );
+      expect(changes).toContainEqual(
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            config: expect.objectContaining({ agentTools: { enabled } }),
+          }),
+        }),
+      );
       expect(client.getAgentToolsConfigField()).toBe(field);
       await client.close();
     },

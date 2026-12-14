@@ -193,7 +193,7 @@ test("failed rewind preserves question state", async () => {
   }
 });
 
-function managerFor(session: CodexAppServerAgentSession, registry?:AgentStorage): AgentManager {
+function managerFor(session: CodexAppServerAgentSession, registry?: AgentStorage): AgentManager {
   return new AgentManager({
     registry,
     clients: {
@@ -210,8 +210,8 @@ function managerFor(session: CodexAppServerAgentSession, registry?:AgentStorage)
   });
 }
 
-async function manage(session: CodexAppServerAgentSession, registry?:AgentStorage) {
-  const manager = managerFor(session,registry);
+async function manage(session: CodexAppServerAgentSession, registry?: AgentStorage) {
+  const manager = managerFor(session, registry);
   const agent = await manager.createAgent(
     { provider: "codex", cwd: tmpdir(), model: "gpt-5.4" },
     undefined,

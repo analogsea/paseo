@@ -161,6 +161,7 @@ describe("generateStructuredAgentResponse", () => {
     const closed: string[] = [];
     const deleted: string[] = [];
     const manager = {
+      supportsNativeStructuredOutput: () => false,
       createAgent: async () => {
         created.push("generator");
         return { id: "generator" };

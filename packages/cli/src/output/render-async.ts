@@ -1,3 +1,4 @@
+import { getErrorMessage } from "../utils/errors.js";
 /**
  * Shared output dispatch and lazy renderer for CLI runtime execution.
  *
@@ -24,18 +25,7 @@ export function toCommandError(error: unknown): CommandError {
     return { ...error, code: error.code, message: error.message, details: error.details };
   }
 
-  if (error instanceof Error) {
-    return {
-      code: "UNKNOWN_ERROR",
-      message: error.message,
-      details: error.stack,
-    };
-  }
-
-  return {
-    code: "UNKNOWN_ERROR",
-    message: String(error),
-  };
+  return { code: "UNKNOWN_ERROR", message: getErrorMessage(error) };
 }
 
 /** Type guard for CommandError */

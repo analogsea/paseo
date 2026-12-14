@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import {
   StyleSheet,

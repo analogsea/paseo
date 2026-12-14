@@ -318,6 +318,11 @@ describe("app icons", () => {
         "package sh.paseo\nclass MainApplication\n",
       );
 
+      mkdirSync(join(root, "android/gradle/wrapper"), { recursive: true });
+      writeFileSync(
+        join(root, "android/gradle/wrapper/gradle-wrapper.properties"),
+        "distributionUrl=fixture\n",
+      );
       const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["android"] });
       exp.mods = {
         android: {
@@ -583,7 +588,7 @@ describe("fork build platform boundary", () => {
         if (contents !== undefined) await writeFile(file, contents);
         vi.stubEnv("GOOGLE_SERVICES_FILE_FORK", androidFile === "fixture" ? file : androidFile);
         vi.stubEnv("FIREBASE_PROJECT_ID_FORK", projectId);
-        await expect(resolveAndroidManifest()).rejects.toThrow(message);
+        await expect(resolveAndroidMods()).rejects.toThrow(message);
       } finally {
         await rm(root, { recursive: true, force: true });
       }

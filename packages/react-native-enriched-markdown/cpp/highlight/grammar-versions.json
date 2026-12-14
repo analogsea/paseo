@@ -31,7 +31,7 @@
       "scanner": true,
       "default": true,
       "size": "0.5 MB",
-      "sha256": "7dd088805e0f206d6b15d13ce717f9be89b9ff023efcc7970ca5a9064aa45aba"
+      "sha256": "612587252f82487d6d0376287bb8f435e5ad5ce3e2ca75fc0fe4727fae050c9e"
     },
     "markdown": {
       "package": "@tree-sitter-grammars/tree-sitter-markdown",
@@ -57,7 +57,7 @@
       "scanner": false,
       "default": true,
       "size": "1 MB",
-      "sha256": "8779d20d322b4319ad8c833ea72ecb6d109cf1fec8979bdcdb5315a2e511dd2c"
+      "sha256": "f7265544d6b297797dc3675c02b76fb182c177ce29fda10ac1f36e9ab33fd90e"
     },
     "java": {
       "package": "tree-sitter-java",
@@ -73,7 +73,7 @@
       "scanner": true,
       "default": true,
       "size": "2.8 MB",
-      "sha256": "90e80b25a67517a4daf6ad751557bee21efbda7b7a5a554897933245d1734398"
+      "sha256": "6214ce23d03aba525ba8edd6ca7caf365c969f2c2dbfc353e376ca54507ffb92"
     },
     "python": {
       "package": "tree-sitter-python",
@@ -81,7 +81,7 @@
       "scanner": true,
       "default": true,
       "size": "3.4 MB",
-      "sha256": "aab5b860d93dbf84b37fed532f7dacc0468ede5387d0c74911d68f964287662a"
+      "sha256": "63b76b3fa8181fd79eaad4abcdb21e2babcb504dbfc7710a89934fa456d26096"
     },
     "c": {
       "package": "tree-sitter-c",
@@ -89,7 +89,7 @@
       "scanner": false,
       "default": true,
       "size": "3.8 MB",
-      "sha256": "20edb0872863769947f5c10839ca5420909a991bc79eb55666b74f0c11305c89"
+      "sha256": "8e9ecd7687665d2fa1b3c07fbd1f4380b7d285850d6954629e2156e1b757451e"
     },
     "rust": {
       "package": "tree-sitter-rust",
@@ -97,7 +97,7 @@
       "scanner": true,
       "default": true,
       "size": "6.3 MB",
-      "sha256": "085f2e9cedb916c466b53180d6e4287148e309593e61ea92e2c4b01904d193bb"
+      "sha256": "4248da0b9ea40fec13ef010822e7b92a9d1ebdf74f6f2733539b1dbbb086c5bb"
     },
     "bash": {
       "package": "tree-sitter-bash",
@@ -105,7 +105,7 @@
       "scanner": true,
       "default": true,
       "size": "9.7 MB",
-      "sha256": "10f4d67f56e07bc6cc34c49afb34e232269c1e0a19933880dfdb5dd738a8fc7d"
+      "sha256": "d4b2819508ea97cb8953fff7e304a610d443007bd395c8f03a15de9a8ae4a6f9"
     },
     "typescript": {
       "package": "tree-sitter-typescript",
@@ -154,7 +154,7 @@
       "scanner": true,
       "default": false,
       "size": "18 MB",
-      "sha256": "e0a20f341d10c0a8338c151b72abead83400945c36386def0785c6c189116e39"
+      "sha256": "abd89284f1b0f1375ba5efaa9ddf99ad4b16ac91fc7751ef10c5f013cca06f8c"
     },
     "php": {
       "package": "tree-sitter-php",
@@ -183,7 +183,7 @@
       "function": "tree_sitter_c_sharp",
       "default": false,
       "size": "29 MB",
-      "sha256": "19c59068a19ff74b688c0985a19382503fc16b27f2b44b392aed908106700805"
+      "sha256": "8077a5ccc21f071ee92444dce678bd9a1f2908e5d4c4bd3d63f395c5316f81fe"
     }
   }
 }

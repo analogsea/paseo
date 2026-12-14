@@ -1187,7 +1187,6 @@ describe("DirectorySync session readiness", () => {
     const client = new FakeDirectoryClient();
     const reports: unknown[] = [];
     const directory = new DirectorySync(serverId, {
-      onAgentStoppedRunning: () => undefined,
       markAgentLoading: () => undefined,
       markAgentReady: (refresh) => reports.push(refresh),
       markAgentError: () => undefined,
@@ -1684,9 +1683,9 @@ it("accepts out-of-order live workspace events without skipping them on the next
       type: "workspace_update",
       payload: { kind: "remove", id: workspace.id, generation: "g", seq: 2 },
     });
-    expect([...useSessionStore.getState().sessions[serverId]!.workspaces.keys()]).toEqual([
-      other.id,
-    ]);
+    await expect
+      .poll(() => [...useSessionStore.getState().sessions[serverId]!.workspaces.keys()])
+      .toEqual([other.id]);
 
     const changes = client.holdWorkspaceFetch();
     const refresh = directory.refreshWorkspaces();
@@ -2549,10 +2548,8 @@ it("batches a burst of 200 workspace_update frames into one mergeWorkspaces comm
     expect(workspaceStoreCommits).toBe(1);
     expect(checkpointWrites).toHaveLength(1);
     expect(checkpointWrites[0]?.mutations).toHaveLength(200);
-    expect(checkpointWrites[0]?.checkpoint?.workspaces).toEqual({
-      generation: "gen-burst",
-      afterSeq: 200,
-    });
+    // Only an authoritative refresh can establish a global workspace checkpoint.
+    expect(checkpointWrites[0]?.checkpoint?.workspaces).toBeUndefined();
     expect(
       useSessionStore.getState().sessions[serverId]?.workspaces.get("ws-burst-199")?.name,
     ).toBe("Workspace 199");
@@ -2663,10 +2660,8 @@ it("coalesces duplicate upserts and removals within a single workspace_update ba
     expect(workspaces?.has("ws-2")).toBe(false);
     expect(workspaces?.get("ws-3")?.name).toBe("kept");
     expect(checkpointWrites).toHaveLength(1);
-    expect(checkpointWrites[0]?.checkpoint?.workspaces).toEqual({
-      generation: "gen-ord",
-      afterSeq: 5,
-    });
+    // Only an authoritative refresh can establish a global workspace checkpoint.
+    expect(checkpointWrites[0]?.checkpoint?.workspaces).toBeUndefined();
   } finally {
     directory.dispose();
   }

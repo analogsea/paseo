@@ -280,9 +280,9 @@ type ScheduleAgentManager = Pick<
   | "hasInFlightRun"
   | "replaceAgentRun"
   | "steerOrDeferBehindActiveTurn"
-  | "streamAgent"
   | "subscribe"
   | "waitForAgentRunStart"
+  | "streamAgent"
 > &
   Pick<
     AgentManager,

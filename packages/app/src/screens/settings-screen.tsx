@@ -1,3 +1,4 @@
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
@@ -81,8 +82,6 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { Button } from "@/components/ui/button";
-import { CommunityLinks } from "@/components/community-links";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
@@ -688,10 +687,7 @@ function HostVersionRow({ host, showBorder }: { host: HostProfile; showBorder: b
     (state) => state.sessions[host.serverId]?.serverInfo?.version ?? null,
   );
 
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, showBorder && settingsStyles.rowBorder],
-    [showBorder],
-  );
+  const rowStyle = showBorder ? settingsStyles.rowBorder : undefined;
 
   const normalizedHost = normalizeVersion(daemonVersion);
   let valueText: string;
@@ -711,18 +707,15 @@ function HostVersionRow({ host, showBorder }: { host: HostProfile; showBorder: b
       onPress={openOverview}
       testID={`about-host-${host.serverId}`}
     >
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {host.label}
-        </Text>
-        <Text style={settingsStyles.rowHint}>
-          {upgrade
-            ? t(`desktop.daemon.upgrade.${upgrade.phase}`)
-            : t("settings.about.hostOverview")}
-        </Text>
-      </View>
-      <Text style={styles.aboutValue}>{valueText}</Text>
-      <ChevronRight size={16} color={theme.colors.foregroundMuted} />
+      <SettingsRow
+        label={host.label}
+        hint={
+          upgrade ? t(`desktop.daemon.upgrade.${upgrade.phase}`) : t("settings.about.hostOverview")
+        }
+      >
+        <Text style={styles.aboutValue}>{valueText}</Text>
+        <ChevronRight size={16} color={theme.colors.foregroundMuted} />
+      </SettingsRow>
     </Pressable>
   );
 }
@@ -912,16 +905,6 @@ function DesktopAppUpdateRow() {
 
   return (
     <>
-      <SettingsRow
-        label={t("settings.about.releaseChannel.label")}
-        hint={t("settings.about.releaseChannel.description")}
-      >
-        <SegmentedControl
-          value={settings.releaseChannel}
-          onValueChange={handleReleaseChannelChange}
-          options={releaseChannelOptions}
-        />
-      </SettingsRow>
       <View style={settingsStyles.rowBorder}>
         <SettingsRow
           label={t("settings.about.autoUpdate.label")}

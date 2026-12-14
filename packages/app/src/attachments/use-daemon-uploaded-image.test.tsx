@@ -70,16 +70,14 @@ describe("useDaemonUploadedImage", () => {
   });
 
   it("loads an uploaded image from the daemon via readFile and persists local AttachmentMetadata", async () => {
-    const readFile = vi.fn(
-      async (cwd: string, path: string): Promise<FileReadResult> => ({
-        kind: "image",
-        path,
-        mime: "image/jpeg",
-        size: 4,
-        modifiedAt: "2026-11-28T00:00:00.000Z",
-        bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
-      }),
-    );
+    const readFile = vi.fn(async (cwd: string, path: string): Promise<FileReadResult> => ({
+      kind: "image",
+      path,
+      mime: "image/jpeg",
+      size: 4,
+      modifiedAt: "2026-11-28T00:00:00.000Z",
+      bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    }));
 
     const { result } = renderHook(() =>
       useDaemonUploadedImage({
@@ -121,16 +119,14 @@ describe("useDaemonUploadedImage", () => {
       source: { kind: "bytes", bytes: new Uint8Array([1, 2, 3, 4, 5, 6]) },
     });
 
-    const readFile = vi.fn(
-      async (cwd: string, path: string): Promise<FileReadResult> => ({
-        kind: "image",
-        path,
-        mime: "image/png",
-        size: 6,
-        modifiedAt: "2026-11-28T00:00:00.000Z",
-        bytes: new Uint8Array([1, 2, 3, 4, 5, 6]),
-      }),
-    );
+    const readFile = vi.fn(async (cwd: string, path: string): Promise<FileReadResult> => ({
+      kind: "image",
+      path,
+      mime: "image/png",
+      size: 6,
+      modifiedAt: "2026-11-28T00:00:00.000Z",
+      bytes: new Uint8Array([1, 2, 3, 4, 5, 6]),
+    }));
 
     const { result } = renderHook(() =>
       useDaemonUploadedImage({
@@ -168,16 +164,14 @@ describe("useDaemonUploadedImage", () => {
       source: { kind: "bytes", bytes: new Uint8Array([1, 2]) },
     });
 
-    const readFile = vi.fn(
-      async (cwd: string, path: string): Promise<FileReadResult> => ({
-        kind: "image",
-        path,
-        mime: "image/png",
-        size: 5,
-        modifiedAt: "2026-11-28T00:00:00.000Z",
-        bytes: new Uint8Array([1, 2, 3, 4, 5]),
-      }),
-    );
+    const readFile = vi.fn(async (cwd: string, path: string): Promise<FileReadResult> => ({
+      kind: "image",
+      path,
+      mime: "image/png",
+      size: 5,
+      modifiedAt: "2026-11-28T00:00:00.000Z",
+      bytes: new Uint8Array([1, 2, 3, 4, 5]),
+    }));
 
     const { result } = renderHook(() =>
       useDaemonUploadedImage({

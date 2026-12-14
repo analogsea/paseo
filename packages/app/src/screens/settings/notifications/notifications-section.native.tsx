@@ -1,10 +1,11 @@
+import { SettingsRow } from "@/components/settings";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Linking, Platform, Text, View } from "react-native";
+import { Linking, Platform, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
-import { RotateCw } from "lucide-react-native";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { Button } from "@/components/ui/button";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { isFdroidBuild } from "@/constants/build-profile";
@@ -80,44 +81,40 @@ function HostRegistrationRow({ host, showBorder }: { host: HostProfile; showBord
     );
   }, [client]);
   const testMessage = testPushMessage({ connected, supported, state: testState });
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, showBorder && settingsStyles.rowBorder],
-    [showBorder],
-  );
+
   return (
-    <View style={rowStyle}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{host.label}</Text>
-        <Text style={settingsStyles.rowHint}>
-          {t(STATUS_LABEL_KEYS[status ?? "not-connected"])}
-        </Text>
-        {testMessage ? (
-          <Text style={settingsStyles.rowHint}>
-            {t(testMessage.key, { error: testMessage.error })}
-          </Text>
-        ) : null}
-      </View>
-      <View style={styles.actions}>
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={handleSendTest}
-          // One request at a time, so repeated taps do not stack notifications.
-          disabled={!connected || !supported || testState.kind === "sending"}
-          testID={`push-test-${host.serverId}`}
-        >
-          {t("nativeNotifications.test.send")}
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={handleReregister}
-          disabled={status === undefined || status === "pending"}
-          testID={`push-registration-${host.serverId}`}
-        >
-          {t("nativeNotifications.reregister")}
-        </Button>
-      </View>
+    <View style={showBorder ? settingsStyles.rowBorder : undefined}>
+      <SettingsRow
+        label={host.label}
+        hint={[
+          t(STATUS_LABEL_KEYS[status ?? "not-connected"]),
+          testMessage ? t(testMessage.key, { error: testMessage.error }) : null,
+        ]
+          .filter(Boolean)
+          .join("\n")}
+      >
+        <View style={styles.actions}>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={handleSendTest}
+            // One request at a time, so repeated taps do not stack notifications.
+            disabled={!connected || !supported || testState.kind === "sending"}
+            testID={`push-test-${host.serverId}`}
+          >
+            {t("nativeNotifications.test.send")}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={handleReregister}
+            disabled={status === undefined || status === "pending"}
+            testID={`push-registration-${host.serverId}`}
+          >
+            {t("nativeNotifications.reregister")}
+          </Button>
+        </View>
+      </SettingsRow>
     </View>
   );
 }
@@ -177,26 +174,27 @@ export function NotificationsSection() {
             labels={permissionLabels}
           />
           {isFdroidBuild ? null : (
-            <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-              <View style={settingsStyles.rowContent}>
-                <Text style={settingsStyles.rowTitle}>{t("nativeNotifications.sound")}</Text>
-                <Text style={settingsStyles.rowHint}>{t("nativeNotifications.soundHint")}</Text>
-              </View>
-              <Button
-                variant="outline"
-                size="sm"
-                onPress={handleOpenSoundSettings}
-                testID="notifications-sound-settings"
+            <View style={settingsStyles.rowBorder}>
+              <SettingsRow
+                label={t("nativeNotifications.sound")}
+                hint={t("nativeNotifications.soundHint")}
               >
-                {t("nativeNotifications.open")}
-              </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onPress={handleOpenSoundSettings}
+                  testID="notifications-sound-settings"
+                >
+                  {t("nativeNotifications.open")}
+                </Button>
+              </SettingsRow>
             </View>
           )}
         </View>
       </SettingsSection>
       {isFdroidBuild || hosts.length === 0 ? null : (
         <SettingsSection title={t("nativeNotifications.hostsTitle")}>
-          <Text style={settingsStyles.rowHint}>{t("nativeNotifications.hostsHint")}</Text>
+          <SettingsRow hint={t("nativeNotifications.hostsHint")} />
           <View style={settingsStyles.card}>
             {hosts.map((host, index) => (
               <HostRegistrationRow key={host.serverId} host={host} showBorder={index > 0} />

@@ -1,6 +1,7 @@
+import { SettingsRow } from "@/components/settings";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Text, View } from "react-native";
+import { Alert, View } from "react-native";
 import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -41,20 +42,14 @@ export function RelayKeepAwakeCard({ serverId }: { serverId: string }) {
 
   return (
     <View style={settingsStyles.card} testID="host-page-relay-keep-awake-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>
-            {t("settings.host.pairDevices.keepAwake.title")}
-          </Text>
-          <Text style={settingsStyles.rowHint}>{hint}</Text>
-        </View>
+      <SettingsRow label={t("settings.host.pairDevices.keepAwake.title")} hint={hint}>
         <Switch
           value={keepAwake}
           onValueChange={handleValueChange}
           accessibilityLabel={t("settings.host.pairDevices.keepAwake.title")}
           testID="host-page-relay-keep-awake-switch"
         />
-      </View>
+      </SettingsRow>
     </View>
   );
 }

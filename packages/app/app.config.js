@@ -238,8 +238,6 @@ export default {
             compileSdkVersion: 37,
             buildToolsVersion: "37.0.0",
             kotlinVersion: "2.4.21",
-            enableMinifyInReleaseBuilds: true,
-            enableShrinkResourcesInReleaseBuilds: true,
             // Allow HTTP connections for local network hosts in release builds
             usesCleartextTraffic: true,
             enableMinifyInReleaseBuilds: true,

@@ -1,6 +1,5 @@
 import { isAbsolute as isPosixAbsolute, normalize as normalizePosix } from "node:path/posix";
 import { isAbsolute as isWindowsAbsolute, normalize as normalizeWindows } from "node:path/win32";
-import { resolve } from "node:path";
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import type { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";

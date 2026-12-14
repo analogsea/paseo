@@ -2,7 +2,7 @@ import { Command } from "commander";
 import { runSpendCommand } from "./spend.js";
 import { describe, expect, it } from "vitest";
 import { AgentSnapshotPayloadSchema, type UsageReportEntry } from "@getpaseo/protocol/messages";
-import { render } from "../../output/index.js";
+import { render } from "../../output/render.js";
 import { createCli } from "../../cli.js";
 import { runUsageCommand } from "./index.js";
 
@@ -312,8 +312,8 @@ it("propagates connection and request failures", async () => {
 });
 
 describe("usage CLI registration", () => {
-  it("registers reporting, spend and live usage toggles with the accepted selectors", () => {
-    const usage = createCli().commands.find((command) => command.name() === "usage")!;
+  it("registers reporting, spend and live usage toggles with the accepted selectors", async () => {
+    const usage = (await createCli()).commands.find((command) => command.name() === "usage")!;
     expect(usage.commands.map((command) => command.name())).toEqual([
       "on",
       "off",
@@ -435,7 +435,7 @@ it("inspects and refreshes a target-only report absent from the host list", asyn
   );
   expect(result.data).toEqual(entry);
   expect(queries).toEqual([undefined, { reportIds: [entry.id], forceRefresh: true }]);
-  });
+});
 
 describe("host spend", () => {
   it("preserves canonical spend including carry and forwards the time zone", async () => {
@@ -532,7 +532,7 @@ it("spend renders an empty ledger and rejects inherited selectors", async () => 
 });
 
 it("parses spend with a host and JSON output", async () => {
-  const program = createCli().exitOverride();
+  const program = (await createCli()).exitOverride();
   const usage = program.commands.find((command) => command.name() === "usage")!;
   const spend = usage.commands.find((command) => command.name() === "spend")!;
   let selected: unknown;

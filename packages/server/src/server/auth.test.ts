@@ -10,7 +10,6 @@ import {
   extractWsBearerToken,
   hashDaemonPassword,
   isBearerTokenValidAsync,
-  resolveAgentMcpCaller,
   shouldBypassBearerAuth,
 } from "./auth.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";

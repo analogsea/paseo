@@ -1,3 +1,4 @@
+import { getProviderSessionId } from "@getpaseo/protocol/agent-provider-session-id";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { resolveAgentId, type connectToDaemon } from "./client.js";
 
@@ -60,7 +61,11 @@ export async function resolveAgentEntry(
   if (FULL_AGENT_UUID_PATTERN.test(trimmed)) {
     const agentId = trimmed.toLowerCase();
     const fetchResult = await client.fetchAgent({ agentId });
-    return fetchResult?.agent.id.toLowerCase() === agentId ? fetchResult.agent : null;
+    const match = fetchResult?.agent;
+    if (!match) return null;
+    return match.id.toLowerCase() === agentId || getProviderSessionId(match) === trimmed
+      ? match
+      : null;
   }
 
   const agents = await fetchAllAgents(client, { filter: { includeArchived: true } });

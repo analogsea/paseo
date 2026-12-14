@@ -64,6 +64,6 @@ export function loadKaTeX() {
         return null;
       });
   }
-  return katexInstance;
+  return katexLoadPromise;
 }
 //# sourceMappingURL=katex.js.map

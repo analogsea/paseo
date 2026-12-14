@@ -143,11 +143,7 @@ function ScheduleMeta({
   const createdAgo = useTimeAgo(new Date(schedule.createdAt));
   const lastRunAgo = useTimeAgo(schedule.lastRunAt ? new Date(schedule.lastRunAt) : null);
   const meta = buildMeta({ schedule, state, createdAgo, lastRunAgo, serverName, singleHost });
-  return (
-    <Text style={styles.meta}>
-      {meta}
-    </Text>
-  );
+  return <Text style={styles.meta}>{meta}</Text>;
 }
 
 /** Small provider glyph. Reads the icon color off a StyleSheet object so the

@@ -2,22 +2,10 @@ export interface SettingsTransitionEvent {
   data: { closing: boolean };
 }
 
-export interface SettingsBeforeRemoveEvent {
-  data: { action: { type: string } };
-  preventDefault: () => void;
-}
-
 export interface SettingsTransitionNavigation {
   addListener: (
     event: "transitionStart" | "transitionEnd",
     listener: (event: SettingsTransitionEvent) => void,
-  ) => () => void;
-}
-
-export interface SettingsBeforeRemoveNavigation {
-  addListener: (
-    event: "beforeRemove",
-    listener: (event: SettingsBeforeRemoveEvent) => void,
   ) => () => void;
 }
 
@@ -38,29 +26,23 @@ export function attachSettingsNativeTransitions(input: {
   };
 }
 
-export function attachSettingsRootBackGuard(input: {
+export function shouldGuardSettingsRoot(input: {
   isWebPlatform: boolean;
   isRoot: boolean;
   isCompact: boolean;
   canOpenSidebar: boolean;
-  navigation: SettingsBeforeRemoveNavigation;
-  isSidebarOpen: () => boolean;
-  onOpenSidebar: () => void;
-}): () => void {
-  if (input.isWebPlatform || !input.isRoot || !input.isCompact || !input.canOpenSidebar) {
-    return () => {};
-  }
-  return input.navigation.addListener("beforeRemove", (event) => {
-    const actionType = event.data.action.type;
-    if (actionType !== "GO_BACK" && actionType !== "POP") {
-      return;
-    }
-    if (input.isSidebarOpen()) {
-      return;
-    }
-    event.preventDefault();
-    input.onOpenSidebar();
-  });
+}): boolean {
+  return !input.isWebPlatform && input.isRoot && input.isCompact && input.canOpenSidebar;
+}
+
+export function handleSettingsRootRemoval(
+  action: string,
+  sidebarOpen: boolean,
+  openSidebar: () => void,
+  repeat: () => void,
+): void {
+  if (!sidebarOpen && (action === "GO_BACK" || action === "POP")) openSidebar();
+  else repeat();
 }
 
 export function presentSettingsWebContent(input: {

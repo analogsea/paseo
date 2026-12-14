@@ -25,6 +25,7 @@ export interface ProviderSwitchTurn {
   prompt: AgentPromptInput;
   uploadedImages?: readonly UploadedImage[];
   messageId: string;
+  queuedHumanTexts?: readonly string[];
   /** Cut a running turn for the switch. Otherwise the switch is rejected while one runs. */
   interruptRunning?: boolean;
   /** Runs once the target provider is committed, before its first turn starts. */
@@ -64,6 +65,7 @@ export async function startProviderSwitchTurn(
           publishPromptBeforeTurnStart: turn.publishPromptBeforeTurnStart,
           runOptions: {
             clientMessageId: messageId,
+            queuedHumanTexts: turn.queuedHumanTexts,
             ...(turn.uploadedImages?.length ? { uploadedImages: turn.uploadedImages } : {}),
           },
         });
@@ -94,6 +96,7 @@ type QueuedSwitchDispatch = Pick<
 > & {
   providerSwitch: QueuedProviderSwitch;
   messageId: string;
+  queuedHumanTexts?: readonly string[];
   /** Wait for the running turn to end. Otherwise the switch replaces it. */
   idleOnly: boolean;
   admit: () => boolean;
@@ -115,6 +118,7 @@ export async function runQueuedProviderSwitch(
       agentId: queued.agentId,
       providerSwitch,
       prompt: queued.prompt,
+      queuedHumanTexts: queued.queuedHumanTexts,
       uploadedImages: queued.uploadedImages,
       messageId,
       interruptRunning: !queued.idleOnly,
@@ -125,7 +129,7 @@ export async function runQueuedProviderSwitch(
     if (error instanceof AgentAlreadyOnProviderError) {
       return sendPreparedPromptToAgent({
         ...send,
-        runOptions: { clientMessageId: messageId },
+        runOptions: { clientMessageId: messageId, queuedHumanTexts: queued.queuedHumanTexts },
         beforeDispatch: () => applySettings(queued.agentManager, queued.agentId, providerSwitch),
       });
     }

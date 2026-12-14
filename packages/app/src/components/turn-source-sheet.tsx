@@ -1,10 +1,11 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { useCallback, useMemo } from "react";
 import { Platform, Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput } from "@/components/ui/text-input";
+
 import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
 import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-default-environment";
 import { FONT_SIZE } from "@/styles/theme";
@@ -46,6 +47,7 @@ export function TurnSourceSheet({
   );
   return (
     <AdaptiveModalSheet
+      desktopHeight="auto"
       header={header}
       visible={visible}
       onClose={onClose}
@@ -62,7 +64,7 @@ export function TurnSourceSheet({
           {display.text}
         </Text>
       ) : (
-        <EditingTextInput
+        <FormTextInput
           initialValue={display.text}
           readOnly
           multiline

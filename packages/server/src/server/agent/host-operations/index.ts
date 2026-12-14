@@ -442,7 +442,7 @@ export function createHostResolver(input: {
               availableModes: snapshot.availableModes,
             });
           },
-          async sendPrompt(args, context) {
+          async sendPrompt(args) {
             const requestedId = args.agentId as string;
             const agent = (
               await client.fetchAgent(requestedId).catch((error) => {
@@ -470,7 +470,9 @@ export function createHostResolver(input: {
                   : undefined,
                 sourceAgentId: input.callerAgentId,
                 sourceAgentServerId: input.callerAgentId ? input.serverId : undefined,
-                activeTurnBehavior: (args.activeTurnBehavior ?? args.ifRunning) as AgentActiveTurnBehavior | undefined,
+                activeTurnBehavior: (args.activeTurnBehavior ?? args.ifRunning) as
+                  | AgentActiveTurnBehavior
+                  | undefined,
               })
               .catch(async (error) => {
                 // A lost response may follow admission. Keep observing that turn.
@@ -482,6 +484,9 @@ export function createHostResolver(input: {
                 throw new HostOperationRejectedError(error);
               });
             notification?.accept();
+            const queuedGuidance = input.callerAgentId
+              ? (receipt.guidance ?? "Queued for delivery after the current turn ends.")
+              : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
             return result({
               success: true,
               ...receipt,
@@ -489,13 +494,7 @@ export function createHostResolver(input: {
               ...(receipt.deliveryStatus === "queued" ? { disposition: "queued" } : {}),
               status: agent.status,
               guidance:
-                (receipt.deliveryStatus === "queued"
-                  ? (
-                      // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
-                      // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
-                      input.callerAgentId ? (receipt.guidance ?? "Queued for delivery after the current turn ends.") : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE
-                    )
-                  : "Dispatch acknowledged.") +
+                (receipt.deliveryStatus === "queued" ? queuedGuidance : "Dispatch acknowledged.") +
                 (notification
                   ? " You will get notified when the prompted agent finishes, errors, or needs permission."
                   : " Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs."),

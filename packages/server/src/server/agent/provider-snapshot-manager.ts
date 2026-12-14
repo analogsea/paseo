@@ -259,7 +259,7 @@ export interface AgentManagerProviderState {
   providerDefinitions: Partial<
     Record<
       AgentProvider,
-      Pick<ProviderDefinition, "enabled" | "derivedFromProviderId" | "applyToolPolicy"> & {
+      Pick<ProviderDefinition, "enabled" | "derivedFromProviderId"> & {
         policyCatalog?: (cwd: string) => Promise<AgentModelDefinition[]>;
       }
     >
@@ -493,7 +493,9 @@ export class ProviderSnapshotManager {
     }
     const live = new Set(await this.pruneMissingWorkspaceTargets());
     await Promise.all(
-      this.observedWorkspaceTargets().filter((workspace) => live.has(workspace.snapshotCwd)).map((workspace) => this.warmUp(workspace, providers)),
+      this.observedWorkspaceTargets()
+        .filter((workspace) => live.has(workspace.snapshotCwd))
+        .map((workspace) => this.warmUp(workspace, providers)),
     );
   }
 
@@ -612,7 +614,6 @@ export class ProviderSnapshotManager {
       providerDefinitions[provider] = {
         enabled: definition.enabled,
         derivedFromProviderId: definition.derivedFromProviderId,
-        applyToolPolicy: definition.applyToolPolicy,
         ...(definition.configuration?.modelPolicies && {
           policyCatalog: async (cwd: string) =>
             (await this.getReadyProvider({ provider, cwd, wait: true })).models ?? [],
@@ -1088,7 +1089,7 @@ export class ProviderSnapshotManager {
     const entry =
       (snapshot.status === "ready" && snapshot.enabled) || allowCatalogFailure
         ? snapshot
-        : await this.getReadyProvider(request);
+        : this.requireReadyEntry(snapshot);
     const parent = input.parent ? this.resolveParent(input.parent) : null;
     return definition.resolveCreateConfig({
       provider: input.provider,
@@ -1401,7 +1402,10 @@ export class ProviderSnapshotManager {
   private async getReadyProvider(
     input: ProviderSnapshotProviderOptions,
   ): Promise<ProviderSnapshotEntry> {
-    const entry = await this.getProvider(input);
+    return this.requireReadyEntry(await this.getProvider(input));
+  }
+
+  private requireReadyEntry(entry: ProviderSnapshotEntry): ProviderSnapshotEntry {
     if (!entry.enabled) {
       throw new Error(`Provider '${entry.provider}' is disabled`);
     }
@@ -1581,13 +1585,23 @@ export class ProviderSnapshotManager {
     };
     target.pending++;
     target.bindings.set(options.provider, binding);
-    binding.promise = this.resolveCatalog({ ...options, refresh: binding.refresh, retryError: binding.retryError }, binding).finally(() => {
+    binding.promise = this.resolveCatalog(
+      { ...options, refresh: binding.refresh, retryError: binding.retryError },
+      binding,
+    ).finally(() => {
       binding.pending = false;
       target.pending--;
     });
     return binding.promise;
   }
 
+  private catalogRetryDue(catalog: ProviderCatalog, retryError?: boolean): boolean {
+    const failure = catalog.failure;
+    return (
+      (retryError === true && catalog.result?.entry.status === "error") ||
+      Boolean(failure && failure.retryAt <= this.refreshTimers.now())
+    );
+  }
   private async resolveCatalog(
     options: ProviderLoadOptions & { provider: AgentProvider },
     binding: CatalogBinding,
@@ -1632,8 +1646,7 @@ export class ProviderSnapshotManager {
     const catalog = this.getOrCreateCatalog(provider, key);
     this.publishTargets([snapshotCwd]);
     if (refresh !== "manual" && catalog.load) return catalog.load;
-    const failure = catalog.failure;
-    const retryDue = (options.retryError && catalog.result?.entry.status === "error") || (failure && failure.retryAt <= this.refreshTimers.now());
+    const retryDue = this.catalogRetryDue(catalog, options.retryError);
     if (!refresh && !catalog.stale && catalog.result && !retryDue) return;
     const effectiveRefresh =
       strongerRefresh(refresh, catalog.stale) ?? (retryDue ? "background" : undefined);
@@ -2071,7 +2084,10 @@ export class ProviderSnapshotManager {
     const idle = [...this.targets]
       .filter(
         ([cwd, target]) =>
-          cwd !== GLOBAL_PROVIDER_SNAPSHOT_KEY && !target.pending && !target.readers && !target.observers,
+          cwd !== GLOBAL_PROVIDER_SNAPSHOT_KEY &&
+          !target.pending &&
+          !target.readers &&
+          !target.observers,
       )
       .sort(([, a], [, b]) => a.lastReadAt - b.lastReadAt);
     let remaining = idle.length;

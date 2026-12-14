@@ -1,4 +1,5 @@
 import React, { type ReactNode } from "react";
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -14,6 +15,8 @@ import { QuestionFormCard } from "@/components/question-form-card";
 import { FileMarkdownPreview } from "@/file-panels/markdown-preview";
 import { i18n } from "@/i18n/i18next";
 import type { PendingPermission } from "@/types/shared";
+const scopes = createActionScopeStore();
+const actions = createActionRegistry({ scopes });
 
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -152,13 +155,15 @@ function wrapProviders({
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return (
     <QueryClientProvider client={queryClient}>
-      <AssistantFileLinkResolverProvider
-        client={client}
-        serverId={serverId}
-        workspaceRoot={workspaceRoot}
-      >
-        {children}
-      </AssistantFileLinkResolverProvider>
+      <ActionRegistryProvider actions={actions} scopes={scopes}>
+        <AssistantFileLinkResolverProvider
+          client={client}
+          serverId={serverId}
+          workspaceRoot={workspaceRoot}
+        >
+          {children}
+        </AssistantFileLinkResolverProvider>
+      </ActionRegistryProvider>
     </QueryClientProvider>
   );
 }
@@ -287,6 +292,7 @@ describe("scoped Markdown occurrence surfaces", () => {
       children: (
         <QuestionFormCard
           permission={QUESTION_TEST_PERMISSION}
+          responseHeld={false}
           onRespond={NOOP_RESPOND}
           isResponding={false}
           responseError={null}

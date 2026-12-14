@@ -766,6 +766,7 @@ describe("dispatchComposerAgentMessage", () => {
     };
     expect(call.options.attachments).toEqual([
       expectedPrAttachment,
+      { type: "cursor_skill", reference },
       {
         type: "uploaded_file",
         id: "upload_img-2",
@@ -775,7 +776,6 @@ describe("dispatchComposerAgentMessage", () => {
         path: "/home/user/.paseo/uploads/upload_img-2/img-2.png",
         role: "image",
       },
-      { type: "cursor_skill", reference },
     ]);
 
     expect(stream.head.get("agent")).toEqual([]);
@@ -785,7 +785,10 @@ describe("dispatchComposerAgentMessage", () => {
     expect(userMessage.kind).toBe("user_message");
     expect(userMessage.text).toBe("send attachments");
     expect(userMessage.images).toEqual([image]);
-    expect(userMessage.attachments).toEqual([expectedPrAttachment]);
+    expect(userMessage.attachments).toEqual([
+      expectedPrAttachment,
+      { type: "cursor_skill", reference },
+    ]);
     expect(userMessage.id).toBe(call.options.messageId);
     expect(userMessage.clientMessageId).toBe(call.options.messageId);
     expect(userMessage.messageId).toBeUndefined();

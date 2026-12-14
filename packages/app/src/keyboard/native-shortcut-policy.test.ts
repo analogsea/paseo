@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEffectiveBindings, DEFAULT_BINDINGS } from "./keyboard-shortcuts";
+import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import {
   buildNativeShortcutPolicy,
   type NativeShortcutCombo,
@@ -12,7 +12,7 @@ function policyFor(
   input: { isMac?: boolean; typingScope?: NativeTypingScope; commandCenterOpen?: boolean } = {},
 ): NativeShortcutPolicy {
   return buildNativeShortcutPolicy({
-    bindings: DEFAULT_BINDINGS,
+    bindings: createRecordingCoreRegistries().keybindings.getBindings(),
     isMac: input.isMac ?? false,
     commandCenterOpen: input.commandCenterOpen ?? false,
     typingScope: input.typingScope ?? "editable",
@@ -77,13 +77,15 @@ describe("buildNativeShortcutPolicy", () => {
   });
 
   it("publishes only the next step of a chord in progress", () => {
-    const bindings = buildEffectiveBindings({ "command-center-toggle-ctrl-k-non-mac": "Ctrl+J G" });
+    const bindings = createRecordingCoreRegistries({
+      "command-center-toggle-ctrl-k-non-mac": "Ctrl+J G",
+    }).keybindings.getBindings();
     const index = bindings.findIndex(
       (binding) => binding.id === "command-center-toggle-ctrl-k-non-mac",
     );
     const policy = buildNativeShortcutPolicy({
       bindings,
-      chordState: { candidateIndices: [index], step: 1, timeoutId: null },
+      chordState: { candidateIds: [bindings[index]!.id], step: 1 },
       isMac: false,
       commandCenterOpen: false,
       typingScope: "editable",

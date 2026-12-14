@@ -1,6 +1,7 @@
 import { getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
 import type {
-  AgentAttachment, CursorSkillReference,
+  AgentAttachment,
+  CursorSkillReference,
   FirstAgentContext,
   UploadedFileAttachment,
   UploadedImage,

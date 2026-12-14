@@ -26,9 +26,9 @@ const BLINKING: IndicatorLoop[] = DOTS.map((dot) => ({
   phase: "shared",
 }));
 
-const RESTING = DOTS.map(
-  (dot): ViewStyle => ({ opacity: getSyncedLoaderDotOpacity(SYNCED_LOADER_RESTING_STEP, dot) }),
-);
+const RESTING = DOTS.map((dot): ViewStyle => ({
+  opacity: getSyncedLoaderDotOpacity(SYNCED_LOADER_RESTING_STEP, dot),
+}));
 
 /**
  * Web loader. Each dot steps through its six opacities on the browser's compositor, which draws a

@@ -15,6 +15,25 @@ const harness = vi.hoisted(() => ({
   daemonStatus: vi.fn(),
 }));
 
+vi.mock("@/components/settings", () => ({
+  SettingsRow: ({
+    label,
+    hint,
+    children,
+    testID,
+  }: {
+    testID?: string;
+    label: React.ReactNode;
+    hint?: React.ReactNode;
+    children?: React.ReactNode;
+  }) => (
+    <div data-testid={testID}>
+      <span>{label}</span>
+      <span>{hint}</span>
+      {children}
+    </div>
+  ),
+}));
 vi.mock("react-native", async () => {
   const actual = await vi.importActual<typeof import("react-native")>("react-native");
   return {
@@ -54,9 +73,14 @@ vi.mock("@/components/ui/button", async () => {
 });
 
 vi.mock("@/desktop/host", () => ({
+  isElectronRuntime: () => true,
   getDesktopHost: () => ({ installationMode: "nix", nixUpdates: harness.bridge }),
 }));
 vi.mock("@/desktop/daemon/desktop-daemon", () => ({
+  openLocalTransportSession: vi.fn(),
+  closeLocalTransportSession: vi.fn(),
+  listenToLocalTransportEvents: vi.fn(),
+  sendLocalTransportMessage: vi.fn(),
   getDesktopDaemonStatus: harness.daemonStatus,
 }));
 vi.mock("./nix-update-flow", () => ({ confirmAndRunNixUpdate: vi.fn() }));

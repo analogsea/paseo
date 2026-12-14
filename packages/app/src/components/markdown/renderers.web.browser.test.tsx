@@ -1,3 +1,4 @@
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -13,6 +14,8 @@ import { MarkdownRenderer } from "./renderer";
 import { WEB_RENDERERS } from "./renderers.web";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
+const scopes = createActionScopeStore();
+const actions = createActionRegistry({ scopes });
 
 const Link = WEB_RENDERERS.link;
 const LINK_TEXT = "src/index.ts";
@@ -170,13 +173,15 @@ function renderMarkdownWithProviders(
   act(() =>
     root.render(
       <QueryClientProvider client={client}>
-        <I18nextProvider i18n={i18n}>
-          <ToastApiProvider api={NOOP_TOAST}>
-            <button type="button">Before</button>
-            {content}
-            <button type="button">After</button>
-          </ToastApiProvider>
-        </I18nextProvider>
+        <ActionRegistryProvider actions={actions} scopes={scopes}>
+          <I18nextProvider i18n={i18n}>
+            <ToastApiProvider api={NOOP_TOAST}>
+              <button type="button">Before</button>
+              {content}
+              <button type="button">After</button>
+            </ToastApiProvider>
+          </I18nextProvider>
+        </ActionRegistryProvider>
       </QueryClientProvider>,
     ),
   );
@@ -284,8 +289,8 @@ describe("web Markdown link tooltips", () => {
     expect(titledFileLink.element().hasAttribute("title")).toBe(false);
     await titledFileLink.hover();
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
-    await expect.element(tooltip).toHaveTextContent("Read guide");
-    await expect.element(tooltip).toHaveTextContent("guide.md");
+    await expect.element(tooltip.getByText("Read guide", { exact: true })).toBeVisible();
+    await expect.element(tooltip.getByText("guide.md", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Before" }).hover();
     await expect.element(tooltip).not.toBeInTheDocument();
@@ -325,8 +330,10 @@ describe("web Markdown link tooltips", () => {
 
     await docsLink.hover();
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
-    await expect.element(tooltip).toHaveTextContent("Official documentation");
-    await expect.element(tooltip).toHaveTextContent("https://paseo.sh/docs");
+    await expect
+      .element(tooltip.getByText("Official documentation", { exact: true }))
+      .toBeVisible();
+    await expect.element(tooltip.getByText("https://paseo.sh/docs", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Before" }).hover();
     await expect.element(tooltip).not.toBeInTheDocument();
@@ -345,7 +352,8 @@ describe("web Markdown link tooltips", () => {
     expect(bareTitledLink.element().hasAttribute("title")).toBe(false);
     await bareTitledLink.hover();
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
-    await expect.element(tooltip).toHaveTextContent("Titled bare URL");
+    await expect.element(tooltip.getByText("Titled bare URL", { exact: true })).toBeVisible();
+    await expect.element(tooltip.getByText("https://example.com/", { exact: true })).toBeVisible();
   });
 
   it("does not misclassify unresolved file:line or Windows drive links as external protocols", async () => {

@@ -10,7 +10,7 @@ import Mic from "lucide-react-native/icons/mic";
 import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipTrigger } from "@/components/ui/tooltip";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { VolumeMeter } from "./volume-meter";
 import { FOOTER_HEIGHT } from "@/constants/layout";
@@ -54,7 +54,7 @@ export function DictationControls({
 }: DictationControlsProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const confirmKeys = useShortcutKeys("message-input-dictation-confirm-enter");
+  const confirmKeys = useShortcutKeys("paseo/message-input.dictation-confirm");
   const { isActiveComposer } = useComposerKeyboardScope();
   const isFailed = status === "failed";
   const showActiveState = isRecording || isProcessing || isFailed;
@@ -170,8 +170,8 @@ export function DictationOverlay({
 }: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & { errorText?: string }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const confirmKeys = useShortcutKeys("message-input-dictation-confirm-enter");
-  const cancelKeys = useShortcutKeys("agent-interrupt");
+  const confirmKeys = useShortcutKeys("paseo/message-input.dictation-confirm");
+  const cancelKeys = useShortcutKeys("paseo/agent.interrupt");
   const { isActiveComposer } = useComposerKeyboardScope();
   const isFailed = status === "failed";
   const showActiveState = isRecording || isProcessing || isFailed;

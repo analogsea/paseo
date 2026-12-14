@@ -283,7 +283,7 @@ function createServer(options?: {
         erroredAgents: 0,
       })),
     }),
-    asAgentStorage({onRecordChange: () => () => {}, }),
+    asAgentStorage({ onRecordChange: () => () => {} }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
@@ -1222,31 +1222,32 @@ describe("relay external socket reconnect behavior", () => {
       clientId: "cid-stable-project-identity",
     });
 
-    expect(serverInfo.features?.stableProjectIdentity).toBe(true);
-    expect(serverInfo.features?.canonicalSubmittedPrompts).toBe(true);
-    expect(serverInfo.features?.providersSnapshotCwd).toBe(true);
-    expect(serverInfo.features?.daemonToolsConfig).toBe(true);
-    expect(serverInfo.features?.hopliteProvider).toBe(false);
-    expect(serverInfo.features?.fxProvider).toBe(false);
-    expect(serverInfo.features?.pluginLogs).toBe(true);
-    expect(serverInfo.features?.pushNotificationPreferences).toBe(true);
-    expect(serverInfo.features?.workspaceMarkUnread).toBe(true);
-    expect(serverInfo.features?.workspaceNotifications).toBe(true);
-    expect(serverInfo.features?.agentClose).toBe(true);
-    expect(serverInfo.features?.agentCancelOutcome).toBe(true);
-    expect(serverInfo.features?.profileList).toBe(true);
-    expect(serverInfo.features?.providerInspect).toBe(true);
-    expect(serverInfo.features?.agentDirectoryQuery).toBe(true);
-    expect(serverInfo.features?.agentStatus).toBe(true);
-    expect(serverInfo.features?.agentActivity).toBe(true);
-    expect(serverInfo.features?.["terminal-input-mode-replay"]).toBe(true);
-    expect(serverInfo.features?.["terminal-size-ownership"]).toBe(true);
-    expect(serverInfo.features?.["terminal-palette-ownership"]).toBe(true);
-    expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
-    expect(serverInfo.features?.agentMessageQueue).toBe(true);
-    expect(serverInfo.features?.nativeStructuredOutputProviders).toEqual(["claude", "custom-claude"]);
-    expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
-    expect(serverInfo.features?.relayKeepAwake).toBeUndefined();
+    const features = serverInfo.features!;
+    expect(features.stableProjectIdentity).toBe(true);
+    expect(features.canonicalSubmittedPrompts).toBe(true);
+    expect(features.providersSnapshotCwd).toBe(true);
+    expect(features.daemonToolsConfig).toBe(true);
+    expect(features.hopliteProvider).toBe(false);
+    expect(features.fxProvider).toBe(false);
+    expect(features.pluginLogs).toBe(true);
+    expect(features.pushNotificationPreferences).toBe(true);
+    expect(features.workspaceMarkUnread).toBe(true);
+    expect(features.workspaceNotifications).toBe(true);
+    expect(features.agentClose).toBe(true);
+    expect(features.agentCancelOutcome).toBe(true);
+    expect(features.profileList).toBe(true);
+    expect(features.providerInspect).toBe(true);
+    expect(features.agentDirectoryQuery).toBe(true);
+    expect(features.agentStatus).toBe(true);
+    expect(features.agentActivity).toBe(true);
+    expect(features["terminal-input-mode-replay"]).toBe(true);
+    expect(features["terminal-size-ownership"]).toBe(true);
+    expect(features["terminal-palette-ownership"]).toBe(true);
+    expect(features["terminal-grapheme-widths"]).toBe(true);
+    expect(features.agentMessageQueue).toBe(true);
+    expect(features.nativeStructuredOutputProviders).toEqual(["claude", "custom-claude"]);
+    expect(features.agentTurnIdentity).toBeUndefined();
+    expect(features.relayKeepAwake).toBeUndefined();
     expect(serverInfo.permissions).toEqual(DAEMON_PERMISSIONS);
     await server.close();
   });

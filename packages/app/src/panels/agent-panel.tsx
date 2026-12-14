@@ -554,15 +554,15 @@ export function AgentPanelContent({
   if (target.kind === "agent" && (!resolvedServerId || (!runtimeClient && !hasCachedAgent))) {
     return (
       <NotificationPreviewFallback serverId={resolvedServerId ?? ""} agentId={resolvedAgentId}>
-      <AgentSessionUnavailableState
-        serverId={resolvedServerId ?? null}
-        serverLabel={serverLabel}
-        connectionStatus={connectionStatus}
-        lastError={lastConnectionError}
-        helloRejection={runtimeHelloRejection}
-        isUnknownDaemon={isUnknownDaemon}
-        t={t}
-      />
+        <AgentSessionUnavailableState
+          serverId={resolvedServerId ?? null}
+          serverLabel={serverLabel}
+          connectionStatus={connectionStatus}
+          lastError={lastConnectionError}
+          helloRejection={runtimeHelloRejection}
+          isUnknownDaemon={isUnknownDaemon}
+          t={t}
+        />
       </NotificationPreviewFallback>
     );
   }
@@ -721,7 +721,11 @@ function AgentPanelBody({
       : null;
 
   if (target.kind === "agent" && !agent) {
-    return (<NotificationPreviewFallback serverId={serverId} agentId={target.agentId}><AgentLoadingView serverId={serverId} agentId={target.agentId} /></NotificationPreviewFallback>);
+    return (
+      <NotificationPreviewFallback serverId={serverId} agentId={target.agentId}>
+        <AgentLoadingView serverId={serverId} agentId={target.agentId} />
+      </NotificationPreviewFallback>
+    );
   }
 
   return (

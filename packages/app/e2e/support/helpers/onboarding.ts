@@ -280,3 +280,29 @@ export function projectSuggestionRow(page: Page, name: string): Locator {
 export function setupPrimaryButton(page: Page, label: string): Locator {
   return setupModal(page).getByRole("button", { name: label, exact: true });
 }
+
+export async function hostToolGroups(host: {
+  port: number;
+}): Promise<MutableDaemonToolGroups | undefined> {
+  const client = await connectDaemonClient<
+    Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
+  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
+  try {
+    return (await client.getDaemonConfig()).config.tools?.groups;
+  } finally {
+    await client.close();
+  }
+}
+export async function setHostTools(
+  host: { port: number },
+  tools: MutableDaemonToolsConfigPatch,
+): Promise<void> {
+  const client = await connectDaemonClient<
+    Pick<InternalDaemonClient, "connect" | "close" | "patchDaemonConfig">
+  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
+  try {
+    await client.patchDaemonConfig({ tools });
+  } finally {
+    await client.close();
+  }
+}

@@ -165,7 +165,7 @@ export class ProviderSubagentStore {
     events: readonly { provider: AgentProvider; event: ProviderSubagentInputEvent }[],
   ): Promise<ProviderSubagentStoreEvent[]> {
     const updates: ProviderSubagentStoreEvent[] = [];
-    for (let index = 0; index < events.length; ) {
+    for (let index = 0; index < events.length;) {
       const current = events[index];
       if (current.event.type === "timeline") {
         const subagentId = current.event.id;

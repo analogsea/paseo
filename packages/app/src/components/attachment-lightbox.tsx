@@ -29,7 +29,6 @@ interface AttachmentLightboxProps {
   onClose: () => void;
 }
 
-const ModalRoot = isNative ? GestureHandlerRootView : View;
 const LIGHTBOX_FIT = { padding: SPACING[4] };
 
 export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {

@@ -36,7 +36,7 @@ import {
 } from "@/components/ui/context-menu";
 import { Tooltip, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
@@ -119,7 +119,7 @@ export function SidebarWorkspaceArchiveButton({
     selection?.workspaceId ?? null,
     (workspace) => workspace.id,
   );
-  const keys = useShortcutKeys("archive-workspace");
+  const keys = useShortcutKeys("paseo/workspace.archive");
   const activeKey =
     selection && activeWorkspaceId ? `${selection.serverId}:${activeWorkspaceId}` : null;
   return (
@@ -201,7 +201,7 @@ function usePinShortcutKeys(serverId: string | undefined, workspaceId: string | 
     selection?.workspaceId ?? null,
     (workspace) => workspace.id,
   );
-  const keys = useShortcutKeys("pin-workspace");
+  const keys = useShortcutKeys("paseo/workspace.pin");
   return selection?.serverId === serverId && activeWorkspaceId === workspaceId ? keys : null;
 }
 

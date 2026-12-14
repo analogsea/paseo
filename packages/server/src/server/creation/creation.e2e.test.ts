@@ -88,7 +88,7 @@ test("model preflight rejects both run commands without provisioning, and fails 
         "--provider",
         `${provider}/${model}`,
         "--cwd",
-        daemon.staticDir,
+        daemon.workDir,
         "--no-wait",
         "--json",
         "--notifications",
@@ -108,8 +108,8 @@ test("model preflight rejects both run commands without provisioning, and fails 
     );
   try {
     await client.connect();
-    const source = { kind: "directory" as const, path: daemon.staticDir };
-    const agent = { provider: "codex", cwd: daemon.staticDir, model: "missing" };
+    const source = { kind: "directory" as const, path: daemon.workDir };
+    const agent = { provider: "codex", cwd: daemon.workDir, model: "missing" };
     await expect(client.createWorkspace({ source, agent })).resolves.toMatchObject({
       workspace: null,
       errorCode: "UNKNOWN_MODEL",
@@ -131,16 +131,16 @@ test("model preflight rejects both run commands without provisioning, and fails 
       });
     }
     await expect(
-      client.createAgent({ provider: "claude", cwd: daemon.staticDir, model: "claude-opus-999" }),
+      client.createAgent({ provider: "claude", cwd: daemon.workDir, model: "claude-opus-999" }),
     ).rejects.toMatchObject({ code: "UNKNOWN_MODEL" });
     expect((await client.fetchWorkspaces({})).entries).toEqual([]);
     expect((await client.fetchAgents({})).entries).toEqual([]);
 
-    await initializeSetupRepository(daemon.staticDir, []);
+    await initializeSetupRepository(daemon.workDir, []);
     const worktreeArgs = ["--new-workspace", "worktree", "--base", "main"];
     const gitWorktrees = () =>
       execFileSync("git", ["worktree", "list", "--porcelain"], {
-        cwd: daemon.staticDir,
+        cwd: daemon.workDir,
         encoding: "utf8",
       });
     const before = gitWorktrees();
@@ -162,7 +162,7 @@ test("model preflight rejects both run commands without provisioning, and fails 
     expect(JSON.parse(known.stdout)).toMatchObject({ model: "known-model" });
     expect(known.stderr).not.toContain("Could not verify model");
 
-    const nested = join(daemon.staticDir, "nested");
+    const nested = join(daemon.workDir, "nested");
     await mkdir(nested);
     const parent = await daemon.daemon.agentManager.createAgent(
       { provider: "codex", cwd: nested },
@@ -173,7 +173,7 @@ test("model preflight rejects both run commands without provisioning, and fails 
       client.createAgent({
         provider: "codex",
         model: "nested-model",
-        cwd: daemon.staticDir,
+        cwd: daemon.workDir,
         callerAgentId: parent.id,
       }),
     ).resolves.toMatchObject({ cwd: nested, model: "nested-model" });
@@ -209,11 +209,11 @@ test("model preflight rejects both run commands without provisioning, and fails 
       "opusplan[1m]",
     ]) {
       await expect(
-        client.createAgent({ provider: "claude", cwd: daemon.staticDir, model }),
+        client.createAgent({ provider: "claude", cwd: daemon.workDir, model }),
       ).resolves.toMatchObject({ model: model === "default" ? "claude-opus-5-5" : model });
     }
 
-    const projectConfigDir = join(daemon.staticDir, ".claude");
+    const projectConfigDir = join(daemon.workDir, ".claude");
     await mkdir(projectConfigDir);
     const projectSettingsPath = join(projectConfigDir, "settings.local.json");
     await writeFile(
@@ -235,7 +235,7 @@ test("model preflight rejects both run commands without provisioning, and fails 
           "commit.gpgsign=false",
           ...args,
         ],
-        { cwd: daemon.staticDir, stdio: "pipe" },
+        { cwd: daemon.workDir, stdio: "pipe" },
       );
     git("switch", "-c", "custom-settings");
     git("add", "-f", ".claude/settings.local.json");
@@ -1228,11 +1228,11 @@ test.each(["COMPLETE_HANDOFF", "BLOCKED_APPROVAL_HANDOFF"])(
     try {
       await client.connect();
       await client.fetchAgents({ subscribe: {} });
-      const parentWorkspace = await mintLocalWorkspace(client, daemon.staticDir);
-      const workerWorkspace = await mintLocalWorkspace(client, daemon.staticDir);
+      const parentWorkspace = await mintLocalWorkspace(client, daemon.workDir);
+      const workerWorkspace = await mintLocalWorkspace(client, daemon.workDir);
       const parent = await client.createAgent({
         ...getFullAccessConfig("codex"),
-        cwd: daemon.staticDir,
+        cwd: daemon.workDir,
         workspaceId: parentWorkspace,
         title: "Idle CLI caller",
       });
@@ -1267,7 +1267,7 @@ test.each(["COMPLETE_HANDOFF", "BLOCKED_APPROVAL_HANDOFF"])(
             ...process.env,
             PASEO_HOME: daemon.paseoHome,
             PASEO_AGENT_ID: parent.id,
-            PASEO_AGENT_CWD: daemon.staticDir,
+            PASEO_AGENT_CWD: daemon.workDir,
           },
           timeout: 20000,
         },

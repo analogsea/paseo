@@ -14,7 +14,11 @@ export function OrchestrationStep({ setup }: { setup: OrchestrationSetupControll
   return (
     <SettingsCard>
       {offered.tools ? (
-        <PaseoToolsRow value={choices.tools} onValueChange={setTools} disabled={isApplying} />
+        <EnableToolsSwitchRow
+          value={choices.tools}
+          onValueChange={setTools}
+          disabled={isApplying}
+        />
       ) : null}
       {offered.skills ? (
         <AgentSkillsRow

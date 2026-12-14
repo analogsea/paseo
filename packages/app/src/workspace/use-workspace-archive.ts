@@ -67,7 +67,9 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
   const { t } = useTranslation();
   const toast = useToast();
   const warningLabels = useMemo(
-    () => customWarningLabels ?? createWorktreeArchiveWarningLabels(t),
+    () =>
+      customWarningLabels ??
+      createWorktreeArchiveWarningLabels((key, options) => t(key, options ?? {})),
     [customWarningLabels, t],
   );
   // The archive starts after the host answers and you confirm. By then you may have opened another

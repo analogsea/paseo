@@ -192,7 +192,7 @@ export async function startMetroServer(options?: {
       getRecentOutput: metroOutput.dump,
     });
     if (warm) {
-      await warmMetro(metroPort, { includeLazyChunks, baseURL:getE2EWebBaseURL(metroPort) });
+      await warmMetro(metroPort, { includeLazyChunks, baseURL: getE2EWebBaseURL(metroPort) });
     }
     return {
       port: metroPort,

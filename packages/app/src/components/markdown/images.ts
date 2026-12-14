@@ -94,9 +94,19 @@ export function useMarkdownSource(
         supportsSvg: isWeb,
         commandNames,
         forgeReferencePattern,
-        destinations, imageLabel, imageUnavailableLabel,
+        destinations,
+        imageLabel,
+        imageUnavailableLabel,
       }),
-    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations, imageLabel, imageUnavailableLabel],
+    [
+      text,
+      workspaceRoot,
+      commandNames,
+      forgeReferencePattern,
+      destinations,
+      imageLabel,
+      imageUnavailableLabel,
+    ],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {

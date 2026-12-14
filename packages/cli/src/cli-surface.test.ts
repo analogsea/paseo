@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import YAML from "yaml";
 
 vi.mock("./commands/daemon/local-daemon.js", async (original) => ({
@@ -10,11 +10,18 @@ import { launchLocalDaemon } from "./commands/daemon/local-daemon.js";
 import { createCli } from "./cli.js";
 import { resolveCliVersion } from "./version.js";
 
+// Hydrate every lazy command module once during suite setup. Parsing tests
+// still construct fresh programs so Commander state cannot leak between cases.
+let surface: Awaited<ReturnType<typeof createCli>>;
+beforeAll(async () => {
+  surface = await createCli();
+});
+
 describe("canonical CLI surface", () => {
   it.each([{ options: [] }, { options: ["--json"] }, { options: ["--format", "yaml"] }])(
     "prints offline prime conventions with global options %j",
     async ({ options }) => {
-      const cli = createCli();
+      const cli = await createCli();
       const output: string[] = [];
       const prime = cli.commands.find((command) => command.name() === "prime");
       expect(prime).toBeDefined();
@@ -40,7 +47,7 @@ describe("canonical CLI surface", () => {
   );
 
   it.each(["send", "agent send"])("%s accepts an explicit behavior override", async (path) => {
-    const cli = createCli();
+    const cli = await createCli();
     const owner =
       path === "send" ? cli : cli.commands.find((command) => command.name() === "agent")!;
     const send = owner.commands.find((command) => command.name() === "send")!;
@@ -57,20 +64,20 @@ describe("canonical CLI surface", () => {
     ).rejects.toThrow();
   });
 
-  it("offers daemon host selection as a global option", () => {
-    expect(createCli().helpInformation()).toContain("--host <host>");
+  it("offers daemon host selection as a global option", async () => {
+    expect(surface.helpInformation()).toContain("--host <host>");
   });
 
-  it("offers saved agent profile discovery", () => {
-    const profile = createCli().commands.find((command) => command.name() === "profile");
+  it("offers saved agent profile discovery", async () => {
+    const profile = (await createCli()).commands.find((command) => command.name() === "profile");
     const list = profile?.commands.find((command) => command.name() === "ls");
 
     expect(list?.helpInformation()).toContain("--json");
     expect(list?.helpInformation()).toContain("--host <host>");
   });
 
-  it("offers provider inspection with cwd and draft settings", () => {
-    const provider = createCli().commands.find((command) => command.name() === "provider");
+  it("offers provider inspection with cwd and draft settings", async () => {
+    const provider = (await createCli()).commands.find((command) => command.name() === "provider");
     const inspect = provider?.commands.find((command) => command.name() === "inspect");
 
     expect(inspect?.helpInformation()).toContain("--cwd <path>");
@@ -79,8 +86,8 @@ describe("canonical CLI surface", () => {
     expect(inspect?.helpInformation()).toContain("--features-json <object>");
   });
 
-  it("offers dedicated agent query, status, and curated activity commands", () => {
-    const agent = createCli().commands.find((command) => command.name() === "agent");
+  it("offers dedicated agent query, status, and curated activity commands", async () => {
+    const agent = (await createCli()).commands.find((command) => command.name() === "agent");
     const query = agent?.commands.find((command) => command.name() === "query");
     const status = agent?.commands.find((command) => command.name() === "status");
     const activity = agent?.commands.find((command) => command.name() === "activity");
@@ -93,8 +100,8 @@ describe("canonical CLI surface", () => {
     expect(activity?.helpInformation()).toContain("--limit <number>");
   });
 
-  it("explains managed terminal directories and self-archive handoff", () => {
-    const cli = createCli();
+  it("explains managed terminal directories and self-archive handoff", async () => {
+    const cli = await createCli();
     const terminal = cli.commands.find((command) => command.name() === "terminal");
     const create = terminal?.commands.find((command) => command.name() === "create");
     const workspace = cli.commands.find((command) => command.name() === "workspace");
@@ -115,8 +122,8 @@ describe("canonical CLI surface", () => {
     expect(archiveHelp[1]).toContain("Send the handoff first");
   });
 
-  it("explains workspace classification, archive ownership, and foreground output", () => {
-    const cli = createCli();
+  it("explains workspace classification, archive ownership, and foreground output", async () => {
+    const cli = await createCli();
     const workspace = cli.commands.find((command) => command.name() === "workspace")!;
     const daemon = cli.commands.find((command) => command.name() === "daemon")!;
     const help = (owner: typeof cli, name: string) => {
@@ -137,8 +144,8 @@ describe("canonical CLI surface", () => {
     expect(help(daemon, "run")).toContain("daemon start or daemon status with --json");
   });
 
-  it("shows project, workspace, and heartbeat commands while hiding worktree compatibility", () => {
-    const cli = createCli();
+  it("shows project, workspace, and heartbeat commands while hiding worktree compatibility", async () => {
+    const cli = await createCli();
     const help = cli.helpInformation();
     expect(help).toContain("project");
     expect(help).toContain("workspace");
@@ -146,8 +153,8 @@ describe("canonical CLI surface", () => {
     expect(help).not.toContain("worktree");
   });
 
-  it("offers identical top-level and daemon config reload commands", () => {
-    const cli = createCli();
+  it("offers identical top-level and daemon config reload commands", async () => {
+    const cli = await createCli();
     const reload = cli.commands.find((command) => command.name() === "reload");
     const daemon = cli.commands.find((command) => command.name() === "daemon");
     const nestedReload = daemon?.commands.find((command) => command.name() === "reload");
@@ -158,16 +165,16 @@ describe("canonical CLI surface", () => {
     expect(nestedReload?.helpInformation()).toContain("--json");
   });
 
-  it("names explicit workspace creation without exposing older syntax", () => {
-    const run = createCli().commands.find((command) => command.name() === "run");
+  it("names explicit workspace creation without exposing older syntax", async () => {
+    const run = (await createCli()).commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();
     expect(help).toContain("--new-workspace <local|worktree>");
     expect(help).not.toContain("--isolation");
     expect(help).not.toContain("--worktree <name>");
   });
 
-  it("offers the worktree creation options on run", () => {
-    const run = createCli().commands.find((command) => command.name() === "run");
+  it("offers the worktree creation options on run", async () => {
+    const run = (await createCli()).commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();
     expect(help).toContain("--worktree-mode <mode>");
     expect(help).toContain("--project <id>");
@@ -180,8 +187,8 @@ describe("canonical CLI surface", () => {
     expect(help).toContain("--forge <forge>");
   });
 
-  it("uses --no-wait for execution, --internal for visibility, and reserves detach for ownership", () => {
-    const run = createCli().commands.find((command) => command.name() === "run");
+  it("uses --no-wait for execution, --internal for visibility, and reserves detach for ownership", async () => {
+    const run = (await createCli()).commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();
     expect(help).toContain("--no-wait");
     expect(help).toContain("--wait ");
@@ -189,8 +196,8 @@ describe("canonical CLI surface", () => {
     expect(help).not.toContain("--detach");
   });
 
-  it("hides internal agents and workspaces from listings unless --internal is passed", () => {
-    const cli = createCli();
+  it("hides internal agents and workspaces from listings unless --internal is passed", async () => {
+    const cli = await createCli();
     const ls = cli.commands.find((command) => command.name() === "ls");
     const workspace = cli.commands.find((command) => command.name() === "workspace");
     const workspaceLs = workspace?.commands.find((command) => command.name() === "ls");
@@ -201,8 +208,8 @@ describe("canonical CLI surface", () => {
     expect(workspaceCreate?.helpInformation()).toContain("--background");
   });
 
-  it("offers runtime settings when running, updating, and scheduling agents", () => {
-    const cli = createCli();
+  it("offers runtime settings when running, updating, and scheduling agents", async () => {
+    const cli = await createCli();
     const run = cli.commands.find((command) => command.name() === "run");
     const agent = cli.commands.find((command) => command.name() === "agent");
     const agentRun = agent?.commands.find((command) => command.name() === "run");
@@ -229,8 +236,8 @@ describe("canonical CLI surface", () => {
     expect(scheduleCreate?.helpInformation()).toContain("--thinking <id>");
   });
 
-  it("offers archive on finish when creating and updating schedules", () => {
-    const schedule = createCli().commands.find((command) => command.name() === "schedule");
+  it("offers archive on finish when creating and updating schedules", async () => {
+    const schedule = (await createCli()).commands.find((command) => command.name() === "schedule");
 
     for (const name of ["create", "update"]) {
       const help = schedule?.commands.find((command) => command.name() === name)?.helpInformation();
@@ -239,16 +246,16 @@ describe("canonical CLI surface", () => {
     }
   });
 
-  it("offers opening an existing agent in the desktop app", () => {
-    const agent = createCli().commands.find((command) => command.name() === "agent");
+  it("offers opening an existing agent in the desktop app", async () => {
+    const agent = (await createCli()).commands.find((command) => command.name() === "agent");
     const open = agent?.commands.find((command) => command.name() === "open");
 
     expect(open?.helpInformation()).toContain("<agent-id>");
     expect(open?.helpInformation()).toContain("--server <server-id>");
   });
 
-  it("offers the complete plugin lifecycle and catalog discovery", () => {
-    const plugin = createCli().commands.find((command) => command.name() === "plugin");
+  it("offers the complete plugin lifecycle and catalog discovery", async () => {
+    const plugin = (await createCli()).commands.find((command) => command.name() === "plugin");
 
     expect(plugin?.commands.map((command) => command.name())).toEqual([
       "init",
@@ -260,6 +267,8 @@ describe("canonical CLI surface", () => {
       "reload",
       "enable",
       "disable",
+      "require",
+      "unrequire",
       "remove",
       "catalog",
     ]);
@@ -272,16 +281,18 @@ describe("canonical CLI surface", () => {
   });
 });
 
-it("preserves omitted and explicit false workspace background intent", () => {
-  const readOptions = (args: string[]) => {
-    const workspace = createCli().commands.find((command) => command.name() === "workspace")!;
+it("preserves omitted and explicit false workspace background intent", async () => {
+  const readOptions = async (args: string[]) => {
+    const workspace = (await createCli()).commands.find(
+      (command) => command.name() === "workspace",
+    )!;
     const create = workspace.commands.find((command) => command.name() === "create")!;
     create.parseOptions(args);
     return create.opts();
   };
-  expect(readOptions([]).background).toBeUndefined();
-  expect(readOptions(["--background"]).background).toBe(true);
-  expect(readOptions(["--no-background"]).background).toBe(false);
+  expect((await readOptions([])).background).toBeUndefined();
+  expect((await readOptions(["--background"])).background).toBe(true);
+  expect((await readOptions(["--no-background"])).background).toBe(false);
 });
 
 describe("foreground daemon output contract", () => {
@@ -306,7 +317,7 @@ describe("foreground daemon output contract", () => {
     });
 
     await expect(
-      createCli().parseAsync(["daemon", "run", ...args], { from: "user" }),
+      (await createCli()).parseAsync(["daemon", "run", ...args], { from: "user" }),
     ).rejects.toThrow("exit 1");
 
     expect(launchLocalDaemon).not.toHaveBeenCalled();
@@ -328,7 +339,7 @@ describe("foreground daemon output contract", () => {
         instance: { pid: 123 } as Awaited<ReturnType<typeof launchLocalDaemon>>["instance"],
         exitCode: 7,
       });
-      await createCli().parseAsync(["daemon", "run", ...args], { from: "user" });
+      await (await createCli()).parseAsync(["daemon", "run", ...args], { from: "user" });
       expect(launchLocalDaemon).toHaveBeenCalledExactlyOnceWith({
         home: expect.any(String),
         foreground: true,
@@ -340,7 +351,7 @@ describe("foreground daemon output contract", () => {
 
 describe("subagent command dispatch", () => {
   it("routes parent listing and provider timeline independently", async () => {
-    const cli = createCli();
+    const cli = await createCli();
     const agent = cli.commands.find((command) => command.name() === "agent")!;
     const subagents = agent.commands.find((command) => command.name() === "subagents")!;
     const timeline = subagents.commands.find((command) => command.name() === "timeline")!;
@@ -358,7 +369,7 @@ describe("subagent command dispatch", () => {
     expect(seen).toEqual(["list:parent", "timeline:parent:native"]);
   });
   it("requires both timeline identifiers", async () => {
-    const cli = createCli();
+    const cli = await createCli();
     const agent = cli.commands.find((command) => command.name() === "agent")!;
     const subagents = agent.commands.find((command) => command.name() === "subagents")!;
     const timeline = subagents.commands.find((command) => command.name() === "timeline")!;
@@ -370,8 +381,8 @@ describe("subagent command dispatch", () => {
 });
 
 describe("Git checkout commands", () => {
-  it("registers targeting without confirmation flags", () => {
-    const git = createCli().commands.find((c) => c.name() === "git")!;
+  it("registers targeting without confirmation flags", async () => {
+    const git = (await createCli()).commands.find((c) => c.name() === "git")!;
     expect(git.commands.map((c) => c.name())).toEqual([
       "status",
       "diff",
@@ -474,8 +485,8 @@ describe("Git checkout commands", () => {
 });
 
 describe("Forge checkout commands", () => {
-  it("registers forge-neutral PR commands with host selection", () => {
-    const pr = createCli().commands.find((c) => c.name() === "pr")!;
+  it("registers forge-neutral PR commands with host selection", async () => {
+    const pr = (await createCli()).commands.find((c) => c.name() === "pr")!;
     expect(pr.commands.map((c) => c.name())).toEqual([
       "status",
       "checks",
@@ -619,9 +630,7 @@ describe("checkout argument safety", () => {
     ["git", "rename", "multi", "word"],
     ["pr", "merge", "unexpected"],
   ])("rejects excess args %j before dispatch", async (...args) => {
-    const cli = createCli()
-      .exitOverride()
-      .configureOutput({ writeErr: () => {} });
+    const cli = (await createCli()).exitOverride().configureOutput({ writeErr: () => {} });
     for (const group of cli.commands)
       for (const command of group.commands)
         command.exitOverride().configureOutput({ writeErr: () => {} });

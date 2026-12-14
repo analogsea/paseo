@@ -1,7 +1,7 @@
 import { isNative } from "@/constants/platform";
-import { useLayoutEffect,useCallback, useEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Platform,View, Text, type PressableStateCallbackType } from "react-native";
+import { Platform, View, Text, type PressableStateCallbackType } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
 import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -27,7 +27,9 @@ import {
   type ShortcutSection,
 } from "@/core-actions";
 import {
-  hasFocusedKeyboardTextInput, setShortcutCaptureActive, getDisplayPlatform,
+  hasFocusedKeyboardTextInput,
+  setShortcutCaptureActive,
+  getDisplayPlatform,
   isCaptureComplete,
   normalizeCapturedCombo,
   useHardwareKeyboardPresent,
@@ -36,10 +38,7 @@ import {
   useOverlayRegistration,
   type EffectiveKeybinding,
 } from "@/keyboard";
-import {
-  comboStringToShortcutKeys,
-  normalizeShortcutCapture,
-} from "@/keyboard/shortcut-string";
+import { comboStringToShortcutKeys, normalizeShortcutCapture } from "@/keyboard/shortcut-string";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { getDesktopHost } from "@/desktop/host";
@@ -349,33 +348,34 @@ function ShortcutRow({
               <Text style={styles.capturingText}>{t("settings.shortcuts.captureIndexPrompt")}</Text>
             )}
           </View>
-          {isNative && Platform.OS !== "android" ? null : isCapturing ? (
-            <>
-              {showDone && (
-                <Button variant="ghost" disabled={!captureComplete || !canSave} onPress={onDone}>
-                  {t("settings.shortcuts.actions.done")}
+          {(!isNative || Platform.OS === "android") &&
+            (isCapturing ? (
+              <>
+                {showDone && (
+                  <Button variant="ghost" disabled={!captureComplete || !canSave} onPress={onDone}>
+                    {t("settings.shortcuts.actions.done")}
+                  </Button>
+                )}
+                <Button variant="ghost" onPress={onCancel}>
+                  {t("settings.shortcuts.actions.cancel")}
                 </Button>
-              )}
-              <Button variant="ghost" onPress={onCancel}>
-                {t("settings.shortcuts.actions.cancel")}
-              </Button>
-            </>
-          ) : (
-            // Fixed slot, occupied or not, so the keys column keeps one rail on
-            // every row instead of sliding with whatever actions the row offers.
-            <View style={styles.menuSlot}>
-              <ShortcutActionsMenu
-                row={row}
-                menuName={menuName}
-                bindLabel={bindLabel}
-                showClear={showClear}
-                showReset={showReset}
-                onRebind={onRebind}
-                onClear={onClear}
-                onReset={onReset}
-              />
-            </View>
-          )}
+              </>
+            ) : (
+              // Fixed slot, occupied or not, so the keys column keeps one rail on
+              // every row instead of sliding with whatever actions the row offers.
+              <View style={styles.menuSlot}>
+                <ShortcutActionsMenu
+                  row={row}
+                  menuName={menuName}
+                  bindLabel={bindLabel}
+                  showClear={showClear}
+                  showReset={showReset}
+                  onRebind={onRebind}
+                  onClear={onClear}
+                  onReset={onReset}
+                />
+              </View>
+            ))}
         </View>
       </SettingsRow>
     </View>

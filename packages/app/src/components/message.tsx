@@ -23,7 +23,7 @@ import { findMarkdownMatches } from "@/agent-stream/chat-find/markdown-matches";
 import { matchPartsOffset, renderMatchParts } from "@/find-highlight/match-parts";
 import { splitTextForMatches } from "@/find-highlight/split";
 import { searchPattern } from "@getpaseo/protocol/chat-search-text";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+
 import { RewindMenu, useRewindAgentMutation, type RewindMode } from "@/components/rewind";
 import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
@@ -77,7 +77,7 @@ import Plus from "lucide-react-native/icons/plus";
 import Scissors from "lucide-react-native/icons/scissors";
 import TriangleAlertIcon from "lucide-react-native/icons/triangle-alert";
 import XCircle from "lucide-react-native/icons/circle-x";
-import MaskedView from "@react-native-masked-view/masked-view";
+
 import MessagesSquare from "lucide-react-native/icons/messages-square";
 import TextCursor from "lucide-react-native/icons/text-cursor";
 import type { ComponentType, ReactNode } from "react";
@@ -519,7 +519,7 @@ export const UserMessage = memo(function UserMessage({
   const [isHovered, setIsHovered] = useState(false);
   const { open: openLightbox, localLightbox } = useAttachmentLightbox();
   const openImage = useCallback(
-    (metadata: UserMessageImageAttachment) => openLightbox({ type: "attachment", metadata }),
+    (metadata: AttachmentMetadata) => openLightbox({ type: "attachment", metadata }),
     [openLightbox],
   );
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
@@ -548,13 +548,8 @@ export const UserMessage = memo(function UserMessage({
   const hasText = message.trim().length > 0;
   const hasImages = images.length > 0;
   const hasAttachments = attachments.length > 0;
-  const showTrailingRow = !isPending && (Boolean(sender) || (hasText && (revealsWithoutHover || isHovered)));
-  const formattedTimestamp = useMemo(
-    () => formatMessageTimestamp(new Date(timestamp)),
-    [timestamp],
-  );
-  const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
-
+  const showTrailingRow =
+    !isPending && (Boolean(sender) || (hasText && (revealsWithoutHover || isHovered)));
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
 
@@ -2038,7 +2033,8 @@ type ThemedBadgeIcon = ComponentType<{ size?: number; uniProps?: typeof foregrou
 // constantly while a long chat scrolls, and each mount used to build its own wrapper component.
 const themedBadgeIcons = new WeakMap<BadgeIcon, ThemedBadgeIcon>();
 
-function getThemedBadgeIcon(icon: BadgeIcon): ThemedBadgeIcon {
+function getThemedBadgeIcon(icon: BadgeIcon | null | undefined): ThemedBadgeIcon | null {
+  if (!icon) return null;
   let themed = themedBadgeIcons.get(icon);
   if (!themed) {
     themed = withUnistyles(icon);
@@ -2241,7 +2237,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     [isExpanded],
   );
 
-  const ThemedIcon = icon ? getThemedBadgeIcon(icon) : null;
+  const ThemedIcon = getThemedBadgeIcon(icon);
   const iconNode = renderExpandableBadgeIcon({ isError, isActive, ThemedIcon });
   const iconSlotNode = renderExpandableBadgeIconSlot({
     showChevron: isInteractive && isActive,

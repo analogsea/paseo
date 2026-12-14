@@ -193,6 +193,7 @@ describe("provider snapshot cache", () => {
     const cache = createProviderSnapshotCache(storage);
     expect((await cache.read("server-1", "/kept"))?.hash).toBe("kept");
     expect([...storage.values.keys()]).toEqual([
+      "@paseo/provider-snapshot-index/v3",
       `${SNAPSHOT_KEY_PREFIX}["server-1","hash","kept"]`,
       `${SNAPSHOT_KEY_PREFIX}["server-1","cwd","/kept"]`,
     ]);

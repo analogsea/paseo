@@ -1,25 +1,21 @@
-import { renderError, toCommandError, defaultOutputOptions } from "./output/render.js";
-import { createCli } from "./cli.js";
+import { renderErrorAsync, toCommandError, defaultOutputOptions } from "./output/render-async.js";
+import { createCliForArgv, KNOWN_CLI_COMMANDS } from "./cli.js";
 import { classifyInvocation } from "./classify.js";
-import { CommanderError, type Command, type Option } from "commander";
 
+import { CommanderError, type Command, type Option } from "commander";
 export interface RunCliOptions {
   cwd?: string;
   nodeArgv?: [string, string];
 }
 
-export function createCliParseArgv(
-  input: {
-    argv: string[];
-    cwd: string;
-    nodeArgv?: [string, string];
-  },
-  program: Command = createCli(),
-): string[] | { kind: "open-project"; resolvedPath: string } {
-  const knownCommands = new Set(program.commands.map((command) => command.name()));
+export function createCliParseArgv(input: {
+  argv: string[];
+  cwd: string;
+  nodeArgv?: [string, string];
+}): string[] | { kind: "open-project"; resolvedPath: string } {
   const invocation = classifyInvocation({
     argv: input.argv,
-    knownCommands,
+    knownCommands: KNOWN_CLI_COMMANDS,
     cwd: input.cwd,
   });
 
@@ -115,22 +111,18 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
     process.stdout.on("error", ignoreClosedStdout);
   }
 
-  const program = createCli();
+  const parseArgv = createCliParseArgv({
+    argv,
+    cwd: options.cwd ?? process.cwd(),
+    nodeArgv: options.nodeArgv,
+  });
+  const program = await createCliForArgv(Array.isArray(parseArgv) ? parseArgv.slice(2) : []);
   const configureErrors = (command: Command) => {
     command.exitOverride().configureOutput({ writeErr: () => {} });
     command.commands.forEach(configureErrors);
   };
   configureErrors(program);
   const outputOptions = errorOutputOptions(program, argv);
-  const parseArgv = createCliParseArgv(
-    {
-      argv,
-      cwd: options.cwd ?? process.cwd(),
-      nodeArgv: options.nodeArgv,
-    },
-    program,
-  );
-
   try {
     if (!Array.isArray(parseArgv)) {
       const { openDesktopWithProject } = await import("./commands/open.js");
@@ -140,7 +132,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
     await program.parseAsync(parseArgv, { from: "node" });
   } catch (error) {
     if (error instanceof CommanderError && error.exitCode === 0) return 0;
-    process.stderr.write(renderError(toCommandError(error), outputOptions) + "\n");
+    process.stderr.write((await renderErrorAsync(toCommandError(error), outputOptions)) + "\n");
     return 1;
   }
   return typeof process.exitCode === "number" ? process.exitCode : 0;

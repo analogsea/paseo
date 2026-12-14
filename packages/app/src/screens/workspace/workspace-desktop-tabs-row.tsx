@@ -12,7 +12,7 @@ import React, {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
+import { Text, View, type LayoutChangeEvent } from "react-native";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import CopyX from "lucide-react-native/icons/copy-x";
@@ -51,7 +51,13 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger,ShortcutHintLayoutProvider,ShortcutHintClipProvider } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  ShortcutHintLayoutProvider,
+  ShortcutHintClipProvider,
+} from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/keyboard";
 import { useActionHandler, useActionScope } from "@/actions";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
@@ -1257,6 +1263,11 @@ function useTabRailWidth(availableWidth: number | undefined): number {
   return availableWidth ?? centerChrome.tabRailWidth;
 }
 
+function tabRailSurface(
+  host: ResolvedWorkspaceDesktopTabsRowProps["host"],
+): WorkspaceTabRailSurface {
+  return host === "explorer" ? "sidebar" : "surface";
+}
 function ResolvedWorkspaceDesktopTabsRow({
   host = "main",
   launchPurpose = "primary",
@@ -1429,7 +1440,7 @@ function ResolvedWorkspaceDesktopTabsRow({
 
   useWorkspaceNewTabKeyboardAction({ ownsKeyboardShortcuts, createNewTab });
 
-  const rail: WorkspaceTabRailSurface = host === "explorer" ? "sidebar" : "surface";
+  const rail: WorkspaceTabRailSurface = tabRailSurface(host);
   const onSidebar = rail === "sidebar";
 
   const renderTab = useCallback(
@@ -1521,91 +1532,91 @@ function ResolvedWorkspaceDesktopTabsRow({
     <ShortcutHintLayoutProvider
       value={`${tabsContainerWidth}:${hintScrollX}:${displayedTabs.map((item) => item.tab.tabId).join(":")}`}
     >
-    <View
-      style={[styles.tabsContainer, onSidebar && styles.tabsContainerSidebar]}
-      testID="workspace-tabs-row"
-    >
       <View
-        style={styles.tabLabelMeasurements}
-        pointerEvents="none"
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
+        style={[styles.tabsContainer, onSidebar && styles.tabsContainerSidebar]}
+        testID="workspace-tabs-row"
       >
-        {tabLabels.map(({ key, label }) => (
-          <TabLabelMeasurement
-            key={`${key}:${label}`}
-            tabKey={key}
-            label={label}
-            onMeasure={handleTabLabelLayout}
-          />
-        ))}
-      </View>
-      <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
-      <View style={styles.tabsScrollContainer}>
-        <ShortcutHintClipProvider value={tabsScrollRef}>
-        <Animated.ScrollView
-          ref={tabsScrollRef}
-          horizontal
-          scrollEnabled={layout.requiresHorizontalScrollFallback}
-          testID="workspace-tabs-scroll"
-          style={tabsScrollStyle}
-          contentContainerStyle={styles.tabsContent}
-          showsHorizontalScrollIndicator={false}
-          onLayout={tabScrollBoundary.onLayout}
-          onContentSizeChange={tabScrollBoundary.onContentSizeChange}
-          onScroll={handleHintScroll}
-          scrollEventThrottle={16}
+        <View
+          style={styles.tabLabelMeasurements}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
         >
-          <SortableInlineList
-            data={displayedTabs}
-            keyExtractor={tabKeyExtractor}
-            useDragHandle
-            disabled={!externalDndContext && displayedTabs.length < 2}
-            onDragEnd={handleDragEnd}
-            externalDndContext={externalDndContext}
-            activeId={activeDragTabId}
-            getItemData={getTabDragData}
-            renderItem={renderTab}
-          />
-          {!layout.requiresHorizontalScrollFallback ? (
-            <WorkspaceNewTabButton
-              panePanelKinds={panePanelKinds}
-              host={host}
-              launchPurpose={launchPurpose}
-              placement="inline"
-              serverId={normalizedServerId}
-              workspaceId={normalizedWorkspaceId}
-              paneId={paneId}
-              shortcutKeys={newTabKeys}
+          {tabLabels.map(({ key, label }) => (
+            <TabLabelMeasurement
+              key={`${key}:${label}`}
+              tabKey={key}
+              label={label}
+              onMeasure={handleTabLabelLayout}
             />
-          ) : null}
-        </Animated.ScrollView>
-        </ShortcutHintClipProvider>
-        <HorizontalScrollBoundaryShades
-          visible={layout.requiresHorizontalScrollFallback}
-          backdrop={rail}
-          testIDPrefix="workspace-tabs-scroll-shade"
-          leftStyle={tabScrollBoundary.leftShadeStyle}
-          rightStyle={tabScrollBoundary.rightShadeStyle}
+          ))}
+        </View>
+        <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
+        <View style={styles.tabsScrollContainer}>
+          <ShortcutHintClipProvider value={tabsScrollRef}>
+            <Animated.ScrollView
+              ref={tabsScrollRef}
+              horizontal
+              scrollEnabled={layout.requiresHorizontalScrollFallback}
+              testID="workspace-tabs-scroll"
+              style={tabsScrollStyle}
+              contentContainerStyle={styles.tabsContent}
+              showsHorizontalScrollIndicator={false}
+              onLayout={tabScrollBoundary.onLayout}
+              onContentSizeChange={tabScrollBoundary.onContentSizeChange}
+              onScroll={handleHintScroll}
+              scrollEventThrottle={16}
+            >
+              <SortableInlineList
+                data={displayedTabs}
+                keyExtractor={tabKeyExtractor}
+                useDragHandle
+                disabled={!externalDndContext && displayedTabs.length < 2}
+                onDragEnd={handleDragEnd}
+                externalDndContext={externalDndContext}
+                activeId={activeDragTabId}
+                getItemData={getTabDragData}
+                renderItem={renderTab}
+              />
+              {!layout.requiresHorizontalScrollFallback ? (
+                <WorkspaceNewTabButton
+                  panePanelKinds={panePanelKinds}
+                  host={host}
+                  launchPurpose={launchPurpose}
+                  placement="inline"
+                  serverId={normalizedServerId}
+                  workspaceId={normalizedWorkspaceId}
+                  paneId={paneId}
+                  shortcutKeys={newTabKeys}
+                />
+              ) : null}
+            </Animated.ScrollView>
+          </ShortcutHintClipProvider>
+          <HorizontalScrollBoundaryShades
+            visible={layout.requiresHorizontalScrollFallback}
+            backdrop={rail}
+            testIDPrefix="workspace-tabs-scroll-shade"
+            leftStyle={tabScrollBoundary.leftShadeStyle}
+            rightStyle={tabScrollBoundary.rightShadeStyle}
+          />
+        </View>
+        <WorkspacePaneToolbarActions
+          panePanelKinds={panePanelKinds}
+          host={host}
+          launchPurpose={launchPurpose}
+          showNewTabButton={layout.requiresHorizontalScrollFallback}
+          showSplitActions={showPaneSplitActions}
+          showMaximizeAction={showPaneMaximizeAction}
+          paneMaximized={paneMaximized}
+          serverId={normalizedServerId}
+          workspaceId={normalizedWorkspaceId}
+          paneId={paneId}
+          newTabShortcutKeys={newTabKeys}
+          onSplitRight={onSplitRight}
+          onSplitDown={onSplitDown}
+          onTogglePaneMaximized={onTogglePaneMaximized}
         />
       </View>
-      <WorkspacePaneToolbarActions
-        panePanelKinds={panePanelKinds}
-        host={host}
-        launchPurpose={launchPurpose}
-        showNewTabButton={layout.requiresHorizontalScrollFallback}
-        showSplitActions={showPaneSplitActions}
-        showMaximizeAction={showPaneMaximizeAction}
-        paneMaximized={paneMaximized}
-        serverId={normalizedServerId}
-        workspaceId={normalizedWorkspaceId}
-        paneId={paneId}
-        newTabShortcutKeys={newTabKeys}
-        onSplitRight={onSplitRight}
-        onSplitDown={onSplitDown}
-        onTogglePaneMaximized={onTogglePaneMaximized}
-      />
-    </View>
     </ShortcutHintLayoutProvider>
   );
 

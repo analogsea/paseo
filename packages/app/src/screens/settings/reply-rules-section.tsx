@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { SettingsRow } from "@/components/settings";
+import { useMemo, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ReplyRule } from "@getpaseo/protocol/messages";
 import { StyleSheet } from "react-native-unistyles";
@@ -113,14 +114,10 @@ function UnavailableReplyRulesSection({
       testID="reply-rules-section"
     >
       <View style={settingsStyles.card} testID={testID}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>
-              {t("settings.host.orchestration.replyRules.scope", { host: hostLabel })}
-            </Text>
-            <Text style={settingsStyles.rowHint}>{message}</Text>
-          </View>
-        </View>
+        <SettingsRow
+          label={t("settings.host.orchestration.replyRules.scope", { host: hostLabel })}
+          hint={message}
+        />
       </View>
     </SettingsSection>
   );
@@ -266,13 +263,9 @@ function ReplyRulesEditor({ client, hostLabel }: { client: DaemonClient; hostLab
       testID="reply-rules-section"
     >
       <View style={settingsStyles.card} testID="reply-rules-editor">
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>
-              {t("settings.host.orchestration.replyRules.scope", { host: hostLabel })}
-            </Text>
-          </View>
-        </View>
+        <SettingsRow
+          label={t("settings.host.orchestration.replyRules.scope", { host: hostLabel })}
+        />
 
         <ReplyRulesAlerts
           state={state}
@@ -283,27 +276,24 @@ function ReplyRulesEditor({ client, hostLabel }: { client: DaemonClient; hostLab
         />
 
         {isAwaitingAuthority ? (
-          <View style={settingsStyles.row} testID="reply-rules-awaiting-authority">
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.orchestration.replyRules.awaitingAuthority")}
-            </Text>
-          </View>
+          <SettingsRow
+            testID="reply-rules-awaiting-authority"
+            hint={t("settings.host.orchestration.replyRules.awaitingAuthority")}
+          />
         ) : null}
 
         {!hasLoaded && !state.error ? (
-          <View style={settingsStyles.row} testID="reply-rules-loading">
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.orchestration.replyRules.loading")}
-            </Text>
-          </View>
+          <SettingsRow
+            testID="reply-rules-loading"
+            hint={t("settings.host.orchestration.replyRules.loading")}
+          />
         ) : null}
 
         {hasLoaded && state.draftRules.length === 0 ? (
-          <View style={settingsStyles.row} testID="reply-rules-empty">
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.orchestration.replyRules.empty")}
-            </Text>
-          </View>
+          <SettingsRow
+            testID="reply-rules-empty"
+            hint={t("settings.host.orchestration.replyRules.empty")}
+          />
         ) : null}
 
         <ReplyRuleRows
@@ -314,46 +304,47 @@ function ReplyRulesEditor({ client, hostLabel }: { client: DaemonClient; hostLab
           onRemoveRule={handleRemoveRule}
         />
 
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.orchestration.replyRules.help")}
-            </Text>
-          </View>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={editsDisabled || state.draftRules.length >= MAX_REPLY_RULES}
-            onPress={handleAddRule}
-            testID="reply-rules-add"
-          >
-            {t("settings.host.orchestration.replyRules.add")}
-          </Button>
+        <View style={settingsStyles.rowBorder}>
+          <SettingsRow hint={t("settings.host.orchestration.replyRules.help")}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={editsDisabled || state.draftRules.length >= MAX_REPLY_RULES}
+              onPress={handleAddRule}
+              testID="reply-rules-add"
+            >
+              {t("settings.host.orchestration.replyRules.add")}
+            </Button>
+          </SettingsRow>
         </View>
 
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={editsDisabled || !isDirty}
-            loading={state.pending?.operation === "save"}
-            onPress={handleSave}
-            testID="reply-rules-save"
-          >
-            {state.pending?.operation === "save"
-              ? t("settings.host.orchestration.replyRules.saving")
-              : t("settings.host.orchestration.replyRules.save")}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={editsDisabled || (state.savedRules?.length === 0 && !isDirty)}
-            loading={state.pending?.operation === "clear"}
-            onPress={handleClear}
-            testID="reply-rules-clear"
-          >
-            {t("settings.host.orchestration.replyRules.clear")}
-          </Button>
+        <View style={settingsStyles.rowBorder}>
+          <SettingsRow controlLayout="fill">
+            <View style={styles.actions}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={editsDisabled || !isDirty}
+                loading={state.pending?.operation === "save"}
+                onPress={handleSave}
+                testID="reply-rules-save"
+              >
+                {state.pending?.operation === "save"
+                  ? t("settings.host.orchestration.replyRules.saving")
+                  : t("settings.host.orchestration.replyRules.save")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={editsDisabled || (state.savedRules?.length === 0 && !isDirty)}
+                loading={state.pending?.operation === "clear"}
+                onPress={handleClear}
+                testID="reply-rules-clear"
+              >
+                {t("settings.host.orchestration.replyRules.clear")}
+              </Button>
+            </View>
+          </SettingsRow>
         </View>
       </View>
     </SettingsSection>
@@ -513,8 +504,8 @@ function ReplyRuleRow({
   );
   const handleRemove = useCallback(() => onRemoveRule(index), [index, onRemoveRule]);
 
-  return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]} testID={`reply-rule-${index}`}>
+  const rowHint = useMemo(
+    () => (
       <View style={styles.ruleFields}>
         <Field label={sourceLabel}>
           <FormTextInput
@@ -543,20 +534,38 @@ function ReplyRuleRow({
           />
         </Field>
       </View>
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={disabled}
-        onPress={handleRemove}
-        testID={`reply-rule-remove-${index}`}
-      >
-        {removeLabel}
-      </Button>
+    ),
+    [
+      sourceLabel,
+      flagsLabel,
+      rule.source,
+      rule.flags,
+      revision,
+      index,
+      handleSourceChange,
+      handleFlagsChange,
+      disabled,
+    ],
+  );
+  return (
+    <View style={settingsStyles.rowBorder} testID={`reply-rule-${index}`}>
+      <SettingsRow hint={rowHint}>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          onPress={handleRemove}
+          testID={`reply-rule-remove-${index}`}
+        >
+          {removeLabel}
+        </Button>
+      </SettingsRow>
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
   ruleFields: {
     flex: 1,
     gap: theme.spacing[3],

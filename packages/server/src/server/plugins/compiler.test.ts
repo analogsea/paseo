@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { fork } from "node:child_process";
+
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";

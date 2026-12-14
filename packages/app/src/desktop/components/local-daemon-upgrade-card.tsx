@@ -1,3 +1,5 @@
+import { useSettingsRowLayout } from "@/components/settings/row-density";
+import { SettingsRow } from "@/components/settings";
 import { daemonUpgradeForHost } from "@/desktop/daemon/daemon-upgrade-status";
 import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
@@ -18,6 +20,7 @@ export function LocalDaemonUpgradeCard({
   managementEnabled: boolean;
   onRetry: () => Promise<void>;
 }) {
+  const hintStyle = useSettingsRowLayout().hint;
   const { t } = useTranslation();
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -44,22 +47,18 @@ export function LocalDaemonUpgradeCard({
 
   return (
     <View style={settingsStyles.card} testID="host-daemon-upgrade" accessibilityLiveRegion="polite">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle} testID="host-daemon-upgrade-status">
-            {t(`desktop.daemon.upgrade.${phase}`)}
-          </Text>
-          <Text style={settingsStyles.rowHint}>{t(`desktop.daemon.upgrade.${phase}Hint`)}</Text>
-          {upgrade?.error || retryError ? (
-            <Text style={settingsStyles.rowHint}>{retryError ?? upgrade?.error}</Text>
-          ) : null}
-        </View>
-        <Text style={settingsStyles.rowHint} testID="host-daemon-upgrade-version">
+      <SettingsRow
+        testID="host-daemon-upgrade-status"
+        label={t(`desktop.daemon.upgrade.${phase}`)}
+        hint={t(`desktop.daemon.upgrade.${phase}Hint`)}
+        error={retryError ?? upgrade?.error ?? undefined}
+      >
+        <Text style={hintStyle} testID="host-daemon-upgrade-version">
           {target ? `${version} → ${target}` : version}
         </Text>
-      </View>
+      </SettingsRow>
       {phase === "failed" ? (
-        <View style={settingsStyles.row}>
+        <SettingsRow>
           <Button
             variant="outline"
             size="sm"
@@ -69,7 +68,7 @@ export function LocalDaemonUpgradeCard({
           >
             {retrying ? t("desktop.daemon.upgrade.retrying") : t("desktop.daemon.upgrade.retry")}
           </Button>
-        </View>
+        </SettingsRow>
       ) : null}
     </View>
   );

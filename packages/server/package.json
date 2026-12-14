@@ -3,6 +3,11 @@
   "version": "0.44.1",
   "description": "Paseo backend server",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/server"
+  },
   "files": [
     "dist/server",
     "dist/src",
@@ -73,6 +78,11 @@
       "types": "./dist/server/server/agent/agent-response-loop.d.ts",
       "source": "./src/server/agent/agent-response-loop.ts",
       "default": "./dist/server/server/agent/agent-response-loop.js"
+    },
+    "./daemon-files": {
+      "types": "./dist/server/server/daemon-files.d.ts",
+      "source": "./src/server/daemon-files.ts",
+      "default": "./dist/server/server/daemon-files.js"
     }
   },
   "publishConfig": {
@@ -129,6 +139,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@opencode-ai/sdk": "1.19.6",
     "@opencode/client": "2.4.2",
+    "@silvia-odwyer/photon-node": "0.3.4",
     "@xterm/addon-serialize": "0.14.0",
     "@xterm/addon-unicode-graphemes": "0.5.0-beta.334",
     "@xterm/headless": "6.1.0-beta.338",
@@ -142,7 +153,7 @@
     "lru-cache": "^11.5.3",
     "markdown-it": "^15.0.3",
     "mnemonic-id": "^4.1.0",
-    "node-pty": "1.1.0",
+    "node-pty": "1.2.0-beta.15",
     "openai": "^7.65.0",
     "p-limit": "^7.3.3",
     "p-throttle": "^8.1.1",
