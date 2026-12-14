@@ -729,5 +729,951 @@
         "stage": 3
       }
     ]
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "5a18caedc0686b0fb73be2949ab4869fe1331787",
+    "path": "packages/app/test-stubs/lucide-react-native.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "c4def229d765240312c389be3d15e9f4ec4f3eb3",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "b8052d651eca812482ccfc1e876fac5c5e63f092",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "0f67a411a6dcf8a1e9088b2d4109a8d390286bcd",
+    "path": "docs/android.md",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "55d2c6e1bb5369ad4f0a7335e0bf30c482f59499",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "609a4b11f4b0b078017e1efc75b90961a27f553b",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "0f67a411a6dcf8a1e9088b2d4109a8d390286bcd",
+    "path": "docs/upstream/service-proxy.md",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "cab7f42774847cc990edafcea675ed05024911c3",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "b12e4ef88297bb672c1154cf4dab792d5047d01b",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "f967503d4b7205f17d9ada7e089c6e9c002e2f75",
+    "path": "packages/expo-two-way-audio/examples/basic-usage/package-lock.json",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "17a86b11eaf2d4d3fc34d4d95ba9617fc3fe9af5",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "628ddbcda951b66a94d0aeb81dc1c34661f846a4",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "f967503d4b7205f17d9ada7e089c6e9c002e2f75",
+    "path": "packages/expo-two-way-audio/examples/flow-api/package-lock.json",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "45078daac4606bf0fcda575dc53bceb63764923c",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "152c7a28c6a60914312665e1a1a04a0b73ac246a",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "f967503d4b7205f17d9ada7e089c6e9c002e2f75",
+    "path": "packages/expo-two-way-audio/package-lock.json",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "d77137ef6c62a9911550ba159d9cc08891ce8437",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "7aa1ace1172cd6d9a7aa8ddf7cbacef41656cce1",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "f967503d4b7205f17d9ada7e089c6e9c002e2f75",
+    "path": "patches/react-native-unistyles+3.2.4.patch",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "ec921dc957d772367f3cd69c620c4dbee84baa78",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "4e3c6e3c30d8fd079a9c0391c4b73c757a62bf4c",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "8ec38e8390c06daa9ba4597bdd70b9253ae4e102",
+    "path": "packages/app/src/screens/sessions-screen.tsx",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "5a9f765843656febf8394ac51848be1010b1775a",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "6c358a6b81c59d6543085b88178bb86b31f71a58",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/android-apk-release.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "a02f0dba0c80a5dbd50e2423d86e4db4cf1f02f0",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "f1a7bef9120d5e8659e386fe87c0634338c94b7d",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/deploy-app.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "75dfbcaa9c73930fb9b2cebabb59e391aa86a472",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "08e0936b8534ef00c5a305c80b7adac34668397b",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/deploy-relay.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "0ddb9d0270401c549e4a4814e48f306c5c451ac5",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "0e880b22b3deeb599ced4f6396691e409824d421",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/deploy-website.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "f99dabaea9d2e097b3a7f472db38741d956e6a0f",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "0b06c8beddd3877c5e25fd6b83aa94b6262ae73c",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/desktop-packages.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "08cbf0055b4f121e8f7bc96fc0cbb1dad1af7524",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "c142ab62acd0a31bca052e5ffcf7356003c2a7b4",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/desktop-release.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "b72fbaac04a28ab43f4f38c5f91449ab144d697a",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "16967de9adecd05005bb9e0be1e36d9051b2cad9",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/desktop-rollout.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "68740d86c3a1c6fd6d7e003e9b397ad131b030f8",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "8ec58f043317ec64d0a28c9c62b093f3fd312b36",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/docker.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "1a243dea7f316a689231377886101c2c970a58c6",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "65fc335137c07120e43cf66f03e3ce4f87b2f4a1",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/nix.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "72db40e230d104f731d423ca584cd3aaaa355166",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "efc9a0ce77bf6cea55dc9e65981e8ee2aab8b619",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "79125ccfc60a3dd03df353347ceea65ee3f42539",
+    "path": ".github/workflows/release-notes-sync.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "f95e3724fe82e1ade0ce9de72b2a9ef9fe0f9148",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "940820c4b3e13800d242cfd20699b1fa88f01e18",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "8612380d8c12257ba0c2582c273129482f50e0c0",
+    "path": "packages/server/src/server/agent/agent-timeline-store.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "2055d78df94532991d6e9fec8631659083707879",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "a8559065419e123f80bbbdd91c087734452a22b3",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "0914dd0d07faf8d7b40e34021d57147593745ad9",
+    "path": "docs/upstream/service-proxy.md",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "b12e4ef88297bb672c1154cf4dab792d5047d01b",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "86bdd528d8ff1d34b952a64a1a0242cabc2ea324",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "0914dd0d07faf8d7b40e34021d57147593745ad9",
+    "path": "packages/app/src/screens/settings/browser-tools-config.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "e9358792ead5c861c052002c0c47ea460a5d1148",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "9c5c03a694d01247974738842efd49c1ac210389",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "0914dd0d07faf8d7b40e34021d57147593745ad9",
+    "path": "packages/server/src/server/agent/agent-mcp.e2e.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "540417c123a76853acdec40a2a0b1b0d2aacb37e",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "c4d484566fca0d2edce1184b096ef168dfd59ca0",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "0914dd0d07faf8d7b40e34021d57147593745ad9",
+    "path": "packages/server/src/server/agent/mcp-parity.e2e.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "39d4d797e2973b4a86a0656b8d40061cc04cbac8",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "3904625ab722ef0e33988ac57f0aae161d1aa3a7",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "0914dd0d07faf8d7b40e34021d57147593745ad9",
+    "path": "packages/server/src/server/agent/mcp-server.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "fee53aae6e2fc668d45200bf12862e4783f8fc80",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "2f2e7a7f00ee4e195d6abebbe43c30f028e6f156",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "0914dd0d07faf8d7b40e34021d57147593745ad9",
+    "path": "packages/server/src/server/agent/mcp-server.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "b35c0b160a7045e3c45e05856cea2c0b71789c91",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "efdaf2d2b3b3f8abbced289c7f1ca1df8412d010",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "4bedd3852b881d1fb56a9a6932661eec98087f84",
+    "path": ".github/ci-paths.yml",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "ed18172a28c823c015990a7a2ed1c1ca9528d491",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "9d2b9144eaf3aace416bf64b556433f06b72d73f",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "3b7d8ef51e146ddd9b205acba47472073c49fe3e",
+    "path": "packages/app/src/components/status-ring/clock.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "430edb6e83afe41a8d045ba3f84eca2c27af48ef",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "816a89115996d04023676490799de484dd14bfa9",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "3b7d8ef51e146ddd9b205acba47472073c49fe3e",
+    "path": "packages/app/src/components/status-ring/clock.web.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "3813c8e563e49dae454bbe864d5cca628f518729",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "33e34825d23bacb9af69dccb33c16bb19dacc37b",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "1878a8d673a5af0c401df67aab277c2a34473eee",
+    "path": "packages/app/src/components/status-ring/clock.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "816a89115996d04023676490799de484dd14bfa9",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "9ee010d25c37f511edb9b3ff45c29f03bda0094f",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "d19f58a6771ff91e04c204ba9ef41b9de58655fc",
+    "path": "packages/app/src/components/worktree-setup-callout-source.tsx",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "b7ec157e204197d8ed946db39bce5b2ecc4fc265",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "fd7ea03eafa4a06d301ce4d0adf07388af1dc09c",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "689450fad1b45325596dbd7c769a59a22fe65475",
+    "path": "packages/server/src/server/service-proxy.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "eb679d5629825755225a8da50b41455691a3453f",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "46de6b6ec24060eba0a47acd69bc35e99e463ae2",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "689450fad1b45325596dbd7c769a59a22fe65475",
+    "path": "packages/server/src/server/service-proxy.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "24bfd80c935c717c04e244a8a8f4976bc507c1c8",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "0d4155d533820a0ea9a44024c125f8ecc7aac9dc",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "2eb620007a5758debe07c49e1fe1ad8a2bc08393",
+    "path": "packages/server/src/server/service-proxy.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "46de6b6ec24060eba0a47acd69bc35e99e463ae2",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "05617b94cd667c14bdeb780da428604cd08d549c",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "2eb620007a5758debe07c49e1fe1ad8a2bc08393",
+    "path": "packages/server/src/server/service-proxy.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "0d4155d533820a0ea9a44024c125f8ecc7aac9dc",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "982fd547ad0dece4704849317bdc4baecae7d2f1",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "e2e268417a3859e2ee9191d2abc2406477b80a77",
+    "path": "packages/app/src/screens/settings/paseo-tools-card.tsx",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "965c6fd9188894004451d9c3f108039d1fde52f3",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "eeaed8ee2a469362519ed61aa40b336aff328a8b",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "24417c73f5037ae14d09ca1381be04309a20d8af",
+    "path": "packages/app/src/command-center/workspace-shortcuts.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "bb8d66c9830be57b93c8511ba0086c37c0f39f2f",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "6ab771af03dafd06cb6b054585d446e638820847",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "24417c73f5037ae14d09ca1381be04309a20d8af",
+    "path": "packages/app/src/command-center/workspace-shortcuts.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "98be2986cdef95dd55e46ae5fc8b060843018fac",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "2a4476ef1689a7a7641b5ed63c36021af7136399",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "7220d2b552ae002e981ba6566242e1f2e18e6e7a",
+    "path": "packages/app/src/keyboard/keyboard-shortcuts.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "ec435ad676d2e8ac29efc75aaa87cac317496f35",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "39a36a3214d0fa6ab16c1395511afe65b17d5e39",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "7220d2b552ae002e981ba6566242e1f2e18e6e7a",
+    "path": "packages/app/src/keyboard/keyboard-shortcuts.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "737682f1fd1fdcbca050099657631534828f15ed",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "33664cd59fd00b756dd84a1cf9d00ec7b5fe250e",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "e0f30646564f7aa2e85e73986e70c7df50ec70d1",
+    "path": "packages/app/src/screens/settings/paseo-tools-card.tsx",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "eeaed8ee2a469362519ed61aa40b336aff328a8b",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "12d2683a3e73f2393cd60a3a0acabd5b733e319a",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "3720409d98e94a70b7e73d385399188212af8af8",
+    "path": "packages/expo-two-way-audio/package-lock.json",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "7aa1ace1172cd6d9a7aa8ddf7cbacef41656cce1",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "4f07006c1b1524c0730628eba96934eb6664a00b",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "ded4f2404d4ca40d5b0b73798c3f8f769bb43505",
+    "path": "packages/expo-two-way-audio/examples/flow-api/package-lock.json",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "152c7a28c6a60914312665e1a1a04a0b73ac246a",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "0b1056867f9ce59f58aafb0a7e127611707f2f64",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "ded4f2404d4ca40d5b0b73798c3f8f769bb43505",
+    "path": "packages/expo-two-way-audio/package-lock.json",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "4f07006c1b1524c0730628eba96934eb6664a00b",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "cbfb2d45272736063838f6379cb95bd9300d0e0e",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "180e2980fa5386bac21867504e40726ce1752711",
+    "path": "packages/react-native-enriched-markdown/cpp/md4c/md4c.c",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "5bc55296e00d7a8d83ddefc5a9beaa1914a29c99",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "46a43eff1e4ce2bdce973779da722d4b452afb2d",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "ea48523af7b9adb7216a5a67a93bc7f4b0bb83f8",
+    "path": "packages/expo-two-way-audio/examples/flow-api/package-lock.json",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "0b1056867f9ce59f58aafb0a7e127611707f2f64",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "7d4352f44e6fedfd2be05bbfa40356148a9239f2",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "ea48523af7b9adb7216a5a67a93bc7f4b0bb83f8",
+    "path": "packages/expo-two-way-audio/package-lock.json",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "cbfb2d45272736063838f6379cb95bd9300d0e0e",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "a34b445f1015a07a99e073aa6f778e623b28b7da",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "ea48523af7b9adb7216a5a67a93bc7f4b0bb83f8",
+    "path": "patches/react-native-reanimated+4.5.5.patch",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "a23d259d3d98cab6fbcad675b36b3019462551e4",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "6d2c9e5332cf4ac01794f6deb04a175725dd811f",
+        "stage": 2
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "d26b6f84f4ba80849b11485711c6a63ca2c98bfe",
+    "path": "packages/server/src/server/voice-permission-policy.test.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "73476c5829bd3837fe3a64d136e8e77d1780814e",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "a26bcb40bef7d7c64051ed82a8e271cbedee502d",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "d26b6f84f4ba80849b11485711c6a63ca2c98bfe",
+    "path": "packages/server/src/server/voice-permission-policy.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "8060c5edc9d54f774cc9e075fc91a7a5aa1b373d",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "74d6460bd29e713f2ff40731ebba42e3c5ce0846",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "commit": "50c6d7bedbde3c4a97ebc829863e1d17b58e4994",
+    "path": "packages/app/test-stubs/lucide-react-native.ts",
+    "stages": [
+      {
+        "mode": "100644",
+        "oid": "b8052d651eca812482ccfc1e876fac5c5e63f092",
+        "stage": 1
+      },
+      {
+        "mode": "100644",
+        "oid": "82a8809cd593c769ab5635bd92941816edd52e63",
+        "stage": 3
+      }
+    ],
+    "action": "delete"
+  },
+  {
+    "path": "packages/react-native-enriched-markdown/lib/module/web/wasm/md4c.js",
+    "commit": "180e2980fa5386bac21867504e40726ce1752711",
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "action": "take-pick",
+    "stages": [
+      {
+        "stage": 1,
+        "oid": "783895035429a20507494154d31bd8331932f717",
+        "mode": "100644"
+      },
+      {
+        "stage": 2,
+        "oid": "88e559387fc69e2f995811ab482cc438558a927b",
+        "mode": "100644"
+      },
+      {
+        "stage": 3,
+        "oid": "d51b22b2265f75a6a05edd5d18bb137cbb40305f",
+        "mode": "100644"
+      }
+    ]
+  },
+  {
+    "path": "packages/react-native-enriched-markdown/src/web/wasm/md4c.js",
+    "commit": "180e2980fa5386bac21867504e40726ce1752711",
+    "upstream": "f65f2670bf0a906601958828715d15746fc71492",
+    "action": "take-pick",
+    "stages": [
+      {
+        "stage": 1,
+        "oid": "1f1c06cde7bfbd944a7b8bdb5bc31e236c1f0931",
+        "mode": "100644"
+      },
+      {
+        "stage": 2,
+        "oid": "8886a237745a5ae010b8060f8531a3e8053cbbcc",
+        "mode": "100644"
+      },
+      {
+        "stage": 3,
+        "oid": "ee6f6268f01e7488b9556962fcf3fd3b7bfe2b0d",
+        "mode": "100644"
+      }
+    ]
   }
 ]

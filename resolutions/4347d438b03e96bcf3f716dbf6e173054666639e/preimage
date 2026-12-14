@@ -1,0 +1,89 @@
+/**
+ * Synchronous render dispatcher for CLI output (primarily used in tests).
+ */
+
+import chalk from "chalk";
+import YAML from "yaml";
+import type { AnyCommandResult, CommandError, OutputOptions } from "./types.js";
+import { renderTable } from "./table.js";
+import { renderYaml } from "./yaml.js";
+<<<<<<<
+import { dispatchRender, dispatchRenderError, formatHumanError } from "./render-async.js";
+=======
+import { renderQuiet } from "./quiet.js";
+import { getErrorMessage } from "../utils/errors.js";
+>>>>>>>
+
+export {
+  defaultOutputOptions,
+  renderAsync,
+  renderErrorAsync,
+  toCommandError,
+} from "./render-async.js";
+
+/** Render command result to string based on output options */
+export function render<T>(
+  result: AnyCommandResult<T>,
+  options: Partial<OutputOptions> = {},
+): string {
+<<<<<<<
+  const opts: OutputOptions = { ...defaultOutputOptions, ...options };
+
+  // Quiet mode takes precedence
+  if (opts.quiet) {
+    return renderQuiet(result, opts);
+  }
+
+  // Dispatch to format-specific renderer
+  switch (opts.format) {
+    case "json":
+      return renderJson(result, opts);
+    case "yaml":
+      return renderYaml(result, opts);
+    case "table":
+    default:
+      if (result.schema.renderHuman) {
+        return result.schema.renderHuman(result, opts);
+      }
+      return renderTable(result, opts);
+  }
+}
+
+/** Convert an unknown error to a CommandError */
+export function toCommandError(error: unknown): CommandError {
+  if (isCommandError(error)) {
+    // Error.message and class getters are not enumerable; materialize the output contract.
+    return { ...error, code: error.code, message: error.message, details: error.details };
+  }
+
+  return {
+    code: "UNKNOWN_ERROR",
+    message: getErrorMessage(error),
+  };
+}
+
+/** Type guard for CommandError */
+function isCommandError(error: unknown): error is CommandError {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    "message" in error &&
+    typeof (error as CommandError).code === "string" &&
+    typeof (error as CommandError).message === "string"
+  );
+=======
+  return dispatchRender(result, options, {
+    yaml: (res, opts) => renderYaml(res, opts),
+    table: (res, opts) => renderTable(res, opts),
+  });
+>>>>>>>
+}
+
+/** Render an error to string based on output options */
+export function renderError(error: CommandError, options: Partial<OutputOptions> = {}): string {
+  return dispatchRenderError(error, options, {
+    yaml: (err) => YAML.stringify({ error: err }),
+    redPrefix: () => formatHumanError(chalk.red("Error: "), error),
+  });
+}
