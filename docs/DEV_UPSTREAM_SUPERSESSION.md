@@ -8,41 +8,46 @@ owns matching and release-boundary safeguards.
 
 ## Published rebase
 
-- Published fork dev: `1a488ea75bb3d714ca442027d307e5156eeed181`, from [rebase-dev run 46025306940](https://github.com/iExalt/paseo/actions/runs/46025306940).
-- Pre-rebase dev: `78659722ce22d3365166cd3aa89047299eea9d8c`, preserved at `backup/rebase-dev/46025306940-1`.
-- Incorporated upstream: `518e58cd639f01f63da35544bce3eff5123b10ee`.
-- Resolutions: `9df92c453ba668eab31a448f372ad7b578611abd`.
+[Run 49334925159](https://github.com/analogsea/paseo/actions/runs/49334925159) published
+`0ead38cfd53fbfc2e8d5467e9d0631fefc57a80e` on top of upstream
+`f65f2670bf0a906601958828715d15746fc71492` with resolutions
+`0eb6782c1163d44671077fc74926916f4e48cc85`. The backup branch
+`backup/rebase-dev/49334925159-1` preserves the previous dev tip
+`4c2b8d8b6ec6c1e08481a4be376fed0ceaf2e94f`.
 
-The published history has 271 non-merge commits above the incorporated
-upstream. The verifier matched all 268 retained commits and three generated
-commits to the clean replay. Each published commit carries the pinned
-production signature and GitHub verification. The final tree differs only in
-the generated `last-release-sha`.
+The first verification stopped because the verifier still pinned the key
+that [#660](https://github.com/analogsea/paseo/pull/660) replaced. Verification
+passed after the verifier started using the rebase engine's existing key.
+The previous key still failed on the first commit.
 
-The ledger carries 143 prior rows by replay position and recomputes their
-identities on published dev. Of those rows, 61 have a changed patch ID. It adds
-128 keep rows, including the three generated commits, and preserves three
-historical drop decisions. The engine planner retains the full published
-history with zero drops at the incorporated upstream.
+The verifier matched 359 retained commits and three generated commits to
+the clean replay. It checked the pinned production signature and GitHub
+verification for all 362 commits. Only the generated `last-release-sha`
+differs in the final tree.
 
-Seven of the ten partial patches changed during replay. Each changed receipt
-records the fresh source decision and the original and published patch
-comparison. Three receipts retain their existing patch ID. Review all partial
-decisions against any newer upstream before rehearsal.
+The ledger maps 271 prior rows by replay position. Of those, 126 have a
+different patch ID. It adds 91 keep rows, including the three generated
+commits, and preserves three historical drop decisions. The planner
+retains the entire published chain with zero drops at this upstream.
+
+Eight of the ten partial patches changed identity. Their receipts record
+the source review and the commits compared with `git range-diff`. Both
+terminal patches kept their patch IDs. Review all partial decisions again
+when the target changes.
 
 The minimum upstream ancestor remains
 `d49991318f088623155231a1e293d4efc7b3cade` to require the #620 replacement.
 The manifest records the publication in `provenance.published_rebase` and
 preserves the earlier source capture in `counts`, the incoming inventory,
 and the other `refs` fields. The
-[previous ledger](https://github.com/iExalt/paseo/blob/78659722ce22d3365166cd3aa89047299eea9d8c/docs/upstream-rebase-inventory.json)
+[previous ledger](https://github.com/analogsea/paseo/blob/4c2b8d8b6ec6c1e08481a4be376fed0ceaf2e94f/docs/upstream-rebase-inventory.json)
 records the source decisions before this publication.
 
 ## Decisions
 
 | Category             | Ledger rows | Replay                                              |
 | -------------------- | ----------: | --------------------------------------------------- |
-| keep                 |         261 | Retain one-to-one.                                  |
+| keep                 |         352 | Retain one-to-one.                                  |
 | partially superseded |          10 | Retain with the exact-target source review receipt. |
 | fully superseded     |           3 | Historical drops absent from published history.     |
 
@@ -71,11 +76,9 @@ records the source decisions before this publication.
 
 ### Partial overlap
 
-Retain all ten partial patches from fork
-`15f216d5b4d68a9d03896e5b9d9bea5c975c8ad3` for replay onto
-`f65f2670bf0a906601958828715d15746fc71492`. The
-[receipts](upstream-rebase-inventory.json) record the source comparisons
-and checks to run after replay. Review them again if the target moves.
+The [ledger](upstream-rebase-inventory.json) retains all ten partial
+patches. The receipts identify the source comparisons for the incorporated
+upstream.
 
 Use upstream's native Android input connection and keep the fork's
 focused hardware key routing. Check for duplicate events before accepting
