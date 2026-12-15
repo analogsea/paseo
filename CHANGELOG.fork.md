@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.45.1](https://github.com/analogsea/paseo/compare/paseo-v0.45.0...paseo-v0.45.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **android:** load the last workspace after preference recovery ([#733](https://github.com/analogsea/paseo/issues/733)) ([b1cbe58](https://github.com/analogsea/paseo/commit/b1cbe58357c83e38693e1c31a6b7ac5187180efa))
+* **release:** carry bounded recovery through desktop verification ([#732](https://github.com/analogsea/paseo/issues/732)) ([4352b02](https://github.com/analogsea/paseo/commit/4352b02af1461ff8115c181a65ad5ae1311bad06))
+* **release:** harden macOS bundles signed with the personal certificate ([#727](https://github.com/analogsea/paseo/issues/727)) ([ca65301](https://github.com/analogsea/paseo/commit/ca65301ea9119d2852d1ecddc76b6ea35fbae722))
+
 ## [0.45.0](https://github.com/analogsea/paseo/compare/paseo-v0.44.1...paseo-v0.45.0) (2026-12-14)
 
 
