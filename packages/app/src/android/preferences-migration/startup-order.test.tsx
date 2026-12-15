@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const migrationStorage = vi.hoisted(() => ({
   values: new Map<string, string>(),
   rootImported: false,
+  hydrate: vi.fn(),
 }));
 const journalKey = "@paseo:preferences-migration-journal:v1";
 
@@ -35,18 +36,24 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
     },
   },
 }));
+vi.mock("@/stores/navigation-active-workspace-store", () => ({
+  hydrateLastWorkspaceSelection: async () => {
+    migrationStorage.hydrate(migrationStorage.values.has(journalKey));
+  },
+}));
 vi.mock("@/root-app", () => {
   if (migrationStorage.values.has(journalKey)) {
     throw new Error("Root module loaded before pending preference recovery finished.");
   }
   migrationStorage.rootImported = true;
-  return { RootApp: () => null };
+  return { RootApp: () => <span>Workspace</span> };
 });
 
 import { PreferencesMigrationStartup } from "./startup";
 
 describe("migration startup import boundary", () => {
   beforeEach(() => {
+    migrationStorage.hydrate.mockClear();
     migrationStorage.values.clear();
     migrationStorage.rootImported = false;
     migrationStorage.values.set("@paseo:app-settings", '{"theme":"light"}');
@@ -70,5 +77,13 @@ describe("migration startup import boundary", () => {
     await waitFor(() => expect(migrationStorage.rootImported).toBe(true));
     expect(migrationStorage.values.get("@paseo:app-settings")).toBe('{"theme":"dark"}');
     expect(migrationStorage.values.has(journalKey)).toBe(false);
+    expect(migrationStorage.hydrate).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("starts workspace hydration on an ordinary launch with no pending journal", async () => {
+    migrationStorage.values.delete(journalKey);
+    const screen = render(React.createElement(PreferencesMigrationStartup));
+    await screen.findByText("Workspace");
+    expect(migrationStorage.hydrate).toHaveBeenCalledExactlyOnceWith(false);
   });
 });

@@ -23,7 +23,13 @@ export function PreferencesMigrationStartup() {
             ]);
             await recoverPreferencesMigration(AsyncStorage);
           },
-          loadRoot: () => import("@/root-app"),
+          loadRoot: async () => {
+            // The index route waits for this read, including launches with no migration journal.
+            const { hydrateLastWorkspaceSelection } =
+              await import("@/stores/navigation-active-workspace-store");
+            void hydrateLastWorkspaceSelection();
+            return import("@/root-app");
+          },
         });
         if (!cancelled) setRootApp(() => App);
       } catch (cause) {
