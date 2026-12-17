@@ -7,9 +7,10 @@ import type {
   TimelineSubscription,
 } from "@getpaseo/client/internal/daemon-client";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
+import { followTimeline, type TimelineFollowRecord } from "../../utils/timeline-follow.js";
+import { createTimelineFollowOutput } from "../../utils/timeline-follow-output.js";
 import { toCommandError } from "../../output/index.js";
 import {
-  createFollowJsonWriter,
   createFollowTranscriptWriter,
   formatAgentActivityTranscript,
   fetchOneShotTimelineItems,
@@ -360,34 +361,6 @@ describe("createFollowTranscriptWriter", () => {
   });
 });
 
-describe("createFollowJsonWriter", () => {
-  it("writes one JSON item per line and honours the filter", () => {
-    let output = "";
-    const writer = createFollowJsonWriter("tools", (chunk) => {
-      output += chunk;
-    });
-    const toolCall = {
-      type: "tool_call",
-      callId: "call_1",
-      name: "shell",
-      status: "completed",
-      detail: { type: "unknown", input: null, output: null },
-      error: null,
-    } as AgentTimelineItem;
-
-    writer.push({ type: "assistant_message", text: "Running it.", messageId: "msg_1" });
-    writer.push(toolCall);
-    writer.end();
-
-    expect(
-      output
-        .trimEnd()
-        .split("\n")
-        .map((line) => JSON.parse(line)),
-    ).toEqual([toolCall]);
-  });
-});
-
 function createFollowTestClient(overrides?: {
   initialState?: ConnectionState;
   fetchAgentTimeline?: DaemonClient["fetchAgentTimeline"];
@@ -396,6 +369,7 @@ function createFollowTestClient(overrides?: {
 }) {
   let state: ConnectionState = overrides?.initialState ?? { status: "connected" };
   const listeners = new Set<(status: ConnectionState) => void>();
+  let onTimeline: Parameters<DaemonClient["subscribeAgentTimeline"]>[1] | undefined;
   let unsubscribedTimeline = 0;
   let timelineSubscriptions = 0;
   let closeCalls = 0;
@@ -418,7 +392,8 @@ function createFollowTestClient(overrides?: {
     entries: [],
   });
 
-  const defaultSubscribe: DaemonClient["subscribeAgentTimeline"] = () => {
+  const defaultSubscribe: DaemonClient["subscribeAgentTimeline"] = (_agentId, handler) => {
+    onTimeline = handler;
     timelineSubscriptions++;
     const stop = Object.assign(
       () => {
@@ -456,6 +431,7 @@ function createFollowTestClient(overrides?: {
   return {
     client,
     emitConnectionState,
+    emitTimeline: (message: Parameters<NonNullable<typeof onTimeline>>[0]) => onTimeline?.(message),
     resolveReady: () => resolveReady(),
     rejectReady: (error: unknown) => rejectReady(error),
     get connectionListenerCount() {
@@ -515,6 +491,8 @@ describe("runFollowMode", () => {
       sinceTimestampMs: undefined,
     });
 
+    harness.resolveReady();
+    await vi.waitFor(() => expect(rejectHistory).toBeTypeOf("function"));
     // Reproduce DaemonClientCore.handleTransportClosed: in-flight RPCs reject before disconnected state emits.
     rejectHistory(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
     harness.emitConnectionState({ status: "disconnected", reason: "Connection lost" });
@@ -529,17 +507,14 @@ describe("runFollowMode", () => {
     assertCleanDisconnectError(caught);
     expect(warnSpy).not.toHaveBeenCalled();
     expect(errSpy).not.toHaveBeenCalled();
-    expect(logSpy).not.toHaveBeenCalled();
-    expect(harness.timelineSubscriptions).toBe(0);
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Timeline gap"));
+    expect(harness.timelineSubscriptions).toBe(1);
     expect(harness.closeCalls).toBe(1);
     expect(harness.connectionListenerCount).toBe(0);
   });
 
-  it("keeps the timeout warning fallback when history fetch times out", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    const stopController = new AbortController();
-
+  it("reports an explicit gap if bootstrap history cannot be read", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const harness = createFollowTestClient({
       fetchAgentTimeline: async () => {
         throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
@@ -547,24 +522,15 @@ describe("runFollowMode", () => {
     });
 
     const runPromise = runFollowMode({
-      client: harness.client as unknown as DaemonClient,
+      client: harness.client,
       agentId: "agent_1",
       options: { daemonTarget: { kind: "endpoint", host: "127.0.0.1:1234" }, tail: "1" },
       sinceTimestampMs: undefined,
-      signal: stopController.signal,
-    });
-
-    await vi.waitFor(() => {
-      expect(harness.timelineSubscriptions).toBe(1);
     });
     harness.resolveReady();
-    stopController.abort();
 
-    await expect(runPromise).resolves.toBeUndefined();
-    expect(warnSpy).toHaveBeenCalledWith(
-      "Warning: failed to fetch existing timeline",
-      expect.objectContaining({ code: "DAEMON_REQUEST_TIMEOUT" }),
-    );
+    await expect(runPromise).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Timeline gap"));
     expect(harness.unsubscribedTimeline).toBe(1);
     expect(harness.closeCalls).toBe(1);
   });
@@ -593,7 +559,7 @@ describe("runFollowMode", () => {
     }
 
     assertCleanDisconnectError(caught);
-    expect(logSpy).not.toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Timeline gap"));
     expect(harness.unsubscribedTimeline).toBe(1);
     expect(harness.closeCalls).toBe(1);
   });
@@ -725,6 +691,411 @@ describe("runFollowMode", () => {
   });
 });
 
+describe("timeline follow coverage", () => {
+  it("deduplicates bootstrap overlaps, paginates interleaved revisions, and applies continuity changes", async () => {
+    const timestamp = "2026-01-01T00:00:00Z";
+    const events: TimelineFollowRecord[] = [];
+    const entry = (seq: number) => page(seq, false).entries[0];
+    const tool = {
+      ...entry(2),
+      item: {
+        type: "tool_call",
+        name: "edit",
+        callId: "edit-1",
+        status: "completed",
+        error: null,
+        detail: { type: "edit", filePath: "example", unifiedDiff: "+public" },
+      } satisfies AgentTimelineItem,
+      seqEnd: 5,
+      sourceSeqRanges: [
+        { startSeq: 2, endSeq: 2 },
+        { startSeq: 5, endSeq: 5 },
+      ],
+    };
+    const initial = Promise.withResolvers<FetchAgentTimelinePayload>();
+    const replies = [
+      initial.promise,
+      Promise.resolve({ ...page(3, false), hasNewer: true, entries: [tool, entry(3)] }),
+      Promise.resolve({
+        ...page(5, false),
+        window: { minSeq: 1, maxSeq: 5, nextSeq: 6 },
+        entries: [tool, entry(4)],
+      }),
+      Promise.resolve({ ...page(1, false), reset: true, staleCursor: true, epoch: "next" }),
+      Promise.resolve({
+        ...page(1, false),
+        epoch: "next",
+        startCursor: { epoch: "next", seq: 1 },
+        endCursor: { epoch: "next", seq: 1 },
+        window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
+      }),
+      Promise.resolve({ ...page(8, false), epoch: "next", gap: true }),
+    ];
+    const fetchTimeline = vi.fn(async () => {
+      const next = replies.shift();
+      if (!next) throw new Error("unexpected read");
+      return next;
+    });
+    const harness = createFollowTestClient({ fetchAgentTimeline: fetchTimeline });
+    const run = followTimeline({
+      client: harness.client,
+      agentId: "agent",
+      emit: (record) => events.push(record),
+    });
+    const rejection = run.catch((error: unknown) => error);
+    harness.resolveReady();
+    await vi.waitFor(() => expect(fetchTimeline).toHaveBeenCalledTimes(1));
+    const live = (epoch: string, seq: number) =>
+      harness.emitTimeline({
+        type: "agent_stream",
+        payload: {
+          agentId: "agent",
+          epoch,
+          seq,
+          timestamp,
+          event: {
+            type: "timeline",
+            provider: "codex",
+            item: entry(seq).item,
+          },
+        },
+      });
+    live("epoch", 1);
+    live("epoch", 2);
+    initial.resolve({ ...page(1, false), window: { minSeq: 1, maxSeq: 1, nextSeq: 2 } });
+    await vi.waitFor(() => expect(events).toHaveLength(3));
+    expect(events.map((record) => record.type)).toEqual(["timeline", "ready", "timeline"]);
+
+    harness.emitTimeline({
+      type: "agent.timeline.subscription_restored",
+      payload: { agentId: "agent", subscriptionId: "new" },
+    });
+    live("epoch", 5);
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({ type: "reconnected", cursor: { seq: 5 } }),
+    );
+    expect(
+      events.flatMap((record) => (record.type === "timeline" ? [record.cursor.seq] : [])),
+    ).toEqual([1, 2, 3, 4, 5]);
+    expect(events.at(-2)).toMatchObject({
+      source: "replay",
+      item: tool.item,
+      seqStart: 2,
+      seqEnd: 5,
+    });
+
+    harness.emitTimeline({
+      type: "agent.timeline.rewind",
+      payload: { agentId: "agent", epoch: "epoch", seq: 6, retireFromSeq: 2 },
+    });
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({ type: "rewind", cursor: { seq: 6 }, retireFromSeq: 2 }),
+    );
+
+    harness.emitTimeline({
+      type: "agent.timeline.replacement",
+      payload: { agentId: "agent", epoch: "next" },
+    });
+    live("epoch", 6);
+    live("next", 2);
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({
+        type: "timeline",
+        source: "live",
+        cursor: { epoch: "next", seq: 2 },
+      }),
+    );
+    expect(events.filter((record) => record.type === "replacement")).toEqual([
+      { type: "replacement", cursor: { epoch: "next", seq: 0 } },
+    ]);
+    live("next", 8);
+    expect(await rejection).toMatchObject({
+      message: expect.stringContaining("no longer has the rows"),
+    });
+    expect(events.at(-1)).toMatchObject({ type: "gap", cursor: { epoch: "next", seq: 2 } });
+    expect(harness.closeCalls).toBe(1);
+  });
+
+  it.each([0, 1])(
+    "prints buffered rows in source order with a startup tail of %i",
+    async (historyLimit) => {
+      const initial = Promise.withResolvers<FetchAgentTimelinePayload>();
+      const fetchAgentTimeline = vi.fn(() => initial.promise);
+      const harness = createFollowTestClient({ fetchAgentTimeline });
+      const controller = new AbortController();
+      const records: TimelineFollowRecord[] = [];
+      const result = followTimeline({
+        client: harness.client,
+        agentId: "agent",
+        historyLimit,
+        signal: controller.signal,
+        emit: (record) => records.push(record),
+      });
+      try {
+        // First transport dies before the first ack. The SDK only signals readiness
+        // when the next transport acknowledges, without a subscription_restored event.
+        harness.emitConnectionState({
+          status: "disconnected",
+          nextRetryAt: new Date().toISOString(),
+        });
+        harness.emitConnectionState({ status: "connected" });
+        harness.resolveReady();
+        await vi.waitFor(() => expect(fetchAgentTimeline).toHaveBeenCalledTimes(1));
+        for (const seq of [1, 2, 3]) {
+          harness.emitTimeline({
+            type: "agent_stream",
+            payload: {
+              agentId: "agent",
+              epoch: "epoch",
+              seq,
+              timestamp: "2026-01-01T00:00:00Z",
+              event: {
+                type: "timeline",
+                provider: "codex",
+                item: page(seq, false).entries[0].item,
+              },
+            },
+          });
+        }
+        initial.resolve({ ...page(2, false), window: { minSeq: 1, maxSeq: 2, nextSeq: 3 } });
+        await vi.waitFor(() => expect(records).toHaveLength(4));
+        expect(records.map((record) => [record.type, record.cursor?.seq])).toEqual(
+          historyLimit === 0
+            ? [
+                ["ready", 0],
+                ["timeline", 1],
+                ["timeline", 2],
+                ["timeline", 3],
+              ]
+            : [
+                ["timeline", 1],
+                ["timeline", 2],
+                ["ready", 2],
+                ["timeline", 3],
+              ],
+        );
+      } finally {
+        controller.abort();
+        await result;
+      }
+    },
+  );
+
+  it("discards the superseded buffered epoch after a startup replacement", async () => {
+    const initial = Promise.withResolvers<FetchAgentTimelinePayload>();
+    const fetchAgentTimeline = vi.fn(() => initial.promise);
+    const harness = createFollowTestClient({ fetchAgentTimeline });
+    const controller = new AbortController();
+    const records: TimelineFollowRecord[] = [];
+    const result = followTimeline({
+      client: harness.client,
+      agentId: "agent",
+      historyLimit: 1,
+      signal: controller.signal,
+      emit: (record) => records.push(record),
+    });
+    const frame = (epoch: string, seq: number) =>
+      harness.emitTimeline({
+        type: "agent_stream",
+        payload: {
+          agentId: "agent",
+          epoch,
+          seq,
+          timestamp: "2026-01-01T00:00:00Z",
+          event: { type: "timeline", provider: "codex", item: page(seq, false).entries[0].item },
+        },
+      });
+    try {
+      harness.resolveReady();
+      await vi.waitFor(() => expect(fetchAgentTimeline).toHaveBeenCalledTimes(1));
+      frame("old", 5);
+      harness.emitTimeline({
+        type: "agent.timeline.replacement",
+        payload: { agentId: "agent", epoch: "new" },
+      });
+      frame("new", 2);
+      frame("new", 3);
+      initial.resolve({
+        ...page(2, false),
+        epoch: "new",
+        startCursor: { epoch: "new", seq: 2 },
+        endCursor: { epoch: "new", seq: 2 },
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+      });
+      await vi.waitFor(() => expect(records).toHaveLength(3));
+      expect(
+        records.map((record) => [record.type, record.cursor?.epoch, record.cursor?.seq]),
+      ).toEqual([
+        ["timeline", "new", 2],
+        ["ready", "new", 2],
+        ["timeline", "new", 3],
+      ]);
+    } finally {
+      controller.abort();
+      await result;
+    }
+  });
+
+  it("deduplicates live positions included in a revised row from an older history page", async () => {
+    const older = Promise.withResolvers<FetchAgentTimelinePayload>();
+    const fetchAgentTimeline = vi
+      .fn<DaemonClient["fetchAgentTimeline"]>()
+      .mockResolvedValueOnce({ ...page(2, true), window: { minSeq: 1, maxSeq: 2, nextSeq: 3 } })
+      .mockReturnValueOnce(older.promise);
+    const harness = createFollowTestClient({ fetchAgentTimeline });
+    const controller = new AbortController();
+    const records: TimelineFollowRecord[] = [];
+    const result = followTimeline({
+      client: harness.client,
+      agentId: "agent",
+      historyLimit: 2,
+      signal: controller.signal,
+      emit: (record) => records.push(record),
+    });
+    const send = (seq: number) =>
+      harness.emitTimeline({
+        type: "agent_stream",
+        payload: {
+          agentId: "agent",
+          epoch: "epoch",
+          seq,
+          timestamp: "2026-01-01T00:00:00Z",
+          event: { type: "timeline", provider: "codex", item: page(seq, false).entries[0].item },
+        },
+      });
+    try {
+      harness.resolveReady();
+      await vi.waitFor(() => expect(fetchAgentTimeline).toHaveBeenCalledTimes(2));
+      send(3);
+      send(4);
+      older.resolve({
+        ...page(1, false),
+        entries: [
+          {
+            ...page(1, false).entries[0],
+            seqEnd: 3,
+            sourceSeqRanges: [
+              { startSeq: 1, endSeq: 1 },
+              { startSeq: 3, endSeq: 3 },
+            ],
+          },
+        ],
+      });
+      await vi.waitFor(() => expect(records).toHaveLength(4));
+      expect(records.map((record) => [record.type, record.cursor?.seq])).toEqual([
+        ["timeline", 1],
+        ["timeline", 2],
+        ["ready", 2],
+        ["timeline", 4],
+      ]);
+    } finally {
+      controller.abort();
+      await result;
+    }
+  });
+
+  it("prints only the missing assistant suffix after replay across a steer", () => {
+    const output: string[] = [];
+    const emit = createTimelineFollowOutput({
+      agentId: "agent",
+      structured: false,
+      printItem: (item) => {
+        if (item.type === "assistant_message" || item.type === "user_message")
+          output.push(item.text);
+      },
+      printLifecycle: () => {},
+      notice: () => {},
+    });
+    const record = (seq: number, item: AgentTimelineItem) => ({
+      type: "timeline" as const,
+      source: "live" as const,
+      cursor: { epoch: "epoch", seq },
+      timestamp: "2026-01-01T00:00:00Z",
+      turnId: "turn",
+      item,
+    });
+    emit(record(1, { type: "assistant_message", text: "A", messageId: "message" }));
+    emit(record(2, { type: "user_message", text: "steer" }));
+    emit({
+      ...record(3, { type: "assistant_message", text: "AB", messageId: "message" }),
+      source: "replay",
+      seqStart: 1,
+      seqEnd: 3,
+    });
+    expect(output).toEqual(["A", "steer", "B"]);
+  });
+
+  it("publishes edit tool detail and permission identity while dropping private provider fields", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const emit = createTimelineFollowOutput({
+        agentId: "agent",
+        structured: true,
+        full: true,
+        printItem: () => {},
+        printLifecycle: () => {},
+        notice: () => {},
+      });
+      const cursor = { epoch: "epoch", seq: 1 };
+      const timestamp = "2026-01-01T00:00:00Z";
+      const detail = { type: "edit", filePath: "example", unifiedDiff: "+public" } as const;
+      emit({
+        type: "timeline",
+        cursor,
+        timestamp,
+        source: "live",
+        item: {
+          type: "tool_call",
+          callId: "edit-1",
+          name: "edit",
+          status: "completed",
+          error: null,
+          metadata: { provider: "private-tool-metadata" },
+          detail,
+        },
+      });
+      emit({
+        type: "lifecycle",
+        cursor,
+        timestamp,
+        event: {
+          type: "permission_requested",
+          provider: "codex",
+          request: {
+            id: "request",
+            provider: "codex",
+            name: "ask",
+            kind: "question",
+            metadata: { provider: "private-permission-metadata" },
+          },
+        },
+      });
+      expect(log.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+        {
+          type: "timeline",
+          agentId: "agent",
+          cursor,
+          timestamp,
+          source: "live",
+          item: { type: "tool_call", callId: "edit-1", name: "edit", status: "completed", detail },
+        },
+        {
+          type: "permission_requested",
+          agentId: "agent",
+          cursor,
+          timestamp,
+          provider: "codex",
+          requestId: "request",
+          name: "ask",
+          kind: "question",
+        },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
 describe("structured timeline options", () => {
   it("keeps an epoch cursor and exact limit", () => {
     expect(parseTimelineOptions({ before: "epoch:12", limit: "3", json: true })).toEqual({
@@ -745,9 +1116,8 @@ describe("structured timeline options", () => {
     { cursor: "2" },
     { search: " " },
     { search: "x", limit: "2" },
-    { follow: true, json: true },
-    { follow: true, format: "json" as const },
-    { follow: true, full: true },
+    { follow: true, limit: "2" },
+    { follow: true, before: "epoch:12" },
   ])("refuses invalid options %j", (options) => {
     expect(() => parseTimelineOptions(options)).toThrow();
   });
