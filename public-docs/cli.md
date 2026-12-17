@@ -278,6 +278,46 @@ These updates require a host with workspace settings support. The existing
 notification-only command below continues to work on hosts with notification support.
 `workspace rename` remains a shortcut for changing or resetting the title.
 
+### Workspace read state and archives
+
+```bash
+paseo workspace mark-unread <workspace-id>
+paseo workspace mark-read <workspace-id>
+paseo workspace archives --host 127.0.0.1:6768 --also-host 127.0.0.1:6769 --query "review" --limit 20 --json
+paseo workspace archives --host 127.0.0.1:6768 --query "review" --limit 20 --cursor <next-cursor>
+paseo workspace undo-archive <workspace-id>
+```
+
+Marking a workspace read clears attention while leaving pending permission
+requests visible. Marking it unread requires an eligible finished agent.
+
+Archive search includes workspaces without agents. It searches the selected
+daemons, and any selected daemon failure makes the command fail. Each host
+returns its own page and cursor. To continue a page, select that host and keep
+the same query and `--background` setting. Background workspaces require
+`--background`. Older daemons may support the first page only.
+
+`PASEO_PASSWORD` applies to the primary daemon only. For additional hosts, use
+endpoint credentials or the local credential for an endpoint that matches the
+selected local daemon.
+
+Undo restores the workspace and the agents archived with it. Use
+`paseo workspace recover --inspect <workspace-id>` to check whether a workspace
+can be recovered, and `paseo workspace recover <workspace-id>` to recover it.
+
+For individual agents, search their archive and then use the exact agent ID
+on the same host.
+
+```bash
+paseo agent archives --workspace <workspace-id> --query "review" --json
+paseo agent unarchive <agent-id>
+```
+
+Agent archive search excludes subagents and includes background workspace
+agents only with `--background`. To continue, pass `nextCursor` to `--cursor`
+with the same host and filters. An agent's owning workspace must be active
+before you unarchive the agent individually.
+
 ### Workspace notification policy
 
 ```bash

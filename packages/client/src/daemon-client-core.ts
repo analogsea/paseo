@@ -4963,10 +4963,21 @@ export class DaemonClientCore {
     return status.agent;
   }
 
-  async refreshAgent(agentId: string, requestId?: string): Promise<AgentRefreshedStatusPayload> {
+  async refreshAgent(
+    agentId: string,
+    requestId?: string,
+    options?: { archivedOnly: true },
+  ): Promise<AgentRefreshedStatusPayload> {
+    if (
+      options?.archivedOnly &&
+      !this.getLastServerInfoMessage()?.features?.agentRefreshArchivedOnly
+    ) {
+      throw new Error("Update the host to unarchive an agent safely.");
+    }
     const resolvedRequestId = this.createRequestId(requestId);
     const message = this.codec.parseInbound({
       type: "refresh_agent_request",
+      ...(options?.archivedOnly ? { archivedOnly: true } : {}),
       agentId,
       requestId: resolvedRequestId,
     });

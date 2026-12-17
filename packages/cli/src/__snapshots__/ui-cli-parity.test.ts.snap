@@ -6,6 +6,7 @@ paseo agent -v, --version
 paseo agent ack <ids...>
 paseo agent activity <agent-id> --limit <number>
 paseo agent archive <id>
+paseo agent archives --background --cursor <cursor> --limit <n> --query <text> --workspace <id>
 paseo agent attach <id> --full
 paseo agent background
 paseo agent background ls <agent>
@@ -39,6 +40,7 @@ paseo agent stop [id] --all --cwd <path>
 paseo agent subagents [parent]
 paseo agent subagents timeline <parent> <sub> --before <epoch:seq> --limit <n>
 paseo agent switch-provider <agent> <provider> [prompt] --mode <id> --model <id> --prompt <text> --prompt-file <path> --queue --thinking <id>
+paseo agent unarchive <id>
 paseo agent update <id> --clear-model --clear-thinking --feature <id=value> --features-json <object> --label <label> --mode <id> --model <id> --name <name> --profile <id> --thinking <id>
 paseo agent wait <id> --timeout <seconds>
 paseo archive <id> -v, --version
@@ -255,6 +257,7 @@ paseo usage spend --time-zone <iana>
 paseo wait <id> --timeout <seconds> -v, --version
 paseo workspace -v, --version
 paseo workspace archive <workspace-id> --force
+paseo workspace archives --also-host <endpoint> --background --cursor <cursor> --limit <n> --query <text>
 paseo workspace create --background --base <ref> --branch <name> --forge <forge> --isolation <local|worktree> --mode <mode> --new-branch <name> --no-background --notifications <on|off> --path <path> --pr-number <n> --project <id> --target <id> --title <title> --worktree-slug <slug>
 paseo workspace inspect <workspace-id>
 paseo workspace label
@@ -263,10 +266,13 @@ paseo workspace label delete <name> --inspect
 paseo workspace label ls
 paseo workspace label update <name> --color <color> --name <name>
 paseo workspace ls --background
+paseo workspace mark-read <workspace-id>
+paseo workspace mark-unread <workspace-id>
 paseo workspace recover <workspace-id> --inspect
 paseo workspace refs --kind <kind> --path <cwd> --query <query>
 paseo workspace rename [workspace-id] [title] --current --reset
 paseo workspace setup <workspace-id> --status
+paseo workspace undo-archive <workspace-id>
 paseo workspace update <workspace-id> --add-label <name> --background --no-background --notifications <on|off> --pin --remove-label <name> --reset-title --title <title> --unpin
 paseo workspace validate-branch <branch> --path <cwd>
 paseo worktree -v, --version
