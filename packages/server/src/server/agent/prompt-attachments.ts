@@ -7,7 +7,7 @@ import type {
   UploadedImage,
 } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
-import { readUploadedImageFile } from "../file-upload/index.js";
+import { readAdmittedUpload, readUploadedImageFile } from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
 import { sniffRasterMimeType } from "./image-dimensions.js";
 import { preprocessImages } from "./preprocess-image.js";
@@ -90,13 +90,64 @@ function isUploadedImageAttachment(
   return attachment.type === "uploaded_file" && attachment.role === "image";
 }
 
+export function assertRemoteAttachmentBudget(fileCount: number, byteCount: number): void {
+  if (fileCount > 100 || byteCount > 50 * 1024 * 1024) {
+    throw new Error("Remote attachments exceed the 50 MiB or 100 file limit.");
+  }
+}
+
+function validateRemoteAttachmentDeclarations(input: {
+  images?: ReadonlyArray<{ data: string }>;
+  attachments?: readonly AgentAttachment[];
+}): void {
+  let count = input.images?.length ?? 0;
+  let bytes = 0;
+  assertRemoteAttachmentBudget(count, bytes);
+  for (const image of input.images ?? []) {
+    bytes += Buffer.byteLength(image.data, "base64");
+    assertRemoteAttachmentBudget(count, bytes);
+  }
+  for (const attachment of input.attachments ?? []) {
+    if (attachment.type !== "uploaded_file") continue;
+    if (!Number.isSafeInteger(attachment.size) || attachment.size < 0) {
+      throw new Error("Invalid remote attachment size.");
+    }
+    count++;
+    bytes += attachment.size;
+    assertRemoteAttachmentBudget(count, bytes);
+  }
+}
+
 export async function resolveAgentPrompt(input: {
   paseoHome?: string;
   text: string;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
   logger?: Logger;
+  remoteExecution?: boolean;
 }): Promise<ResolvedAgentPrompt> {
+  if (input.remoteExecution) {
+    validateRemoteAttachmentDeclarations(input);
+    const uploadedImages: UploadedImage[] = [];
+    for (const attachment of input.attachments ?? []) {
+      if (attachment.type !== "uploaded_file") continue;
+      if (!input.paseoHome) throw new Error("Paseo home is required for remote uploads.");
+      const bytes = await readAdmittedUpload(input.paseoHome, attachment);
+      if (attachment.role === "image") {
+        uploadedImages.push({
+          id: attachment.id,
+          fileName: attachment.fileName,
+          mimeType: sniffRasterMimeType(bytes) ?? attachment.mimeType,
+          path: attachment.path,
+          size: bytes.byteLength,
+        });
+      }
+    }
+    return {
+      prompt: buildAgentPrompt(input.text, input.images, input.attachments),
+      uploadedImages,
+    };
+  }
   const inlineImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
   const uploadedImages: UploadedImage[] = [];
   const uploadedImageAttachments: Array<UploadedFileAttachment & { role: "image" }> = [];

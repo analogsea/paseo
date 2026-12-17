@@ -1,3 +1,6 @@
+import { preprocessImages, MAX_IMAGES_PER_PROMPT } from "../preprocess-image.js";
+import { sniffRasterMimeType } from "../image-dimensions.js";
+import type { RemoteAttachment } from "./codex/remote-attachments.js";
 import { isRemoteControllerDirectory } from "../../remote-workspace.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
@@ -70,7 +73,10 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import {
+  assertRemoteAttachmentBudget,
+  renderPromptAttachmentAsText,
+} from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 
@@ -3744,11 +3750,13 @@ type CodexAppServerUserInput =
       type: "localImage";
       path: string;
     }
+  | { type: "image"; url: string }
   | CodexSkillPromptBlock;
 
 export async function codexAppServerTurnInputFromPrompt(
   prompt: CodexPromptInput,
   logger: Logger,
+  remoteInputs?: ReadonlyMap<number, CodexAppServerUserInput[]>,
 ): Promise<CodexAppServerUserInput[]> {
   if (typeof prompt === "string") {
     return [toCodexTextInput(prompt)];
@@ -3756,7 +3764,13 @@ export async function codexAppServerTurnInputFromPrompt(
 
   const output: CodexAppServerUserInput[] = [];
   let previousTextBlock = false;
-  for (const block of prompt) {
+  for (const [index, block] of prompt.entries()) {
+    const staged = remoteInputs?.get(index);
+    if (staged) {
+      output.push(...staged);
+      previousTextBlock = false;
+      continue;
+    }
     if (block.type === "text") {
       output.push(toCodexTextInput(block.text));
       previousTextBlock = block.text.length > 0;
@@ -5481,7 +5495,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       foregroundTurnId: string;
     },
   ): Promise<SteerResult> {
-    const input = await this.buildUserInput(prompt);
+    const input = await this.buildUserInput(prompt, admission.client, admission.threadId);
     if (!this.matchesSteerAdmission(admission)) {
       return { status: "unavailable" };
     }
@@ -6899,11 +6913,78 @@ export class CodexAppServerAgentSession implements AgentSession {
     return Object.keys(configured).length > 0 ? configured : null;
   }
 
-  private async buildUserInput(prompt: CodexPromptInput): Promise<CodexAppServerUserInput[]> {
-    if (typeof prompt === "string") {
-      return [toCodexTextInput(prompt)];
+  private async buildUserInput(
+    prompt: CodexPromptInput,
+    client: CodexAppServerClientLike | null = this.client,
+    threadId = this.currentThreadId,
+  ): Promise<CodexAppServerUserInput[]> {
+    if (typeof prompt === "string") return [toCodexTextInput(prompt)];
+    if (
+      !this.remote ||
+      !prompt.some((block) => block.type === "image" || block.type === "uploaded_file")
+    ) {
+      return await codexAppServerTurnInputFromPrompt(prompt, this.logger);
     }
-    return await codexAppServerTurnInputFromPrompt(prompt, this.logger);
+    if (!client || !threadId)
+      throw new Error("Remote attachment delivery requires a Codex thread.");
+    await this.validateRemoteControllerConfig(client);
+
+    const files: RemoteAttachment[] = [];
+    const resolveInputs = new Map<number, (paths: string[]) => CodexAppServerUserInput[]>();
+    let byteCount = 0;
+    let imageCount = 0;
+    const add = (bytes: Buffer, extension: string) => {
+      byteCount += bytes.byteLength;
+      assertRemoteAttachmentBudget(files.length + 1, byteCount);
+      return files.push({ extension, bytes }) - 1;
+    };
+
+    for (const [index, block] of prompt.entries()) {
+      if (block.type !== "uploaded_file" && block.type !== "image") continue;
+      assertRemoteAttachmentBudget(
+        files.length + 1,
+        byteCount + (block.type === "image" ? Buffer.byteLength(block.data, "base64") : block.size),
+      );
+      if (block.type === "uploaded_file" && block.role !== "image") {
+        const file = add(
+          await this.remote.readUpload(block),
+          path.extname(block.fileName).slice(1),
+        );
+        resolveInputs.set(index, (paths) => [
+          toCodexTextInput(renderPromptAttachmentAsText({ ...block, path: paths[file]! })),
+        ]);
+        continue;
+      }
+
+      if (++imageCount > MAX_IMAGES_PER_PROMPT) throw new Error("Too many remote images.");
+      const bytes =
+        block.type === "image"
+          ? Buffer.from(block.data, "base64")
+          : await this.remote.readUpload(block);
+      const mimeType = sniffRasterMimeType(bytes) ?? block.mimeType;
+      const exact = add(bytes, mimeType.split("/")[1] ?? "");
+      const processed = await preprocessImages({
+        images: [{ data: bytes.toString("base64"), mimeType }],
+        logger: this.logger,
+      });
+      const image = processed?.[0];
+      if (!image) throw new Error("Codex could not prepare the remote image.");
+      resolveInputs.set(index, (paths) => [
+        toCodexTextInput(
+          `Uploaded image: ${block.type === "uploaded_file" ? block.fileName : "Image"}\nPath: ${paths[exact]!}`,
+        ),
+        // Native localImage is resolved on the app-server host in Codex 0.178.
+        { type: "image", url: `data:${image.mimeType};base64,${image.data}` },
+      ]);
+    }
+
+    const paths = await this.remote.stageAttachments(client, threadId, files);
+    await this.remote.verifyThread(client, threadId);
+    return await codexAppServerTurnInputFromPrompt(
+      prompt,
+      this.logger,
+      new Map([...resolveInputs].map(([index, resolve]) => [index, resolve(paths)])),
+    );
   }
 
   private emitEvent(event: AgentStreamEvent): void {

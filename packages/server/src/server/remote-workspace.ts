@@ -105,6 +105,7 @@ export function resolveRemoteWorkspace(
       cwd,
       url,
       controllerCwd: await controllerCwd,
+      paseoHome,
       checkApproval: approvedUrl,
       recordThread: (threadId) => recordRemoteThread(paseoHome, threadId, workspace.workspaceId),
     };

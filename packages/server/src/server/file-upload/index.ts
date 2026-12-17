@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
   appendFile,
@@ -8,6 +8,7 @@ import {
   mkdir,
   open,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -16,6 +17,7 @@ import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
+import { z } from "zod";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 
 export const MAX_UPLOADED_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -85,6 +87,135 @@ export async function readUploadedImageFile(input: {
   }
 }
 
+const UPLOAD_ID_PATTERN = /^upload_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const RECEIPT_NAME = "upload-receipts";
+
+function receiptPath(paseoHome: string, id: string): string {
+  return join(paseoHome, RECEIPT_NAME, id);
+}
+
+async function recordCompletedUpload(
+  paseoHome: string,
+  upload: { id: string; fileName: string; mimeType: string; size: number },
+  digest: string,
+): Promise<void> {
+  const receipt = receiptPath(paseoHome, upload.id);
+  await mkdir(join(paseoHome, RECEIPT_NAME), { recursive: true, mode: 0o700 });
+  const staging = receipt + ".pending";
+  try {
+    await writeFile(
+      staging,
+      JSON.stringify({
+        fileName: upload.fileName,
+        mimeType: upload.mimeType,
+        size: upload.size,
+        digest,
+      }),
+      { flag: "wx", mode: 0o600 },
+    );
+    await rename(staging, receipt);
+  } finally {
+    await rm(staging, { force: true });
+  }
+}
+
+const receiptSchema = z.object({
+  fileName: z.string(),
+  mimeType: z.string(),
+  size: z.number(),
+  digest: z.string(),
+});
+const READ_ADMITTED_FLAGS =
+  process.platform === "win32"
+    ? READ_UPLOAD_OPEN_FLAGS
+    : READ_UPLOAD_OPEN_FLAGS | constants.O_NONBLOCK;
+
+function invalidRemoteUpload(): Error {
+  return new Error("Remote attachments require a matching completed upload.");
+}
+
+async function readCompletedUploadDigest(
+  paseoHome: string,
+  { id, fileName, mimeType, size }: UploadedFileAttachment,
+): Promise<string> {
+  const file = await open(receiptPath(paseoHome, id), READ_ADMITTED_FLAGS);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > 4096) throw invalidRemoteUpload();
+    const stored = receiptSchema.parse(JSON.parse(await file.readFile("utf8")));
+    if (stored.fileName !== fileName || stored.mimeType !== mimeType || stored.size !== size) {
+      throw invalidRemoteUpload();
+    }
+    return stored.digest;
+  } finally {
+    await file.close();
+  }
+}
+
+async function readExactUploadBytes(path: string, size: number, digest: string): Promise<Buffer> {
+  if (!(await lstat(path)).isFile()) throw invalidRemoteUpload();
+  const file = await open(path, READ_ADMITTED_FLAGS);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size !== size) throw invalidRemoteUpload();
+    const bytes = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await file.read(bytes, offset, size - offset, offset);
+      if (bytesRead === 0) throw invalidRemoteUpload();
+      offset += bytesRead;
+    }
+    if (
+      (await file.stat()).size !== size ||
+      createHash("sha256").update(bytes).digest("hex") !== digest
+    ) {
+      throw invalidRemoteUpload();
+    }
+    return bytes;
+  } finally {
+    await file.close();
+  }
+}
+
+/** The request identifies a completed upload. Only the daemon receipt authorizes its bytes. */
+export async function readAdmittedUpload(
+  paseoHome: string,
+  attachment: UploadedFileAttachment,
+): Promise<Buffer> {
+  const { id, fileName, size } = attachment;
+  if (
+    !UPLOAD_ID_PATTERN.test(id) ||
+    sanitizeFileName(fileName) !== fileName ||
+    !Number.isSafeInteger(size) ||
+    size < 0 ||
+    size > MAX_UPLOADED_IMAGE_BYTES
+  ) {
+    throw invalidRemoteUpload();
+  }
+  const root = join(paseoHome, "uploads");
+  const directory = join(root, id);
+  const expected = join(directory, fileName);
+  if (attachment.path !== expected) throw invalidRemoteUpload();
+
+  try {
+    const receiptDir = join(paseoHome, RECEIPT_NAME);
+    for (const path of [root, directory, receiptDir]) {
+      if (!(await lstat(path)).isDirectory()) throw invalidRemoteUpload();
+    }
+    const canonicalHome = await realpath(paseoHome);
+    if (
+      (await realpath(directory)) !== join(canonicalHome, "uploads", id) ||
+      (await realpath(receiptDir)) !== join(canonicalHome, RECEIPT_NAME)
+    ) {
+      throw invalidRemoteUpload();
+    }
+    const digest = await readCompletedUploadDigest(paseoHome, attachment);
+    return await readExactUploadBytes(expected, size, digest);
+  } catch {
+    throw invalidRemoteUpload();
+  }
+}
+
 /** Saves an image a client sent inline, so records can name the file instead of its bytes. */
 export async function writeUploadedImage(input: {
   paseoHome: string;
@@ -99,6 +230,11 @@ export async function writeUploadedImage(input: {
   const path = join(directory, fileName);
   await mkdir(directory, { recursive: true });
   await writeFile(path, bytes);
+  await recordCompletedUpload(
+    input.paseoHome,
+    { id, fileName, mimeType: input.mimeType, size: bytes.byteLength },
+    createHash("sha256").update(bytes).digest("hex"),
+  );
   return {
     type: "uploaded_file",
     role: "image",
@@ -129,7 +265,10 @@ export async function removeExpiredUploads(options: {
       .filter((entry) => entry.isDirectory() && entry.name.startsWith("upload_"))
       .map(async (entry) => {
         const dir = join(root, entry.name);
-        if ((await stat(dir)).mtimeMs < cutoff) await rm(dir, { recursive: true, force: true });
+        if ((await stat(dir)).mtimeMs < cutoff) {
+          await rm(dir, { recursive: true, force: true });
+          await rm(receiptPath(options.paseoHome, entry.name), { force: true });
+        }
       }),
   );
 }
@@ -150,6 +289,7 @@ interface PendingUpload {
   size: number;
   path: string;
   receivedBytes: number;
+  hash: ReturnType<typeof createHash>;
   started: boolean;
   staleTimeout: ReturnType<typeof setTimeout>;
   queue: Promise<void>;
@@ -191,6 +331,7 @@ export class FileUploadStore {
       size: request.size,
       path: join(uploadDir, fileName),
       receivedBytes: 0,
+      hash: createHash("sha256"),
       started: false,
       staleTimeout: this.createStaleUploadTimeout(source, request.requestId),
       queue: Promise.resolve(),
@@ -268,6 +409,7 @@ export class FileUploadStore {
       );
     }
     await appendFile(upload.path, bytes);
+    upload.hash.update(bytes);
     upload.receivedBytes += bytes.byteLength;
   }
 
@@ -282,6 +424,7 @@ export class FileUploadStore {
       );
     }
     await assertUploadedFileMatches(upload);
+    await recordCompletedUpload(this.paseoHome, upload, upload.hash.digest("hex"));
     upload.completed = true;
     return buildUploadResponse(upload, null);
   }
