@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.1](https://github.com/analogsea/paseo/compare/paseo-v0.46.0...paseo-v0.46.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **server:** acknowledge stop for closed conversations ([#751](https://github.com/analogsea/paseo/issues/751)) ([c75fd66](https://github.com/analogsea/paseo/commit/c75fd66b6ff3ef665b8fadec34963ba6934e4847))
+
 ## [0.46.0](https://github.com/analogsea/paseo/compare/paseo-v0.45.1...paseo-v0.46.0) (2026-12-17)
 
 

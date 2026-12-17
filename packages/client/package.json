@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/client",
-  "version": "0.46.0",
+  "version": "0.46.1",
   "description": "Paseo client SDK package",
   "license": "Apache-2.0",
   "repository": {
@@ -63,8 +63,8 @@
     "build:only": "tsc -p tsconfig.json --incremental false"
   },
   "dependencies": {
-    "@getpaseo/protocol": "0.46.0",
-    "@getpaseo/relay": "0.46.0",
+    "@getpaseo/protocol": "0.46.1",
+    "@getpaseo/relay": "0.46.1",
     "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
