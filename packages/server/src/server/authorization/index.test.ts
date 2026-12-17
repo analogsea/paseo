@@ -132,6 +132,25 @@ describe("SessionAuthorization", () => {
     }
   });
 
+  test("project discovery and checkout listing do not grant icon or comparison branch writes", () => {
+    const reader = new SessionAuthorization(["workspace.read"]);
+    const writer = new SessionAuthorization(["workspace.write"]);
+    const manager = new SessionAuthorization(["workspace.manage"]);
+    const daemonReader = new SessionAuthorization(["daemon.read"]);
+    for (const request of [
+      "project.suggestions.request",
+      "checkout.worktrees.list.request",
+    ] as const) {
+      expect(reader.allowsInbound(inboundMessage(request))).toBe(true);
+      expect(daemonReader.allowsInbound(inboundMessage(request))).toBe(false);
+    }
+    expect(reader.allowsInbound(inboundMessage("project.icon.set.request"))).toBe(false);
+    expect(writer.allowsInbound(inboundMessage("project.icon.set.request"))).toBe(false);
+    expect(manager.allowsInbound(inboundMessage("project.icon.set.request"))).toBe(true);
+    expect(reader.allowsInbound(inboundMessage("workspace.base_branch.set.request"))).toBe(false);
+    expect(writer.allowsInbound(inboundMessage("workspace.base_branch.set.request"))).toBe(true);
+  });
+
   test("Hub can operate ordinary agents and recover workspaces without daemon administration", () => {
     const authorization = new SessionAuthorization(["hub.execute"]);
     for (const type of [

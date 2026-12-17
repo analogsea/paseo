@@ -4,6 +4,8 @@ import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { runCreateCommand } from "./create.js";
 import { runDeleteCommand } from "./delete.js";
+import { runDiscoverCommand } from "./discover.js";
+import { runIconCommand } from "./icon.js";
 import { runLsCommand } from "./ls.js";
 import { runRenameCommand } from "./rename.js";
 
@@ -22,6 +24,24 @@ export function createProjectCommand(): Command {
   addJsonAndDaemonHostOptions(project.command("ls").description("List projects")).action(
     withOutput(runLsCommand),
   );
+
+  addJsonAndDaemonHostOptions(
+    project
+      .command("discover")
+      .description("Discover unregistered projects from recent provider sessions")
+      .option("--provider <id>", "Search only this provider")
+      .allowExcessArguments(false),
+  ).action(withOutput(runDiscoverCommand));
+
+  addJsonAndDaemonHostOptions(
+    project
+      .command("icon")
+      .description("Set or reset a project's icon")
+      .argument("<project-id>", "Project id")
+      .option("--file <path>", "Upload an image file from the CLI machine")
+      .option("--reset", "Restore the automatic icon")
+      .allowExcessArguments(false),
+  ).action(withOutput(runIconCommand));
 
   addJsonAndDaemonHostOptions(
     project

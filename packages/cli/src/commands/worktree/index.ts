@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { runLsCommand } from "./ls.js";
+import { runCheckoutLsCommand, runLsCommand, type WorktreeLsOptions } from "./ls.js";
 import { runArchiveCommand } from "./archive.js";
 import { runCreateCommand } from "./create.js";
 import { withOutput } from "../../output/index.js";
@@ -12,8 +12,14 @@ export function createWorktreeCommand(): Command {
     worktree
       .command("ls")
       .description("List Paseo-managed git worktrees")
+      .option("--checkout", "List all Git worktrees of the repository")
       .option("--cwd <path>", "Repository directory (default: current)"),
-  ).action(withOutput(runLsCommand));
+  ).action((options: WorktreeLsOptions, command: Command) =>
+    (options.checkout ? withOutput(runCheckoutLsCommand) : withOutput(runLsCommand))(
+      options,
+      command,
+    ),
+  );
 
   addJsonAndDaemonHostOptions(
     worktree

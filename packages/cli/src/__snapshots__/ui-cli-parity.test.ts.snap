@@ -100,6 +100,7 @@ paseo file suggest <query> --cwd <path> --workspace <id>
 paseo file upload <local-file> --cwd <path> --workspace <id>
 paseo file write <path> --cwd <path> --input <file> --workspace <id>
 paseo git -v, --version
+paseo git base [ref] --workspace <id>
 paseo git commit --cwd <path> --no-add-all --workspace <id> -m, --message <message>
 paseo git diff --base <ref> --cwd <path> --ignore-whitespace --mode <mode> --path <path> --sha <sha> --workspace <id>
 paseo git discard <paths...> --cwd <path> --workspace <id>
@@ -190,6 +191,8 @@ paseo project config get --path <daemon-root> --project <id>
 paseo project config set <config-json> --path <daemon-root> --project <id> --revision <json>
 paseo project create [path] --mkdir --parent <daemon-path>
 paseo project delete <project-id>
+paseo project discover --provider <id>
+paseo project icon <project-id> --file <path> --reset
 paseo project ls
 paseo project rename <project-id> [name] --reset
 paseo provider -v, --version
@@ -269,5 +272,5 @@ paseo workspace validate-branch <branch> --path <cwd>
 paseo worktree -v, --version
 paseo worktree archive <name> --cwd <path> --force
 paseo worktree create --base <ref> --branch <name> --cwd <path> --mode <mode> --new-branch <name> --pr-number <n>
-paseo worktree ls --cwd <path>"
+paseo worktree ls --checkout --cwd <path>"
 `;

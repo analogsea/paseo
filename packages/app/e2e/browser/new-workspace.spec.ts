@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { runProjectCli } from "../support/helpers/project-cli";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
@@ -962,6 +963,84 @@ test.describe("New workspace flow", () => {
         .filter({ visible: true })
         .locator('[data-testid^="workspace-tab-agent_"]');
       await expect(agentTabs).toHaveCount(1, { timeout: 30_000 });
+    } finally {
+      await tempRepo.cleanup();
+    }
+  });
+
+  test("CLI and UI register the same external Git worktree without taking ownership", async ({
+    page,
+  }) => {
+    const tempRepo = await createTempGitRepo("existing-worktree-");
+    const worktreePath = path.join(tempRepo.path, "manual-worktree");
+    execSync(`git worktree add -b e2e/manual ${JSON.stringify(worktreePath)}`, {
+      cwd: tempRepo.path,
+      stdio: "ignore",
+    });
+
+    try {
+      const openedProject = await openProjectViaDaemon(client, tempRepo.path);
+      localWorkspaceIds.add(openedProject.workspaceId);
+      localProjectIds.add(openedProject.projectId);
+
+      const cwd = await realpath(tempRepo.path);
+      const checkoutPath = await realpath(worktreePath);
+      const list = () => runProjectCli(["worktree", "ls", "--checkout", "--cwd", cwd], { cwd });
+      expect(await list()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: checkoutPath,
+            branchName: "e2e/manual",
+            containsCwd: false,
+          }),
+        ]),
+      );
+      const registered = await runProjectCli(
+        [
+          "workspace",
+          "create",
+          "--isolation",
+          "local",
+          "--project",
+          openedProject.projectId,
+          "--path",
+          checkoutPath,
+        ],
+        { cwd },
+      );
+      expect(registered).toMatchObject({
+        workspace: { projectId: openedProject.projectId, cwd: checkoutPath, kind: "worktree" },
+      });
+      const { workspaceId } = registered as { workspaceId: string };
+      localWorkspaceIds.add(workspaceId);
+      await runProjectCli(["workspace", "archive", workspaceId], { cwd });
+      expect(await realpath(worktreePath)).toBe(checkoutPath);
+      expect(await list()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: checkoutPath, branchName: "e2e/manual" }),
+        ]),
+      );
+
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openNewWorkspaceComposer(page, {
+        projectKey: openedProject.projectKey,
+        projectDisplayName: openedProject.projectDisplayName,
+      });
+      await selectWorkspaceIsolation(page, "existing");
+      await expect(page.getByTestId("new-workspace-worktree-picker-trigger")).toContainText(
+        "e2e/manual",
+      );
+      await submitNewWorkspaceEmpty(page);
+
+      const createdWorkspace = await assertNewWorkspaceSidebarAndHeader(page, {
+        serverId: getServerId(),
+        client,
+        previousWorkspaceId: openedProject.workspaceId,
+        projectDisplayName: openedProject.projectDisplayName,
+      });
+      localWorkspaceIds.add(createdWorkspace.workspaceId);
+      expect(await realpath(createdWorkspace.workspaceDirectory)).toBe(checkoutPath);
     } finally {
       await tempRepo.cleanup();
     }

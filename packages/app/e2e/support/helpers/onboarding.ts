@@ -181,6 +181,7 @@ export async function expectTailscaleSwitchDisabled(page: Page): Promise<void> {
 }
 
 export interface SetupHost {
+  home: string;
   serverId: string;
   port: number;
   close(): Promise<void>;
@@ -209,6 +210,7 @@ export async function startSetupHost(
     mutableRelay: options.mutableRelay,
   });
   return {
+    home,
     serverId,
     port: daemon.port,
     close: async () => {

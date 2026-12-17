@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { runProjectCli } from "../support/helpers/project-cli";
 import { expect, metroTest as test } from "../support/fixtures";
 import {
   addProjectFromSetup,
@@ -306,6 +307,30 @@ test("setup suggests the repos the user already ran agents in", async ({ page },
       await expect(setupModal(page).getByTestId("project-suggestion")).toHaveCount(2);
     });
 
+    await test.step("the built CLI discovers the same unregistered project roots", async () => {
+      expect(
+        await runProjectCli(["project", "discover", "--provider", "claude"], {
+          cwd: repo.path,
+          port: host.port,
+          home: host.home,
+        }),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            rootPath: repo.path,
+            displayName: repoName,
+            sessionCount: 3,
+            providerIds: ["claude"],
+          }),
+          expect.objectContaining({
+            rootPath: scratch.path,
+            displayName: scratchName,
+            sessionCount: 3,
+          }),
+        ]),
+      );
+    });
+
     await test.step("a provider that cannot read its history adds nothing and shows no error", async () => {
       await expect(setupModal(page).getByTestId("project-suggestions-skeleton")).toHaveCount(0, {
         timeout: 60_000,
@@ -336,6 +361,13 @@ test("setup suggests the repos the user already ran agents in", async ({ page },
       await expect(projectSuggestion(page, scratchName)).toBeChecked();
       await expect(projectSuggestionRow(page, scratchName)).toContainText("Directory not found");
       await expect(projectSuggestion(page, repoName)).toHaveCount(0);
+      expect(
+        await runProjectCli(["project", "discover", "--provider", "claude"], {
+          cwd: repo.path,
+          port: host.port,
+          home: host.home,
+        }),
+      ).toEqual([]);
       await page.screenshot({ path: testInfo.outputPath("9-project-suggestion-failed.png") });
     });
 
