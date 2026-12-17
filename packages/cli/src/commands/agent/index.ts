@@ -1,3 +1,9 @@
+import { createAgentImagesCommand } from "./images.js";
+import {
+  createAgentBackgroundCommand,
+  createAgentQueueCommand,
+  createAgentSwitchProviderCommand,
+} from "./controls.js";
 import { runAgentCommandsCommand } from "./commands.js";
 import { addRewindOptions, runRewindCommand } from "./rewind.js";
 import type { AgentRunOptions } from "./run.js";
@@ -36,6 +42,10 @@ import {
 export function createAgentCommand(): Command {
   const agent = new Command("agent").description("Manage agents (advanced operations)");
   agent.addCommand(createSubagentsCommand());
+  agent.addCommand(createAgentQueueCommand());
+  agent.addCommand(createAgentBackgroundCommand());
+  agent.addCommand(createAgentImagesCommand());
+  agent.addCommand(createAgentSwitchProviderCommand());
   addJsonAndDaemonHostOptions(
     agent
       .command("commands")

@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { PARENT_AGENT_ID_LABEL, parentAddressLabels } from "@getpaseo/protocol/agent-labels";
-import { expect, test } from "vitest";
+import { expect, test, onTestFinished, vi } from "vitest";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import type { AgentPermissionResponse, AgentPromptInput } from "../agent/agent-sdk-types.js";
 import type { PaseoToolCatalog } from "../agent/tools/types.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 
 // The deterministic Codex provider cannot steer, so a steer is held like a queued message, and a
 // prompt mentioning sleep runs a 250 ms shell call. A blocking send must report the turn its own
@@ -287,3 +292,347 @@ test("connected-host sends subscribe only for direct children unless explicitly 
     await Promise.all([origin.close(), remote.close()]);
   }
 }, 30_000);
+
+async function startCliControlFixture() {
+  const mock = new MockLoadTestAgentClient();
+  const openMockSession = mock.createSession.bind(mock);
+  const prompts: AgentPromptInput[] = [];
+  const permissionResponses: { id: string; response: AgentPermissionResponse }[] = [];
+  const switchedPrompt = Promise.withResolvers<AgentPromptInput>();
+  const providerTasks = new Set<string>();
+  const stoppedTasks: string[] = [];
+  const listeners = new Set<(event: AgentStreamEvent) => void>();
+  const publishTasks = () => {
+    const event: AgentStreamEvent = {
+      type: "background_work",
+      provider: "mock",
+      items: [...providerTasks].map((id) => ({
+        id,
+        kind: "shell",
+        description: id,
+        canStop: true,
+      })),
+    };
+    for (const listener of listeners) listener(event);
+  };
+  const setProviderTasks = (...ids: string[]) => {
+    for (const id of ids) providerTasks.add(id);
+    publishTasks();
+  };
+  vi.spyOn(mock, "createSession").mockImplementation(async (...args) => {
+    const session = await openMockSession(...args);
+    const subscribe = session.subscribe.bind(session);
+    vi.spyOn(session, "subscribe").mockImplementation((listener) => {
+      const unsubscribe = subscribe(listener);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        unsubscribe();
+      };
+    });
+    session.stopBackgroundWork = async (id) => {
+      if (!providerTasks.delete(id)) throw new Error("Unknown fixture task");
+      stoppedTasks.push(id);
+      publishTasks();
+    };
+    const startTurn = session.startTurn?.bind(session);
+    if (startTurn) {
+      vi.spyOn(session, "startTurn").mockImplementation((prompt, options) => {
+        prompts.push(prompt);
+        return startTurn(prompt, options);
+      });
+    }
+    const respond = session.respondToPermission.bind(session);
+    vi.spyOn(session, "respondToPermission").mockImplementation((id, response) => {
+      permissionResponses.push({ id, response });
+      return respond(id, response);
+    });
+    return session;
+  });
+  const daemon = await createTestPaseoDaemon({
+    isDev: true,
+    agentToolsEnabled: false,
+    agentClients: { ...createTestAgentClients({ onStartTurn: switchedPrompt.resolve }), mock },
+  });
+  const endpoint = "127.0.0.1:" + daemon.port;
+  const client = new DaemonClient({ url: "ws://" + endpoint + "/ws" });
+  onTestFinished(async () => {
+    await client.close();
+    await daemon.close();
+  });
+  await client.connect();
+  // Explicit environment allowlist. No inherited agent identity, secrets or daemon address.
+  const env = {
+    PATH: process.env.PATH,
+    HOME: daemon.paseoHome,
+    PASEO_HOME: daemon.paseoHome,
+  };
+  const cli = async (...args: string[]) => {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        "--conditions=source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
+        "--host",
+        endpoint,
+        ...args,
+        "--json",
+      ],
+      { env, cwd: daemon.workDir, timeout: 12_000 },
+    );
+    return JSON.parse(stdout);
+  };
+  const agent = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
+  const send = (text: string, ...options: string[]) =>
+    cli("send", agent.id, text, "--no-wait", ...options);
+  const wait = () => client.waitForFinish(agent.id, 10_000);
+  return {
+    daemon,
+    client,
+    agent,
+    cli,
+    send,
+    wait,
+    prompts,
+    permissionResponses,
+    switchedPrompt,
+    setProviderTasks,
+    stoppedTasks,
+  };
+}
+
+test("real CLI controls a held queue, steers, stops individual work, and switches the same chat", async () => {
+  const { client, agent, cli, send, wait, switchedPrompt, setProviderTasks, stoppedTasks } =
+    await startCliControlFixture();
+  await send("hold a running shell tool call for 60000ms");
+  await expect
+    .poll(async () => (await client.fetchAgent({ agentId: agent.id }))?.agent.status)
+    .toBe("running");
+
+  await expect(send("steer the fixture", "--behavior", "steer")).resolves.toMatchObject({
+    disposition: "steered",
+  });
+  await expect(
+    send("edit original", "--behavior", "queue", "--attach", "text:keep me"),
+  ).resolves.toMatchObject({ status: "queued" });
+  let queue = await cli("agent", "queue", "ls", agent.id);
+  expect(queue.items).toMatchObject([{ text: "edit original" }]);
+  const withdrawnId = queue.items[0].id;
+  const withdrawn = await cli("agent", "queue", "withdraw", agent.id, withdrawnId);
+  expect(withdrawn).toMatchObject({
+    withdrawn: true,
+    item: { id: withdrawnId, text: "edit original" },
+  });
+  expect(JSON.stringify(withdrawn.item.attachments)).toContain("keep me");
+  await expect(cli("agent", "queue", "withdraw", agent.id, withdrawnId)).rejects.toMatchObject({
+    code: 1,
+  });
+
+  await send("hold a running shell tool call for 60000ms", "--behavior", "queue");
+  queue = await cli("agent", "queue", "ls", agent.id);
+  expect(queue.items).toHaveLength(1);
+  await expect(
+    cli("agent", "queue", "promote", agent.id, queue.items[0].id, "--behavior", "interrupt"),
+  ).resolves.toMatchObject({ promoted: true });
+  expect((await cli("agent", "queue", "ls", agent.id)).items).toEqual([]);
+
+  setProviderTasks("first", "sibling");
+  await expect.poll(async () => (await client.listAgentBackgroundWork(agent.id)).length).toBe(2);
+  const background = await cli("agent", "background", "ls", agent.id);
+  expect(background.items).toHaveLength(2);
+  expect(background.items[0]).not.toHaveProperty("stopToken");
+  expect(background.items[1]).not.toHaveProperty("stopToken");
+  const first = background.items.find(
+    (item: { description: string }) => item.description === "first",
+  );
+  await expect(cli("agent", "background", "stop", agent.id, first.id)).resolves.toMatchObject({
+    stopped: true,
+  });
+  expect(stoppedTasks).toEqual(["first"]);
+  expect((await cli("agent", "background", "ls", agent.id)).items).toMatchObject([
+    { description: "sibling" },
+  ]);
+  await expect(cli("agent", "background", "stop", agent.id, first.id)).rejects.toMatchObject({
+    code: 1,
+  });
+
+  await expect(
+    cli("agent", "switch-provider", agent.id, "codex", "queued switch", "--queue"),
+  ).resolves.toMatchObject({ status: "queued", agentId: agent.id, provider: "codex" });
+  const [queuedSwitch] = (await cli("agent", "queue", "ls", agent.id)).items;
+  expect(queuedSwitch).toMatchObject({
+    text: "queued switch",
+    providerSwitch: { provider: "codex" },
+  });
+  await expect(cli("agent", "queue", "withdraw", agent.id, queuedSwitch.id)).resolves.toMatchObject(
+    { item: { providerSwitch: { provider: "codex" } } },
+  );
+  expect((await client.fetchAgent({ agentId: agent.id }))?.agent.provider).toBe("mock");
+  await expect(cli("agent", "stop", agent.id)).resolves.toMatchObject({ success: true });
+  expect((await wait()).status).toBe("idle");
+  await expect(
+    cli("agent", "switch-provider", agent.id, "codex", "say 'state saved'"),
+  ).resolves.toMatchObject({ agentId: agent.id, provider: "codex", status: "switched" });
+  const final = await wait();
+  expect(final.final).toMatchObject({ id: agent.id, provider: "codex" });
+  expect(JSON.stringify(await switchedPrompt.promise)).toContain("state saved");
+}, 60_000);
+
+test("real CLI answers a question and approves one plan by request and action ID", async () => {
+  const { agent, cli, send, wait, permissionResponses } = await startCliControlFixture();
+  await send("emit synthetic questions");
+  expect((await wait()).status).toBe("permission");
+  const [question] = await cli("permit", "ls");
+  expect(question).toMatchObject({ agentId: agent.id, request: { kind: "question" } });
+  expect(question.request.input.questions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        header: "surface",
+        options: [{ label: "App" }, { label: "Desktop" }],
+      }),
+    ]),
+  );
+  await expect(
+    cli(
+      "permit",
+      "allow",
+      agent.id,
+      question.id,
+      "--input",
+      JSON.stringify({
+        answers: { surface: "App", rollout: "Behind feature flag", success: "Fixture succeeded" },
+      }),
+    ),
+  ).resolves.toBeDefined();
+  expect(permissionResponses).toMatchObject([
+    {
+      id: question.id,
+      response: {
+        behavior: "allow",
+        updatedInput: {
+          answers: { surface: "App", rollout: "Behind feature flag", success: "Fixture succeeded" },
+        },
+      },
+    },
+  ]);
+
+  await send("emit synthetic plan approval");
+  expect((await wait()).status).toBe("permission");
+  const [plan] = await cli("permit", "ls");
+  expect(plan).toMatchObject({
+    request: {
+      kind: "plan",
+      actions: expect.arrayContaining([expect.objectContaining({ id: "implement" })]),
+    },
+  });
+  await cli("permit", "allow", agent.id, plan.id, "--selected-action-id", "implement");
+  expect(permissionResponses.at(-1)).toMatchObject({
+    id: plan.id,
+    response: { behavior: "allow", selectedActionId: "implement" },
+  });
+}, 45_000);
+
+test("real CLI sends attachments and downloads only selected scoped assistant images", async () => {
+  const { agent, daemon, client, cli, send, wait, prompts } = await startCliControlFixture();
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/oWsAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const source = join(daemon.workDir, "plot (fixture).png");
+  const text = join(daemon.workDir, "notes.txt");
+  await writeFile(source, png);
+  await writeFile(text, "file attachment fixture");
+  await send(
+    "emit settled assistant image markdown: ![Generated plot](" +
+      pathToFileURL(source).href.replace(/\)/g, "%29") +
+      ")",
+    "--image",
+    source,
+  );
+  expect((await wait()).status).toBe("idle");
+  const original = (await cli("agent", "images", "ls", agent.id)).images;
+  expect(original).toMatchObject([{ kind: "workspace" }]);
+
+  await send(
+    "emit synthetic plan approval for attachment input",
+    "--attach",
+    "file:" + text,
+    "--attach",
+    "text:pasted fixture",
+  );
+  expect((await wait()).status).toBe("permission");
+  const prompt = prompts.at(-1);
+  if (!Array.isArray(prompt)) throw new Error("Expected a structured prompt");
+  const file = prompt.find((block) => block.type === "uploaded_file");
+  if (!file) throw new Error("Expected an uploaded file attachment");
+  expect(file).toMatchObject({ fileName: "notes.txt", mimeType: "text/plain" });
+  expect(await readFile(file.path, "utf8")).toBe("file attachment fixture");
+  expect(prompt).toContainEqual({ type: "text", mimeType: "text/plain", text: "pasted fixture" });
+  const [request] = await cli("permit", "ls");
+  await cli("permit", "allow", agent.id, request.id, "--selected-action-id", "implement");
+  expect(prompts[0]).toEqual(
+    expect.arrayContaining([
+      { type: "image", mimeType: "image/png", data: png.toString("base64") },
+    ]),
+  );
+
+  const manager = daemon.daemon.agentManager;
+  const outside = join(dirname(daemon.paseoHome), "outside.png");
+  await writeFile(outside, png);
+  await symlink(outside, join(daemon.workDir, "link.png"), "file");
+  await writeFile(join(daemon.workDir, "imposter.png"), "private text");
+  await manager.appendTimelineItem(agent.id, {
+    type: "assistant_message",
+    messageId: "forged",
+    text: [
+      "![Outside](" + pathToFileURL(outside).href + ")",
+      "![Network](https://example.invalid/token.png?secret=fixture)",
+      "![Symlink](link.png)",
+      "![Imposter](imposter.png)",
+    ].join("\n\n"),
+  });
+  await manager.appendTimelineItem(agent.id, {
+    type: "assistant_message",
+    messageId: "inline",
+    text: "![Inline](data:image/png;base64," + png.toString("base64") + ")",
+  });
+  const images = (await cli("agent", "images", "ls", agent.id)).images;
+  expect(images).toHaveLength(4);
+  expect(images.map((image: { kind: string }) => image.kind)).toEqual([
+    "workspace",
+    "workspace",
+    "workspace",
+    "inline",
+  ]);
+  expect(JSON.stringify(images)).not.toMatch(/data:|secret=fixture|outside\.png|link\.png/);
+
+  const download = (id: string, output: string, target = agent.id) =>
+    cli("agent", "images", "download", target, id, "--output", output);
+  const output = join(daemon.workDir, "retrieved.png");
+  await expect(download(original[0].id, output)).resolves.toMatchObject({
+    localPath: output,
+    size: png.length,
+    mimeType: "image/png",
+  });
+  expect(await readFile(output)).toEqual(png);
+  if (process.platform !== "win32") expect((await stat(output)).mode & 0o777).toBe(0o600);
+  await expect(download(original[0].id, output)).rejects.toMatchObject({ code: 1 });
+  const second = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
+  await expect(download(original[0].id, output, second.id)).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("IMAGE_NOT_FOUND"),
+  });
+  for (const image of images.slice(1, 3)) {
+    const rejectedOutput = join(daemon.workDir, image.id + ".png");
+    await expect(download(image.id, rejectedOutput)).rejects.toMatchObject({ code: 1 });
+    await expect(stat(rejectedOutput)).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  const inline = join(daemon.workDir, "inline.png");
+  await expect(download(images[3].id, inline)).resolves.toMatchObject({
+    size: png.length,
+    mimeType: "image/png",
+  });
+  expect(await readFile(inline)).toEqual(png);
+}, 60_000);
