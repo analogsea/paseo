@@ -392,6 +392,8 @@ paseo terminal ls --workspace <workspace-id> --json
 paseo terminal send-keys <terminal-id> -l "echo ready"
 paseo terminal send-keys <terminal-id> Enter
 paseo terminal capture <terminal-id>
+paseo terminal attach <terminal-id>
+paseo terminal resize <terminal-id> --rows 32 --cols 100
 paseo terminal kill <terminal-id>
 ```
 
@@ -400,6 +402,8 @@ Creation defaults to the workspace directory. Add `--cwd <absolute-path>` to cha
 Inside a managed agent session, creation defaults to the caller's scoped directory and workspace, even after the shell changes directory. Request the shell's current directory explicitly with `"$PASEO_CLI" terminal create --cwd "$PWD" --json`; caller directory restrictions still apply.
 
 Outside a managed session, creation without `--workspace` opens the project at `--cwd` or the current directory and reuses its oldest active workspace. Listing without `--workspace` filters by `--cwd` or the current directory and can include multiple workspaces. `ls --all` lists every terminal on the host and cannot be combined with directory or workspace filters.
+
+Use the exact terminal ID for `attach` and `resize`. Attach requires an interactive terminal. It replays the running PTY's screen and scrollback, sends keystrokes to it, and follows changes to your local terminal size. Press Ctrl+] to detach and leave the process running. Attach filters terminal queries and device control sequences, including clipboard requests. Resize accepts dimensions from 1 through 1000 and requires a host that acknowledges the change.
 
 Create and list results include `id`, `name`, `cwd`, and `workspaceId`. Use `--json` for structured output and the global `--host` option to target another daemon. These commands require a host that supports the [workspace terminal API](/docs/sdk/reference#clientterminals); older hosts return an update message.
 
@@ -416,6 +420,17 @@ paseo script stop web
 By default, Paseo selects the workspace whose directory is the current directory. Pass `--cwd <path>` to select a different directory, or `--workspace <workspace-id>` when a directory has multiple workspaces. Use the global `--host` option to target another daemon. These commands also accept standard output options such as `--json`.
 
 The output includes each script's lifecycle and supervised terminal ID. Services also include their assigned port, proxy URL, and health. See [Git worktrees](/docs/worktrees#scripts-and-services) for `paseo.json` configuration.
+
+Use the workspace ID and configured service name to manage a running service's tunnel.
+
+```bash
+paseo script tunnel providers
+paseo script tunnel ls --workspace <workspace-id>
+paseo script tunnel open web --workspace <workspace-id> --provider <provider-id> --yes
+paseo script tunnel close web --workspace <workspace-id>
+```
+
+Check the provider's availability before opening a tunnel. Pass `--yes` to confirm exposure through that provider. Closing the tunnel leaves the script running.
 
 ## Plugins
 

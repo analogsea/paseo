@@ -198,7 +198,7 @@ export interface ScheduleDaemonClient {
   schedulePause(input: { id: string }): Promise<SchedulePausePayload>;
   scheduleResume(input: { id: string }): Promise<ScheduleResumePayload>;
   scheduleDelete(input: { id: string; callerAgentId?: string }): Promise<ScheduleDeletePayload>;
-  scheduleRunOnce(input: { id: string }): Promise<ScheduleRunOncePayload>;
+  scheduleRunOnce(input: { id: string; callerAgentId?: string }): Promise<ScheduleRunOncePayload>;
   scheduleUpdate(input: UpdateScheduleInput): Promise<ScheduleUpdatePayload>;
   close(): Promise<void>;
 }

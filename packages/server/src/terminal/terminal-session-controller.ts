@@ -130,6 +130,7 @@ type TerminalDispatchableMessage =
   | UnsubscribeTerminalRequest
   | TerminalInput
   | TerminalInputRequest
+  | Extract<SessionInboundMessage, { type: "terminal.resize.request" }>
   | TerminalKeysSendRequest
   | KillTerminalRequest
   | CaptureTerminalRequest
@@ -144,6 +145,7 @@ const TERMINAL_MESSAGE_TYPES: ReadonlySet<TerminalDispatchableMessage["type"]> =
   "unsubscribe_terminal_request",
   "terminal_input",
   "terminal.input.request",
+  "terminal.resize.request",
   "terminal.keys.send.request",
   "kill_terminal_request",
   "capture_terminal_request",
@@ -250,6 +252,9 @@ export class TerminalSessionController {
         return undefined;
       case "terminal.input.request":
         return this.handleTerminalInputRequest(msg);
+      case "terminal.resize.request":
+        if (!ownership.currentSource) throw new Error("Terminal resize requires a source");
+        return this.handleTerminalResizeRequest(msg, ownership.currentSource);
       case "terminal.keys.send.request":
         return this.handleTerminalKeysSendRequest(msg);
       case "kill_terminal_request":
@@ -879,6 +884,24 @@ export class TerminalSessionController {
     }
 
     session.send(msg.message);
+  }
+
+  private async handleTerminalResizeRequest(
+    msg: Extract<SessionInboundMessage, { type: "terminal.resize.request" }>,
+    source: object,
+  ): Promise<void> {
+    const terminal = this.terminalManager?.getTerminal(msg.terminalId);
+    if (!terminal) throw new Error(`Terminal not found: ${msg.terminalId}`);
+    const applied = applyTerminalSize(terminal, source, msg);
+    this.emit({
+      type: "terminal.resize.response",
+      payload: {
+        terminalId: msg.terminalId,
+        applied,
+        error: null,
+        requestId: msg.requestId,
+      },
+    });
   }
 
   private async handleTerminalInputRequest(msg: TerminalInputRequest): Promise<void> {

@@ -2646,6 +2646,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(providersSnapshot): keep optional until all clients rely on snapshot flow.
         providersSnapshot: true,
         scheduleCliParity: true,
+        heartbeatRunOnce: true,
         scheduleCallerArchiveOnFinish: true,
         // COMPAT(agentOrchestrationParity): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         agentOrchestrationParity: true,
@@ -2750,6 +2751,7 @@ export class VoiceAssistantWebSocketServer {
         workspaceTerminals: true,
         // COMPAT(terminalInputAck): added in v0.11.2, remove gate after 2027-10-10.
         terminalInputAck: true,
+        terminalResizeAck: true,
         // COMPAT(terminalKeys): added in v0.12.1, remove gate after 2027-04-26.
         terminalKeys: true,
         // COMPAT(agentCancelOutcome): added in v0.11.2; remove gate after 2027-04-10.

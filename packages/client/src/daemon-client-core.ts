@@ -8995,6 +8995,24 @@ export class DaemonClientCore {
     this.sendSessionMessage({ type: "terminal_input", terminalId, message });
   }
 
+  async resizeTerminal(input: {
+    terminalId: string;
+    rows: number;
+    cols: number;
+    intent: "claim" | "update";
+  }): Promise<Extract<SessionOutboundMessage, { type: "terminal.resize.response" }>["payload"]> {
+    // COMPAT(terminalResizeAck): remove gate after 2027-06-17 once the daemon floor supports acknowledged resizing.
+    if (this.lastServerInfoMessage?.features?.terminalResizeAck !== true) {
+      throw new DaemonConnectionError(
+        "Update the host to resize a terminal from the CLI.",
+        "DAEMON_UPDATE_REQUIRED",
+      );
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"terminal.resize.response">({
+      message: { type: "terminal.resize.request", ...input },
+    });
+  }
+
   async sendTerminalInputAndWait(terminalId: string, data: string): Promise<TerminalInputPayload> {
     if (this.lastServerInfoMessage?.features?.terminalInputAck !== true) {
       throw new DaemonConnectionError(
@@ -9223,11 +9241,22 @@ export class DaemonClientCore {
   }
 
   async scheduleRunOnce(options: InspectScheduleOptions): Promise<ScheduleRunOncePayload> {
+    // COMPAT(heartbeatRunOnce): remove gate after 2027-06-17 once the daemon floor checks this caller at dispatch.
+    if (
+      options.callerAgentId !== undefined &&
+      this.lastServerInfoMessage?.features?.heartbeatRunOnce !== true
+    ) {
+      throw new DaemonConnectionError(
+        "Update the host to trigger a caller-scoped heartbeat.",
+        "DAEMON_UPDATE_REQUIRED",
+      );
+    }
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       message: {
         type: "schedule/run-once",
         scheduleId: options.id,
+        ...(options.callerAgentId !== undefined ? { callerAgentId: options.callerAgentId } : {}),
       },
       responseType: "schedule/run-once/response",
     });

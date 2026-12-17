@@ -204,6 +204,30 @@ async function runHeartbeatState(
   }
 }
 
+async function runHeartbeatOnce(
+  id: string,
+  options: HeartbeatOptions,
+  _command: Command,
+): Promise<SingleResult<ScheduleRow>> {
+  const { client } = await connectScheduleClient(options.daemonTarget);
+  try {
+    const agentId = await requireCallerAgentId(client);
+    const payload = await client.scheduleRunOnce({ id, callerAgentId: agentId });
+    if (payload.error || !payload.schedule) {
+      throw new Error(payload.error ?? `Failed to run heartbeat: ${id}`);
+    }
+    const run = payload.schedule.runs.at(-1);
+    if (run?.status !== "succeeded") {
+      throw new Error(run?.error ?? "The heartbeat did not complete successfully.");
+    }
+    return { type: "single", data: toScheduleRow(payload.schedule), schema: scheduleSchema };
+  } catch (error) {
+    throw toScheduleCommandError("HEARTBEAT_RUN_ONCE_FAILED", "run heartbeat once", error);
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
 export function createHeartbeatCommand(): Command {
   const heartbeat = new Command("heartbeat").description("Manage this agent's heartbeats");
   addJsonAndDaemonHostOptions(
@@ -232,6 +256,12 @@ export function createHeartbeatCommand(): Command {
   addJsonAndDaemonHostOptions(
     heartbeat.command("ls").description("List this agent's heartbeats"),
   ).action(withOutput(runListHeartbeats));
+  addJsonAndDaemonHostOptions(
+    heartbeat
+      .command("run-once")
+      .description("Run this agent's heartbeat immediately")
+      .argument("<id>", "Heartbeat ID"),
+  ).action(withOutput(runHeartbeatOnce));
   for (const operation of ["pause", "resume"] as const) {
     addJsonAndDaemonHostOptions(
       heartbeat

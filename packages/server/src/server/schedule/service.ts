@@ -696,7 +696,7 @@ export class ScheduleService {
     return completed;
   }
 
-  async runOnce(id: string): Promise<StoredSchedule> {
+  async runOnce(id: string, callerAgentId?: string): Promise<StoredSchedule> {
     const ready = this.dispatchReady;
     await ready?.promise;
     if (!this.tickTimer || this.dispatchReady !== ready) {
@@ -709,7 +709,10 @@ export class ScheduleService {
     if (this.runningScheduleIds.has(id)) {
       throw new ScheduleStateConflictError(`Schedule ${id} is already running`);
     }
-    await this.runSchedule(schedule, this.now(), { manual: true });
+    const finished = await this.runSchedule(schedule, this.now(), { manual: true, callerAgentId });
+    // A new run can append as soon as our lock is released. Return this dispatch's
+    // persisted outcome to scoped callers that use it to determine command success.
+    if (callerAgentId !== undefined) return requireSchedule(finished, id);
     return this.inspect(id);
   }
 
@@ -880,8 +883,8 @@ export class ScheduleService {
   private async runSchedule(
     schedule: StoredSchedule,
     now: Date,
-    options?: { manual?: boolean },
-  ): Promise<void> {
+    options?: { manual?: boolean; callerAgentId?: string },
+  ): Promise<StoredSchedule | null> {
     const manual = options?.manual === true;
     // Reserve before store I/O; persisted history cannot prove a run is still alive.
     this.runningScheduleIds.add(schedule.id);
@@ -900,18 +903,22 @@ export class ScheduleService {
           output: null,
           error: null,
         };
-        scheduleWithRun = await this.appendRunningRun(schedule.id, runningRun);
+        scheduleWithRun = await this.appendRunningRun(
+          schedule.id,
+          runningRun,
+          options?.callerAgentId,
+        );
       } else {
         const claimed = await this.claimDueRun(schedule.id, now);
         if (!claimed) {
-          return;
+          return null;
         }
         ({ schedule: scheduleWithRun, runId } = claimed);
       }
 
       try {
         const result = await this.runner(scheduleWithRun, runId);
-        await this.finishRun({
+        return await this.finishRun({
           scheduleId: schedule.id,
           runId,
           status: "succeeded",
@@ -922,7 +929,7 @@ export class ScheduleService {
           manual,
         });
       } catch (error) {
-        await this.finishRun({
+        return await this.finishRun({
           scheduleId: schedule.id,
           runId,
           status: "failed",
@@ -993,12 +1000,21 @@ export class ScheduleService {
   private async appendRunningRun(
     scheduleId: string,
     runningRun: ScheduleRun,
+    callerAgentId?: string,
   ): Promise<StoredSchedule> {
-    const updated = await this.store.update(scheduleId, (schedule) => ({
-      ...schedule,
-      updatedAt: runningRun.startedAt,
-      runs: appendScheduleRun(schedule, runningRun),
-    }));
+    const updated = await this.store.update(scheduleId, (schedule) => {
+      if (
+        callerAgentId !== undefined &&
+        (schedule.target.type !== "agent" || schedule.target.agentId !== callerAgentId)
+      ) {
+        throw new Error(`Heartbeat ${scheduleId} does not belong to caller ${callerAgentId}`);
+      }
+      return {
+        ...schedule,
+        updatedAt: runningRun.startedAt,
+        runs: appendScheduleRun(schedule, runningRun),
+      };
+    });
     return requireSchedule(updated, scheduleId);
   }
 
@@ -1011,9 +1027,9 @@ export class ScheduleService {
     error: string | null;
     targetGone: boolean;
     manual: boolean;
-  }): Promise<void> {
+  }): Promise<StoredSchedule | null> {
     // A Stop can delete the schedule while its already launched turn is still running.
-    await this.store.update(params.scheduleId, (schedule) => {
+    return this.store.update(params.scheduleId, (schedule) => {
       const now = this.now();
       const completedRuns = schedule.runs.map((run) =>
         run.id === params.runId

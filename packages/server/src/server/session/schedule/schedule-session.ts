@@ -261,7 +261,8 @@ export class ScheduleSession {
     request: Extract<SessionInboundMessage, { type: "schedule/run-once" }>,
   ): Promise<void> {
     try {
-      const schedule = await this.scheduleService.runOnce(request.scheduleId);
+      const caller = request.callerAgentId ? this.requireCallerAgent(request.callerAgentId) : null;
+      const schedule = await this.scheduleService.runOnce(request.scheduleId, caller?.id);
       this.host.emit({
         type: "schedule/run-once/response",
         payload: {
