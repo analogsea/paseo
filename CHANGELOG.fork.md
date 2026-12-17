@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.46.0](https://github.com/analogsea/paseo/compare/paseo-v0.45.1...paseo-v0.46.0) (2026-12-17)
+
+
+### Features
+
+* bind Codex workspaces to native remote executors ([#739](https://github.com/analogsea/paseo/issues/739)) ([bd745b7](https://github.com/analogsea/paseo/commit/bd745b7eccfee42bd4b77d7f70932bf5a0ce4b19))
+* **cli:** add browser device, feedback, and routing controls ([#749](https://github.com/analogsea/paseo/issues/749)) ([175605c](https://github.com/analogsea/paseo/commit/175605cad18bb22cdc1aaf01294341d40c7a9b0e))
+* **cli:** add chat queue, background work, and provider controls ([#735](https://github.com/analogsea/paseo/issues/735)) ([3dc9086](https://github.com/analogsea/paseo/commit/3dc9086e724f8280c0f8b3036f711c0580920a43))
+* **cli:** add file, forge, and review parity ([#747](https://github.com/analogsea/paseo/issues/747)) ([5441e54](https://github.com/analogsea/paseo/commit/5441e54dfd21ded4c9097c0c1ad07c07c192c0fe))
+* **cli:** add workspace and agent archive controls ([#746](https://github.com/analogsea/paseo/issues/746)) ([8a190a6](https://github.com/analogsea/paseo/commit/8a190a627bbf6582585f4dcc7659ab5a2493aea9))
+* **cli:** attach terminals, manage script tunnels, and trigger heartbeats ([#748](https://github.com/analogsea/paseo/issues/748)) ([c076958](https://github.com/analogsea/paseo/commit/c076958a72d42eddfdd7c9e32303d2e614247d00))
+* **cli:** cover project and worktree actions ([#745](https://github.com/analogsea/paseo/issues/745)) ([9e1c4fd](https://github.com/analogsea/paseo/commit/9e1c4fd59ad001f8dbc18cbe09a4d479f51bfcb9))
+* **cli:** follow structured chat events and recover timeline gaps ([#736](https://github.com/analogsea/paseo/issues/736)) ([feb04a0](https://github.com/analogsea/paseo/commit/feb04a0de837e90df56c78a118ebed3e803f3d6a))
+* open protected provider images from chat ([#741](https://github.com/analogsea/paseo/issues/741)) ([2b209c3](https://github.com/analogsea/paseo/commit/2b209c330fc2595576736768d4a05036a3f6d8d2))
+
+
+### Bug Fixes
+
+* **app:** keep running tool labels singular on web ([#743](https://github.com/analogsea/paseo/issues/743)) ([b3beba4](https://github.com/analogsea/paseo/commit/b3beba48be41909e05eb6f7fa6c71e922be255a2))
+* **cli:** restore text log follow tail notice ([#740](https://github.com/analogsea/paseo/issues/740)) ([8bcaf72](https://github.com/analogsea/paseo/commit/8bcaf725309f0ab1b6557f3593d1ef3d5145a03d))
+* **codex:** deliver chat attachments to remote executors ([#744](https://github.com/analogsea/paseo/issues/744)) ([cdede28](https://github.com/analogsea/paseo/commit/cdede2864b46f63ef00da61803aa58c37f416739))
+* read stored chat history without starting a provider ([#742](https://github.com/analogsea/paseo/issues/742)) ([7b939d8](https://github.com/analogsea/paseo/commit/7b939d88b4a0420ad173107906683d14056e18c9))
+
 ## [0.45.1](https://github.com/analogsea/paseo/compare/paseo-v0.45.0...paseo-v0.45.1) (2026-12-15)
 
 
