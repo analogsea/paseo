@@ -9688,7 +9688,9 @@ export class DaemonClientCore {
         this.activeBinaryFileTransfers.delete(frame.requestId);
         this.rejectWaitersForRequestId(
           frame.requestId,
-          new Error("File transfer exceeded its declared size."),
+          new Error(
+            `File transfer incomplete: expected ${transfer.size} bytes, received ${transfer.received}.`,
+          ),
         );
         return;
       }
