@@ -6209,6 +6209,15 @@ export class Session {
     return resolveWorktreeSourceCwd(source, this.projectRegistry);
   }
 
+  private assertRemoteUploadPermission(attachments: AgentAttachment[] | undefined): void {
+    if (
+      attachments?.some((attachment) => attachment.type === "uploaded_file") &&
+      !this.authorization.allowsPermission("workspace.read")
+    ) {
+      throw new Error("Remote uploaded attachments require workspace.read.");
+    }
+  }
+
   private async handleWorkspaceCreation(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     source?: object,
@@ -6225,6 +6234,8 @@ export class Session {
       this.assertWorkspaceAgentCreateAllowed(request);
       this.validateRemoteWorkspaceCreation(request);
       const agentInput = request.agent;
+      const remoteExecution = request.source.kind === "remote";
+      if (remoteExecution) this.assertRemoteUploadPermission(agentInput?.attachments);
       assertCursorSkillTarget(
         agentInput?.attachments,
         agentInput?.config.provider,
@@ -6241,6 +6252,7 @@ export class Session {
             text: agentInput.initialPrompt?.trim() ?? "",
             images: agentInput.images,
             attachments: agentInput.attachments,
+            remoteExecution,
             logger: this.sessionLogger,
           })
         : undefined;
@@ -6523,6 +6535,7 @@ export class Session {
     try {
       this.validatePublicAgentWorkspaceIntent(msg);
       const trimmedPrompt = initialPrompt?.trim();
+      if (remoteExecution) this.assertRemoteUploadPermission(attachments);
       // Reject attachments before provisioning a workspace or worktree.
       const resolvedPrompt =
         preResolvedPrompt ??
@@ -6531,6 +6544,7 @@ export class Session {
           text: trimmedPrompt ?? "",
           images,
           attachments,
+          remoteExecution,
           logger: this.sessionLogger,
         }));
       const { provisionalTitle } = resolveCreateAgentTitles({
@@ -11715,13 +11729,7 @@ export class Session {
 
     const agentId = resolved.agentId;
     try {
-      const { prompt, uploadedImages } = await resolveAgentPrompt({
-        paseoHome: this.paseoHome,
-        text: msg.text,
-        images: msg.images,
-        attachments: msg.attachments,
-        logger: this.sessionLogger,
-      });
+      const { prompt, uploadedImages } = await this.resolveMessagePrompt(agentId, msg);
       const providerSwitch: QueuedProviderSwitch = {
         provider: msg.provider,
         model: msg.model,
@@ -11936,15 +11944,42 @@ export class Session {
   private async resolveMessageTarget(agentId: string) {
     return this.agentManager.getAgent(agentId) ?? (await this.agentStorage.get(agentId));
   }
+  private async isRemoteMessageTarget(agentId: string): Promise<boolean> {
+    const agent = await this.resolveMessageTarget(agentId);
+    return Boolean(
+      agent?.workspaceId && (await this.workspaceRegistry.get(agent.workspaceId))?.remoteExecution,
+    );
+  }
+
+  private async resolveMessagePrompt(
+    agentId: string,
+    message: Pick<
+      Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+      "text" | "images" | "attachments"
+    >,
+  ) {
+    const remoteExecution =
+      Boolean(
+        message.images?.length ||
+        message.attachments?.some((item) => item.type === "uploaded_file"),
+      ) && (await this.isRemoteMessageTarget(agentId));
+    if (remoteExecution) this.assertRemoteUploadPermission(message.attachments);
+    return await resolveAgentPrompt({
+      paseoHome: this.paseoHome,
+      remoteExecution,
+      text: message.text,
+      images: message.images,
+      attachments: message.attachments,
+      logger: this.sessionLogger,
+    });
+  }
+
   private async assertRemoteClientCapability(agentId: string): Promise<void> {
-    if (!this.supports(CLIENT_CAPS.remoteWorkspaceExecution)) {
-      const agent = await this.resolveMessageTarget(agentId);
-      if (
-        agent?.workspaceId &&
-        (await this.workspaceRegistry.get(agent.workspaceId))?.remoteExecution
-      ) {
-        throw new Error("Update the client to use a chat in a remote execution workspace.");
-      }
+    if (
+      !this.supports(CLIENT_CAPS.remoteWorkspaceExecution) &&
+      (await this.isRemoteMessageTarget(agentId))
+    ) {
+      throw new Error("Update the client to use a chat in a remote execution workspace.");
     }
   }
 
@@ -11982,13 +12017,7 @@ export class Session {
         const target = await this.resolveMessageTarget(agentId);
         assertCursorSkillTarget(msg.attachments, target?.provider, msg.sourceAgentId);
       }
-      const { prompt, uploadedImages } = await resolveAgentPrompt({
-        paseoHome: this.paseoHome,
-        text: msg.text,
-        images: msg.images,
-        attachments: msg.attachments,
-        logger: this.sessionLogger,
-      });
+      const { prompt, uploadedImages } = await this.resolveMessagePrompt(agentId, msg);
       this.sessionLogger.trace(
         {
           agentId,

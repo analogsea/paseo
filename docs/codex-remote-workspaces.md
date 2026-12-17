@@ -12,9 +12,11 @@ Install Codex 0.178.0 or later on the controller and executor. Start native
 `codex exec-server` on the executor. Make the endpoint available through
 protected ingress. The daemon accepts `wss:` URLs or loopback `ws:` URLs, such
 as a port forwarded through an authenticated tunnel. Keep an unauthenticated
-executor private. The operator controls which executor answers at that URL.
-Replacing an executor behind the same URL retains the workspace binding.
-Changing the URL for a target ID requires creating a new workspace.
+executor private. Route all simultaneous connections to a registered URL to
+the same executor and filesystem, including attachment transfers alongside
+open app-server connections. Replacing the executor behind that URL retains
+the workspace binding. Changing the URL for a target ID requires creating a
+new workspace.
 
 Set named targets in the daemon's `config.json`:
 
@@ -50,6 +52,19 @@ Ask Codex to list its executor skills, or name a skill from
 these skills through the executor. For a skill checked into the remote
 project, ask Codex to read its `SKILL.md` by path. Paseo's slash menu is
 unavailable for remote skill discovery.
+
+Upload files and images in chat to give Codex a private copy on the executor.
+You can also use `paseo send --attach file:PATH --image IMAGE AGENT PROMPT`.
+Reading an existing upload requires workspace read access. Upload the file
+again if it predates remote attachment support or has expired.
+A prompt can carry up to 100 files and images totaling 50 MiB.
+
+Linux and macOS executors keep chat uploads in a private directory under
+their temporary directory. The executor schedules removal after 24 hours.
+Copies stay available across a controller restart during that window. If the
+executor host loses its cleanup process, its temporary-file policy governs
+any remaining copies. The original uploads remain on the controller under its
+usual retention policy, including for image previews and downloads.
 
 Use Codex tools for files and commands on the executor. Paseo's host file
 browser, text editor, terminals, Git actions, browser automation, and workspace

@@ -178,6 +178,7 @@ interface Dependencies {
   store: AgentMessageQueueStore;
   /** Where uploaded image attachments are read from at dispatch. */
   paseoHome?: string;
+  isRemoteRecipient?: (recipientId: string) => Promise<boolean>;
   /** What startup recovery may do with a recipient's saved messages. Absent: active. */
   recipientStatus?: (recipientId: string) => Promise<"active" | "archived" | "deleted">;
   /** The recipient's history, to tell which interrupted dispatches already reached it. */
@@ -698,10 +699,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   async function prepare(recipientId: string, batch: Admitted[]): Promise<Ready[]> {
     await Promise.allSettled(batch.map((message) => message.saved));
     const ready: Ready[] = [];
-    for (const message of batch.filter(isQueued)) {
+    const messages = batch.filter(isQueued);
+    const remoteExecution =
+      messages.some((message) =>
+        message.attachments.some((attachment) => attachment.type === "uploaded_file"),
+      ) && (await dependencies.isRemoteRecipient?.(recipientId));
+    for (const message of messages.filter(isQueued)) {
       try {
         const resolved = await resolveAgentPrompt({
           paseoHome: dependencies.paseoHome,
+          remoteExecution,
           text: message.text,
           attachments: message.attachments,
         });

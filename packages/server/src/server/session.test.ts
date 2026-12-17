@@ -1399,6 +1399,50 @@ describe("session authorization permissions", () => {
     ]);
   });
 
+  test.each(["queue", "steer", "interrupt"] as const)(
+    "execution-only callers cannot resolve remote uploads through %s",
+    async (activeTurnBehavior) => {
+      const agentId = "11111111-1111-4111-8111-111111111111";
+      const messages: SessionOutboundMessage[] = [];
+      const session = createSessionForTest({
+        messages,
+        permissions: ["hub.execute"],
+        clientCapabilities: { [CLIENT_CAPS.remoteWorkspaceExecution]: true },
+        agentManager: {
+          getAgent: () => ({ id: agentId, workspaceId: "remote", provider: "codex" }),
+        },
+        workspaceRegistry: {
+          get: vi.fn().mockResolvedValue({ remoteExecution: { targetId: "executor" } }),
+          listActive: vi.fn().mockResolvedValue([]),
+        },
+      });
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "remote-upload",
+        agentId,
+        activeTurnBehavior,
+        text: "send file",
+        attachments: [
+          {
+            type: "uploaded_file",
+            id: "upload_0e8bf13a-da94-44fc-a2bb-0ab4e667ae22",
+            fileName: "image.png",
+            mimeType: "image/png",
+            size: 10,
+            path: "/outside/image.png",
+            role: "image",
+          },
+        ],
+      });
+      expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+        requestId: "remote-upload",
+        accepted: false,
+        error: "Remote uploaded attachments require workspace.read.",
+      });
+      await session.cleanup();
+    },
+  );
+
   test("replaces a session's permissions without reconstructing the session", async () => {
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({ permissions: ["hub.execute"], messages });

@@ -219,6 +219,34 @@ describe("resolveAgentPrompt uploaded images", () => {
     return home;
   }
 
+  it.each([
+    { size: 1, count: 101, images: [] },
+    { size: 30 * 1024 * 1024, count: 2, images: [] },
+    { size: 50 * 1024 * 1024, count: 1, images: [{ data: "YQ==", mimeType: "image/png" }] },
+  ])(
+    "rejects over-budget remote declarations before opening the first upload",
+    async ({ size, count, images }) => {
+      const home = await makeHome();
+      const file = {
+        type: "uploaded_file" as const,
+        id: "upload_0e8bf13a-da94-44fc-a2bb-0ab4e667ae22",
+        fileName: "file.txt",
+        mimeType: "text/plain",
+        size,
+        path: join(home, "uploads", "upload_0e8bf13a-da94-44fc-a2bb-0ab4e667ae22", "file.txt"),
+      };
+      await expect(
+        resolveAgentPrompt({
+          paseoHome: home,
+          text: "Remote prompt",
+          remoteExecution: true,
+          images,
+          attachments: Array.from({ length: count }, () => file),
+        }),
+      ).rejects.toThrow("50 MiB or 100 file limit");
+    },
+  );
+
   it("resolves uploaded_file attachments with role='image' inside paseoHome/uploads into native image prompt blocks while keeping plain uploaded_file attachments intact", async () => {
     const home = await makeHome();
     const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

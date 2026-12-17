@@ -1,5 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { readAdmittedUpload } from "../../../file-upload/index.js";
+import { stageRemoteAttachments, type RemoteAttachment } from "./remote-attachments.js";
+import type { UploadedFileAttachment } from "@getpaseo/protocol/messages";
 
 interface AppServer {
   request(method: string, params?: unknown, timeoutMs?: number): Promise<unknown>;
@@ -10,6 +13,7 @@ export interface CodexRemoteLaunch {
   cwd: string;
   url: string;
   controllerCwd: string;
+  paseoHome?: string;
   checkApproval(): void;
   recordThread(threadId: string): Promise<void>;
 }
@@ -59,6 +63,26 @@ export class CodexRemoteEnvironment {
       await delay(75, undefined, { signal });
     }
     throw this.unavailable();
+  }
+
+  async readUpload(attachment: UploadedFileAttachment): Promise<Buffer> {
+    if (!this.binding.paseoHome) throw new Error("Remote upload storage is unavailable.");
+    return await readAdmittedUpload(this.binding.paseoHome, attachment);
+  }
+
+  async stageAttachments(client: AppServer, threadId: string, files: RemoteAttachment[]) {
+    await this.verifyThread(client, threadId);
+    const { environmentId } = this.selection[0]!;
+    const info = z
+      .object({ shell: z.object({ name: z.string(), path: z.string() }) })
+      .parse(await client.request("environment/info", { environmentId }, connectTimeoutMs));
+    return await stageRemoteAttachments({
+      url: this.binding.url,
+      cwd: this.binding.cwd,
+      shell: info.shell,
+      files,
+      checkApproval: () => this.binding.checkApproval(),
+    });
   }
 
   async recordThread(threadId: string): Promise<void> {

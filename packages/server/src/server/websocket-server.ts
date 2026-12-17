@@ -952,6 +952,13 @@ export class VoiceAssistantWebSocketServer {
     this.agentMessages = createAgentMessageDelivery({
       store: resolveAgentMessageQueueStore(agentMessageQueueStore),
       paseoHome,
+      isRemoteRecipient: async (agentId) => {
+        const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
+        return Boolean(
+          agent?.workspaceId &&
+          (await this.workspaceRegistry.get(agent.workspaceId))?.remoteExecution,
+        );
+      },
       recipientStatus: async (agentId) => {
         const record = await agentStorage.get(agentId);
         if (!record) return "deleted";

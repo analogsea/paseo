@@ -25,7 +25,7 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import type { FileUploadResponse } from "../messages.js";
-import { FileUploadStore, removeExpiredUploads } from "./index.js";
+import { FileUploadStore, readAdmittedUpload, removeExpiredUploads } from "./index.js";
 
 const tempDirs: string[] = [];
 
@@ -85,6 +85,56 @@ describe("file uploads", () => {
       },
     });
     expect(readFileSync(path, "utf8")).toBe("hello world");
+  });
+
+  it("trusts the daemon receipt for remote uploads and rejects forged paths and changed bytes", async () => {
+    const paseoHome = makePaseoHome();
+    const uploads = new FileUploadStore({ paseoHome });
+    const file = (await uploadNamed(uploads, "notes.txt"))!;
+    await expect(readAdmittedUpload(paseoHome, file)).resolves.toEqual(Buffer.from("hello world"));
+    const other = (await uploadNamed(uploads, "notes.txt"))!;
+    await expect(readAdmittedUpload(paseoHome, { ...file, path: other.path })).rejects.toThrow(
+      "matching completed upload",
+    );
+    await expect(readAdmittedUpload(paseoHome, { ...file, mimeType: "image/png" })).rejects.toThrow(
+      "matching completed upload",
+    );
+    writeFileSync(file.path, "hello WORD!");
+    await expect(readAdmittedUpload(paseoHome, file)).rejects.toThrow("matching completed upload");
+    if (process.platform !== "win32") {
+      rmSync(file.path);
+      symlinkSync(other.path, file.path);
+      await expect(readAdmittedUpload(paseoHome, file)).rejects.toThrow(
+        "matching completed upload",
+      );
+    }
+  });
+
+  it("rejects an in-progress upload even if its expected bytes are already on disk", async () => {
+    const paseoHome = makePaseoHome();
+    const uploads = new FileUploadStore({ paseoHome });
+    uploads.beginUpload({
+      type: "file.upload.request",
+      requestId: "in-progress",
+      fileName: "notes.txt",
+      mimeType: "text/plain",
+      size: 3,
+      modifiedAt: "2026-05-02T00:00:00.000Z",
+    });
+    await uploads.receiveFrame(uploadBegins("in-progress"));
+    await uploads.receiveFrame(uploadChunk("in-progress", "abc"));
+    const path = uploadedPath(paseoHome, "notes.txt");
+    await expect(
+      readAdmittedUpload(paseoHome, {
+        type: "uploaded_file",
+        id: basename(dirname(path)),
+        fileName: "notes.txt",
+        mimeType: "text/plain",
+        size: 3,
+        path,
+      }),
+    ).rejects.toThrow("matching completed upload");
+    await uploads.receiveFrame(uploadEnds("in-progress"));
   });
 
   it("keeps the original file name for non-ASCII and punctuated names", async () => {
