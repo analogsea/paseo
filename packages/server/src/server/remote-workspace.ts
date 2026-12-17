@@ -11,7 +11,7 @@ export function isRemoteWorkspacePath(paseoHome: string, path: string): boolean 
   return !isAbsolute(child) && child !== ".." && !child.startsWith(`..${sep}`);
 }
 
-export function readCodexExecutionTargets(paseoHome: string) {
+function readCodexExecutionTargets(paseoHome: string) {
   return (
     readPersistedConfig(paseoHome, { defaultsIfMissing: true }).daemon?.codexExecutionTargets ?? {}
   );

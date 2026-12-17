@@ -286,17 +286,31 @@ test("password-protected config reload preserves startup auth and session constr
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
     const configPath = path.join(home, "config.json");
-    await writeFile(configPath, JSON.stringify({ daemon: { browserTools: { enabled: true } } }));
+    expect(client.getLastServerInfoMessage()?.features?.codexExecutionTargets).toEqual([]);
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        daemon: {
+          browserTools: { enabled: true },
+          codexExecutionTargets: { fixture: { url: "ws://127.0.0.1:18080" } },
+        },
+      }),
+    );
     const { result: reloaded, blockingMs } = await measureMainThreadWork(
       "daemon config reload main-thread work",
       () => client.reloadDaemonConfig(),
     );
     expect(reloaded.appliedPaths).toContain("daemon.browserTools.enabled");
+    expect(reloaded.appliedPaths).toContain("daemon.codexExecutionTargets");
+    expect(reloaded.restartRequiredPaths).not.toContain("daemon.codexExecutionTargets.fixture");
     expect(blockingMs).toBeLessThan(50);
     expect((await client.getDaemonConfig()).config.browserTools.enabled).toBe(true);
     // A new physical session uses ready daemon state; corrupt config is reported only by an explicit read.
     await writeFile(configPath, "invalid JSON");
     await replacement.connect();
+    expect(replacement.getLastServerInfoMessage()?.features?.codexExecutionTargets).toEqual([
+      "fixture",
+    ]);
     await replacement.fetchAgents({ subscribe: {} });
     await expect(replacement.reloadDaemonConfig()).rejects.toThrow("Invalid JSON");
   } finally {

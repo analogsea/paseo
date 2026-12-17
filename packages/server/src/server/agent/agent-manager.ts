@@ -708,7 +708,7 @@ export interface CreateAgentOptions {
 }
 
 export interface AgentManagerOptions {
-  resolveCodexRemote?: (workspaceId: string) => Promise<AgentLaunchContext["codexRemote"]>;
+  resolveWorkspaceExecution?: (workspaceId: string) => Promise<AgentLaunchContext["codexRemote"]>;
   resolveWorkspaceProjectId?: (workspaceId: string) => Promise<string | undefined>;
   resolveCursorSkillRoots?: (target: CursorSkillTarget) => Promise<CursorSkillRoot[]>;
   pluginLifecycle?: PluginLifecycle;
@@ -1545,7 +1545,7 @@ export class AgentManager {
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
   private voiceToolsEnabled = false;
   private readonly paseoToolPolicies = new Map<string, ProviderPaseoToolsPolicy | undefined>();
-  private readonly resolveCodexRemote: AgentManagerOptions["resolveCodexRemote"];
+  private readonly resolveWorkspaceExecution: AgentManagerOptions["resolveWorkspaceExecution"];
   private readonly resolveWorkspaceProjectId: AgentManagerOptions["resolveWorkspaceProjectId"];
   private readonly resolvePaseoToolPolicy: (
     provider: AgentProvider,
@@ -1644,7 +1644,7 @@ export class AgentManager {
     this.onAgentAttention = options?.onAgentAttention;
     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
     this.configurePaseoTools(options);
-    this.resolveCodexRemote = options.resolveCodexRemote;
+    this.resolveWorkspaceExecution = options.resolveWorkspaceExecution;
     this.resolveWorkspaceProjectId = options.resolveWorkspaceProjectId;
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
@@ -2903,7 +2903,7 @@ export class AgentManager {
   private async prepareAgentCreation(config: AgentSessionConfig, options: CreateAgentOptions) {
     config = this.withConvertedOptions(config);
     const remoteExecution = options.workspaceId
-      ? await this.resolveCodexRemote?.(options.workspaceId)
+      ? await this.resolveWorkspaceExecution?.(options.workspaceId)
       : undefined;
     if (remoteExecution && config.provider !== "codex") {
       throw new Error("Remote execution workspaces require Codex.");
@@ -3197,7 +3197,9 @@ export class AgentManager {
     resumeOptions?: AgentResumeSessionOptions,
   ): Promise<{ purpose: AgentResumePurpose; prepared: PreparedSessionConfig }> {
     const workspaceId = resolveResumeWorkspaceId({ options, record });
-    const remoteExecution = workspaceId ? await this.resolveCodexRemote?.(workspaceId) : undefined;
+    const remoteExecution = workspaceId
+      ? await this.resolveWorkspaceExecution?.(workspaceId)
+      : undefined;
     const supportsOfflineHistory = client.capabilities.supportsOfflineHistory === true;
     let purpose: AgentResumePurpose;
     if (supportsOfflineHistory && resumeOptions?.purpose === "history") {
@@ -3710,7 +3712,7 @@ export class AgentManager {
   }
 
   private async requireLocalProviderSwitch(workspaceId: string | undefined): Promise<void> {
-    if (workspaceId && (await this.resolveCodexRemote?.(workspaceId))) {
+    if (workspaceId && (await this.resolveWorkspaceExecution?.(workspaceId))) {
       throw new Error("Remote execution workspaces require Codex.");
     }
   }
@@ -3988,7 +3990,7 @@ export class AgentManager {
       {
         env: existing.launchEnv,
         remoteExecution: Boolean(
-          existing.workspaceId && (await this.resolveCodexRemote?.(existing.workspaceId)),
+          existing.workspaceId && (await this.resolveWorkspaceExecution?.(existing.workspaceId)),
         ),
       },
     );
@@ -10402,7 +10404,7 @@ export class AgentManager {
   ): Promise<AgentLaunchContext | undefined> {
     const workspaceId = opening?.workspaceId;
     if (!workspaceId) return undefined;
-    const codexRemote = await this.resolveCodexRemote?.(workspaceId);
+    const codexRemote = await this.resolveWorkspaceExecution?.(workspaceId);
     if (!codexRemote) return undefined;
     if (provider !== "codex") throw new Error("Remote execution workspaces require Codex.");
     if (env && Object.keys(env).length) {

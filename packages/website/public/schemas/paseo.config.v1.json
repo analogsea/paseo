@@ -114,6 +114,24 @@
           },
           "additionalProperties": {}
         },
+        "codexExecutionTargets": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri"
+              }
+            },
+            "required": ["url"],
+            "additionalProperties": false
+          }
+        },
         "browserTools": {
           "type": "object",
           "properties": {

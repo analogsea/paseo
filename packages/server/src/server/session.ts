@@ -2974,7 +2974,8 @@ export class Session {
         return;
       }
       try {
-        await this.assertRemoteWorkspaceOperation(msg);
+        const remoteGuard = this.guardRemoteWorkspaceOperation(msg);
+        if (remoteGuard) await remoteGuard;
         await this.dispatchInboundMessage(msg, source);
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
@@ -3223,7 +3224,7 @@ export class Session {
     return this.connectedHostSession?.dispatch(msg) ?? this.tunnelSession?.dispatch(msg);
   }
 
-  private async assertRemoteWorkspaceOperation(msg: SessionInboundMessage): Promise<void> {
+  private guardRemoteWorkspaceOperation(msg: SessionInboundMessage): Promise<void> | undefined {
     // These RPCs operate on the controller. Workspace/agent IDs and legacy
     // local path requests are both checked before they reach a host service.
     const usesLocalHost =
@@ -3236,7 +3237,11 @@ export class Session {
     if (!usesLocalHost) return;
 
     const request = msg as Record<string, unknown>;
-    for (const scope of [request, request.scope, request.callerContext]) {
+    return this.assertLocalOperationScopes([request, request.scope, request.callerContext]);
+  }
+
+  private async assertLocalOperationScopes(scopes: unknown[]): Promise<void> {
+    for (const scope of scopes) {
       await this.assertLocalOperationScope(scope);
     }
   }

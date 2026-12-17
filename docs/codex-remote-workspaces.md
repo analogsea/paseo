@@ -28,7 +28,8 @@ Set named targets in the daemon's `config.json`:
 }
 ```
 
-Reconnect clients after changing the target list. Use the controller's existing
+Reload the daemon's configuration and reconnect clients after changing the
+target list. Use the controller's existing
 Codex account. Remote chats require that the controller has no
 `environments.toml` override, enabled controller MCP server, or literal
 `shell_environment_policy.set` values. Codex loads its effective settings,

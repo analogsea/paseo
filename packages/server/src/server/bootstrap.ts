@@ -1142,7 +1142,7 @@ async function assemblePaseoDaemon({
   });
   const remoteWorkspace = resolveRemoteWorkspace(config.paseoHome);
   const agentManager = new AgentManager({
-    resolveCodexRemote: async (workspaceId) =>
+    resolveWorkspaceExecution: async (workspaceId) =>
       remoteWorkspace(await workspaceRegistry.get(workspaceId)),
     resolveWorkspaceProjectId: async (workspaceId) =>
       (await workspaceRegistry?.get(workspaceId))?.projectId,
