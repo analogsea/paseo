@@ -5,6 +5,7 @@ Read the entries relevant to your task before non-trivial work. Fork notes live 
 - [agent-testing.md](agent-testing.md): Ad hoc app testing by agents: Android deep links and their state, reading dumps, desktop and daemon isolation
 - [DEV_UPSTREAM_SUPERSESSION.md](DEV_UPSTREAM_SUPERSESSION.md): Frozen rebase inputs, commit inventory, supersession ledger and retained fork behavior
 - [upstream/rebase-dev.md](upstream/rebase-dev.md): Fork `rebase-dev` workflow: replay rules, rerere resolutions, fixups and deletions
+- [December 2026 rebase and 0.45.0 release postmortem](2026-12-14-rebase-postmortem.md)
 - [platform-gating.md](platform-gating.md): Platform gates (`isWeb`, `isNative`, Electron, compact layout), Metro platform file extensions and hover on native
 - [writing-docs.md](writing-docs.md): How to write and place docs: integrate, one fact per doc, layers, voice
 - [terminal-worker.md](terminal-worker.md): Terminal worker process: terminals that survive daemon restarts, crashes and upgrades
