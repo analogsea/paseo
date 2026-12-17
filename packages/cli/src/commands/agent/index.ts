@@ -12,6 +12,7 @@ import { createSubagentsCommand } from "./subagents.js";
 import { Command } from "commander";
 import { addAckOptions, runAckCommand } from "./ack.js";
 import { runModeCommand } from "./mode.js";
+import { runAgentArchives, runAgentUnarchive } from "./archives.js";
 import { addArchiveOptions, runArchiveCommand } from "./archive.js";
 import { addDeleteOptions, runDeleteCommand } from "./delete.js";
 import { addLsOptions, runLsCommand } from "./ls.js";
@@ -165,6 +166,26 @@ export function createAgentCommand(): Command {
   addJsonAndDaemonHostOptions(addArchiveOptions(agent.command("archive"))).action(
     withOutput(runArchiveCommand),
   );
+
+  addJsonAndDaemonHostOptions(
+    agent
+      .command("archives")
+      .description("Search archived agents")
+      .option("--workspace <id>", "Restrict search to an exact workspace id")
+      .option("--query <text>", "Search archived agents by title and workspace")
+      .option("--background", "Include background workspace agents")
+      .option("--limit <n>", "Page size (1-200; default: 50)")
+      .option("--cursor <cursor>", "Continue with the same host and filters")
+      .allowExcessArguments(false),
+  ).action(withOutput(runAgentArchives));
+
+  addJsonAndDaemonHostOptions(
+    agent
+      .command("unarchive")
+      .description("Unarchive one agent in an active workspace")
+      .argument("<id>", "Exact archived agent ID")
+      .allowExcessArguments(false),
+  ).action(withOutput(runAgentUnarchive));
 
   addJsonAndDaemonHostOptions(addReloadOptions(agent.command("reload"))).action(
     withOutput(runReloadCommand),

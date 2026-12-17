@@ -35,6 +35,8 @@ export interface ConnectOptions {
   timeout?: number;
   instance?: DaemonInstance;
   preferLocalCredential?: boolean;
+  /** False when connecting to extra endpoints that the process password does not authorize. */
+  useEnvironmentPassword?: boolean;
 }
 export function resolveClientPaseoHome(
   target: DaemonTarget,
@@ -216,9 +218,12 @@ export function resolveDaemonTarget(host: string): TransportTarget {
   };
 }
 
-export function resolveDaemonPassword(host: string): string | undefined {
+export function resolveDaemonPassword(
+  host: string,
+  options?: Pick<ConnectOptions, "useEnvironmentPassword">,
+): string | undefined {
   const fromUri = parseHostTarget(host).password;
-  if (fromUri) return fromUri;
+  if (fromUri || options?.useEnvironmentPassword === false) return fromUri || undefined;
   const fromEnv = process.env.PASEO_PASSWORD;
   return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
 }
@@ -226,15 +231,15 @@ export function resolveDaemonPassword(host: string): string | undefined {
 export function resolveDaemonCredential(
   host: string,
   home: string,
-  options?: { preferLocalCredential?: boolean },
+  options?: Pick<ConnectOptions, "preferLocalCredential" | "useEnvironmentPassword">,
 ): { kind: "password"; password: string } | { kind: "localCredential"; token: string } | null {
   if (options?.preferLocalCredential) {
     const token = readLocalCredentialForTarget(home, host);
     if (token) return { kind: "localCredential", token };
-    const password = resolveDaemonPassword(host);
+    const password = resolveDaemonPassword(host, options);
     return password ? { kind: "password", password } : null;
   }
-  const password = resolveDaemonPassword(host);
+  const password = resolveDaemonPassword(host, options);
   if (password) return { kind: "password", password };
   const token = readLocalCredentialForTarget(home, host);
   return token ? { kind: "localCredential", token } : null;
@@ -280,10 +285,8 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
           })
         ).listen;
   const home = resolveClientPaseoHome(options.target);
-  const password = resolveDaemonPassword(host);
-  const credential = resolveDaemonCredential(host, home, {
-    preferLocalCredential: options.preferLocalCredential,
-  });
+  const password = resolveDaemonPassword(host, options);
+  const credential = resolveDaemonCredential(host, home, options);
   const effectivePassword =
     password ?? (credential?.kind === "password" ? credential.password : undefined);
   const client = createLeanHostClient(host, {

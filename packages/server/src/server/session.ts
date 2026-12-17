@@ -6949,31 +6949,9 @@ export class Session {
     this.sessionLogger.info({ agentId }, `Refreshing agent ${agentId} from persistence`);
 
     try {
-      await this.restoreOwningWorkspaceForLegacyAgentRefresh(agentId);
-      // Runtime replacement is serialized, but the reply also reconciles provider history.
-      // Share the whole reload and reconciliation across connections, including failures.
-      const refreshes =
-        pendingAgentRefreshes.get(this.agentManager) ??
-        new Map<
-          string,
-          Promise<{
-            snapshot: ManagedAgent;
-            reconciled: Awaited<ReturnType<AgentManager["reconcileProviderHistory"]>> | null;
-          }>
-        >();
-      pendingAgentRefreshes.set(this.agentManager, refreshes);
-      let refresh = refreshes.get(agentId);
-      if (!refresh) {
-        const started = this.refreshAgentFromPersistence(agentId);
-        refresh = started;
-        refreshes.set(agentId, started);
-        void started
-          .catch(() => undefined)
-          .finally(() => {
-            if (refreshes.get(agentId) === started) refreshes.delete(agentId);
-          });
-      }
-      const { snapshot, reconciled } = await refresh;
+      const { snapshot, reconciled } = msg.archivedOnly
+        ? await this.refreshAgentFromPersistence(agentId, { archivedOnly: true })
+        : await this.refreshAgent(agentId);
       await this.agentUpdates.forwardLiveAgent(this.agentManager.getAgent(agentId) ?? snapshot);
       const timelineSize = (await this.agentManager.getTimeline(agentId)).length;
       if (requestId) {
@@ -7014,17 +6992,52 @@ export class Session {
     }
   }
 
-  private async refreshAgentFromPersistence(agentId: string): Promise<{
+  private async refreshAgent(agentId: string) {
+    await this.restoreOwningWorkspaceForLegacyAgentRefresh(agentId);
+    // Runtime replacement is serialized, but the reply also reconciles provider history.
+    // Share the whole reload and reconciliation across connections, including failures.
+    const refreshes =
+      pendingAgentRefreshes.get(this.agentManager) ??
+      new Map<
+        string,
+        Promise<{
+          snapshot: ManagedAgent;
+          reconciled: Awaited<ReturnType<AgentManager["reconcileProviderHistory"]>> | null;
+        }>
+      >();
+    pendingAgentRefreshes.set(this.agentManager, refreshes);
+    let refresh = refreshes.get(agentId);
+    if (!refresh) {
+      const started = this.refreshAgentFromPersistence(agentId);
+      refresh = started;
+      refreshes.set(agentId, started);
+      void started
+        .catch(() => undefined)
+        .finally(() => {
+          if (refreshes.get(agentId) === started) refreshes.delete(agentId);
+        });
+    }
+    return refresh;
+  }
+
+  private async refreshAgentFromPersistence(
+    agentId: string,
+    options?: { archivedOnly: true },
+  ): Promise<{
     snapshot: ManagedAgent;
     reconciled: Awaited<ReturnType<AgentManager["reconcileProviderHistory"]>> | null;
   }> {
-    await unarchiveAgentState(this.agentStorage, this.agentManager, agentId);
+    if (options?.archivedOnly) await this.assertRemoteClientCapability(agentId);
+    const unarchived = await unarchiveAgentState(this.agentStorage, this.agentManager, agentId);
+    if (options?.archivedOnly && !unarchived) {
+      throw new Error(`Agent is missing or no longer archived: ${agentId}`);
+    }
     // Without stored history, loading the agent imports the provider's; with it, Reload agent
     // keeps the history and brings in what the provider added.
     const historyPresent = await this.agentManager.hasStoredHistory(agentId);
     let snapshot: ManagedAgent;
     const existing = this.agentManager.getAgent(agentId);
-    if (existing) {
+    if (existing && !options?.archivedOnly) {
       await this.interruptAgentIfRunning(agentId);
       snapshot = await this.agentManager.reloadAgentSession(agentId, undefined, {
         rehydrateFromDisk: true,
@@ -7044,7 +7057,8 @@ export class Session {
       // Share the loader's per-agent in-flight operation with timeline fetches.
       // Unarchiving publishes the record before provider resume finishes, so
       // the agent pane can otherwise race this request and resume it twice.
-      snapshot = await ensureAgentLoaded(agentId, {
+      const loadAgent = options?.archivedOnly ? ensureUnarchivedAgentLoaded : ensureAgentLoaded;
+      snapshot = await loadAgent(agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
         logger: this.sessionLogger,

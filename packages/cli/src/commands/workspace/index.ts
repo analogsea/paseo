@@ -1,6 +1,8 @@
 import { Command, Option } from "commander";
+import { runWorkspaceReadCommand, runUndoArchiveCommand } from "./archive-actions.js";
+import { runWorkspaceArchives } from "./archives.js";
 import { withOutput } from "../../output/index.js";
-import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
+import { addJsonAndDaemonHostOptions, collectMultiple } from "../../utils/command-options.js";
 import { runArchiveCommand } from "./archive.js";
 import { runCreateCommand } from "./create.js";
 import { runInspectCommand } from "./inspect.js";
@@ -121,6 +123,60 @@ export function createWorkspaceCommand(): Command {
       )
       .argument("<workspace-id>", "Workspace id"),
   ).action(withOutput(runArchiveCommand));
+
+  addJsonAndDaemonHostOptions(
+    workspace
+      .command("archives")
+      .description("Search archived workspaces on selected hosts")
+      .option("--query <text>", "Match workspace, project, branch, or agent title")
+      .option("--background", "Include background workspaces")
+      .option("--limit <n>", "Limit per host (1-200; default: 50)")
+      .option("--cursor <cursor>", "Continue one host using its next cursor")
+      .option(
+        "--also-host <endpoint>",
+        "Search an additional explicit daemon endpoint (repeatable)",
+        collectMultiple,
+        [],
+      )
+      .allowExcessArguments(false),
+  ).action(withOutput(runWorkspaceArchives));
+
+  for (const [name, description, read] of [
+    ["mark-read", "Clear workspace attention", true],
+    ["mark-unread", "Mark a workspace unread", false],
+  ] as const) {
+    addJsonAndDaemonHostOptions(
+      workspace
+        .command(name)
+        .description(description)
+        .argument("<workspace-id>", "Exact workspace id")
+        .allowExcessArguments(false),
+    ).action(
+      withOutput(
+        (
+          workspaceId: string,
+          options: Parameters<typeof runWorkspaceReadCommand>[1],
+          _command: Command,
+        ) => runWorkspaceReadCommand(workspaceId, options, read),
+      ),
+    );
+  }
+
+  addJsonAndDaemonHostOptions(
+    workspace
+      .command("undo-archive")
+      .description("Undo a workspace's latest archive and restore the agents it archived")
+      .argument("<workspace-id>", "Exact workspace id")
+      .allowExcessArguments(false),
+  ).action(
+    withOutput(
+      (
+        workspaceId: string,
+        options: Parameters<typeof runUndoArchiveCommand>[1],
+        _command: Command,
+      ) => runUndoArchiveCommand(workspaceId, options),
+    ),
+  );
 
   workspace.addCommand(createWorkspaceLabelCommand());
   addJsonAndDaemonHostOptions(

@@ -6313,6 +6313,55 @@ test("WebSocket transport throws DAEMON_CONNECTION_LOST when closing or draining
   expect((drainFailure as DaemonConnectionError).message).toBe("WebSocket closed while draining");
 });
 
+test.each([false, true])(
+  "refresh negotiates the archived-only guard (host supports it: %s)",
+  async (supported) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: supported ? { agentRefreshArchivedOnly: true } : {} });
+    await connected;
+
+    if (!supported) {
+      await expect(
+        client.refreshAgent("agent-1", "guarded", { archivedOnly: true }),
+      ).rejects.toThrow("Update the host to unarchive an agent safely");
+      expect(mock.sent).toHaveLength(0);
+    }
+
+    const result = client.refreshAgent(
+      "agent-1",
+      "refresh",
+      supported ? { archivedOnly: true } : undefined,
+    );
+    expect(parseSentFrame(mock.sent[0])).toEqual({
+      type: "refresh_agent_request",
+      requestId: "refresh",
+      agentId: "agent-1",
+      ...(supported ? { archivedOnly: true } : {}),
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "status",
+        payload: {
+          status: "agent_refreshed",
+          requestId: "refresh",
+          agentId: "agent-1",
+          timelineSize: 0,
+        },
+      }),
+    );
+    await expect(result).resolves.toMatchObject({ agentId: "agent-1", timelineSize: 0 });
+  },
+);
+
 test("marks a workspace unread through the dotted RPC", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

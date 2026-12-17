@@ -2471,6 +2471,8 @@ export const ImportAgentRequestMessageSchema = z.object({
 
 export const RefreshAgentRequestMessageSchema = z.object({
   type: z.literal("refresh_agent_request"),
+  // A client must check server_info.features.agentRefreshArchivedOnly before sending this.
+  archivedOnly: z.literal(true).optional(),
   agentId: z.string(),
   requestId: z.string(),
 });
@@ -4984,6 +4986,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceRecovery: z.boolean().optional(),
         // COMPAT(workspaceArchiveUndo): added in v0.15.3, remove gate after 2027-05-06.
         workspaceArchiveUndo: z.boolean().optional(),
+        // COMPAT(agentRefreshArchivedOnly): remove the gate when all supported daemons honor archivedOnly.
+        agentRefreshArchivedOnly: z.boolean().optional(),
         // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
         workspaceArchiveList: z.boolean().optional(),
         // COMPAT(archiveHeads): added in v0.21.3, remove gate after 2027-06-13.
