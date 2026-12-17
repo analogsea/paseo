@@ -2,11 +2,17 @@ import { Argument, Command } from "commander";
 import { resolveCliVersion } from "../version.js";
 
 const topics = {
-  files: `Files: file ls/cat/write/create/rename/duplicate/rm/download/suggest select a host
+  files: `Files: file ls/cat/write/watch/create/rename/duplicate/rm/download/suggest select a host
 root with --workspace or --cwd. rename stays in the parent; duplicate chooses its
 new name on the host. write --input <local-file|-> overwrites with concurrent-edit
-detection; rm acts directly. cat --json returns base64 bytes; download saves to a
-new local file. upload sends to the host attachment store and returns its path.
+detection; pass --expected-revision with the revision from the earlier cat --json
+to protect that edit. watch returns the next changed version or times out.
+cat --json returns base64 bytes; download creates a private local file. upload
+sends to the host attachment store and returns its path.
+forge search --json returns issue and PR items; save one JSON item and use
+send or run --attach forge-item:<json-file> to attach it.
+review add/edit/list/discard/send uses an explicit local --draft file. Run
+review add --help for diff selection and review send --help for delivery.
 Managed terminal create uses the caller's workspace and directory after shell cd.
 Pass --cwd "$PWD" to request the shell directory.\n`,
   profiles: `Profiles: profile add <JSON> requires name/provider and generates an ID unless supplied.

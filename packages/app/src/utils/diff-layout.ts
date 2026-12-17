@@ -1,3 +1,4 @@
+import { numberDiffHunk } from "@getpaseo/protocol/review-context";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import type { DiffLine } from "@/git/use-diff-query";
 
@@ -118,36 +119,14 @@ function toReviewTarget(cell: NumberedDiffCell): ReviewableDiffTarget {
   };
 }
 
-function getHunkHeader(hunk: ParsedDiffFile["hunks"][number]): string {
-  const headerLine = hunk.lines.find((line) => line.type === "header");
-  return headerLine?.content ?? "@@";
-}
-
 export function buildNumberedDiffHunks(file: ParsedDiffFile): NumberedDiffHunk[] {
   const numberedHunks: NumberedDiffHunk[] = [];
   for (const [hunkIndex, hunk] of file.hunks.entries()) {
-    let oldLineNo = hunk.oldStart;
-    let newLineNo = hunk.newStart;
-    const hunkHeader = getHunkHeader(hunk);
+    const { hunkHeader, lines: numbered } = numberDiffHunk(hunk);
     const lines: NumberedDiffLine[] = [];
 
-    for (const [lineIndex, line] of hunk.lines.entries()) {
-      let oldLineNumber: number | null = null;
-      let newLineNumber: number | null = null;
-
-      if (line.type === "remove") {
-        oldLineNumber = oldLineNo;
-        oldLineNo += 1;
-      } else if (line.type === "add") {
-        newLineNumber = newLineNo;
-        newLineNo += 1;
-      } else if (line.type === "context") {
-        oldLineNumber = oldLineNo;
-        newLineNumber = newLineNo;
-        oldLineNo += 1;
-        newLineNo += 1;
-      }
-
+    for (const [lineIndex, entry] of numbered.entries()) {
+      const { line, oldLineNumber, newLineNumber } = entry;
       const oldCell = buildNumberedCell({
         filePath: file.path,
         hunkHeader,

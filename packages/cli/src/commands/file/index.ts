@@ -23,10 +23,12 @@ export function createFileCommand(): Command {
   }
   action("ls [path]", "List a host directory (default: workspace root)");
   action("cat <path>", "Read a host file; structured output contains base64 bytes");
-  action(
-    "write <path>",
-    "Overwrite an existing host file, with concurrent-edit detection",
-  ).requiredOption("--input <file>", "Local input file, or - for stdin");
+  action("write <path>", "Overwrite an existing host file, with concurrent-edit detection")
+    .requiredOption("--input <file>", "Local input file, or - for stdin")
+    .option("--expected-revision <revision>", "Require the revision returned by file cat --json");
+  action("watch <path>", "Wait for the next change to a host file")
+    .option("--once", "Return after the next change (default)")
+    .addOption(new Option("--timeout <ms>", "Maximum wait in milliseconds").default("30000"));
   action("create <path>", "Create an empty file or directory").addOption(
     new Option("--kind <kind>", "Entry kind").choices(["file", "directory"]).default("file"),
   );
@@ -37,7 +39,7 @@ export function createFileCommand(): Command {
     "upload <local-file>",
     "Upload a local file to the host attachment store; returns its stored path",
   );
-  action("download <path> <local-file>", "Save host file bytes to a new local file");
+  action("download <path> <local-file>", "Save host file bytes to a new private local file");
   action("suggest <query>", "Suggest host files and directories within the selected root");
   return file;
 }

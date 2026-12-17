@@ -52,7 +52,7 @@ export function addRunOptions(cmd: Command, { fork = false }: { fork?: boolean }
       .argument("[prompt]", "The task/prompt for the agent")
       .option(
         "--attach <kind:value>",
-        "Attach text:<text>, file:<local-path>, github-issue:<url>, or github-pr:<url> (repeatable)",
+        "Attach text:<text>, file:<local-path>, github-issue:<url>, github-pr:<url>, or forge-item:<json-file> (repeatable)",
         collectAttachment,
         [],
       )

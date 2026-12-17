@@ -1,14 +1,19 @@
-import { readFile, writeFile } from "node:fs/promises";
+import type { FileVersion } from "@getpaseo/protocol/messages";
+import { readFile } from "node:fs/promises";
 import { basename, posix } from "node:path";
 import { lookup } from "mime-types";
 import type { CommandOptions, OutputSchema, SingleResult } from "../../output/index.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { requireFeature, resolveCheckoutCwd } from "../git/run.js";
 
+import { writePrivateFile } from "../../utils/private-file.js";
+
 export interface FileOptions extends CommandOptions {
   workspace?: string;
   cwd?: string;
   input?: string;
+  expectedRevision?: string;
+  timeout?: string;
   kind?: "file" | "directory";
 }
 type FileOutput = Record<string, unknown>;
@@ -30,7 +35,7 @@ const schema: OutputSchema<FileOutput> = {
     return JSON.stringify(data, null, 2);
   },
 };
-async function inputBytes(input: string): Promise<Buffer> {
+export async function inputBytes(input: string): Promise<Buffer> {
   if (input !== "-") return readFile(input);
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
@@ -61,9 +66,14 @@ export async function runFileCommand(
         };
         break;
       }
+      case "watch":
+        payload = await watchFile(client, cwd, path, options.timeout);
+        break;
       case "download": {
         const file = await client.readFile(cwd, path);
-        await writeFile(args[1]!, file.bytes, { flag: "wx" });
+        if (file.bytes.byteLength !== file.size)
+          throw { code: "FILE_OPERATION_FAILED", message: "File download was incomplete" };
+        await writePrivateFile(args[1]!, file.bytes);
         payload = { localPath: args[1], size: file.bytes.byteLength };
         break;
       }
@@ -107,18 +117,27 @@ export async function runFileCommand(
       default:
         throw new Error("Unknown file operation: " + operation);
     }
-    const data = { ...payload, cwd, operation } as FileOutput;
-    if (data.path === undefined) data.path = path;
-    if (data.error || data.success === false)
-      throw {
-        code: "FILE_OPERATION_FAILED",
-        message: String(data.error ?? "File operation failed"),
-        details: data,
-      };
-    return { type: "single", data, schema };
+    return fileResult(payload, operation, cwd, path);
   } finally {
     await client.close().catch(() => undefined);
   }
+}
+
+function fileResult(
+  payload: object,
+  operation: string,
+  cwd: string,
+  path: string,
+): SingleResult<FileOutput> {
+  const data = { ...payload, cwd, operation } as FileOutput;
+  if (data.path === undefined) data.path = path;
+  if (data.error || data.success === false)
+    throw {
+      code: "FILE_OPERATION_FAILED",
+      message: String(data.error ?? "File operation failed"),
+      details: data,
+    };
+  return { type: "single", data, schema };
 }
 
 async function overwriteFile(
@@ -130,14 +149,18 @@ async function overwriteFile(
   requireFeature(client, "fileByteWrites");
   if (!options.input) throw { code: "INVALID_OPTIONS", message: "Pass --input <file|->" };
   const bytes = await inputBytes(options.input);
-  const before = await client.readFile(cwd, path);
+  if (options.expectedRevision !== undefined && !options.expectedRevision.trim())
+    throw { code: "INVALID_OPTIONS", message: "--expected-revision must be nonempty" };
+  const before =
+    options.expectedRevision === undefined ? await client.readFile(cwd, path) : undefined;
   const result = await client.writeFile({
     cwd,
     path,
     content: bytes.toString("base64"),
     contentEncoding: "base64",
-    expectedModifiedAt: before.modifiedAt,
-    expectedRevision: before.revision,
+    // The existing wire field is required, but a supplied revision takes precedence.
+    expectedModifiedAt: before?.modifiedAt ?? "",
+    expectedRevision: options.expectedRevision ?? before?.revision,
   });
   if (result.status !== "written")
     throw {
@@ -145,8 +168,58 @@ async function overwriteFile(
       message:
         result.status === "error"
           ? result.error
-          : "File changed during write; read it again before retrying",
+          : "File changed since the selected revision; read it again before retrying",
       details: result,
     };
   return result;
+}
+
+async function watchFile(
+  client: Awaited<ReturnType<typeof connectToDaemon>>,
+  cwd: string,
+  path: string,
+  timeout = "30000",
+): Promise<object> {
+  const milliseconds = Number(timeout);
+  if (!Number.isSafeInteger(milliseconds) || milliseconds < 1 || milliseconds > 2_147_483_647)
+    throw {
+      code: "INVALID_OPTIONS",
+      message: "--timeout must be a positive duration in milliseconds",
+    };
+  requireFeature(client, "workspaceFileEditing");
+  const controller = new AbortController();
+  const timeoutFailure = {
+    code: "FILE_WATCH_TIMEOUT",
+    message: "No file change before the timeout",
+  };
+  let resolveUpdate!: (version: FileVersion) => void;
+  const update = new Promise<FileVersion>((resolve) => {
+    resolveUpdate = resolve;
+  });
+  const expired = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(timeoutFailure), { once: true });
+  });
+  const timer = setTimeout(() => controller.abort(), milliseconds);
+  let initial: string | undefined;
+  let pending: FileVersion | undefined;
+  const onUpdate = (version: FileVersion) => {
+    if (initial === undefined) pending = version;
+    else if (JSON.stringify(version) !== initial) resolveUpdate(version);
+  };
+  try {
+    const subscription = await Promise.race([
+      client.subscribeFile({ cwd, path, signal: controller.signal }, onUpdate),
+      expired,
+    ]);
+    try {
+      if (subscription.initial.status === "error") return subscription.initial;
+      initial = JSON.stringify(subscription.initial);
+      if (pending) onUpdate(pending);
+      return await Promise.race([update, expired]);
+    } finally {
+      await subscription.unsubscribe().catch(() => undefined);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 }
