@@ -49,6 +49,21 @@ export function requireFeature(
     throw { code: "DAEMON_UPDATE_REQUIRED", message: "Update the host to use " + feature };
   }
 }
+export async function resolveLocalGitWorkspaceCwd(
+  client: DaemonClient,
+  workspaceId: string,
+): Promise<string> {
+  const { resolveExistingRunWorkspace } = await import("../agent/run.js");
+  const workspace = await resolveExistingRunWorkspace(client, workspaceId);
+  if (workspace.execution) {
+    throw {
+      code: "REMOTE_WORKSPACE_UNSUPPORTED",
+      message: "Git operations are unavailable for remote execution workspaces",
+    };
+  }
+  return workspace.cwd;
+}
+
 export async function resolveCheckoutCwd(
   client: DaemonClient,
   options: GitOptions,
@@ -58,8 +73,7 @@ export async function resolveCheckoutCwd(
   const workspace =
     options.workspace ?? (!options.cwd ? process.env.PASEO_WORKSPACE_ID : undefined);
   if (workspace) {
-    const { resolveExistingRunWorkspace } = await import("../agent/run.js");
-    return (await resolveExistingRunWorkspace(client, workspace)).cwd;
+    return resolveLocalGitWorkspaceCwd(client, workspace);
   }
   if (options.cwd) return options.cwd;
   if (options.daemonTarget.kind === "endpoint")

@@ -149,6 +149,10 @@ paseo project create
 paseo project ls
 ```
 
+Find project directories from recent provider sessions with `paseo project discover`.
+Use `--provider claude` to search a single provider and `--json` to get its suggested root paths.
+To register one of the paths, pass it to `paseo project create`.
+
 Use the project ID from `paseo project ls` to rename, reset, or delete a project:
 
 ```bash
@@ -158,6 +162,14 @@ paseo project delete <project-id>
 ```
 
 `--reset` restores the name derived from the project directory. Deleting a project archives its active workspaces and removes the project from Paseo. It does not delete the project directory.
+
+Upload an image from the machine running the CLI or restore the automatic icon.
+Both operations preserve the project name.
+
+```bash
+paseo project icon <project-id> --file ./logo.png
+paseo project icon <project-id> --reset
+```
 
 For a local daemon, `paseo project create [path]` defaults to the current directory and resolves relative paths on the CLI machine. When you use the global `--host` option or `PASEO_HOST`, provide a path that the target daemon can access:
 
@@ -200,6 +212,24 @@ paseo workspace create \
 Returned `isolation` and `workspace.kind` describe its actual Git classification: an external
 linked worktree reports `worktree` even when registered with `local`. Classification does
 not establish Paseo ownership.
+
+To reuse a checkout you created in Git, list the repository's checkouts and pass the selected
+row's `path` to workspace creation. With `--host`, provide the repository and checkout paths
+as seen by that daemon.
+
+```bash
+paseo worktree ls --checkout --cwd /srv/repos/api --json
+paseo workspace create --isolation local --project <project-id> --path /srv/repos/api-feature
+```
+
+On an existing Paseo-owned worktree, use `git base` to read or update the persistent
+comparison branch. Pass a full local branch ref or remote-tracking ref to distinguish branches
+with the same name. A workspace terminal already supplies its workspace ID.
+
+```bash
+paseo git base --workspace <workspace-id>
+paseo git base --workspace <workspace-id> refs/remotes/origin/main
+```
 
 Add `--background` to hide a workspace from default discovery. Its agents and terminals keep
 ordinary history, persistence, hooks, and restart recovery. `--no-background` explicitly overrides

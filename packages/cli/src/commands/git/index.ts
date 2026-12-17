@@ -1,6 +1,7 @@
 import { Command, Option } from "commander";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
-import { withOutput } from "../../output/index.js";
+import { runBaseCommand } from "./base.js";
+import { type CommandOptions, withOutput } from "../../output/index.js";
 
 export function createGitCommand(): Command {
   const git = new Command("git").description("Manage Git through the selected host");
@@ -23,6 +24,18 @@ export function createGitCommand(): Command {
     return command;
   }
   action("status", "Show checkout status");
+  addJsonAndDaemonHostOptions(
+    git
+      .command("base")
+      .description("Show or set a Paseo worktree's persistent comparison branch")
+      .argument("[ref]", "Exact branch ref (refs/heads/... or refs/remotes/...)")
+      .option("--workspace <id>", "Target workspace ID (defaults to the workspace terminal)")
+      .allowExcessArguments(false),
+  ).action(
+    withOutput((ref: string | undefined, options: CommandOptions, _command: Command) =>
+      runBaseCommand(ref, options),
+    ),
+  );
   action("diff", "Show checkout or committed file diff")
     .addOption(
       new Option("--mode <mode>", "Comparison mode")

@@ -1,6 +1,8 @@
+import type { CheckoutWorktree } from "@getpaseo/protocol/messages";
 import type { Command } from "commander";
 import { basename } from "node:path";
 import { connectToDaemon } from "../../utils/client.js";
+import { requireFeature } from "../git/run.js";
 import { shortenHomePath } from "../../utils/paths.js";
 import { resolveRepositoryDirectory } from "./repository-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
@@ -29,11 +31,21 @@ export const worktreeLsSchema: OutputSchema<WorktreeListItem> = {
   ],
 };
 
+const checkoutSchema: OutputSchema<CheckoutWorktree> = {
+  idField: "path",
+  columns: [
+    { header: "PATH", field: "path", width: 52 },
+    { header: "BRANCH", field: (row) => row.branchName ?? "(detached)", width: 25 },
+    { header: "CURRENT", field: (row) => (row.containsCwd ? "yes" : ""), width: 8 },
+  ],
+};
+
 export type WorktreeLsResult = ListResult<WorktreeListItem>;
 
 export interface WorktreeLsOptions extends CommandOptions {
   host?: string;
   cwd?: string;
+  checkout?: boolean;
 }
 
 export async function runLsCommand(
@@ -49,8 +61,6 @@ export async function runLsCommand(
 
     // Get worktree list from daemon
     const response = await client.getPaseoWorktreeList({ cwd });
-
-    await client.close();
 
     if (response.error) {
       const error: CommandError = {
@@ -79,8 +89,6 @@ export async function runLsCommand(
       schema: worktreeLsSchema,
     };
   } catch (err) {
-    await client.close().catch(() => {});
-
     // Re-throw CommandError as-is
     if (err && typeof err === "object" && "code" in err) {
       throw err;
@@ -92,5 +100,25 @@ export async function runLsCommand(
       message: `Failed to list worktrees: ${message}`,
     };
     throw error;
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+export async function runCheckoutLsCommand(
+  options: WorktreeLsOptions,
+  _command: Command,
+): Promise<ListResult<CheckoutWorktree>> {
+  if (options.daemonTarget.kind === "endpoint" && !options.cwd?.trim()) {
+    throw { code: "MISSING_TARGET", message: "Pass --cwd for an explicit host" };
+  }
+  const cwd = resolveRepositoryDirectory(options);
+  const client = await connectToDaemon({ target: options.daemonTarget });
+  try {
+    // COMPAT(checkoutWorktreeList): added after v0.16.2, remove gate after 2027-11-19.
+    requireFeature(client, "checkoutWorktreeList");
+    return { type: "list", data: await client.listCheckoutWorktrees(cwd), schema: checkoutSchema };
+  } finally {
+    await client.close().catch(() => undefined);
   }
 }

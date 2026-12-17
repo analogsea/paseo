@@ -1,5 +1,6 @@
-import { chmod, readFile } from "node:fs/promises";
+import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { runProjectCli } from "../support/helpers/project-cli";
 import { expect, test as base, type Page } from "../support/fixtures";
 import { connectSeedClient, seedWorkspace } from "../support/helpers/seed-client";
 import {
@@ -65,6 +66,7 @@ const PNG_1X1 = Buffer.from([
 ]);
 
 interface ProjectsSettingsProject {
+  id: string;
   name: string;
   path: string;
 }
@@ -99,6 +101,7 @@ const test = base.extend<ProjectsSettingsFixtures>({
     });
 
     await provide({
+      id: workspace.projectId,
       name: workspace.projectDisplayName,
       path: workspace.repoPath,
     });
@@ -118,6 +121,7 @@ const test = base.extend<ProjectsSettingsFixtures>({
     });
 
     await provide({
+      id: workspace.projectId,
       name: workspace.projectDisplayName,
       path: workspace.repoPath,
     });
@@ -271,7 +275,7 @@ test.describe("Projects settings", () => {
   test("renames a project, reopens the saved edit sheet, and adds an icon", async ({
     page,
     editableProject,
-  }) => {
+  }, testInfo) => {
     await openProjects(page);
     await openProjectSettings(page, editableProject.name);
     await openProjectEditSheet(page);
@@ -295,6 +299,30 @@ test.describe("Projects settings", () => {
       });
       await saveProjectEdits(page);
       await expectProjectEditSaved(page);
+      await expectProjectTitle(page, "Renamed project");
+    });
+
+    await test.step("the CLI resets and sets the icon without renaming the project", async () => {
+      const cli = (args: string[]) =>
+        runProjectCli(["project", "icon", editableProject.id, ...args], {
+          cwd: editableProject.path,
+        });
+      const automatic = page.getByTestId("project-edit-use-automatic");
+      expect(await cli(["--reset"])).toEqual({ projectId: editableProject.id, mode: "automatic" });
+      await openProjectEditSheet(page);
+      await expect(automatic).toHaveCount(0);
+      await page.keyboard.press("Escape");
+
+      const file = testInfo.outputPath("custom.png");
+      await writeFile(file, PNG_1X1);
+      expect(await cli(["--file", file])).toEqual({
+        projectId: editableProject.id,
+        mode: "upload",
+      });
+      await openProjectEditSheet(page);
+      await expect(automatic).toBeVisible();
+      await expectProjectEditName(page, "Renamed project");
+      await page.keyboard.press("Escape");
       await expectProjectTitle(page, "Renamed project");
     });
   });

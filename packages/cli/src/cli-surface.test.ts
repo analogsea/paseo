@@ -356,6 +356,7 @@ describe("Git checkout commands", () => {
     const git = (await createCli()).commands.find((c) => c.name() === "git")!;
     expect(git.commands.map((c) => c.name())).toEqual([
       "status",
+      "base",
       "diff",
       "log",
       "commit",
@@ -424,6 +425,54 @@ describe("Git checkout commands", () => {
       cwd: "/remote/repo",
     });
   });
+  it("sets a comparison branch by workspace ID with no directory lookup", async () => {
+    const { runBaseCommand } = await import("./commands/git/base.js");
+    const baseRef = "refs/heads/release";
+    const workspaceId = "managed-worktree";
+    const client = {
+      getLastServerInfoMessage: () => ({ features: { workspaceBaseBranch: true } }),
+      setWorkspaceBaseBranch: vi.fn(async () => ({ baseRef })),
+      close: vi.fn(async () => {}),
+    };
+    const result = await runBaseCommand(
+      baseRef,
+      { workspace: workspaceId, daemonTarget: { kind: "endpoint", host: "controller" } },
+      async () => client as never,
+    );
+    expect(result.data).toEqual({ workspaceId, baseRef });
+    expect(client.setWorkspaceBaseBranch).toHaveBeenCalledExactlyOnceWith({ workspaceId, baseRef });
+    expect(client.close).toHaveBeenCalledOnce();
+  });
+
+  it("rejects remote execution workspaces before accessing the controller checkout", async () => {
+    const { runGitCommand } = await import("./commands/git/run.js");
+    const close = vi.fn(async () => {});
+    const getCheckoutStatus = vi.fn();
+    const connect = async () => ({
+      close,
+      getCheckoutStatus,
+      fetchWorkspaces: async () => ({
+        entries: [
+          {
+            id: "remote-workspace",
+            workspaceDirectory: "/controller/checkout",
+            execution: { targetId: "executor", cwd: "/executor/checkout" },
+          },
+        ],
+      }),
+    });
+    await expect(
+      runGitCommand(
+        "status",
+        [],
+        { workspace: "remote-workspace", daemonTarget: { kind: "endpoint", host: "controller" } },
+        connect as never,
+      ),
+    ).rejects.toMatchObject({ code: "REMOTE_WORKSPACE_UNSUPPORTED" });
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("reports embedded failure and closes without leaking the local cwd to remote hosts", async () => {
     const { runGitCommand } = await import("./commands/git/run.js");
     const close = vi.fn(async () => {});

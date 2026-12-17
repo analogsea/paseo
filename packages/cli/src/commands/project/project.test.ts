@@ -66,6 +66,8 @@ describe("project commands", () => {
     expect(createProjectCommand().commands.map((command) => command.name())).toEqual([
       "create",
       "ls",
+      "discover",
+      "icon",
       "rename",
       "delete",
       "config",
