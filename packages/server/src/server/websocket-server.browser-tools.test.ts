@@ -294,6 +294,7 @@ function createVoiceAssistantWebSocketServer(params: {
     }),
   };
   const daemonConfigStore = {
+    listCodexExecutionTargetIds: () => [],
     onApply: () => () => {},
     onChange: () => () => {},
   };

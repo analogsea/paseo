@@ -132,6 +132,7 @@ function createServer(
     ...agentManagerOverrides,
   };
   const daemonConfigStore = {
+    listCodexExecutionTargetIds: () => [],
     onApply: vi.fn(() => () => {}),
     onChange: vi.fn(() => () => {}),
     getReplyRules: vi.fn(() => []),

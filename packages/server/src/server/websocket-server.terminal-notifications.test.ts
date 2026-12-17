@@ -157,6 +157,7 @@ function createServer(
     })),
   };
   const daemonConfigStore = {
+    listCodexExecutionTargetIds: () => [],
     onApply: vi.fn(() => () => {}),
     onChange: vi.fn(() => () => {}),
   };
