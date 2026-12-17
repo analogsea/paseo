@@ -1,3 +1,4 @@
+import type { ProviderImageReference } from "@getpaseo/protocol/provider-images";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { onTestFinished } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -191,6 +192,10 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   ): Promise<AgentTimelineFetchResult> {
     return this.defer(() => this.inner.fetch(scope, options));
   }
+  findProviderImage(scope: TimelineScope, imageId: string): Promise<ProviderImageReference | null> {
+    return this.defer(() => this.inner.findProviderImage(scope, imageId));
+  }
+
   readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
     this.readRowsCalls += 1;
     return this.defer(() => this.inner.readRows(scope));

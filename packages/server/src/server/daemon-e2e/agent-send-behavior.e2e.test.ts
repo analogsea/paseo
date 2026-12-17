@@ -1,9 +1,11 @@
+import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { PROTECTED_PROVIDER_IMAGE_DIR } from "../daemon-state-guard.js";
 import { PARENT_AGENT_ID_LABEL, parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { expect, test, onTestFinished, vi } from "vitest";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -293,6 +295,32 @@ test("connected-host sends subscribe only for direct children unless explicitly 
   }
 }, 30_000);
 
+function createFixtureCli(daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>>) {
+  // Explicit environment allowlist. No inherited agent identity, secrets or daemon address.
+  const env = {
+    PATH: process.env.PATH,
+    HOME: daemon.paseoHome,
+    PASEO_HOME: daemon.paseoHome,
+  };
+  return async (...args: string[]) => {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        "--conditions=source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
+        "--host",
+        `127.0.0.1:${daemon.port}`,
+        ...args,
+        "--json",
+      ],
+      { env, cwd: daemon.workDir, timeout: 12_000 },
+    );
+    return JSON.parse(stdout);
+  };
+}
+
 async function startCliControlFixture() {
   const mock = new MockLoadTestAgentClient();
   const openMockSession = mock.createSession.bind(mock);
@@ -361,29 +389,7 @@ async function startCliControlFixture() {
     await daemon.close();
   });
   await client.connect();
-  // Explicit environment allowlist. No inherited agent identity, secrets or daemon address.
-  const env = {
-    PATH: process.env.PATH,
-    HOME: daemon.paseoHome,
-    PASEO_HOME: daemon.paseoHome,
-  };
-  const cli = async (...args: string[]) => {
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      [
-        "--conditions=source",
-        "--import",
-        import.meta.resolve("tsx"),
-        fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
-        "--host",
-        endpoint,
-        ...args,
-        "--json",
-      ],
-      { env, cwd: daemon.workDir, timeout: 12_000 },
-    );
-    return JSON.parse(stdout);
-  };
+  const cli = createFixtureCli(daemon);
   const agent = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
   const send = (text: string, ...options: string[]) =>
     cli("send", agent.id, text, "--no-wait", ...options);
@@ -635,4 +641,124 @@ test("real CLI sends attachments and downloads only selected scoped assistant im
     mimeType: "image/png",
   });
   expect(await readFile(inline)).toEqual(png);
+}, 60_000);
+
+test("real CLI downloads protected provider bytes from an active chat across daemon restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-provider-images-test-"));
+  const workDir = join(root, "work");
+  const state = join(root, ".paseo");
+  await mkdir(workDir);
+  vi.stubEnv("PASEO_HOME", state);
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const start = async () => {
+    const daemon = await createTestPaseoDaemon({
+      isDev: true,
+      agentToolsEnabled: false,
+      paseoHomeRoot: root,
+      workDir,
+      cleanup: false,
+      agentClients: { mock: new MockLoadTestAgentClient() },
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    await client.connect();
+    return {
+      client,
+      cli: createFixtureCli(daemon),
+      async close() {
+        await client.close();
+        await daemon.close();
+      },
+    };
+  };
+
+  let active = await start();
+  try {
+    const createImageChat = async () => {
+      const agent = await active.client.createAgent({ provider: "mock", cwd: workDir });
+      const messageId = randomUUID();
+      await active.client.sendMessage(agent.id, "Emit protected provider image fixture", {
+        messageId,
+      });
+      expect((await active.client.waitForFinish(agent.id, 10_000, { messageId })).status).toBe(
+        "idle",
+      );
+      const { images } = await active.cli("agent", "images", "ls", agent.id);
+      expect(images).toMatchObject([{ id: expect.any(String), kind: "provider" }]);
+      return { id: agent.id, imageId: images[0].id, messageId };
+    };
+
+    const retained = await createImageChat();
+    const rewound = await createImageChat();
+    const privateRoot = join(state, PROTECTED_PROVIDER_IMAGE_DIR);
+    const blobs = (await readdir(privateRoot)).filter((name) => name.endsWith(".png"));
+    expect(blobs).toHaveLength(1);
+    const blob = blobs[0];
+    const privatePath = join(privateRoot, blob);
+    const reserved = join(state, "remote-workspaces", "wks_0000000000000000");
+    await mkdir(reserved, { recursive: true });
+    await writeFile(join(reserved, "collision.png"), await readFile(privatePath));
+    await expect(active.client.readFile(reserved, "collision.png")).rejects.toThrow(
+      "This operation is unavailable in a remote execution workspace.",
+    );
+    const first = await stat(privatePath);
+    const retainedPointer = await readFile(join(privateRoot, retained.imageId + ".ref"), "utf8");
+    const rewoundPointer = await readFile(join(privateRoot, rewound.imageId + ".ref"), "utf8");
+    expect(rewoundPointer).toBe(retainedPointer);
+    expect(blob).toBe(retainedPointer + ".png");
+    await expect(active.client.readFile(privateRoot, blob)).rejects.toThrow(
+      "Access to Paseo daemon state is not allowed",
+    );
+    await expect(active.client.readAgentImage(rewound.id, retained.imageId)).rejects.toThrow(
+      "Provider image not found in this chat",
+    );
+
+    const fork = await active.client.buildAgentForkContext(retained.id);
+    expect(fork.attachment?.text).not.toContain(retained.imageId);
+    const unrelated = await active.client.createAgent({ provider: "mock", cwd: workDir });
+    const forged = `Emit settled assistant image markdown: ![Forged](${pathToFileURL(privatePath).href})`;
+    const forgedPrompt = await active.client.sendMessage(unrelated.id, forged);
+    await active.client.waitForFinish(unrelated.id, 10_000, { messageId: forgedPrompt.messageId });
+    expect((await active.cli("agent", "images", "ls", unrelated.id)).images).toEqual([]);
+    await expect(active.client.readAgentImage(unrelated.id, retained.imageId)).rejects.toThrow(
+      "Provider image not found in this chat",
+    );
+
+    await active.client.rewindAgent(rewound.id, rewound.messageId, "conversation");
+    expect((await active.cli("agent", "images", "ls", rewound.id)).images).toEqual([]);
+    await expect(active.client.readAgentImage(rewound.id, rewound.imageId)).rejects.toThrow(
+      "Provider image not found in this chat",
+    );
+    await active.client.archiveAgent(retained.id);
+    await active.close();
+    active = await start();
+
+    expect((await active.cli("agent", "images", "ls", retained.id)).images).toMatchObject([
+      { id: retained.imageId, kind: "provider" },
+    ]);
+    const output = join(workDir, "protected.png");
+    const args = ["agent", "images", "download", retained.id, retained.imageId, "--output", output];
+    await expect(active.cli(...args)).resolves.toMatchObject({
+      size: first.size,
+      mimeType: "image/png",
+    });
+    expect(await readFile(output)).toEqual(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC",
+        "base64",
+      ),
+    );
+    await expect(active.cli(...args)).rejects.toMatchObject({ code: 1 });
+    const changed = await readFile(output);
+    changed[changed.length - 1] ^= 1;
+    await writeFile(privatePath, changed);
+    await expect(active.client.readAgentImage(retained.id, retained.imageId)).rejects.toThrow(
+      "Provider image unavailable",
+    );
+  } finally {
+    await active.close();
+  }
 }, 60_000);

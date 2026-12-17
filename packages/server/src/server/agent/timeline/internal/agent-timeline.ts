@@ -1,3 +1,4 @@
+import type { ProviderImageReference } from "@getpaseo/protocol/provider-images";
 import { randomUUID } from "node:crypto";
 import type {
   AgentMetric,
@@ -428,6 +429,10 @@ export class AgentTimeline {
     options: AgentTimelineFetchOptions = {},
   ): Promise<AgentTimelineFetchResult> {
     return this.run(scope, () => this.backendFor(scope).fetch(scope, options));
+  }
+
+  findProviderImage(scope: TimelineScope, imageId: string): Promise<ProviderImageReference | null> {
+    return this.run(scope, () => this.backendFor(scope).findProviderImage(scope, imageId));
   }
 
   readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {

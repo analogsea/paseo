@@ -1,3 +1,4 @@
+import { MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES } from "@getpaseo/protocol/provider-images";
 import {
   DiffStreamRouter,
   DiffSubscriptionError,
@@ -1434,6 +1435,7 @@ interface PendingBinaryFileRead {
   cwd: string;
   path: string;
   maxBytes?: number;
+  agentImage?: boolean;
 }
 
 interface BinaryFileTransferState extends PendingBinaryFileRead {
@@ -1446,6 +1448,7 @@ interface BinaryFileTransferState extends PendingBinaryFileRead {
   modifiedAt: string;
   revision?: string;
   chunks: Uint8Array[];
+  received: number;
 }
 
 type RpcWaitResult<T> = { kind: "ok"; value: T } | { kind: "error"; error: DaemonRpcError };
@@ -7095,6 +7098,40 @@ export class DaemonClientCore {
     return file;
   }
 
+  async readAgentImage(
+    agentId: string,
+    imageId: string,
+  ): Promise<{
+    bytes: Uint8Array;
+    mimeType: string;
+  }> {
+    if (this.getLastServerInfoMessage()?.features?.agentImageRead !== true) {
+      throw new Error("Update the Paseo host to download protected provider images.");
+    }
+    const requestId = this.createRequestId();
+    this.pendingBinaryFileReads.set(requestId, {
+      cwd: "",
+      path: "",
+      agentImage: true,
+      maxBytes: MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES,
+    });
+    try {
+      const response = await this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "agent.image.read.request", agentId, imageId, requestId },
+        responseType: "agent.image.read.response",
+      });
+      if (response.error) throw new Error(response.error);
+      const result = this.completedBinaryFileReads.get(requestId);
+      if (!result) throw new Error("Provider image transfer was incomplete.");
+      return { bytes: result.bytes, mimeType: result.mime };
+    } finally {
+      this.pendingBinaryFileReads.delete(requestId);
+      this.activeBinaryFileTransfers.delete(requestId);
+      this.completedBinaryFileReads.delete(requestId);
+    }
+  }
+
   observeFile(input: {
     cwd: string;
     path: string;
@@ -9630,6 +9667,7 @@ export class DaemonClientCore {
         modifiedAt: frame.metadata.modifiedAt,
         revision: frame.metadata.revision,
         chunks: [],
+        received: 0,
       });
       return;
     }
@@ -9645,6 +9683,17 @@ export class DaemonClientCore {
       if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
         return;
       }
+      transfer.received += frame.payload.byteLength;
+      if (transfer.received > transfer.size) {
+        this.activeBinaryFileTransfers.delete(frame.requestId);
+        this.rejectWaitersForRequestId(
+          frame.requestId,
+          new Error(
+            `File transfer incomplete: expected ${transfer.size} bytes, received ${transfer.received}.`,
+          ),
+        );
+        return;
+      }
       transfer.chunks.push(frame.payload);
       return;
     }
@@ -9652,6 +9701,13 @@ export class DaemonClientCore {
     // COMPAT(fileReadByteBudget): added in v0.5.0, remove after 2027-02-21 once daemon floor >= v0.5.0.
     if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
       this.activeBinaryFileTransfers.delete(frame.requestId);
+      if (transfer.agentImage) {
+        this.rejectWaitersForRequestId(
+          frame.requestId,
+          new Error("Provider image exceeds the download limit."),
+        );
+        return;
+      }
       this.handleSessionMessage({
         type: "file_explorer_response",
         payload: {
@@ -9667,7 +9723,7 @@ export class DaemonClientCore {
       return;
     }
 
-    const received = transfer.chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    const received = transfer.received;
     if (received !== transfer.size) {
       this.activeBinaryFileTransfers.delete(frame.requestId);
       this.rejectWaitersForRequestId(
@@ -9690,6 +9746,7 @@ export class DaemonClientCore {
       modifiedAt: transfer.modifiedAt,
       revision: transfer.revision,
     });
+    if (transfer.agentImage) return;
     this.handleSessionMessage({
       type: "file_explorer_response",
       payload: {

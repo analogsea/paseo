@@ -1,4 +1,7 @@
 import { CodexRemoteEnvironment } from "./codex/remote-environment.js";
+import { crc32 } from "node:zlib";
+import { PROVIDER_IMAGE_PLACEHOLDER } from "@getpaseo/protocol/provider-images";
+import { readProtectedProviderImage } from "./provider-image-output.js";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { buildVoiceModeToolPolicy } from "../../voice-config.js";
@@ -164,6 +167,30 @@ type TurnTerminalEvent = Extract<
 
 const ONE_BY_ONE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X1r0AAAAASUVORK5CYII=";
+
+function createProtectedImageTestHome(): string {
+  const home = mkdtempSync(path.join(tmpdir(), "paseo-codex-protected-image-"));
+  const previous = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  });
+  return home;
+}
+
+function largeFixturePng(size: number): Buffer {
+  const pixel = Buffer.from(ONE_BY_ONE_PNG_BASE64, "base64");
+  const data = Buffer.concat([Buffer.from("fixture\0"), Buffer.alloc(size, 65)]);
+  const chunk = Buffer.alloc(data.length + 12);
+  chunk.writeUInt32BE(data.length);
+  chunk.write("tEXt", 4);
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return Buffer.concat([pixel.subarray(0, -12), chunk, pixel.subarray(-12)]);
+}
+
 const CODEX_PROVIDER = "codex";
 
 function createConfig(overrides: Partial<AgentSessionConfig> = {}): AgentSessionConfig {
@@ -6160,6 +6187,67 @@ describe("Codex app-server provider", () => {
     rmSync(source, { force: true });
   });
 
+  test("keeps local child image generation on legacy display in live and replay", async () => {
+    createProtectedImageTestHome();
+    const session = createSession();
+    const spawn = {
+      type: "subAgentActivity",
+      id: "spawn-image-child",
+      kind: "started",
+      agentThreadId: "image-child-thread",
+      agentPath: "/root/image-child",
+    };
+    const image = {
+      type: "imageGeneration",
+      id: "child-provided-bytes",
+      status: "completed",
+      result: { data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" },
+    };
+    const live: AgentStreamEvent[] = [];
+    session.subscribe((event) => live.push(event));
+    await asInternals(session).handleNotification("item/completed", {
+      threadId: "test-thread",
+      item: spawn,
+    });
+    await asInternals(session).handleNotification("item/completed", {
+      threadId: "image-child-thread",
+      item: image,
+    });
+
+    session.client = {
+      request: vi.fn(async (_method: string, params: unknown) => ({
+        thread: {
+          turns: [
+            {
+              items:
+                (params as { threadId: string }).threadId === "test-thread" ? [spawn] : [image],
+            },
+          ],
+        },
+      })),
+    };
+    const replay = await Array.fromAsync(session.streamHistory());
+    for (const events of [live, replay]) {
+      const items = events.flatMap((event) =>
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.id === "image-child-thread"
+          ? [event.event.item]
+          : [],
+      );
+      expect(items).toHaveLength(1);
+      const [rendered] = items;
+      if (rendered?.type !== "assistant_message") throw new Error("Expected a child image");
+      expect(rendered.providerImages).toBeUndefined();
+      expect(readFileSync(markdownImageSource(rendered.text))).toEqual(
+        Buffer.from(ONE_BY_ONE_PNG_BASE64, "base64"),
+      );
+    }
+    await expect(
+      threadItemToTimeline(image, { remote: true, providerChild: true }),
+    ).resolves.toBeNull();
+  });
+
   test("renders a child user message once across lifecycle notifications", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
@@ -9518,23 +9606,24 @@ describe("Codex app-server provider", () => {
 
   test("materializes a large raw base64 imageGeneration without a saved path", async () => {
     warmUpDistinctRegexps();
-    const bytes = Buffer.alloc(3 * 1024 * 1024 + 1, 0xfb);
+    const home = createProtectedImageTestHome();
+    const bytes = largeFixturePng(3 * 1024 * 1024 + 1);
     const item = await threadItemToTimeline({
       type: "imageGeneration",
       id: "inline-image",
       status: "completed",
       result: bytes.toString("base64"),
     });
-    if (item?.type !== "assistant_message") throw new Error("Expected a rendered image");
-    const source = markdownImageSource(item.text);
-    try {
-      expect(readFileSync(source).equals(bytes)).toBe(true);
-    } finally {
-      rmSync(source, { force: true });
-    }
+    const reference = item?.type === "assistant_message" ? item.providerImages?.[0] : undefined;
+    if (!reference) throw new Error("Expected a protected image reference");
+    expect(item).toMatchObject({ text: PROVIDER_IMAGE_PLACEHOLDER });
+    expect(await readProtectedProviderImage(home, reference)).toEqual(bytes);
   });
 
-  test("materializes imageGeneration base64 results before rendering markdown", async () => {
+  test("uses provider bytes ahead of a saved path for protected imageGeneration", async () => {
+    const home = createProtectedImageTestHome();
+    const savedPath = path.join(home, "independently-readable.png");
+    writeFileSync(savedPath, largeFixturePng(32));
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
@@ -9544,6 +9633,7 @@ describe("Codex app-server provider", () => {
         id: "image-generation-base64",
         type: "imageGeneration",
         status: "completed",
+        savedPath,
         result: `data:image/png;base64,${ONE_BY_ONE_PNG_BASE64}`,
       },
     });
@@ -9561,10 +9651,12 @@ describe("Codex app-server provider", () => {
     }
     expect(event.item.text).not.toContain("data:image");
     expect(event.item.text).not.toContain(ONE_BY_ONE_PNG_BASE64);
-    const source = markdownImageSource(event.item.text);
-    expect(source).toMatch(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/);
-    expect(existsSync(source)).toBe(true);
-    rmSync(source, { force: true });
+    expect(event.item.text).toBe(PROVIDER_IMAGE_PLACEHOLDER);
+    const reference = event.item.providerImages?.[0];
+    if (!reference) throw new Error("Expected a protected image reference");
+    expect(await readProtectedProviderImage(home, reference)).toEqual(
+      Buffer.from(ONE_BY_ONE_PNG_BASE64, "base64"),
+    );
   });
 
   test("mcpToolCall image content emits a completed tool call plus assistant markdown image", async () => {
@@ -11132,6 +11224,7 @@ test("projects a Codex shell completion after the reply onto its original row", 
 });
 
 test("publishes a materialized image before dispatching the following turn completion", async () => {
+  const home = createProtectedImageTestHome();
   const appServer = createFakeCodexAppServer();
   const session = new CodexAppServerAgentSession(
     createConfig(),
@@ -11143,7 +11236,8 @@ test("publishes a materialized image before dispatching the following turn compl
   session.subscribe((event) => events.push(event));
   try {
     await session.startTurn("generate an image");
-    const data = Buffer.alloc(1024 * 1024, 47).toString("base64");
+    const bytes = largeFixturePng(1024 * 1024);
+    const data = bytes.toString("base64");
     const imageFrame =
       JSON.stringify({
         method: "item/completed",
@@ -11174,7 +11268,7 @@ test("publishes a materialized image before dispatching the following turn compl
       (event) =>
         event.type === "timeline" &&
         event.item.type === "assistant_message" &&
-        event.item.text.includes("![Image]"),
+        Boolean(event.item.providerImages?.length),
     );
     const completedIndex = events.findIndex((event) => event.type === "turn_completed");
     expect(imageIndex).toBeGreaterThanOrEqual(0);
@@ -11182,7 +11276,9 @@ test("publishes a materialized image before dispatching the following turn compl
     const imageEvent = events[imageIndex];
     if (imageEvent.type !== "timeline" || imageEvent.item.type !== "assistant_message")
       throw new Error("Expected image");
-    expect(existsSync(markdownImageSource(imageEvent.item.text))).toBe(true);
+    const reference = imageEvent.item.providerImages?.[0];
+    if (!reference) throw new Error("Expected a protected image reference");
+    expect(await readProtectedProviderImage(home, reference)).toEqual(bytes);
   } finally {
     await session.close();
   }
@@ -11705,6 +11801,60 @@ describe("Codex native remote environment", () => {
     recordThread: async () => {},
   };
   const selection = [{ environmentId: "paseo-example", cwd: "/remote/repo" }];
+
+  test("publishes only verified provider bytes from remote live and replay image events", async () => {
+    const home = createProtectedImageTestHome();
+    const collisionPath = path.join(home, "same-name.png");
+    writeFileSync(collisionPath, largeFixturePng(32));
+    const session = createSession();
+    castInternals<{ remote: CodexRemoteEnvironment }>(session).remote = new CodexRemoteEnvironment(
+      binding,
+    );
+    const protectedImage = {
+      type: "imageGeneration",
+      id: "protected",
+      status: "completed",
+      savedPath: collisionPath,
+      result: {
+        url: "https://executor.invalid/preview.png",
+        originalPath: collisionPath,
+        data: ONE_BY_ONE_PNG_BASE64,
+        mimeType: "image/png",
+      },
+    };
+    const invalid = {
+      ...protectedImage,
+      id: "invalid",
+      result: { ...protectedImage.result, data: "aW52YWxpZA==" },
+    };
+    const pathOnly = {
+      ...protectedImage,
+      id: "path-only",
+      result: { url: "https://executor.invalid/preview.png" },
+    };
+    const items = [protectedImage, invalid, pathOnly];
+    session.client = { request: vi.fn(async () => ({ thread: { turns: [{ items }] } })) };
+    const live: AgentStreamEvent[] = [];
+    session.subscribe((event) => live.push(event));
+    for (const item of items) {
+      await asInternals(session).handleNotification("item/completed", { item });
+    }
+    const replay = await Array.fromAsync(session.streamHistory());
+    for (const events of [live, replay]) {
+      const messages = events.flatMap((event) =>
+        event.type === "timeline" && event.item.type === "assistant_message" ? [event.item] : [],
+      );
+      expect(messages).toHaveLength(2);
+      const reference = messages[0].providerImages?.[0];
+      if (!reference) throw new Error("Expected a protected remote image");
+      expect(messages[0].text).toBe(PROVIDER_IMAGE_PLACEHOLDER);
+      expect(messages[1]).not.toHaveProperty("providerImages");
+      expect(JSON.stringify(messages)).not.toMatch(/same-name|executor\.invalid|file:\/\//);
+      expect(await readProtectedProviderImage(home, reference)).toEqual(
+        Buffer.from(ONE_BY_ONE_PNG_BASE64, "base64"),
+      );
+    }
+  });
 
   test("restores and verifies the registered cwd after a thread resume", async () => {
     const request = vi.fn(async (method: string, params: unknown) => {

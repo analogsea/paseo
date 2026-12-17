@@ -2738,6 +2738,46 @@ describe("processTimelineResponse", () => {
     expect(result.cursor).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 5 });
   });
 
+  it("keeps separate protected images with identical compatibility text", () => {
+    const message = "\n\nImage output. Update Paseo to view this attachment.\n\n";
+    const first = { id: "first-image", mimeType: "image/png", size: 67 };
+    const second = { ...first, id: "second-image" };
+    const current = {
+      ...makeAssistantItem(message),
+      messageId: "first-reply",
+      providerImages: [first],
+      timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
+    };
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentHead: [current],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 3 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "after",
+        epoch: "epoch-1",
+        startCursor: { seq: 4 },
+        endCursor: { seq: 4 },
+        entries: [
+          {
+            ...makeTimelineEntry(4, message),
+            item: {
+              type: "assistant_message",
+              text: message,
+              messageId: "second-reply",
+              providerImages: [second],
+            },
+          },
+        ],
+      },
+    });
+
+    expect([...result.tail, ...result.head]).toMatchObject([
+      { messageId: "first-reply", providerImages: [first] },
+      { messageId: "second-reply", providerImages: [second] },
+    ]);
+  });
+
   it("detects gap and emits catch-up side effect", () => {
     const existingCursor: TimelineCursor = {
       epoch: "epoch-1",
@@ -3408,6 +3448,47 @@ describe("processTimelineResponse", () => {
       startSeq: 1,
       endSeq: 5,
     });
+  });
+
+  it("keeps protected image replies distinct across the older-page prepend boundary", () => {
+    const text = "\n\nImage output. Update Paseo to view this attachment.\n\n";
+    const older = { id: "older-image", mimeType: "image/png", size: 67 };
+    const newer = { ...older, id: "newer-image" };
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: [
+        {
+          ...makeAssistantItem(text, "newer-row"),
+          messageId: "newer-reply",
+          providerImages: [newer],
+          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+        },
+      ],
+      currentCursor: { epoch: "epoch-1", startSeq: 2, endSeq: 2 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 1 },
+        entries: [
+          {
+            ...makeTimelineEntry(1, text),
+            item: {
+              type: "assistant_message",
+              text,
+              messageId: "older-reply",
+              providerImages: [older],
+            },
+          },
+        ],
+      },
+    });
+
+    expect(result.tail).toMatchObject([
+      { messageId: "older-reply", providerImages: [older] },
+      { messageId: "newer-reply", providerImages: [newer] },
+    ]);
   });
 
   it("coalesces tool call lifecycle rows across the older-page prepend boundary", () => {

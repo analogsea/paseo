@@ -1,3 +1,4 @@
+import type { ProviderImageReference } from "@getpaseo/protocol/provider-images";
 import type { CursorSkillReference } from "@getpaseo/protocol/messages";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type {
@@ -639,6 +640,7 @@ function preserveReplacementHead(
           isAfterCanonicalCoverage(item.timelineCursor, canonicalCoverage) ||
           (item.kind === "assistant_message" &&
             canonicalTailAssistant?.kind === "assistant_message" &&
+            canMergeAssistantImageRows(canonicalTailAssistant, item) &&
             item.text.startsWith(canonicalTailAssistant.text)),
       )
     : currentHead.filter(
@@ -651,17 +653,12 @@ function preserveReplacementHead(
     tail,
     retainedHead,
   );
-  const liveAssistantIndex = unreconciledHead[0]?.kind === "assistant_message" ? 0 : -1;
-  if (liveAssistantIndex < 0) {
-    return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
-  }
-
-  const liveAssistant = unreconciledHead[liveAssistantIndex];
+  const liveAssistant = unreconciledHead[0];
   const tailAssistant = reconciledTail.at(-1);
   if (
-    liveAssistant.kind !== "assistant_message" ||
-    !tailAssistant ||
-    tailAssistant.kind !== "assistant_message"
+    liveAssistant?.kind !== "assistant_message" ||
+    tailAssistant?.kind !== "assistant_message" ||
+    !canMergeAssistantImageRows(tailAssistant, liveAssistant)
   ) {
     return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
   }
@@ -684,13 +681,16 @@ function preserveReplacementHead(
       ? liveAssistant.text
       : `${tailAssistant.text}${liveAssistant.text}`;
     const head = [
-      ...unreconciledHead.slice(0, liveAssistantIndex),
       {
         ...liveAssistant,
         text,
+        providerImages: mergeProviderImageReferences(
+          tailAssistant.providerImages,
+          liveAssistant.providerImages,
+        ),
         ...advanceTimelinePosition(tailAssistant.timelineCursor, liveAssistant.timelineCursor),
       },
-      ...unreconciledHead.slice(liveAssistantIndex + 1),
+      ...unreconciledHead.slice(1),
     ];
     return {
       tail: reconciledTail.slice(0, -1),
@@ -703,15 +703,18 @@ function preserveReplacementHead(
   }
 
   const head = [
-    ...unreconciledHead.slice(0, liveAssistantIndex),
     {
       ...liveAssistant,
       text: tailAssistant.text,
+      providerImages: mergeProviderImageReferences(
+        tailAssistant.providerImages,
+        liveAssistant.providerImages,
+      ),
       ...(liveAssistant.timelineCursor
         ? advanceTimelinePosition(tailAssistant.timelineCursor, liveAssistant.timelineCursor)
         : {}),
     },
-    ...unreconciledHead.slice(liveAssistantIndex + 1),
+    ...unreconciledHead.slice(1),
   ];
   return {
     tail: reconciledTail.slice(0, -1),
@@ -842,6 +845,7 @@ export interface AssistantMessageItem {
   turnId?: string;
   timelineCursor?: TimelinePosition;
   text: string;
+  providerImages?: ProviderImageReference[];
   timestamp: Date;
   /** Set when this message carries its turn's footer. */
   turnMetrics?: AgentMetric[];
@@ -1135,6 +1139,61 @@ function findSteeredAssistantIndex(
     : -1;
 }
 
+type AssistantImageRow = Pick<
+  AssistantMessageItem,
+  "messageId" | "timelineCursor" | "providerImages"
+>;
+
+/** Compatibility text is identical across protected replies. Require a shared identity. */
+export function canMergeAssistantImageRows(
+  previous: AssistantImageRow,
+  incoming: AssistantImageRow,
+): boolean {
+  if (!previous.providerImages?.length && !incoming.providerImages?.length) return true;
+  if (previous.messageId !== undefined && incoming.messageId !== undefined) {
+    return previous.messageId === incoming.messageId;
+  }
+  const previousCursor = previous.timelineCursor;
+  const incomingCursor = incoming.timelineCursor;
+  return (
+    previousCursor !== undefined &&
+    incomingCursor !== undefined &&
+    previousCursor.epoch === incomingCursor.epoch &&
+    previousCursor.anchorSeq === incomingCursor.anchorSeq
+  );
+}
+
+/** Adjacent pieces of the same active reply can independently carry image references. */
+export function mergeProviderImageReferences(
+  previous: ProviderImageReference[] | undefined,
+  incoming: ProviderImageReference[] | undefined,
+): ProviderImageReference[] | undefined {
+  if (!previous?.length) return incoming;
+  if (!incoming?.length) return previous;
+  return [...new Map([...previous, ...incoming].map((image) => [image.id, image])).values()];
+}
+
+function findAssistantAppendIndex(
+  state: StreamItem[],
+  source: StreamUpdateSource,
+  messageId: string | undefined,
+  turnId: string | undefined,
+): number {
+  const lastIndex = state.length - 1;
+  const last = state[lastIndex];
+  if (
+    last?.kind === "assistant_message" &&
+    (messageId === undefined || last.messageId === messageId)
+  ) {
+    return lastIndex;
+  }
+  if (source !== "live") return -1;
+  if (messageId !== undefined) return findSteeredAssistantIndex(state, messageId, turnId);
+  return last?.kind === "user_message" && state[lastIndex - 1]?.kind === "assistant_message"
+    ? lastIndex - 1
+    : -1;
+}
+
 function appendAssistantMessage(
   state: StreamItem[],
   text: string,
@@ -1144,47 +1203,34 @@ function appendAssistantMessage(
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
   turnId?: string,
+  providerImages?: ProviderImageReference[],
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
-  if (!chunk) {
+  if (!chunk && !providerImages?.length) {
     return state;
   }
 
-  const lastIndex = state.length - 1;
-  const last = state[lastIndex];
-  let index = -1;
-  if (
-    last?.kind === "assistant_message" &&
-    (messageId === undefined || last.messageId === messageId)
-  ) {
-    index = lastIndex;
-  } else if (source === "live") {
-    if (messageId !== undefined) {
-      index = findSteeredAssistantIndex(state, messageId, turnId);
-    } else if (
-      last?.kind === "user_message" &&
-      state[lastIndex - 1]?.kind === "assistant_message"
-    ) {
-      index = lastIndex - 1;
-    }
-  }
-
+  const index = findAssistantAppendIndex(state, source, messageId, turnId);
   const previous = state[index];
-  if (previous?.kind === "assistant_message") {
+  if (
+    previous?.kind === "assistant_message" &&
+    canMergeAssistantImageRows(previous, { messageId, timelineCursor, providerImages })
+  ) {
     const updated: AssistantMessageItem = {
       ...previous,
-      text: `${previous.text}${chunk}`,
+      text: previous.text + chunk,
+      providerImages: mergeProviderImageReferences(previous.providerImages, providerImages),
       timestamp,
       ...advanceTimelinePosition(previous.timelineCursor, timelineCursor),
     };
     return [...state.slice(0, index), updated, ...state.slice(index + 1)];
   }
 
-  if (!hasContent) {
+  if (!hasContent && !providerImages?.length) {
     return state;
   }
 
-  const idSeed = chunk.trim() || chunk;
+  const idSeed = chunk.trim() || providerImages?.[0]?.id || chunk;
   const entryId = createAssistantItemId(state, messageId, idSeed, timestamp, reservedItemIds);
   const item: AssistantMessageItem = {
     kind: "assistant_message",
@@ -1192,6 +1238,7 @@ function appendAssistantMessage(
     ...(messageId ? { messageId } : {}),
     ...(timelineCursor ? { timelineCursor } : {}),
     text: chunk,
+    ...(providerImages?.length ? { providerImages } : {}),
     timestamp,
   };
   return [...state, item];
@@ -1856,6 +1903,7 @@ function reduceTimelineEvent(
         reservedItemIds,
         timelineCursor,
         event.turnId,
+        item.providerImages,
       );
     case "reasoning":
       return appendThought(state, item.text, timestamp, timelineCursor, event.turnId);

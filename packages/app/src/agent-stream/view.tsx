@@ -908,6 +908,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     itemId: item.id,
                   })}
                   message={item.text}
+                  providerImages={item.providerImages}
+                  imageAgentId={agentId}
                   timestamp={item.timestamp.getTime()}
                   workspaceRoot={workspaceRoot}
                   serverId={resolvedServerId}

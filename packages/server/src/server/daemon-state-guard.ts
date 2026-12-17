@@ -21,7 +21,8 @@ const USER_CONTENT_DIRECTORIES = ["uploads", "paseo-attachments", "desktop-attac
  * Top-level secret directories under `$PASEO_HOME` refused for every client,
  * including owners (e.g. terminal-worker holds per-worker secrets and sockets).
  */
-const SECRET_TOP_LEVEL_DIRECTORIES = new Set(["terminal-worker"]);
+export const PROTECTED_PROVIDER_IMAGE_DIR = "private-provider-images";
+const SECRET_TOP_LEVEL_DIRECTORIES = new Set(["terminal-worker", PROTECTED_PROVIDER_IMAGE_DIR]);
 
 /**
  * Top-level secret files under `$PASEO_HOME` refused for every client,

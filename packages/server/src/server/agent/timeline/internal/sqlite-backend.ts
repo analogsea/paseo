@@ -1,3 +1,4 @@
+import type { ProviderImageReference } from "@getpaseo/protocol/provider-images";
 import { randomUUID } from "node:crypto";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
@@ -478,6 +479,21 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
         options,
         selectPage: (page) => new StoredPageSelection(sql, record).select(page),
       });
+    });
+  }
+
+  findProviderImage(scope: TimelineScope, imageId: string): ProviderImageReference | null {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const result = sql.get<{ reference: string }>(
+        "SELECT image.value AS reference FROM timeline_rows, " +
+          "json_each(timeline_rows.row, '$.item.providerImages') AS image " +
+          "WHERE scope_id = ? AND retired_by IS NULL AND item_type = 'assistant_message' " +
+          "AND json_extract(image.value, '$.id') = ? LIMIT 1",
+        id,
+        imageId,
+      );
+      return result ? (JSON.parse(result.reference) as ProviderImageReference) : null;
     });
   }
 

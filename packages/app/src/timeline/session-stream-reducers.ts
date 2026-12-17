@@ -12,10 +12,12 @@ import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { stampTimelineTurnMetrics } from "@/timeline/turn-metrics";
 import {
   applyStreamEvent,
+  canMergeAssistantImageRows,
   flushHeadToTail,
   hydrateStreamState,
   isAgentToolCallItem,
   mergeAgentToolCallItem,
+  mergeProviderImageReferences,
   replaceWithCanonicalStream,
   reduceStreamUpdate,
   streamTimelineItemIdentity,
@@ -778,13 +780,21 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   const identityMerge = mergeTimelineIdentityBoundary(olderTail, currentTail);
   if (identityMerge) return identityMerge;
 
-  if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
+  if (
+    olderLast?.kind !== "assistant_message" ||
+    currentFirst?.kind !== "assistant_message" ||
+    !canMergeAssistantImageRows(olderLast, currentFirst)
+  ) {
     return [...olderTail, ...currentTail];
   }
 
   const mergedAssistant: AssistantMessageItem = {
     ...currentFirst,
-    text: `${olderLast.text}${currentFirst.text}`,
+    text: olderLast.text + currentFirst.text,
+    providerImages: mergeProviderImageReferences(
+      olderLast.providerImages,
+      currentFirst.providerImages,
+    ),
   };
   if (mergedAssistant.messageId === undefined && olderLast.messageId !== undefined) {
     mergedAssistant.messageId = olderLast.messageId;
@@ -852,6 +862,9 @@ function replaceLiveAssistantWithProjectedText(params: {
   if (!current || current.kind !== "assistant_message") {
     return null;
   }
+  if (!canMergeAssistantImageRows(current, { ...event.item, timelineCursor })) {
+    return null;
+  }
   if (!event.item.text.startsWith(current.text)) {
     return null;
   }
@@ -859,6 +872,7 @@ function replaceLiveAssistantWithProjectedText(params: {
   next[index] = {
     ...current,
     text: event.item.text,
+    providerImages: mergeProviderImageReferences(current.providerImages, event.item.providerImages),
     timestamp,
     ...advanceTimelinePosition(current.timelineCursor, timelineCursor),
   };
@@ -924,6 +938,7 @@ function reconcileOverlappingProjectedAssistant(params: {
     ...match.current,
     ...(messageId !== undefined ? { messageId } : {}),
     text: projectedText,
+    providerImages: unit.event.item.providerImages,
     timestamp: unit.timestamp,
     timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
   };

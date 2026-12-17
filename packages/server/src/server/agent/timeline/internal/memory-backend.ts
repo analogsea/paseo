@@ -1,3 +1,4 @@
+import type { ProviderImageReference } from "@getpaseo/protocol/provider-images";
 import { randomUUID } from "node:crypto";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
 import type {
@@ -262,6 +263,15 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
       options,
       selectPage: (page) => state.projection.selectPage(page),
     });
+  }
+
+  findProviderImage(scope: TimelineScope, imageId: string): ProviderImageReference | null {
+    for (const row of this.requireState(scope).projection.getRows()) {
+      if (row.item.type !== "assistant_message") continue;
+      const reference = row.item.providerImages?.find((image) => image.id === imageId);
+      if (reference) return { ...reference };
+    }
+    return null;
   }
 
   readRows(scope: TimelineScope): ProjectedTimelineRow[] {

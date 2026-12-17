@@ -9,6 +9,8 @@ import {
   hydrateStreamState,
   mergeToolCallDetail,
   reduceStreamUpdate,
+  replaceWithCanonicalStream,
+  type AssistantMessageItem,
   streamTimelineItemIdentity,
   type AgentToolCallItem,
   type StreamItem,
@@ -22,6 +24,37 @@ import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display"
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
 type CanonicalToolStatus = "running" | "completed" | "failed" | "canceled";
+
+it("retains distinct protected image rows when replacing the canonical tail", () => {
+  const canonical: AssistantMessageItem = {
+    kind: "assistant_message",
+    id: "canonical",
+    messageId: "canonical-reply",
+    text: "\n\nImage output. Update Paseo to view this attachment.\n\n",
+    providerImages: [{ id: "canonical-image", mimeType: "image/png", size: 67 }],
+    timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    timestamp: new Date(0),
+  };
+  const live: AssistantMessageItem = {
+    ...canonical,
+    id: "live",
+    messageId: "live-reply",
+    providerImages: [{ id: "live-image", mimeType: "image/png", size: 67 }],
+    timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+  };
+
+  const result = replaceWithCanonicalStream({
+    previousTail: [],
+    previousHead: [live],
+    canonical: [canonical],
+    sendingClientMessageIds: [],
+    preserveContinuity: true,
+    canonicalCoverage: { epoch: "epoch-1", endSeq: 1 },
+  });
+
+  expect(result.tail).toEqual([canonical]);
+  expect(result.head).toEqual([live]);
+});
 
 it("updates a resolved Claude plan at its proposal position across a follow-up", () => {
   const proposal = {
@@ -982,6 +1015,27 @@ describe("stream reducer canonical tool calls", () => {
     invariant(second?.kind === "assistant_message");
     assert.deepStrictEqual([first.text, second.text], ["First answer.", "Second answer."]);
     assert.deepStrictEqual([first.messageId, second.messageId], ["msg-first", "msg-second"]);
+  });
+
+  it("merges provider image references across reply deltas without discarding image-only chunks", () => {
+    const image = { id: "fixture-image", mimeType: "image/png", size: 67 };
+    const event = {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "", messageId: "reply", providerImages: [image] },
+    } satisfies AgentStreamEventPayload;
+    const first = reduceStreamUpdate([], event, new Date(1));
+    const text = reduceStreamUpdate(
+      first,
+      { ...event, item: { type: "assistant_message", text: "Explanation", messageId: "reply" } },
+      new Date(2),
+    );
+    const result = reduceStreamUpdate(text, event, new Date(3));
+
+    expect(first).toHaveLength(1);
+    expect(result).toMatchObject([
+      { id: first[0]?.id, kind: "assistant_message", text: "Explanation", providerImages: [image] },
+    ]);
   });
 
   it("merges adjacent assistant deltas when message ids match", () => {

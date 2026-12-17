@@ -5586,24 +5586,21 @@ test("readFile rejects a binary transfer that ends before the announced size", a
   );
 });
 
-test("readFile rejects a binary transfer that exceeds the announced size", async () => {
+test("readFile rejects a binary overrun before FileEnd", async () => {
   const { mock, client } = await connectFileClient("clsk_file_long");
 
   const responsePromise = client.readFile("/tmp/project", "long.bin", "req-long");
-  const settled = responsePromise.then(
-    () => null,
-    (error: unknown) => error,
-  );
-  sendBinaryFile(mock, "req-long", 4, ["hello!"]);
+  const rejection = expect(responsePromise).rejects.toMatchObject({
+    message: "File transfer incomplete: expected 4 bytes, received 6.",
+  });
+  sendBinaryFile(mock, "req-long", 4, ["hel", "lo!"]);
 
+  await rejection;
   expect(() =>
     mock.triggerMessage(
       encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "req-long" }),
     ),
   ).not.toThrow();
-  expect(await settled).toMatchObject({
-    message: "File transfer incomplete: expected 4 bytes, received 6.",
-  });
 });
 
 test("uploadFile sends metadata request and file bytes as binary chunks", async () => {

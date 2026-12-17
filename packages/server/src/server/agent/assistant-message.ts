@@ -4,11 +4,16 @@ import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 type MessageRow = Pick<AgentTimelineRow, "item" | "turnId">;
 type AssistantMessage = Extract<AgentTimelineItem, { type: "assistant_message" }>;
 
-/** A turn or message ID change starts a new reply, including in replayed history. */
+/**
+ * A turn or message ID change starts a new reply. A protected image owns a
+ * standalone row so rewind cannot retain its authority on another text row.
+ */
 export function continuesAssistantMessage(previous: MessageRow, next: MessageRow): boolean {
   return (
     previous.item.type === "assistant_message" &&
     next.item.type === "assistant_message" &&
+    !previous.item.providerImages?.length &&
+    !next.item.providerImages?.length &&
     previous.turnId === next.turnId &&
     (next.item.messageId === undefined || next.item.messageId === previous.item.messageId)
   );

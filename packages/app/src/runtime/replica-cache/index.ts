@@ -1,3 +1,4 @@
+import { MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES } from "@getpaseo/protocol/provider-images";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { continuesTurn } from "@/agent-stream/turn-membership";
 import { z } from "zod";
@@ -149,6 +150,16 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     ...TimelineItemBaseShape,
     kind: z.literal("assistant_message"),
     messageId: z.string().optional(),
+    providerImages: z
+      .array(
+        z.object({
+          id: z.string().uuid(),
+          mimeType: z.string(),
+          size: z.number().int().positive().max(MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES),
+          altText: z.string().optional(),
+        }),
+      )
+      .optional(),
     turnMetrics: z.array(AgentMetricSchema).optional(),
     text: z.string(),
     // Reject old caches containing display fragments; refetch the complete source text.
@@ -570,6 +581,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         kind: item.kind,
         ...(item.messageId ? { messageId: item.messageId } : {}),
         ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+        providerImages: item.providerImages,
         text: item.text,
       };
     case "thought":
@@ -710,6 +722,7 @@ function deserializeBuiltinTimelineItem(
         kind: item.kind,
         ...(item.messageId ? { messageId: item.messageId } : {}),
         ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+        providerImages: item.providerImages,
         text: item.text,
       };
     case "thought":
