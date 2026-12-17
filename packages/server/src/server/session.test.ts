@@ -165,14 +165,16 @@ test("cancel_agent_request reports refusal only through its response", async () 
   const messages: SessionOutboundMessage[] = [];
   const getAgent = vi
     .fn()
-    .mockReturnValueOnce({ id: agentId, provider: "codex", lifecycle: "running" })
-    .mockReturnValue(null);
+    .mockReturnValue({ id: agentId, provider: "codex", lifecycle: "running" });
   const session = createSessionForTest({
     messages,
     agentManager: {
       getAgent,
       hasInFlightRun: vi.fn(() => true),
-      cancelAgentRun: vi.fn(async () => ({ status: "refused" as const })),
+      cancelAgentRun: vi.fn(async () => {
+        getAgent.mockReturnValue(null);
+        return { status: "refused" as const };
+      }),
     },
   });
 
@@ -203,16 +205,14 @@ test("cancel_agent_request reports the acknowledged cancellation result", async 
     { lifecycle: "idle", hasInFlightRun: false, cancellation: "not_running", cancelled: false },
   ] as const) {
     const messages: SessionOutboundMessage[] = [];
+    const agent = { id: agentId, provider: "codex", lifecycle: scenario.lifecycle };
     const session = createSessionForTest({
       messages,
       agentManager: {
         getAgent: vi
           .fn()
-          .mockReturnValueOnce({
-            id: agentId,
-            provider: "codex",
-            lifecycle: scenario.lifecycle,
-          })
+          .mockReturnValueOnce(agent)
+          .mockReturnValueOnce(agent)
           .mockReturnValue(null),
         hasInFlightRun: vi.fn(() => scenario.hasInFlightRun),
         cancelAgentRun: vi.fn(async () => ({ status: scenario.cancellation })),
@@ -237,6 +237,104 @@ test("cancel_agent_request reports the acknowledged cancellation result", async 
     });
   }
 });
+
+test("cancel_agent_request repeatedly acknowledges a retained closed agent without starting it", async () => {
+  const agentId = "agent-closed";
+  const messages: SessionOutboundMessage[] = [];
+  const cancelAgentRun = vi.fn();
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: () => null,
+      hasInFlightRun: () => false,
+      cancelAgentRun,
+    },
+    agentStorage: {
+      get: async () =>
+        createStoredAgentRecord({ id: agentId, cwd: "/workspace", lastStatus: "closed" }),
+    },
+  });
+
+  for (const requestId of ["stop-first", "stop-again"]) {
+    await session.handleMessage({ type: "cancel_agent_request", agentId, requestId });
+    expect(messages.at(-1)).toEqual({
+      type: "cancel_agent_response",
+      payload: { requestId, agentId, agent: null, error: null, cancelled: false },
+    });
+  }
+  expect(cancelAgentRun).not.toHaveBeenCalled();
+});
+
+test("cancel_agent_request interrupts a run that starts while resolving a closed record", async () => {
+  const agentId = "agent-reopened";
+  const messages: SessionOutboundMessage[] = [];
+  const getAgent = vi.fn().mockReturnValue(null);
+  const cancelAgentRun = vi.fn(async () => {
+    getAgent.mockReturnValue(null);
+    return { status: "settled" as const };
+  });
+  const session = createSessionForTest({
+    messages,
+    agentManager: { getAgent, hasInFlightRun: () => true, cancelAgentRun },
+    agentStorage: {
+      get: async () => {
+        getAgent.mockReturnValue({ id: agentId, provider: "codex", lifecycle: "running" });
+        return createStoredAgentRecord({ id: agentId, cwd: "/workspace", lastStatus: "closed" });
+      },
+    },
+  });
+
+  await session.handleMessage({
+    type: "cancel_agent_request",
+    agentId,
+    requestId: "stop-reopened",
+  });
+
+  expect(cancelAgentRun).toHaveBeenCalledWith(agentId);
+  expect(messages.at(-1)).toEqual({
+    type: "cancel_agent_response",
+    payload: { requestId: "stop-reopened", agentId, agent: null, error: null, cancelled: true },
+  });
+});
+
+test.each([
+  { lastStatus: undefined, inFlight: false },
+  { lastStatus: "running", inFlight: false },
+  { lastStatus: "idle", inFlight: false },
+  { lastStatus: "closed", inFlight: true },
+] as const)(
+  "cancel_agent_request preserves errors for unresolved targets (%j)",
+  async ({ lastStatus, inFlight }) => {
+    const agentId = "agent-unresolved";
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: { getAgent: () => null, hasInFlightRun: () => inFlight },
+      agentStorage: {
+        get: async () =>
+          lastStatus
+            ? createStoredAgentRecord({ id: agentId, cwd: "/workspace", lastStatus })
+            : null,
+      },
+    });
+
+    await session.handleMessage({
+      type: "cancel_agent_request",
+      agentId,
+      requestId: "stop-unknown",
+    });
+
+    expect(messages.at(-1)).toEqual({
+      type: "cancel_agent_response",
+      payload: {
+        requestId: "stop-unknown",
+        agentId,
+        agent: null,
+        error: `Agent ${agentId} not found`,
+      },
+    });
+  },
+);
 
 test("legacy cancel_agent_request reports refusal through the activity log", async () => {
   const agentId = "11111111-1111-4111-8111-111111111111";
