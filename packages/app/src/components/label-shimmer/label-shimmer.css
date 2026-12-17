@@ -1,0 +1,4 @@
+/* The masked copy paints the shimmer without adding text to the transcript DOM. */
+[data-label-shimmer-text]::before {
+  content: attr(data-label-shimmer-text);
+}

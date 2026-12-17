@@ -2,6 +2,7 @@ import { memo, useMemo } from "react";
 import { Text, View, type TextStyle, type ViewStyle } from "react-native";
 import { useIndicatorMotion } from "@/components/indicator-motion";
 import { type IndicatorLoop, useIndicatorLoop } from "@/components/indicator-motion/loop.web";
+import "./label-shimmer.css";
 import { type LabelShimmerProps, type ShimmerCycle, getShimmerCycle, getTextSweep } from "./sweep";
 
 export { useLabelMeasurements } from "./measurements";
@@ -97,21 +98,23 @@ export const LabelShimmer = memo(function LabelShimmer({
     [secondaryLabelStyle],
   );
 
+  const labelDataSet = useMemo(() => ({ labelShimmerText: label }), [label]);
+  const secondaryLabelDataSet = useMemo(
+    () => ({ labelShimmerText: secondaryLabel }),
+    [secondaryLabel],
+  );
+
   if (!moving) {
     return null;
   }
 
   return (
-    <View style={overlayStyle} pointerEvents="none" testID="label-shimmer">
+    <View aria-hidden style={overlayStyle} pointerEvents="none" testID="label-shimmer">
       <View ref={bandRef} style={bandStyle}>
         <View ref={textRef} style={textStyle}>
-          <Text style={labelTextStyle} numberOfLines={1}>
-            {label}
-          </Text>
+          <Text dataSet={labelDataSet} style={labelTextStyle} numberOfLines={1} />
           {secondaryLabel ? (
-            <Text style={secondaryTextStyle} numberOfLines={1}>
-              {secondaryLabel}
-            </Text>
+            <Text dataSet={secondaryLabelDataSet} style={secondaryTextStyle} numberOfLines={1} />
           ) : (
             <View style={spacerStyle} />
           )}
