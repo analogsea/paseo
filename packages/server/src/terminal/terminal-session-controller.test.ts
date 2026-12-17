@@ -1585,3 +1585,43 @@ describe("terminal-session-controller key tokens", () => {
     ]);
   });
 });
+
+test("acknowledges resize claims, rejects missing terminals, and respects size ownership", async () => {
+  const outbound: SessionOutboundMessage[] = [];
+  const terminal = {
+    getSize: () => ({ cols: 80, rows: 24 }),
+    send: vi.fn(),
+  } as unknown as TerminalSession;
+  const controller = createController({
+    terminalManager: {
+      getTerminal: (id: string) => (id === "term-1" ? terminal : undefined),
+    } as unknown as TerminalManager,
+    emit: (message) => outbound.push(message),
+    emitBinary: vi.fn(),
+    hasBinaryChannel: () => true,
+    isPathWithinRoot: isSameOrDescendantPath,
+    sessionLogger: createLogger(),
+  });
+  const input = {
+    type: "terminal.resize.request",
+    terminalId: "term-1",
+    rows: 30,
+    cols: 90,
+    requestId: "resize",
+  } as const;
+  await expect(
+    controller.dispatch({ ...input, terminalId: "term", intent: "claim" }),
+  ).rejects.toThrow("Terminal not found");
+  await controller.dispatch({ ...input, intent: "update" });
+  expect(outbound.at(-1)).toMatchObject({
+    type: "terminal.resize.response",
+    payload: { applied: false, requestId: "resize" },
+  });
+  expect(terminal.send).not.toHaveBeenCalled();
+  await controller.dispatch({ ...input, intent: "claim" });
+  expect(terminal.send).toHaveBeenCalledWith({ type: "resize", rows: 30, cols: 90 });
+  expect(outbound.at(-1)).toMatchObject({
+    type: "terminal.resize.response",
+    payload: { applied: true, requestId: "resize" },
+  });
+});

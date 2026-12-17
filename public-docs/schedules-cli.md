@@ -96,6 +96,7 @@ The heartbeat interface is deliberately small:
 
 ```bash
 paseo heartbeat update <id> --cron "*/10 * * * *"
+paseo heartbeat run-once <id>
 paseo heartbeat delete <id>
 ```
 
@@ -107,7 +108,7 @@ To replace the prompt or limits of a named heartbeat, explicitly recreate it wit
 paseo heartbeat create --replace --name heartbeat --cron "*/10 * * * *" --max-runs 12 "Check this task and report actionable changes"
 ```
 
-Heartbeat update accepts only cadence and time zone; schedule commands do not manage heartbeat records.
+Use `heartbeat run-once <id>` from a shell with the idle agent's managed caller context. Find the ID with `heartbeat ls`. A busy agent, including one executing the command in its own active turn, rejects the trigger. A manual run records its outcome and leaves the next scheduled run in place. The daemon must support caller-scoped heartbeat runs.
 
 Heartbeats require a raw `--cron` expression. The `--every` presets below are available only for new-agent schedules.
 

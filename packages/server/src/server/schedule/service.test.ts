@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -3033,6 +3034,11 @@ describe("ScheduleService", () => {
     });
     expect(created.nextRunAt).toBe("2026-01-01T09:30:00.000Z");
 
+    await expect(
+      service.runOnce(created.id, "00000000-0000-0000-0000-000000000099"),
+    ).rejects.toThrow("does not belong to caller");
+    expect((await service.inspect(created.id)).runs).toEqual([]);
+
     const after = await service.runOnce(created.id);
     expect(after.nextRunAt).toBe("2026-01-01T09:30:00.000Z");
     expect(after.status).toBe("active");
@@ -3042,6 +3048,73 @@ describe("ScheduleService", () => {
       agentId: "00000000-0000-0000-0000-000000000099",
       output: "manual:manual fire",
     });
+  });
+
+  test("returns a scoped manual run's persisted outcome when another run starts after lock release", async () => {
+    const logger = createTestLogger();
+    const manager = new AgentManager({
+      logger,
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const runner = vi
+      .fn<NonNullable<ScheduleServiceOptions["runner"]>>()
+      .mockRejectedValueOnce(new Error("first run failed"))
+      .mockResolvedValueOnce({ agentId: agent.id, output: "second run succeeded" });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner,
+    });
+    await service.start();
+    onTestFinished(() => service.stop());
+    const created = await service.create({
+      prompt: "Check scheduled work",
+      cadence: { type: "cron", expression: "30 9 * * *" },
+      target: { type: "agent", agentId: agent.id },
+    });
+
+    const firstRequest = new AsyncLocalStorage<boolean>();
+    const inspect = service.inspect.bind(service);
+    let nextRun: Promise<StoredSchedule> | undefined;
+    const read = vi.spyOn(service, "inspect").mockImplementation(async (id) => {
+      // If the first caller reloads after unlocking, wait until the next run
+      // persists its result so the competing outcome is guaranteed to be visible.
+      if (firstRequest.getStore()) await nextRun;
+      return inspect(id);
+    });
+    const { runningScheduleIds } = service as unknown as { runningScheduleIds: Set<string> };
+    const unlock = runningScheduleIds.delete.bind(runningScheduleIds);
+    const runCompeting = (id: string) => firstRequest.exit(() => service.runOnce(id));
+    const release = vi.spyOn(runningScheduleIds, "delete").mockImplementationOnce((id) => {
+      const released = unlock(id);
+      nextRun = runCompeting(id);
+      return released;
+    });
+
+    try {
+      const first = await firstRequest.run(true, () => service.runOnce(created.id, agent.id));
+      const second = await nextRun;
+      expect(first.runs).toHaveLength(1);
+      expect(first.runs[0]).toMatchObject({ status: "failed", error: "first run failed" });
+      expect(second?.runs).toEqual([
+        first.runs[0],
+        expect.objectContaining({ status: "succeeded", output: "second run succeeded" }),
+      ]);
+      expect(second?.nextRunAt).toBe(created.nextRunAt);
+      expect(first.nextRunAt).toBe(created.nextRunAt);
+    } finally {
+      release.mockRestore();
+      read.mockRestore();
+      await nextRun;
+    }
   });
 
   test("update mutates cadence, prompt, name, and target fields in place", async () => {

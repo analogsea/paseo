@@ -5,6 +5,8 @@ import {
   addJsonAndDaemonHostOptions,
   withGlobalOptions,
 } from "../../utils/command-options.js";
+import { runAttachCommand } from "./attach.js";
+import { runResizeCommand, type TerminalResizeRow } from "./resize.js";
 import { runCaptureCommand } from "./capture.js";
 import { runCreateCommand } from "./create.js";
 import { runRenameCommand } from "./rename.js";
@@ -16,6 +18,12 @@ function parseSize(value: string): number {
   const size = Number(value);
   if (!Number.isSafeInteger(size) || size <= 0)
     throw new InvalidArgumentError("Size must be a positive integer");
+  return size;
+}
+
+function parseResizeSize(value: string): number {
+  const size = parseSize(value);
+  if (size > 1000) throw new InvalidArgumentError("Size must be between 1 and 1000");
   return size;
 }
 
@@ -60,6 +68,22 @@ export function createTerminalCommand(): Command {
       .description("Kill a terminal")
       .argument("<terminal-id>", "Terminal ID, ID prefix, or name"),
   ).action(withOutput(runKillCommand));
+
+  addDaemonHostOption(
+    terminal
+      .command("attach")
+      .description("Interact with an existing PTY (press Ctrl+] to detach)")
+      .argument("<terminal-id>", "Exact terminal ID"),
+  ).action(withGlobalOptions(runAttachCommand));
+
+  addJsonAndDaemonHostOptions(
+    terminal
+      .command("resize")
+      .description("Resize an existing terminal")
+      .argument("<terminal-id>", "Exact terminal ID")
+      .requiredOption("--rows <n>", "Terminal rows (1-1000)", parseResizeSize)
+      .requiredOption("--cols <n>", "Terminal columns (1-1000)", parseResizeSize),
+  ).action(withOutput<TerminalResizeRow, [string]>(runResizeCommand));
 
   addDaemonHostOption(
     terminal

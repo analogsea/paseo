@@ -103,12 +103,16 @@ describe("SessionAuthorization", () => {
     ).toBe(false);
   });
 
-  test("terminal input keeps the workspace write permission for both input routes", () => {
+  test("terminal input and resize keep the workspace write permission", () => {
     const authorization = new SessionAuthorization(["workspace.write"]);
 
     expect(authorization.allowsInbound(inboundMessage("terminal_input"))).toBe(true);
     expect(authorization.allowsInbound(inboundMessage("terminal.input.request"))).toBe(true);
     expect(authorization.allowsOutbound(outboundMessage("terminal.input.response"))).toBe(true);
+    expect(authorization.allowsInbound(inboundMessage("terminal.resize.request"))).toBe(true);
+    expect(authorization.allowsOutbound(outboundMessage("terminal.resize.response"))).toBe(true);
+    const reader = new SessionAuthorization(["workspace.read"]);
+    expect(reader.allowsInbound(inboundMessage("terminal.resize.request"))).toBe(false);
   });
 
   test("agent query RPCs retain the existing read-operation authority", () => {

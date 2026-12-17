@@ -90,6 +90,7 @@ export const ScheduleRunOnceRequestSchema = z.object({
   type: z.literal("schedule/run-once"),
   requestId: z.string(),
   scheduleId: z.string(),
+  callerAgentId: z.guid().optional(),
 });
 
 const ScheduleUpdateNewAgentConfigSchema = z.object({

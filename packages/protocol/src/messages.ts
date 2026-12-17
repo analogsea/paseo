@@ -4164,6 +4164,15 @@ export const TerminalInputRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const TerminalResizeRequestSchema = z.object({
+  type: z.literal("terminal.resize.request"),
+  terminalId: z.string().min(1),
+  rows: z.number().int().min(1).max(1000),
+  cols: z.number().int().min(1).max(1000),
+  intent: z.enum(["claim", "update"]),
+  requestId: z.string(),
+});
+
 // Key tokens are encoded on the host, which knows the terminal's current input mode.
 export const TerminalKeysSendRequestSchema = z.object({
   type: z.literal("terminal.keys.send.request"),
@@ -4584,6 +4593,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   UnsubscribeTerminalRequestSchema,
   TerminalInputSchema,
   TerminalInputRequestSchema,
+  TerminalResizeRequestSchema,
   TerminalKeysSendRequestSchema,
   KillTerminalRequestSchema,
   CaptureTerminalRequestSchema,
@@ -4850,6 +4860,7 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceTerminals: z.boolean().optional(),
         // COMPAT(terminalInputAck): added in v0.11.2, remove gate after 2027-10-10.
         terminalInputAck: z.boolean().optional(),
+        terminalResizeAck: z.boolean().optional(),
         // COMPAT(terminalKeys): added in v0.12.1, remove gate after 2027-04-26.
         terminalKeys: z.boolean().optional(),
         // COMPAT(agentCancelOutcome): added in v0.11.2; remove gate after 2027-04-10.
@@ -5024,6 +5035,7 @@ export const ServerInfoStatusPayloadSchema = z
         nativeStructuredOutputProviders: z.array(AgentProviderSchema).optional(),
         // COMPAT(scheduleCliParity): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         scheduleCliParity: z.boolean().optional(),
+        heartbeatRunOnce: z.boolean().optional(),
         // COMPAT(scheduleCallerArchiveOnFinish): added in v0.27.0, remove after 2027-11-14.
         scheduleCallerArchiveOnFinish: z.boolean().optional(),
         // COMPAT(browserCommandCli): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
@@ -8591,6 +8603,16 @@ export const TerminalInputResponseSchema = z.object({
   }),
 });
 
+export const TerminalResizeResponseSchema = z.object({
+  type: z.literal("terminal.resize.response"),
+  payload: z.object({
+    terminalId: z.string(),
+    applied: z.boolean(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
 export const TerminalKeysSendResponseSchema = z.object({
   type: z.literal("terminal.keys.send.response"),
   payload: z.object({
@@ -9326,6 +9348,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SubscribeTerminalResponseSchema,
   KillTerminalResponseSchema,
   TerminalInputResponseSchema,
+  TerminalResizeResponseSchema,
   TerminalKeysSendResponseSchema,
   CaptureTerminalResponseSchema,
   TerminalStreamExitSchema,

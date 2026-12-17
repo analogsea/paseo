@@ -127,6 +127,7 @@ paseo heartbeat delete <id>
 paseo heartbeat ls
 paseo heartbeat pause <id>
 paseo heartbeat resume <id>
+paseo heartbeat run-once <id>
 paseo heartbeat update <id> --cron <expr> --timezone <iana>
 paseo hooks <agent> <event> -v, --version
 paseo host -v, --version
@@ -235,6 +236,11 @@ paseo script -v, --version
 paseo script ls --cwd <path> --workspace <workspace-id>
 paseo script start <name> --cwd <path> --workspace <workspace-id>
 paseo script stop <name> --cwd <path> --workspace <workspace-id>
+paseo script tunnel
+paseo script tunnel close <name> --workspace <id>
+paseo script tunnel ls --workspace <id>
+paseo script tunnel open <name> --provider <id> --workspace <id> --yes
+paseo script tunnel providers
 paseo send <id> [prompt] --attach <kind:value> --behavior <behavior> --if-running <behavior> --image <path> --mode <id> --no-notify-on-finish --no-wait --notify-on-finish --prompt <text> --prompt-file <path> --wait -v, --version
 paseo skills -v, --version
 paseo skills reconcile
@@ -251,11 +257,13 @@ paseo start --allowed-hosts <hosts> --foreground --hostnames <hosts> --listen <l
 paseo status --latency -v, --version
 paseo stop [id] --all --cwd <path> -v, --version
 paseo terminal -v, --version
+paseo terminal attach <terminal-id>
 paseo terminal capture <terminal-id> --ansi --end <n> --start <n> -S, --scrollback
 paseo terminal create --arg <value> --cols <n> --command <command> --cwd <path> --name <name> --profile <id> --rows <n> --workspace <id>
 paseo terminal kill <terminal-id>
 paseo terminal ls --all --cwd <path> --workspace <id>
 paseo terminal rename <terminal-id> <name>
+paseo terminal resize <terminal-id> --cols <n> --rows <n>
 paseo terminal send-keys <terminal-id> <keys...> -l, --literal
 paseo usage --agent <id> --refresh -v, --version
 paseo usage inspect <report-id> --refresh

@@ -3,6 +3,7 @@ import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { runLsCommand } from "./ls.js";
 import { runStartCommand } from "./start.js";
+import { createScriptTunnelCommand } from "./tunnel.js";
 import { runStopCommand } from "./stop.js";
 
 function addWorkspaceSelectionOptions(command: Command): Command {
@@ -35,5 +36,6 @@ export function createScriptCommand(): Command {
     ),
   ).action(withOutput(runStopCommand));
 
+  script.addCommand(createScriptTunnelCommand());
   return script;
 }
