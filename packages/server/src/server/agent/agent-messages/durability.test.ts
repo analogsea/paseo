@@ -1,3 +1,4 @@
+import { MessageWorkspaceMismatchError } from "../message-workspace-binding.js";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -429,6 +430,72 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   expect(await second.saved("deleted")).toEqual([]);
   expect(await second.saved("archived")).toMatchObject([{ id: "reopens" }]);
   await second.delivery.close();
+});
+
+test("restore rejects stale guarded rows before consulting history and delivers a valid parked row", async () => {
+  const home = await createHome();
+  const db = openQueueDatabase(home);
+  const store = createSqliteAgentMessageQueueStore(db);
+  for (const recipientId of ["kept", "moved", "archived", "deleted"]) {
+    await store.enqueue({
+      recipientId,
+      id: recipientId,
+      enqueuedAt: "2026-12-17T00:00:00.000Z",
+      source: peer,
+      text: "pending browser feedback",
+      attachments: [],
+      expectedWorkspaceId: "original",
+      unarchive: false,
+      clearPendingPermissions: false,
+      urgency: null,
+      held: false,
+    });
+    await store.markDispatching(recipientId, [recipientId], "2026-12-17T00:01:00.000Z");
+  }
+  db.close();
+
+  const restarted = createSqliteAgentMessageQueueStore(openQueueDatabase(home));
+  const historyReads: string[] = [];
+  const dispatches: string[] = [];
+  const withdrawn: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store: restarted,
+    recipientStatus: async (id) => (id === "archived" || id === "deleted" ? id : "active"),
+    withMessageWorkspace: async (id, expected, work) => {
+      expect(expected).toBe("original");
+      if (id !== "kept") throw new MessageWorkspaceMismatchError();
+      return work();
+    },
+    readHistory: async (id) => {
+      historyReads.push(id);
+      return [];
+    },
+    dispatch: async (request) => {
+      expect(request.expectedWorkspaceId).toBe("original");
+      expect(request.admit()).toBe(true);
+      dispatches.push(request.recipientId);
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  onTestFinished(() => delivery.close());
+  delivery.onWithdrawn(({ id }) => {
+    withdrawn.push(id);
+  });
+  const ready = Promise.withResolvers<void>();
+  await delivery.start({ waitForResume: () => ready.promise });
+  expect(withdrawn.sort()).toEqual(["archived", "deleted", "moved"]);
+  expect((await restarted.listAll()).map((record) => record.recipientId)).toEqual(["kept"]);
+  const valid = delivery.dispatchOf("kept", "kept");
+  expect(valid).toBeDefined();
+  ready.resolve();
+  await expect(valid).resolves.toBe("turn_started");
+  await delivery.close();
+  expect(historyReads).toEqual(["kept"]);
+  expect(dispatches).toEqual(["kept"]);
+  expect(await restarted.listAll()).toEqual([]);
 });
 
 test("a provider that refuses to start the turn leaves the queue held, not retried", async () => {

@@ -448,6 +448,13 @@ export class ForegroundPromptStart {
     this.promptPublished = ready;
   }
 
+  /** Refuse a prompt before it can be written to history or handed to a provider. */
+  fail(error: Error): void {
+    if (this.done) return;
+    this.done = true;
+    this.rejectStarted(error);
+  }
+
   /** The prompt's dispatch is over; no further run will be created for it. */
   end(): void {
     this.settle(this.run, { ended: true });

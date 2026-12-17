@@ -6,6 +6,8 @@ import { browserToolsFailure, type BrowserToolsResponsePayload } from "./errors.
 
 export interface ExecuteBrowserCommandParams {
   broker: Pick<BrowserToolsBroker, "execute">;
+  canManageRouting?: () => boolean;
+  includeUnreadyTabs?: boolean;
   command: BrowserAutomationCommand;
   agentId?: string;
   cwd?: string;
@@ -36,6 +38,8 @@ export function normalizeBrowserCommandUrl(
 
 export async function executeBrowserCommand({
   broker,
+  canManageRouting,
+  includeUnreadyTabs,
   command,
   agentId,
   cwd,
@@ -74,6 +78,8 @@ export async function executeBrowserCommand({
     workspaceId,
     browserHostId,
     command: normalizedCommand,
+    ...(canManageRouting ? { canManageRouting } : {}),
+    ...(includeUnreadyTabs ? { includeUnreadyTabs: true } : {}),
     requestId,
     ...(brokerTimeoutMs !== undefined ? { timeoutMs: brokerTimeoutMs } : {}),
     signal,

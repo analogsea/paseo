@@ -1,3 +1,4 @@
+import { MessageWorkspaceMismatchError } from "./agent/message-workspace-binding.js";
 import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
@@ -8574,6 +8575,108 @@ describe("session agent_update and agent_stream ordering", () => {
       await session.cleanup();
     }
   });
+
+  test("queue admission does not make a provisional title from workspace-bound feedback", async () => {
+    const home = mkdtempSync(join(tmpdir(), "paseo-bound-title-"));
+    const messages: SessionOutboundMessage[] = [];
+    const setTitle = vi.fn();
+    const withMessageWorkspace = async <T>(
+      _id: string,
+      _workspace: string,
+      work: () => Promise<T>,
+    ) => work();
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      isRunning: () => true,
+      withMessageWorkspace,
+      dispatch: async () => {
+        throw new Error("Expected the active turn to hold the queue");
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const session = createSessionForTest({
+      messages,
+      paseoHome: home,
+      agentMessages,
+      agentManager: { getAgent: () => null, setTitle, withMessageWorkspace },
+      agentStorage: {
+        get: async () => createStoredAgentRecord({ id: "agent-1", cwd: home }),
+      },
+    });
+    try {
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "guarded-title",
+        agentId: "agent-1",
+        expectedWorkspaceId: "workspace-before",
+        activeTurnBehavior: "queue",
+        text: "Private feedback should never become the title",
+      });
+      const reply = findByType(messages, "send_agent_message_response");
+      expect(reply?.payload.error).toBeNull();
+      expect(reply).toMatchObject({
+        payload: { requestId: "guarded-title", accepted: true, deliveryStatus: "queued" },
+      });
+      expect((await agentMessages.list("agent-1")).items).toMatchObject([
+        { expectedWorkspaceId: "workspace-before", unarchive: false },
+      ]);
+      expect(setTitle).not.toHaveBeenCalled();
+    } finally {
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test.each([undefined, "sender-1"])(
+    "workspace-bound send requires an exact active recipient before accepting a screenshot (source=%s)",
+    async (sourceAgentId) => {
+      const home = mkdtempSync(join(tmpdir(), "paseo-bound-request-"));
+      const messages: SessionOutboundMessage[] = [];
+      const get = vi.fn();
+      const withMessageWorkspace = vi.fn(async () => {
+        throw new MessageWorkspaceMismatchError();
+      });
+      const session = createSessionForTest({
+        messages,
+        paseoHome: home,
+        agentStorage: { get },
+        agentManager: { withMessageWorkspace },
+      });
+      try {
+        await session.handleMessage({
+          type: "send_agent_message_request",
+          requestId: "stale-image",
+          agentId: "display-title-or-stale-id",
+          expectedWorkspaceId: "workspace-before",
+          sourceAgentId,
+          activeTurnBehavior: "queue",
+          messageId: "stale-image",
+          text: "",
+          images: [{ data: "aW1n", mimeType: "image/png" }],
+        });
+        expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+          payload: {
+            requestId: "stale-image",
+            accepted: false,
+            error: expect.stringContaining("selected workspace"),
+          },
+        });
+        expect(withMessageWorkspace).toHaveBeenCalledWith(
+          "display-title-or-stale-id",
+          "workspace-before",
+          expect.any(Function),
+        );
+        expect(get).not.toHaveBeenCalled();
+        expect(existsSync(join(home, "uploads"))).toBe(false);
+      } finally {
+        await session.cleanup();
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("agent-originated send_agent_message defaults omitted activeTurnBehavior to steer for modern clients and keeps explicit queue", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-agent-default-steer-"));

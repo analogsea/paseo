@@ -550,6 +550,16 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
   },
   resize: ({ requestId }) =>
     fail(requestId, "browser_unsupported", "browser_resize is handled by the app runtime."),
+  device: ({ requestId }) =>
+    fail(
+      requestId,
+      "browser_unsupported",
+      "Browser device presets are handled by the app runtime.",
+    ),
+  route: ({ requestId }) =>
+    fail(requestId, "browser_unsupported", "Browser routing is handled by the app runtime."),
+  retry_proxy: ({ requestId }) =>
+    fail(requestId, "browser_unsupported", "Browser proxy retry is handled by the app runtime."),
   close_tab: ({ requestId }) =>
     fail(requestId, "browser_unsupported", "browser_close_tab is handled by the app runtime."),
 };

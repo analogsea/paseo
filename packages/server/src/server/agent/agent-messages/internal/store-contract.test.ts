@@ -7,8 +7,9 @@ import {
   DatabaseClosedError,
   openDaemonDatabase,
   type DaemonDatabase,
+  type WriteSql,
 } from "../../../database/index.js";
-import { timelineSchema } from "../../timeline/index.js";
+import { createStoredAgentTimeline, timelineSchema } from "../../timeline/index.js";
 import {
   MAX_AGENT_QUEUE_DEPTH,
   agentMessageQueueSchema,
@@ -62,6 +63,9 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     held: overrides.held ?? false,
     ...(overrides.fingerprint !== undefined ? { fingerprint: overrides.fingerprint } : {}),
     ...(overrides.insertBeforeId !== undefined ? { insertBeforeId: overrides.insertBeforeId } : {}),
+    ...(overrides.expectedWorkspaceId !== undefined
+      ? { expectedWorkspaceId: overrides.expectedWorkspaceId }
+      : {}),
   };
 }
 
@@ -802,6 +806,147 @@ describe("createSqliteAgentMessageQueueStore persistence & schema", () => {
     expect(fifth).toMatchObject({ status: "inserted", record: { id: "m5", seq: 5 } });
   });
 
+  test("v1 connections keep history and legacy rows without seeing guarded payloads", async () => {
+    const home = await createTempHome();
+    const oldSchema = {
+      ...agentMessageQueueSchema,
+      migrations: agentMessageQueueSchema.migrations.slice(0, 1),
+    };
+    function openV1() {
+      const db = openDaemonDatabase({
+        path: join(home, "paseo.db"),
+        modules: [timelineSchema, oldSchema],
+        logger: createTestLogger(),
+      });
+      openDatabases.push(db);
+      return db;
+    }
+    const alreadyOpen = openV1();
+    const v2 = openDaemonDatabase({
+      path: join(home, "paseo.db"),
+      modules: [timelineSchema, agentMessageQueueSchema],
+      logger: createTestLogger(),
+    });
+    openDatabases.push(v2);
+    const history = createStoredAgentTimeline(v2);
+    await history.open({ agentId: "agent-1" });
+    await history.ingest(
+      { agentId: "agent-1" },
+      {
+        provider: "codex",
+        item: { type: "assistant_message", text: "history survives downgrade" },
+      },
+    );
+    await history.close();
+    const store = createSqliteAgentMessageQueueStore(v2);
+    const guard = makeInput({
+      id: "protected",
+      expectedWorkspaceId: "workspace-before",
+      text: "private browser feedback",
+      unarchive: false,
+      fingerprint: "bound",
+    });
+    await store.enqueue(makeInput({ id: "legacy-first" }));
+    await store.enqueue(guard);
+    await store.enqueue(makeInput({ id: "legacy-last" }));
+    await expect(store.enqueue(guard)).resolves.toMatchObject({ status: "duplicate" });
+    await expect(store.enqueue({ ...guard, expectedWorkspaceId: "other" })).resolves.toEqual({
+      status: "conflict",
+    });
+    await expect(
+      store.enqueue(makeInput({ id: "protected", fingerprint: "bound" })),
+    ).resolves.toEqual({
+      status: "conflict",
+    });
+
+    const freshV1 = openV1();
+    for (const v1 of [alreadyOpen, freshV1]) {
+      const legacyRows = v1.read((sql) =>
+        sql.all<{ id_json: string; text_json: string }>(
+          "SELECT id_json, text_json FROM agent_message_queue_items ORDER BY seq",
+        ),
+      );
+      expect(legacyRows.map((row) => JSON.parse(row.id_json))).toEqual([
+        "legacy-first",
+        "legacy-last",
+      ]);
+      expect(JSON.stringify(legacyRows)).not.toContain("private browser feedback");
+      const legacyHistory = createStoredAgentTimeline(v1);
+      expect(await legacyHistory.readRows({ agentId: "agent-1" })).toMatchObject([
+        { item: { text: "history survives downgrade" } },
+      ]);
+      await legacyHistory.close();
+    }
+    const insertLegacy = (sql: WriteSql, id: string, seq: number) =>
+      sql.run(
+        "INSERT INTO agent_message_queue_items " +
+          "(recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, unarchive, clear_pending_permissions, held, state) " +
+          "VALUES ('agent-1', ?, ?, '2026-11-30T07:00:00.000Z', ?, '[]', 1, 0, 0, 'queued')",
+        JSON.stringify(id),
+        seq,
+        JSON.stringify("legacy"),
+      );
+    const insertConflictingLegacyRow = () =>
+      freshV1.write((sql) => insertLegacy(sql, "protected", 4));
+    expect(insertConflictingLegacyRow).toThrow("agent_request_key_conflict");
+    alreadyOpen.write((sql) => {
+      // The v1 insertion shifts its legacy suffix. Its new sequence 2 ties the parked guarded row.
+      sql.run(
+        "UPDATE agent_message_queue_items SET seq = 2 WHERE id_json = ?",
+        JSON.stringify("legacy-first"),
+      );
+      insertLegacy(sql, "v1-inserted", 1);
+      sql.run(
+        "UPDATE agent_message_queue_recipients SET next_seq = 5 WHERE recipient_id = 'agent-1'",
+      );
+    });
+    expect((await store.listByRecipient("agent-1")).map((row) => [row.id, row.seq])).toEqual([
+      ["v1-inserted", 1],
+      ["legacy-first", 2],
+      ["protected", 2],
+      ["legacy-last", 3],
+    ]);
+    await store.enqueue(makeInput({ id: "v2-inserted", insertBeforeId: "protected" }));
+    expect((await store.listByRecipient("agent-1")).map((row) => [row.id, row.seq])).toEqual([
+      ["v1-inserted", 1],
+      ["legacy-first", 2],
+      ["v2-inserted", 3],
+      ["protected", 4],
+      ["legacy-last", 5],
+    ]);
+
+    await store.markHeld("agent-1");
+    expect(await store.promote("agent-1", "protected", "steer")).toMatchObject({
+      status: "promoted",
+      promoted: [
+        { id: "v1-inserted" },
+        { id: "legacy-first" },
+        { id: "v2-inserted" },
+        { id: "protected" },
+      ],
+    });
+    expect(
+      await store.markDispatching(
+        "agent-1",
+        ["protected", "v2-inserted"],
+        "2026-11-30T07:10:00.000Z",
+      ),
+    ).toMatchObject([
+      { id: "v2-inserted", state: "dispatching" },
+      { id: "protected", state: "dispatching", expectedWorkspaceId: "workspace-before" },
+    ]);
+    expect(await store.withdraw("agent-1", "protected")).toEqual({ status: "already_dispatching" });
+    await store.revertDispatching("agent-1", ["protected", "v2-inserted"]);
+    freshV1.write((sql) =>
+      sql.run("DELETE FROM agent_message_queue_items WHERE recipient_id = 'agent-1'"),
+    );
+    expect(await store.listByRecipient("agent-1")).toMatchObject([
+      { id: "protected", state: "queued", expectedWorkspaceId: "workspace-before" },
+    ]);
+    expect(await store.clearRecipient("agent-1")).toMatchObject([{ id: "protected" }]);
+    expect(await store.listAll()).toEqual([]);
+  });
+
   test("registers agent_message_queues schema alongside timelineSchema and leaves empty recipients untouched", async () => {
     const home = await createTempHome();
     const database = openDaemonDatabase({
@@ -817,7 +962,7 @@ describe("createSqliteAgentMessageQueueStore persistence & schema", () => {
         "agent_message_queues",
       ),
     );
-    expect(version).toEqual({ version: 1, min_reader_version: 1 });
+    expect(version).toEqual({ version: 2, min_reader_version: 1 });
 
     const store = createSqliteAgentMessageQueueStore(database);
     expect(await store.listByRecipient("agent-1")).toEqual([]);

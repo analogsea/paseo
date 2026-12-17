@@ -959,12 +959,18 @@ export class VoiceAssistantWebSocketServer {
           (await this.workspaceRegistry.get(agent.workspaceId))?.remoteExecution,
         );
       },
+      withMessageWorkspace: (agentId, workspaceId, work) =>
+        agentManager.withMessageWorkspace(agentId, workspaceId, work),
       recipientStatus: async (agentId) => {
         const record = await agentStorage.get(agentId);
         if (!record) return "deleted";
         return record.archivedAt ? "archived" : "active";
       },
-      readHistory: async (agentId) => {
+      readHistory: async (agentId, { storedOnly }) => {
+        // Guarded sends publish a canonical receipt before queue removal. Read it without
+        // opening a provider or awaiting another lifecycle operation while scope is reserved.
+        if (storedOnly && !(await agentManager.hasStoredHistory(agentId))) return [];
+        if (storedOnly) return agentManager.getTimeline(agentId);
         // Saved history is read without opening the provider, so it also reads when the
         // provider cannot be opened.
         await loadAgentHistory(agentId, {
@@ -989,6 +995,10 @@ export class VoiceAssistantWebSocketServer {
           request.prompt,
           {
             clientMessageId: request.messageIds[0],
+            workspaceBinding:
+              request.expectedWorkspaceId === undefined
+                ? undefined
+                : { workspaceId: request.expectedWorkspaceId },
             queuedHumanTexts: request.humanTexts,
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
@@ -1016,6 +1026,7 @@ export class VoiceAssistantWebSocketServer {
           agentManager,
           agentStorage,
           agentId: batch.recipientId,
+          expectedWorkspaceId: batch.expectedWorkspaceId,
           prompt: batch.prompt,
           ...(batch.uploadedImages.length > 0 ? { uploadedImages: batch.uploadedImages } : {}),
           ...(batch.uploadedImagesByMessageId.size > 0
@@ -2654,6 +2665,9 @@ export class VoiceAssistantWebSocketServer {
         nativeStructuredOutputProviders: this.agentManager.getNativeStructuredOutputProviders(),
         // COMPAT(browserCommandCli): added in v0.11.2; remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         browserCommandCli: true,
+        browserDevicePresets: true,
+        browserRoutingCli: true,
+        workspaceBoundAgentMessages: true,
         browserCommandHostSelection: true,
         // COMPAT(voiceSpeakCli): added in v0.11.2; remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         voiceSpeakCli: true,

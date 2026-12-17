@@ -1,5 +1,5 @@
 import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
-import type { DaemonDatabase, SchemaModule, WriteSql } from "../../../database/index.js";
+import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../database/index.js";
 import type { AgentPromptSource } from "../envelope.js";
 import {
   MAX_AGENT_QUEUE_DEPTH,
@@ -12,7 +12,20 @@ import {
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
 } from "../store.js";
-import { assertValidRecipientId, cloneQueuedMessage, sortQueuedMessages } from "./queue-state.js";
+import { assertValidRecipientId, cloneQueuedMessage } from "./queue-state.js";
+
+const LEGACY_ITEMS = "agent_message_queue_items";
+const GUARDED_ITEMS = "agent_message_queue_guarded_items";
+const ITEM_TABLES = [LEGACY_ITEMS, GUARDED_ITEMS] as const;
+const ALL_ITEMS = "agent_message_queue_all_items";
+
+const LEGACY_COLUMNS =
+  "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, " +
+  "session_mode_json, provider_switch_json, unarchive, clear_pending_permissions, urgency, held, " +
+  "state, dispatch_attempted_at, fingerprint_json";
+const BINDING_COLUMN = "expected_workspace_id_json";
+// A v1 insert-before can use a sequence reserved by a parked guarded row.
+const ORDER_BY_SEQUENCE = `seq ASC, ${BINDING_COLUMN} IS NOT NULL ASC`;
 
 /**
  * Tables of the agent message queue store.
@@ -20,19 +33,11 @@ import { assertValidRecipientId, cloneQueuedMessage, sortQueuedMessages } from "
  * `agent_message_queue_recipients` holds the monotonic `next_seq` counter per recipient so
  * sequence numbers never regress across withdrawals, removals, clears, or daemon restarts.
  *
- * `agent_message_queue_items` holds undelivered messages. Caller-supplied strings (`id_json`,
- * `text_json`, `session_mode_json`, `fingerprint_json`) and structured payloads
- * (`attachments_json`, `source_json`, `provider_switch_json`) are stored as JSON strings because
- * `node:sqlite` truncates raw `TEXT` values at the first NUL byte and replaces lone surrogates
- * with U+FFFD during UTF-8 conversion.
+ * Both queue tables JSON-encode caller-supplied strings such as IDs, workspace bindings,
+ * and text. `node:sqlite` truncates raw `TEXT` at NUL and replaces lone surrogates during
+ * UTF-8 conversion.
  */
-const SCHEMA_V1 = `
-CREATE TABLE agent_message_queue_recipients (
-  recipient_id TEXT PRIMARY KEY,
-  next_seq INTEGER NOT NULL CHECK (next_seq >= 1)
-);
-
-CREATE TABLE agent_message_queue_items (
+const ITEM_FIELDS = `
   recipient_id TEXT NOT NULL REFERENCES agent_message_queue_recipients (recipient_id) ON DELETE CASCADE,
   id_json TEXT NOT NULL,
   seq INTEGER NOT NULL CHECK (seq >= 1),
@@ -48,16 +53,56 @@ CREATE TABLE agent_message_queue_items (
   held INTEGER NOT NULL CHECK (held IN (0, 1)),
   state TEXT NOT NULL CHECK (state IN ('queued', 'dispatching')),
   dispatch_attempted_at TEXT,
-  fingerprint_json TEXT,
+  fingerprint_json TEXT`;
+
+const ITEM_KEYS = `
   PRIMARY KEY (recipient_id, id_json),
   UNIQUE (recipient_id, seq)
+`;
+
+const SCHEMA_V1 = `
+CREATE TABLE agent_message_queue_recipients (
+  recipient_id TEXT PRIMARY KEY,
+  next_seq INTEGER NOT NULL CHECK (next_seq >= 1)
 );
+
+CREATE TABLE ${LEGACY_ITEMS} (
+  ${ITEM_FIELDS},
+  ${ITEM_KEYS}
+);
+`;
+
+// Version 1 issues SQL directly against LEGACY_ITEMS. Leave guarded payloads and their
+// metadata entirely outside that table, including for a connection that is already open.
+const SCHEMA_V2 = `
+CREATE TABLE ${GUARDED_ITEMS} (
+  ${ITEM_FIELDS},
+  ${BINDING_COLUMN} TEXT NOT NULL,
+  CHECK (unarchive = 0),
+  ${ITEM_KEYS}
+);
+
+CREATE VIEW ${ALL_ITEMS} AS
+  SELECT ${LEGACY_COLUMNS}, NULL AS ${BINDING_COLUMN} FROM ${LEGACY_ITEMS}
+  UNION ALL
+  SELECT ${LEGACY_COLUMNS}, ${BINDING_COLUMN} FROM ${GUARDED_ITEMS};
+
+-- An older daemon cannot look up a parked guarded ID before inserting a legacy row.
+CREATE TRIGGER agent_message_queue_preserve_guarded_id
+BEFORE INSERT ON ${LEGACY_ITEMS}
+WHEN EXISTS (
+  SELECT 1 FROM ${GUARDED_ITEMS}
+  WHERE recipient_id = NEW.recipient_id AND id_json = NEW.id_json
+)
+BEGIN
+  SELECT RAISE(ABORT, 'agent_request_key_conflict');
+END;
 `;
 
 /** The agent message queue store's schema in the daemon database. */
 export const agentMessageQueueSchema: SchemaModule = {
   name: "agent_message_queues",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }, { up: (sql) => sql.exec(SCHEMA_V2) }],
 };
 
 interface QueueItemRow {
@@ -77,12 +122,27 @@ interface QueueItemRow {
   state: QueuedMessageState;
   dispatch_attempted_at: string | null;
   fingerprint_json: string | null;
+  expected_workspace_id_json: string | null;
 }
 
-const ITEM_COLUMNS =
-  "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, " +
-  "session_mode_json, provider_switch_json, unarchive, clear_pending_permissions, urgency, held, " +
-  "state, dispatch_attempted_at, fingerprint_json";
+function itemTable(bound: boolean): (typeof ITEM_TABLES)[number] {
+  return bound ? GUARDED_ITEMS : LEGACY_ITEMS;
+}
+
+function recipientRows(sql: ReadSql, recipientId: string): QueueItemRow[] {
+  return sql.all<QueueItemRow>(
+    `SELECT * FROM ${ALL_ITEMS} WHERE recipient_id = ? ORDER BY ${ORDER_BY_SEQUENCE}`,
+    recipientId,
+  );
+}
+
+function findItem(sql: ReadSql, recipientId: string, messageId: string): QueueItemRow | undefined {
+  return sql.get<QueueItemRow>(
+    `SELECT * FROM ${ALL_ITEMS} WHERE recipient_id = ? AND id_json = ?`,
+    recipientId,
+    encodeText(messageId),
+  );
+}
 
 function encodeText(value: string): string {
   return JSON.stringify(value);
@@ -119,6 +179,9 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
   if (row.fingerprint_json !== null) {
     record.fingerprint = decodeText(row.fingerprint_json);
   }
+  if (row.expected_workspace_id_json !== null) {
+    record.expectedWorkspaceId = decodeText(row.expected_workspace_id_json);
+  }
   return record;
 }
 
@@ -133,47 +196,41 @@ function allocateSequence(input: {
     recipientId,
   );
   const currentNextSeq = recipientRow?.next_seq ?? 1;
-  const targetRow = insertBeforeId
-    ? sql.get<{ seq: number }>(
-        "SELECT seq FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
-        recipientId,
-        encodeText(insertBeforeId),
-      )
-    : undefined;
-
-  if (!targetRow) {
+  if (insertBeforeId === undefined) {
     return { seq: currentNextSeq, nextSeq: currentNextSeq + 1 };
   }
 
-  const tailRows = sql.all<{ id_json: string; seq: number }>(
-    "SELECT id_json, seq FROM agent_message_queue_items " +
-      "WHERE recipient_id = ? AND seq >= ? ORDER BY seq ASC",
+  const rows = sql.all<Pick<QueueItemRow, "id_json" | "seq" | "expected_workspace_id_json">>(
+    `SELECT id_json, seq, ${BINDING_COLUMN} FROM ${ALL_ITEMS} WHERE recipient_id = ?
+     ORDER BY ${ORDER_BY_SEQUENCE}`,
     recipientId,
-    targetRow.seq,
   );
-  let previousSeq = targetRow.seq;
-  const shifts: Array<{ idJson: string; nextSeq: number }> = [];
-  for (const item of tailRows) {
-    const shiftedSeq = Math.max(item.seq, previousSeq + 1);
-    if (shiftedSeq !== item.seq) {
-      shifts.push({ idJson: item.id_json, nextSeq: shiftedSeq });
-    }
-    previousSeq = shiftedSeq;
-  }
-  // Shift in descending seq order so UNIQUE (recipient_id, seq) holds at every step.
-  for (let index = shifts.length - 1; index >= 0; index -= 1) {
-    const shift = shifts[index]!;
+  const targetId = encodeText(insertBeforeId);
+  const targetIndex = rows.findIndex((row) => row.id_json === targetId);
+  const target = rows[targetIndex];
+  if (!target) return { seq: currentNextSeq, nextSeq: currentNextSeq + 1 };
+
+  // A downgrade can leave cross-table ties. Keep rows before the target in their
+  // merged order and make space in both tables before inserting.
+  const seq = Math.max(target.seq, (rows[targetIndex - 1]?.seq ?? 0) + 1);
+  let previousSeq = seq;
+  const shifts = rows.slice(targetIndex).map((item) => {
+    const nextSeq = Math.max(item.seq, previousSeq + 1);
+    previousSeq = nextSeq;
+    return { item, nextSeq };
+  });
+  // Shift in descending seq order so UNIQUE (recipient_id, seq) holds in each table.
+  for (const { item, nextSeq } of shifts.toReversed()) {
+    if (item.seq === nextSeq) continue;
+    const table = itemTable(item.expected_workspace_id_json !== null);
     sql.run(
-      "UPDATE agent_message_queue_items SET seq = ? WHERE recipient_id = ? AND id_json = ?",
-      shift.nextSeq,
+      `UPDATE ${table} SET seq = ? WHERE recipient_id = ? AND id_json = ?`,
+      nextSeq,
       recipientId,
-      shift.idJson,
+      item.id_json,
     );
   }
-  return {
-    seq: targetRow.seq,
-    nextSeq: Math.max(currentNextSeq + 1, previousSeq + 1),
-  };
+  return { seq, nextSeq: Math.max(currentNextSeq + 1, previousSeq + 1) };
 }
 
 function buildInsertedRecord(input: {
@@ -189,7 +246,7 @@ function buildInsertedRecord(input: {
     text: message.text,
     attachments: structuredClone(message.attachments),
     source: message.source ? structuredClone(message.source) : null,
-    unarchive: message.unarchive,
+    unarchive: message.expectedWorkspaceId === undefined && message.unarchive,
     clearPendingPermissions: message.clearPendingPermissions,
     urgency: message.urgency,
     held: message.held,
@@ -204,14 +261,20 @@ function buildInsertedRecord(input: {
   if (message.fingerprint !== undefined) {
     record.fingerprint = message.fingerprint;
   }
+  if (message.expectedWorkspaceId !== undefined) {
+    record.expectedWorkspaceId = message.expectedWorkspaceId;
+  }
   return record;
 }
 
 function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }): void {
   const { sql, record } = input;
+  const binding = record.expectedWorkspaceId;
+  const table = itemTable(binding !== undefined);
+  const columns = binding === undefined ? LEGACY_COLUMNS : `${LEGACY_COLUMNS}, ${BINDING_COLUMN}`;
+  const boundValues = binding === undefined ? [] : [encodeText(binding)];
   sql.run(
-    `INSERT INTO agent_message_queue_items (${ITEM_COLUMNS}) ` +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    `INSERT INTO ${table} (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${binding === undefined ? "" : ", ?"})`,
     record.recipientId,
     encodeText(record.id),
     record.seq,
@@ -228,6 +291,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     record.state,
     null,
     record.fingerprint === undefined ? null : encodeText(record.fingerprint),
+    ...boundValues,
   );
 }
 
@@ -236,21 +300,20 @@ function enqueueInTransaction(input: {
   message: EnqueueStoreInput;
 }): EnqueueStoreResult {
   const { sql, message } = input;
-  const existingRow = sql.get<QueueItemRow>(
-    `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?`,
-    message.recipientId,
-    encodeText(message.id),
-  );
+  const existingRow = findItem(sql, message.recipientId, message.id);
   if (existingRow) {
     const existing = deserializeRow(existingRow);
-    if (existing.fingerprint !== message.fingerprint) {
+    if (
+      existing.fingerprint !== message.fingerprint ||
+      existing.expectedWorkspaceId !== message.expectedWorkspaceId
+    ) {
       return { status: "conflict" };
     }
     return { status: "duplicate", record: existing };
   }
 
   const countRow = sql.get<{ count: number }>(
-    "SELECT COUNT(*) AS count FROM agent_message_queue_items WHERE recipient_id = ?",
+    `SELECT COUNT(*) AS count FROM ${ALL_ITEMS} WHERE recipient_id = ?`,
     message.recipientId,
   );
   if ((countRow?.count ?? 0) >= MAX_AGENT_QUEUE_DEPTH) {
@@ -287,7 +350,7 @@ export function createSqliteAgentMessageQueueStore(
       return database.read((sql) =>
         sql
           .all<QueueItemRow>(
-            `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items ORDER BY recipient_id ASC, seq ASC`,
+            `SELECT * FROM ${ALL_ITEMS} ORDER BY recipient_id ASC, ${ORDER_BY_SEQUENCE}`,
           )
           .map(deserializeRow),
       );
@@ -295,14 +358,7 @@ export function createSqliteAgentMessageQueueStore(
 
     async listByRecipient(recipientId: string): Promise<PersistedQueuedMessage[]> {
       assertValidRecipientId(recipientId);
-      return database.read((sql) =>
-        sql
-          .all<QueueItemRow>(
-            `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? ORDER BY seq ASC`,
-            recipientId,
-          )
-          .map(deserializeRow),
-      );
+      return database.read((sql) => recipientRows(sql, recipientId).map(deserializeRow));
     },
 
     async enqueue(input: EnqueueStoreInput): Promise<EnqueueStoreResult> {
@@ -326,32 +382,26 @@ export function createSqliteAgentMessageQueueStore(
         return [];
       }
       return database.write((sql) => {
-        const hasItems = sql.get<{ present: number }>(
-          "SELECT 1 AS present FROM agent_message_queue_items WHERE recipient_id = ? LIMIT 1",
-          recipientId,
+        const rows = recipientRows(sql, recipientId);
+        if (!rows.length) return [];
+        if (!attemptedAt) throw new Error("attemptedAt must be non-empty");
+        const requested = new Set(ids.map(encodeText));
+        const transitioned = rows.filter(
+          (row) => requested.has(row.id_json) && row.state === "queued",
         );
-        if (!hasItems) {
-          return [];
-        }
-        if (!attemptedAt) {
-          throw new Error("attemptedAt must be non-empty");
-        }
-        const transitioned: PersistedQueuedMessage[] = [];
-        for (const id of new Set(ids)) {
-          const updated = sql.get<QueueItemRow>(
-            "UPDATE agent_message_queue_items " +
-              "SET state = 'dispatching', dispatch_attempted_at = ? " +
-              "WHERE recipient_id = ? AND id_json = ? AND state = 'queued' " +
-              `RETURNING ${ITEM_COLUMNS}`,
+        for (const row of transitioned) {
+          const table = itemTable(row.expected_workspace_id_json !== null);
+          sql.run(
+            `UPDATE ${table} SET state = 'dispatching', dispatch_attempted_at = ?
+             WHERE recipient_id = ? AND id_json = ?`,
             attemptedAt,
             recipientId,
-            encodeText(id),
+            row.id_json,
           );
-          if (updated) {
-            transitioned.push(deserializeRow(updated));
-          }
+          row.state = "dispatching";
+          row.dispatch_attempted_at = attemptedAt;
         }
-        return sortQueuedMessages(transitioned);
+        return transitioned.map(deserializeRow);
       });
     },
 
@@ -361,14 +411,16 @@ export function createSqliteAgentMessageQueueStore(
         return;
       }
       database.write((sql) => {
-        for (const id of new Set(ids)) {
-          sql.run(
-            "UPDATE agent_message_queue_items " +
-              "SET state = 'queued', dispatch_attempted_at = NULL " +
-              "WHERE recipient_id = ? AND id_json = ? AND state = 'dispatching'",
-            recipientId,
-            encodeText(id),
-          );
+        for (const table of ITEM_TABLES) {
+          for (const id of new Set(ids)) {
+            sql.run(
+              `UPDATE ${table} ` +
+                "SET state = 'queued', dispatch_attempted_at = NULL " +
+                "WHERE recipient_id = ? AND id_json = ? AND state = 'dispatching'",
+              recipientId,
+              encodeText(id),
+            );
+          }
         }
       });
     },
@@ -376,28 +428,23 @@ export function createSqliteAgentMessageQueueStore(
     async markHeld(recipientId: string): Promise<PersistedQueuedMessage[]> {
       assertValidRecipientId(recipientId);
       return database.write((sql) => {
-        sql.run(
-          "UPDATE agent_message_queue_items " +
-            "SET held = 1, urgency = NULL " +
-            "WHERE recipient_id = ? AND (held = 0 OR urgency IS NOT NULL)",
-          recipientId,
-        );
-        return sql
-          .all<QueueItemRow>(
-            `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? ORDER BY seq ASC`,
+        for (const table of ITEM_TABLES) {
+          sql.run(
+            `UPDATE ${table} SET held = 1, urgency = NULL
+             WHERE recipient_id = ? AND (held = 0 OR urgency IS NOT NULL)`,
             recipientId,
-          )
-          .map(deserializeRow);
+          );
+        }
+        return recipientRows(sql, recipientId).map(deserializeRow);
       });
     },
 
     async clearHeld(recipientId: string): Promise<void> {
       assertValidRecipientId(recipientId);
       database.write((sql) => {
-        sql.run(
-          "UPDATE agent_message_queue_items SET held = 0 WHERE recipient_id = ? AND held = 1",
-          recipientId,
-        );
+        for (const table of ITEM_TABLES) {
+          sql.run(`UPDATE ${table} SET held = 0 WHERE recipient_id = ? AND held = 1`, recipientId);
+        }
       });
     },
 
@@ -407,14 +454,16 @@ export function createSqliteAgentMessageQueueStore(
         return;
       }
       database.write((sql) => {
-        for (const id of new Set(ids)) {
-          sql.run(
-            "UPDATE agent_message_queue_items " +
-              "SET urgency = NULL " +
-              "WHERE recipient_id = ? AND id_json = ? AND urgency IS NOT NULL",
-            recipientId,
-            encodeText(id),
-          );
+        for (const table of ITEM_TABLES) {
+          for (const id of new Set(ids)) {
+            sql.run(
+              `UPDATE ${table} ` +
+                "SET urgency = NULL " +
+                "WHERE recipient_id = ? AND id_json = ? AND urgency IS NOT NULL",
+              recipientId,
+              encodeText(id),
+            );
+          }
         }
       });
     },
@@ -426,58 +475,49 @@ export function createSqliteAgentMessageQueueStore(
     ): Promise<PromoteStoreResult> {
       assertValidRecipientId(recipientId);
       return database.write((sql) => {
-        const target = sql.get<{ seq: number; state: QueuedMessageState }>(
-          "SELECT seq, state FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
-          recipientId,
-          encodeText(targetId),
-        );
-        if (!target) {
-          return { status: "not_found" };
-        }
-        if (target.state === "dispatching") {
-          return { status: "already_dispatching" };
-        }
-        // Prefix 0..target advances in FIFO admission order; items already
-        // dispatching stay in flight untouched while queued items are released.
-        sql.run(
-          "UPDATE agent_message_queue_items " +
-            "SET held = 0, urgency = ? " +
-            "WHERE recipient_id = ? AND seq <= ? AND state = 'queued'",
-          urgency,
-          recipientId,
-          target.seq,
-        );
-        const items = sql
-          .all<QueueItemRow>(
-            `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? ORDER BY seq ASC`,
+        const rows = recipientRows(sql, recipientId);
+        const targetIdJson = encodeText(targetId);
+        const targetIndex = rows.findIndex((row) => row.id_json === targetIdJson);
+        const target = rows[targetIndex];
+        if (!target) return { status: "not_found" };
+        if (target.state === "dispatching") return { status: "already_dispatching" };
+
+        // Release the ordered prefix across both tables. A dispatch in flight remains untouched.
+        const promoted = rows.slice(0, targetIndex + 1).filter((row) => row.state === "queued");
+        for (const row of promoted) {
+          const table = itemTable(row.expected_workspace_id_json !== null);
+          sql.run(
+            `UPDATE ${table} SET held = 0, urgency = ? WHERE recipient_id = ? AND id_json = ?`,
+            urgency,
             recipientId,
-          )
-          .map(deserializeRow);
-        const promoted = items
-          .filter((item) => item.seq <= target.seq && item.state === "queued")
-          .map(cloneQueuedMessage);
-        return { status: "promoted", promoted, items };
+            row.id_json,
+          );
+          row.held = 0;
+          row.urgency = urgency;
+        }
+        return {
+          status: "promoted",
+          promoted: promoted.map(deserializeRow).map(cloneQueuedMessage),
+          items: rows.map(deserializeRow),
+        };
       });
     },
 
     async withdraw(recipientId: string, id: string): Promise<WithdrawStoreResult> {
       assertValidRecipientId(recipientId);
       return database.write((sql) => {
-        const candidate = sql.get<QueueItemRow>(
-          `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?`,
-          recipientId,
-          encodeText(id),
-        );
+        const candidate = findItem(sql, recipientId, id);
         if (!candidate) {
           return { status: "not_found" };
         }
         if (candidate.state === "dispatching") {
           return { status: "already_dispatching" };
         }
+        const table = itemTable(candidate.expected_workspace_id_json !== null);
         sql.run(
-          "DELETE FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
+          `DELETE FROM ${table} WHERE recipient_id = ? AND id_json = ?`,
           recipientId,
-          encodeText(id),
+          candidate.id_json,
         );
         return { status: "withdrawn", item: deserializeRow(candidate) };
       });
@@ -489,12 +529,14 @@ export function createSqliteAgentMessageQueueStore(
         return;
       }
       database.write((sql) => {
-        for (const id of new Set(ids)) {
-          sql.run(
-            "DELETE FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
-            recipientId,
-            encodeText(id),
-          );
+        for (const table of ITEM_TABLES) {
+          for (const id of new Set(ids)) {
+            sql.run(
+              `DELETE FROM ${table} WHERE recipient_id = ? AND id_json = ?`,
+              recipientId,
+              encodeText(id),
+            );
+          }
         }
       });
     },
@@ -502,14 +544,11 @@ export function createSqliteAgentMessageQueueStore(
     async clearRecipient(recipientId: string): Promise<PersistedQueuedMessage[]> {
       assertValidRecipientId(recipientId);
       return database.write((sql) => {
-        const rows = sql.all<QueueItemRow>(
-          `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? ORDER BY seq ASC`,
-          recipientId,
-        );
-        if (rows.length === 0) {
-          return [];
+        const rows = recipientRows(sql, recipientId);
+        if (!rows.length) return [];
+        for (const table of ITEM_TABLES) {
+          sql.run(`DELETE FROM ${table} WHERE recipient_id = ?`, recipientId);
         }
-        sql.run("DELETE FROM agent_message_queue_items WHERE recipient_id = ?", recipientId);
         return rows.map(deserializeRow);
       });
     },

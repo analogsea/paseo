@@ -10,13 +10,21 @@ import type {
 import { LaunchWrapUnsupportedError, ProviderOptionsValidationError } from "./provider-options.js";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
-import { lifecycleAdmission, workspaceLifecycleKeys } from "../workspace-lifecycle-lock.js";
+import {
+  InactiveWorkspaceError,
+  lifecycleAdmission,
+  workspaceLifecycleKeys,
+} from "../workspace-lifecycle-lock.js";
 import {
   AgentNotFoundError,
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
 } from "./agent-loading.js";
 import { persistedAsyncQuestions } from "./providers/codex/async-questions.js";
+import {
+  MessageWorkspaceMismatchError,
+  type MessageWorkspaceBinding,
+} from "./message-workspace-binding.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
@@ -747,6 +755,7 @@ export type ActiveTurnSteerDispatchResult =
   | { status: "busy"; turnId: string };
 
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
+  workspaceBinding?: MessageWorkspaceBinding;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -756,6 +765,7 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
+  workspaceBinding?: MessageWorkspaceBinding;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -786,6 +796,7 @@ function formatSubmittedTimelineItem(input: {
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
   const {
+    workspaceBinding: _workspaceBinding,
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     publishPromptBeforeTurnStart: _publishBefore,
@@ -797,6 +808,7 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
 function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOptions | undefined {
   if (!options) return undefined;
   const {
+    workspaceBinding: _workspaceBinding,
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     publishPromptBeforeTurnStart: _publishBefore,
@@ -1609,6 +1621,50 @@ export class AgentManager {
       },
     );
     return this.trackLifecycleMutation(agentId, result);
+  }
+
+  /** Reserve the expected workspace and exact agent together, including during provider admission. */
+  async withMessageWorkspace<T>(
+    agentId: string,
+    expectedWorkspaceId: string | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    if (expectedWorkspaceId === undefined) return work();
+    return lifecycleAdmission.run(
+      [this.agentLifecycleKey(agentId), ...workspaceLifecycleKeys([expectedWorkspaceId])],
+      async () => {
+        const registry = this.requireRegistry();
+        const record = await registry.get(agentId);
+        if (
+          !record ||
+          registry.isDeleting(agentId) ||
+          record.id !== agentId ||
+          record.archivedAt ||
+          record.workspaceId !== expectedWorkspaceId
+        ) {
+          throw new MessageWorkspaceMismatchError();
+        }
+        try {
+          await this.workspaceLifecycle?.assertActive(expectedWorkspaceId);
+        } catch (error) {
+          if (error instanceof InactiveWorkspaceError) throw new MessageWorkspaceMismatchError();
+          throw error;
+        }
+        return work();
+      },
+    );
+  }
+
+  private assertBoundMessageRuntime(
+    agent: ActiveManagedAgent,
+    binding?: MessageWorkspaceBinding,
+  ): void {
+    if (
+      binding &&
+      (this.agents.get(agent.id) !== agent || agent.workspaceId !== binding.workspaceId)
+    ) {
+      throw new MessageWorkspaceMismatchError();
+    }
   }
 
   private agentLifecycleKey(agentId: string): string {
@@ -5574,6 +5630,20 @@ export class AgentManager {
     this.assertAdmittingTurns();
     const agent = await this.findOutOfBandRecipient(agentId);
     if (!agent) return false;
+    const offer = () => this.offerOutOfBand(agent, prompt, options, onAccepted);
+    return options?.workspaceBinding
+      ? this.withMessageWorkspace(agentId, options.workspaceBinding.workspaceId, offer)
+      : offer();
+  }
+
+  private async offerOutOfBand(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    options?: AgentPromptSubmissionOptions,
+    onAccepted?: () => boolean | void | Promise<boolean | void>,
+  ): Promise<boolean> {
+    const { id: agentId } = agent;
+    this.assertBoundMessageRuntime(agent, options?.workspaceBinding);
     this.assertAdmittingTurns();
     const blocks = typeof prompt === "string" ? undefined : prompt;
     assertCursorSkillTarget(blocks, agent.provider);
@@ -5595,6 +5665,7 @@ export class AgentManager {
         return false;
       }
     }
+    if (options?.workspaceBinding) await options.workspaceBinding.beforeDispatch?.();
     this.touchUpdatedAt(agent);
     if (options?.clientMessageId) {
       await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
@@ -5627,7 +5698,7 @@ export class AgentManager {
       })();
       this.trackTimelineWrite(agent.id, publish);
     };
-    void this.runForegroundMutation(agentId, async () => {
+    const running = this.runForegroundMutation(agentId, async () => {
       try {
         await handler.run({ emit: dispatch });
       } catch (error) {
@@ -5639,6 +5710,7 @@ export class AgentManager {
         });
       }
     });
+    if (options?.workspaceBinding) await running;
     return true;
   }
 
@@ -6056,57 +6128,80 @@ export class AgentManager {
     }
 
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
-      let turnStream: ReturnType<AgentRunState["createTurnStream"]> | null = null;
-      const startedTurn = await this.startPendingForegroundTurn({
-        agent,
-        agentId,
-        pendingRun,
-        prompt,
-        options,
-        promptStart,
-      });
-      if (startedTurn === null) {
-        const canceledEvent: AgentStreamEvent = {
+      const start = async () => {
+        this.assertBoundMessageRuntime(agent, options?.workspaceBinding);
+        if (options?.workspaceBinding) await options.workspaceBinding.beforeDispatch?.();
+        const startedTurn = await this.startPendingForegroundTurn({
+          agent,
+          agentId,
+          pendingRun,
+          prompt,
+          options,
+          promptStart,
+        });
+        if (startedTurn === null) return null;
+        const { turnId, effectivePrompt } = startedTurn;
+
+        agent.pendingTurnClaim = null;
+        const turnStartedAt = new Date();
+        agent.activeForegroundTurnId = turnId;
+        this.openActiveTurn(agent, turnId, turnStartedAt);
+        agent.attention = { requiresAttention: false };
+        this.beginCompletionSubjectCollection(agent.id, turnId);
+        agent.lifecycle = "running";
+        this.touchUpdatedAt(agent);
+        const submittedPromptReady = this.publishAcceptedForegroundStart({
+          agent,
+          pendingRun,
+          effectivePrompt,
+          turnId,
+          turnStartedAt,
+          options,
+          promptStart,
+        });
+        this.logger.trace(
+          {
+            agentId,
+            provider: agent.provider,
+            sessionId: agent.persistence?.sessionId ?? undefined,
+            turnId,
+            lifecycle: agent.lifecycle,
+            activeForegroundTurnId: agent.activeForegroundTurnId,
+          },
+          "agent.manager.stream.start",
+        );
+
+        const turnStream = this.runs.createTurnStream(turnId);
+        this.runs.addWaiter(agent, turnStream.waiter);
+
+        return { turnId, turnStream, submittedPromptReady };
+      };
+      const binding = options?.workspaceBinding;
+      let started;
+      try {
+        started = binding
+          ? await this.withMessageWorkspace(agentId, binding.workspaceId, async () => {
+              const admitted = await start();
+              await admitted?.submittedPromptReady;
+              return admitted;
+            })
+          : await start();
+      } catch (error) {
+        if (binding && !pendingRun.settled) {
+          if (error instanceof MessageWorkspaceMismatchError) promptStart?.fail(error);
+          this.runs.settleForegroundRun(agentId, pendingRun.token);
+        }
+        throw error;
+      }
+      if (started === null) {
+        yield {
           type: "turn_canceled",
           provider: agent.provider,
           reason: "interrupted",
-        };
-        yield canceledEvent;
+        } satisfies AgentStreamEvent;
         return;
       }
-      const { turnId, effectivePrompt } = startedTurn;
-
-      agent.pendingTurnClaim = null;
-      const turnStartedAt = new Date();
-      agent.activeForegroundTurnId = turnId;
-      this.openActiveTurn(agent, turnId, turnStartedAt);
-      agent.attention = { requiresAttention: false };
-      this.beginCompletionSubjectCollection(agent.id, turnId);
-      agent.lifecycle = "running";
-      this.touchUpdatedAt(agent);
-      const submittedPromptReady = this.publishAcceptedForegroundStart({
-        agent,
-        pendingRun,
-        effectivePrompt,
-        turnId,
-        turnStartedAt,
-        options,
-        promptStart,
-      });
-      this.logger.trace(
-        {
-          agentId,
-          provider: agent.provider,
-          sessionId: agent.persistence?.sessionId ?? undefined,
-          turnId,
-          lifecycle: agent.lifecycle,
-          activeForegroundTurnId: agent.activeForegroundTurnId,
-        },
-        "agent.manager.stream.start",
-      );
-
-      turnStream = this.runs.createTurnStream(turnId);
-      this.runs.addWaiter(agent, turnStream.waiter);
+      const { turnId, turnStream, submittedPromptReady } = started;
 
       try {
         if (submittedPromptReady) {
@@ -6517,7 +6612,19 @@ export class AgentManager {
     // A turn that is still starting has no id to steer yet. Replacing it would drop its
     // prompt, so wait until it is accepted (or fails) and steer the turn it became.
     await this.runs.waitForForegroundStart(agentId);
+    const steer = () => this.steerIntoStartedTurn(agentId, prompt, options);
+    return options?.workspaceBinding
+      ? this.withMessageWorkspace(agentId, options.workspaceBinding.workspaceId, steer)
+      : steer();
+  }
+
+  private async steerIntoStartedTurn(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: AgentPromptSteerOptions,
+  ): Promise<ActiveTurnSteerDispatchResult> {
     const agent = this.requireSessionAgent(agentId);
+    this.assertBoundMessageRuntime(agent, options?.workspaceBinding);
     const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
     if (!expectedTurnId) {
       return { status: "inactive" };
@@ -6531,6 +6638,7 @@ export class AgentManager {
     const result =
       agent.session.steerActiveTurn && !references.length
         ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
+            if (options?.workspaceBinding) await options.workspaceBinding.beforeDispatch?.();
             const admission = await agent.session.steerActiveTurn!(prompt, {
               ...toProviderSteerOptions(options),
               expectedTurnId,
@@ -6653,9 +6761,10 @@ export class AgentManager {
   ): Promise<AsyncGenerator<AgentStreamEvent>> {
     let stalledStart: PendingForegroundRun | null = null;
     for (;;) {
-      const admission = await this.runForegroundMutation(agentId, async () => {
+      const reserve = async () => {
         // Resolve the agent inside the lane: a reload while this send waited replaces it.
         const agent = this.requireSessionAgent(agentId);
+        this.assertBoundMessageRuntime(agent, options?.workspaceBinding);
         // A run that is still starting has no turn to interrupt yet. Canceling it would drop
         // its prompt, so wait for it outside the lane, where Stop can still reach it. A start
         // that outlasts the rescue timeout is canceled like any other run.
@@ -6699,7 +6808,12 @@ export class AgentManager {
           agent.pendingTurnClaim = null;
           throw error;
         }
-      });
+      };
+      const mutate = () => this.runForegroundMutation(agentId, reserve);
+      const binding = options?.workspaceBinding;
+      const admission = binding
+        ? await this.withMessageWorkspace(agentId, binding.workspaceId, mutate)
+        : await mutate();
       if (admission.status === "reserved") {
         return admission.iterator;
       }

@@ -49,6 +49,8 @@ paseo browser -v, --version
 paseo browser back <browser-id> --agent <id> --workspace <id>
 paseo browser click <browser-id> <ref> --agent <id> --button <button> --double-click --modifier <modifier> --workspace <id>
 paseo browser close-tab <browser-id> --agent <id> --workspace <id>
+paseo browser comment <browser-id> <ref> --agent <id> --comment <text> --workspace <id>
+paseo browser device <browser-id> <preset> --agent <id> --workspace <id>
 paseo browser drag <browser-id> <source-ref> <target-ref> --agent <id> --workspace <id>
 paseo browser evaluate <browser-id> <function> --agent <id> --ref <ref> --workspace <id>
 paseo browser fill <browser-id> <ref> <value> --agent <id> --workspace <id>
@@ -61,7 +63,9 @@ paseo browser navigate <browser-id> <url> --agent <id> --workspace <id>
 paseo browser new-tab [url] --agent <id> --browser-host <id> --workspace <id>
 paseo browser reload <browser-id> --agent <id> --workspace <id>
 paseo browser resize <browser-id> <width> <height> --agent <id> --workspace <id>
-paseo browser screenshot <browser-id> --agent <id> --full-page --output <path> --workspace <id>
+paseo browser retry-proxy <browser-id> --agent <id> --workspace <id>
+paseo browser route <browser-id> <local-or-host> --agent <id> --workspace <id>
+paseo browser screenshot <browser-id> --agent <id> --attach-to <agent> --full-page --output <path> --workspace <id>
 paseo browser scroll <browser-id> <delta-x> <delta-y> --agent <id> --ref <ref> --workspace <id>
 paseo browser select <browser-id> <ref> <value> --agent <id> --workspace <id>
 paseo browser snapshot <browser-id> --agent <id> --workspace <id>

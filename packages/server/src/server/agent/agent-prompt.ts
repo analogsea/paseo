@@ -16,6 +16,10 @@ import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type { ActiveTurnBehavior, AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
+import {
+  MessageWorkspaceMismatchError,
+  type MessageWorkspaceBinding,
+} from "./message-workspace-binding.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
@@ -54,6 +58,7 @@ export class AgentTurnChangedError extends Error {}
 export class AgentTurnStartRejectedError extends Error {}
 
 export interface StartAgentRunOptions {
+  workspaceBinding?: MessageWorkspaceBinding;
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
   skipPluginReload?: boolean;
@@ -84,16 +89,18 @@ function toSubmissionOptions(
   uploadedImages: readonly UploadedImage[] | undefined,
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>,
   publishPromptBeforeTurnStart?: boolean,
+  workspaceBinding?: MessageWorkspaceBinding,
 ): AgentPromptSubmissionOptions | undefined {
   const hasImages = Boolean(uploadedImages && uploadedImages.length > 0);
   const hasPerMessageImages = Boolean(
     uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
   );
-  if (!hasImages && !hasPerMessageImages && !publishPromptBeforeTurnStart) {
+  if (!hasImages && !hasPerMessageImages && !publishPromptBeforeTurnStart && !workspaceBinding) {
     return runOptions;
   }
   return {
     ...runOptions,
+    ...(workspaceBinding ? { workspaceBinding } : {}),
     ...(hasImages ? { uploadedImages } : {}),
     ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
     ...(publishPromptBeforeTurnStart ? { publishPromptBeforeTurnStart: true } : {}),
@@ -134,6 +141,7 @@ async function steerActiveRun(
     options.uploadedImages,
     options.uploadedImagesByMessageId,
     options.publishPromptBeforeTurnStart,
+    options.workspaceBinding,
   );
   const steerOptions =
     submissionOptions || options.clearPendingPermissions || options.replaceRunning === false
@@ -168,6 +176,7 @@ async function startOrReplaceRun(
     options?.uploadedImages,
     options?.uploadedImagesByMessageId,
     options?.publishPromptBeforeTurnStart,
+    options?.workspaceBinding,
   );
   const replaced = Boolean(options?.replaceRunning && agentManager.hasInFlightRun(agentId));
   const iterator = replaced
@@ -276,7 +285,13 @@ export async function startAgentRun(
     await agentManager.tryRunOutOfBand(
       agentId,
       prompt,
-      toSubmissionOptions(options?.runOptions, options?.uploadedImages),
+      toSubmissionOptions(
+        options?.runOptions,
+        options?.uploadedImages,
+        undefined,
+        undefined,
+        options?.workspaceBinding,
+      ),
       admitCommand,
     )
   ) {
@@ -481,6 +496,7 @@ function drainStartedRun({
         },
         "agent.session.iterator.error",
       );
+      if (error instanceof MessageWorkspaceMismatchError) promptStart.fail(error);
       logger.error({ err: error, agentId }, "Agent stream failed");
     } finally {
       promptStart.end();
@@ -558,6 +574,7 @@ export async function unarchiveAgentState(
 }
 
 export interface SendPromptToAgentParams {
+  expectedWorkspaceId?: string;
   idleOnly?: boolean;
   admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
@@ -674,7 +691,12 @@ export async function waitForQueuedRunStart(
   try {
     await waitForAgentRunStartWithTimeout(agentManager, agentId, started);
   } catch (error) {
-    if (!(error instanceof Error) || error.name === "AbortError") throw error;
+    if (
+      !(error instanceof Error) ||
+      error.name === "AbortError" ||
+      error instanceof MessageWorkspaceMismatchError
+    )
+      throw error;
     throw new AgentTurnStartRejectedError(error.message, { cause: error });
   }
 }
@@ -729,6 +751,7 @@ export async function sendPromptToAgent(
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
+      expectedWorkspaceId: params.expectedWorkspaceId,
       prompt: params.prompt,
       text,
       attachments,
@@ -758,17 +781,21 @@ export async function sendPromptToAgent(
   );
 }
 
-/** Dispatch daemon-prepared context without reclassifying it as human input. */
-export async function sendPreparedPromptToAgent(
+async function loadPreparedPromptRecipient(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
-): Promise<PromptDispatchResult> {
+): Promise<boolean> {
   const unarchive = params.unarchive ?? true;
 
-  const record = await params.agentStorage.get(params.agentId);
+  const { agentManager, agentId, expectedWorkspaceId } = params;
+  const guarded = expectedWorkspaceId !== undefined;
+  if (guarded) {
+    await agentManager.withMessageWorkspace(agentId, expectedWorkspaceId, async () => {});
+  }
+  const record = guarded ? null : await params.agentStorage.get(agentId);
   let archivedAtToRestore: string | null = null;
   if (record?.archivedAt) {
     if (!unarchive) {
-      return { disposition: "turn_started", started: Promise.resolve() };
+      return false;
     }
     if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {
       archivedAtToRestore = record.archivedAt;
@@ -790,14 +817,30 @@ export async function sendPreparedPromptToAgent(
     throw error;
   }
 
+  return true;
+}
+
+/** Dispatch daemon-prepared context without reclassifying it as human input. */
+export async function sendPreparedPromptToAgent(
+  params: Omit<SendPromptToAgentParams, "source" | "messageId">,
+): Promise<PromptDispatchResult> {
+  if (!(await loadPreparedPromptRecipient(params))) {
+    return { disposition: "turn_started", started: Promise.resolve() };
+  }
+  const { agentManager, agentId, expectedWorkspaceId } = params;
+  const guarded = expectedWorkspaceId !== undefined;
+
   if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {
     throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
   }
   if (params.sessionMode) {
-    await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
+    const mode = params.sessionMode;
+    const setMode = () => agentManager.setAgentMode(agentId, mode);
+    if (guarded) await agentManager.withMessageWorkspace(agentId, expectedWorkspaceId, setMode);
+    else await setMode();
   }
 
-  await params.beforeDispatch?.();
+  if (!guarded) await params.beforeDispatch?.();
   if (!params.idleOnly && params.admit?.() === false) {
     throw new Error("Queued agent message was withdrawn");
   }
@@ -808,6 +851,14 @@ export async function sendPreparedPromptToAgent(
     params.logger,
     {
       holdIfBusy: false,
+      ...(guarded
+        ? {
+            workspaceBinding: {
+              workspaceId: expectedWorkspaceId,
+              beforeDispatch: params.beforeDispatch,
+            },
+          }
+        : {}),
       replaceRunning: params.replaceRunning ?? !params.idleOnly,
       idleOnly: params.idleOnly,
       admit: params.admit,
@@ -820,7 +871,7 @@ export async function sendPreparedPromptToAgent(
       runOptions: params.runOptions,
       uploadedImages: params.uploadedImages,
       uploadedImagesByMessageId: params.uploadedImagesByMessageId,
-      publishPromptBeforeTurnStart: params.publishPromptBeforeTurnStart,
+      publishPromptBeforeTurnStart: guarded || params.publishPromptBeforeTurnStart,
     },
   );
   if ("held" in result) throw new Error("The message delivery queue owns deferred sends");

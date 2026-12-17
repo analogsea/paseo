@@ -243,6 +243,19 @@ export interface DesktopBrowserBridge {
     profileSlug?: string;
     forceReconnect?: boolean;
   }) => Promise<DesktopBrowserProxyStatusSnapshot>;
+  confirmLocalBrowserRoute?: (input: {
+    browserId: string;
+    serverId: string;
+    workspaceId: string;
+    url: string;
+  }) => Promise<boolean>;
+  retryFailedBrowserProxy?: (input: {
+    browserId: string;
+    serverId: string;
+    workspaceId: string;
+    target: HostTransportSpec;
+    profileSlug: string;
+  }) => Promise<"ready" | "unavailable" | "failed">;
   updateHostProxyTarget?: (input: { serverId: string; target: HostTransportSpec }) => Promise<void>;
   getHostProxyStatus?: (serverId: string) => Promise<DesktopBrowserProxyStatusSnapshot | null>;
   releaseHostProxy?: (serverId: string) => Promise<void>;

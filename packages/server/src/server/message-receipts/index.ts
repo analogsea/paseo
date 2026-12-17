@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { writeJsonFileAtomic } from "../atomic-file.js";
@@ -13,6 +13,8 @@ interface SendMessageInput {
   agentId: string;
   messageId: string;
   request: unknown;
+  /** Recheck admission before a cached receipt can answer a retry. */
+  validateWorkspace?: () => Promise<void>;
   /**
    * Delivers the message. It awaits `beforeDispatch` immediately before the provider can receive
    * the message; a failure before that call proves nothing was submitted and leaves no receipt.
@@ -26,6 +28,8 @@ interface AcceptMessageInput {
   agentId: string;
   messageId: string;
   request: unknown;
+  /** Recheck admission before a cached receipt can answer a retry. */
+  validateWorkspace?: () => Promise<void>;
   /** Saves the message with its new owner. */
   admit: () => Promise<void>;
 }
@@ -52,6 +56,7 @@ export class MessageReceipts {
   accept(input: AcceptMessageInput): Promise<void> {
     const key = receiptKey(input);
     return this.exclusive(key, async () => {
+      if (input.validateWorkspace) await input.validateWorkspace();
       if (!(await this.isDelivered(key, digest(input.request)))) await input.admit();
     });
   }
@@ -94,6 +99,7 @@ export class MessageReceipts {
   private async sendOnce(key: string, input: SendMessageInput): Promise<void> {
     const file = this.file(key);
     const fingerprint = digest(input.request);
+    if (input.validateWorkspace) await input.validateWorkspace();
     if (await this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
     let pending: Promise<void> | null = null;
@@ -103,6 +109,10 @@ export class MessageReceipts {
     });
     if (outcome !== "queued") {
       await writeJsonFileAtomic(file, { ...receipt, state: "completed" });
+    } else if (pending && input.validateWorkspace) {
+      // A guarded steer can be explicitly declined and handed to the durable queue.
+      // Its queue row now deduplicates it until completion writes the final receipt.
+      await rm(file, { force: true });
     }
   }
 }

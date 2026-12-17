@@ -2961,7 +2961,7 @@ export class Session {
           },
           "agent.session.inbound",
         );
-      if (!this.authorization.allowsInbound(msg)) {
+      if (!this.allowsInbound(msg)) {
         const requestId = sessionRequestId(msg);
         if (requestId) {
           this.emit({
@@ -3056,7 +3056,17 @@ export class Session {
   }
 
   public allowsInbound(message: SessionInboundMessage): boolean {
+    if (
+      message.type === "browser.command.execute.request" &&
+      (message.command.command === "route" || message.command.command === "retry_proxy")
+    ) {
+      return this.canManageBrowserRouting();
+    }
     return this.authorization.allowsInbound(message);
+  }
+
+  private canManageBrowserRouting(): boolean {
+    return this.allowsPermission("workspace.write") && this.allowsPermission("tunnel.manage");
   }
 
   public allowsPermission(permission: DaemonPermission): boolean {
@@ -3493,6 +3503,10 @@ export class Session {
         const context = await this.resolveBrowserCommandContext(request);
         let result = await executeBrowserAutomationCommand({
           broker: this.browserToolsBroker,
+          includeUnreadyTabs: this.canManageBrowserRouting(),
+          canManageRouting: () =>
+            this.canManageBrowserRouting() &&
+            this.daemonConfigStore.get().browserTools?.enabled === true,
           command: request.command,
           browserHostId: request.browserHostId,
           ...context,
@@ -11997,10 +12011,17 @@ export class Session {
     }
   }
 
+  private async resolveSendAgentTarget(agentId: string, expectedWorkspaceId: string | undefined) {
+    return expectedWorkspaceId === undefined
+      ? this.resolveAgentIdentifier(agentId)
+      : { ok: true as const, agentId };
+  }
+
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
-    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    const { expectedWorkspaceId } = msg;
+    const resolved = await this.resolveSendAgentTarget(msg.agentId, expectedWorkspaceId);
     if (!resolved.ok) {
       this.emit({
         type: "send_agent_message_response",
@@ -12016,7 +12037,11 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
-      await this.assertRemoteClientCapability(agentId);
+      const inWorkspace = <T>(work: () => Promise<T>): Promise<T> =>
+        expectedWorkspaceId === undefined
+          ? work()
+          : this.agentManager.withMessageWorkspace(agentId, expectedWorkspaceId, work);
+      await inWorkspace(() => this.assertRemoteClientCapability(agentId));
 
       if (
         msg.notifyOnFinish &&
@@ -12026,12 +12051,14 @@ export class Session {
         throw new Error(`Caller agent ${msg.sourceAgentId} not found`);
       }
 
-      const skillReferences = cursorSkillReferences(msg.attachments);
-      if (skillReferences.length) {
-        const target = await this.resolveMessageTarget(agentId);
-        assertCursorSkillTarget(msg.attachments, target?.provider, msg.sourceAgentId);
-      }
-      const { prompt, uploadedImages } = await this.resolveMessagePrompt(agentId, msg);
+      const { prompt, uploadedImages } = await inWorkspace(async () => {
+        const skillReferences = cursorSkillReferences(msg.attachments);
+        if (skillReferences.length) {
+          const target = await this.resolveMessageTarget(agentId);
+          assertCursorSkillTarget(msg.attachments, target?.provider, msg.sourceAgentId);
+        }
+        return this.resolveMessagePrompt(agentId, msg);
+      });
       this.sessionLogger.trace(
         {
           agentId,
@@ -12054,14 +12081,19 @@ export class Session {
         notifyOnFinish: msg.notifyOnFinish,
         sessionMode: msg.sessionMode,
         activeTurnBehavior: requested,
+        expectedWorkspaceId,
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
-        const attachments = await this.queuedAttachments(msg);
+        // A guarded prompt may become stale before provider admission. Do not use its text
+        // for a provisional title that an archive/re-import would carry into another workspace.
+        if (!msg.sourceAgentId && expectedWorkspaceId === undefined)
+          await this.prepareAgentMessage(agentId, msg.text);
+        const attachments =
+          expectedWorkspaceId === undefined ? await this.queuedAttachments(msg) : msg.attachments;
         const messageId = msg.messageId ?? uuidv4();
         const serverId = this.serverId ?? "self";
         const notifyOnFinish =
@@ -12086,29 +12118,35 @@ export class Session {
               )
             : undefined;
         const receipt = await this.agentMessages
-          .enqueue({
-            onDispatch: () => notification?.accept(),
-            recipientId: agentId,
-            messageId,
-            fingerprint,
-            text: msg.text,
-            attachments,
-            ...(msg.sourceAgentId
-              ? {
-                  source: {
-                    kind: "agent-message" as const,
-                    agentId: msg.sourceAgentId,
-                    serverId: msg.sourceAgentServerId,
-                    title: !msg.sourceAgentServerId
-                      ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
-                      : undefined,
-                  },
-                }
-              : {}),
-            activeTurnBehavior: requested,
-            sessionMode: msg.sessionMode,
-            clearPendingPermissions: false,
-          })
+          .enqueue(
+            {
+              onDispatch: () => notification?.accept(),
+              recipientId: agentId,
+              expectedWorkspaceId,
+              messageId,
+              fingerprint,
+              text: msg.text,
+              attachments,
+              ...(msg.sourceAgentId
+                ? {
+                    source: {
+                      kind: "agent-message" as const,
+                      agentId: msg.sourceAgentId,
+                      serverId: msg.sourceAgentServerId,
+                      title: !msg.sourceAgentServerId
+                        ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
+                        : undefined,
+                    },
+                  }
+                : {}),
+              activeTurnBehavior: requested,
+              sessionMode: msg.sessionMode,
+              clearPendingPermissions: false,
+            },
+            expectedWorkspaceId !== undefined && msg.images?.length
+              ? { resolveAttachments: () => this.queuedAttachments(msg) }
+              : undefined,
+          )
           .catch(async (error: unknown) => {
             await notification?.reject();
             throw error;
@@ -12122,12 +12160,14 @@ export class Session {
         });
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        if (!msg.sourceAgentId && expectedWorkspaceId === undefined)
+          await this.prepareAgentMessage(agentId, msg.text);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           agentId,
+          expectedWorkspaceId,
           prompt,
           text: msg.text,
           attachments: msg.images?.length ? undefined : msg.attachments,
@@ -12148,7 +12188,6 @@ export class Session {
             if (error instanceof Error && error.name === "AbortError") return;
             this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
           });
-          await this.agentQueue.flush({ agentId });
           return "queued";
         }
         disposition = result.disposition;
@@ -12161,21 +12200,33 @@ export class Session {
           );
         }
       };
-      if (msg.sourceAgentId || requested === "queue") {
+      const validateWorkspace =
+        expectedWorkspaceId === undefined ? undefined : () => inWorkspace(async () => {});
+      const queuedByRequest = Boolean(msg.sourceAgentId) || requested === "queue";
+      if (queuedByRequest) {
         // The queue owns the message until it is delivered, so a retry is answered at once.
         if (msg.messageId)
           await this.messageReceipts.accept({
             agentId,
             messageId: msg.messageId,
             request,
+            validateWorkspace,
             admit: enqueue,
           });
         else await enqueue();
-        await this.agentQueue.flush({ agentId });
       } else if (msg.messageId) {
-        await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
+        await this.messageReceipts.send({
+          agentId,
+          messageId: msg.messageId,
+          request,
+          validateWorkspace,
+          send,
+        });
       } else {
         await send(async () => {});
+      }
+      if (queuedReceipt || queuedByRequest) {
+        await this.agentQueue.flush({ agentId });
       }
 
       this.emit({

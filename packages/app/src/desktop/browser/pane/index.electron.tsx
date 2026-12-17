@@ -1,3 +1,11 @@
+import { preparePresentedBrowserRoutingPane } from "@/desktop/browser/automation/routing";
+import { formatBrowserElementFeedback } from "@getpaseo/protocol/browser-automation/element-feedback";
+import {
+  BROWSER_DEVICE_PRESETS,
+  BrowserDevicePresetSchema,
+  browserDeviceViewport,
+  type BrowserDevicePreset,
+} from "@getpaseo/protocol/browser-automation/device-presets";
 import { DEFAULT_BROWSER_PROFILE_SLUG, useBrowserProfileCatalog } from "../profiles";
 import { ProfileSelector } from "./profile-selector.electron";
 import {
@@ -74,8 +82,8 @@ import {
 } from "@/desktop/host";
 import {
   type BrowserViewport,
-  createFixedBrowserViewport,
   normalizeWorkspaceBrowserUrl,
+  useBrowserHydrated,
   RESPONSIVE_BROWSER_VIEWPORT,
   useBrowserStore,
 } from "@/desktop/browser/store";
@@ -119,51 +127,19 @@ interface BrowserElementAnnotation {
   comment: string;
 }
 
-type DeviceSizeId =
-  | "responsive"
-  | "iphone-se"
-  | "iphone-14"
-  | "iphone-14-pro-max"
-  | "pixel-7"
-  | "galaxy-s20"
-  | "ipad-mini"
-  | "ipad-air"
-  | "ipad-pro-11"
-  | "ipad-pro-12"
-  | "surface-pro"
-  | "laptop"
-  | "desktop-1080"
-  | "desktop-1440";
+type DeviceSizeId = BrowserDevicePreset;
 
-interface DeviceSizePreset {
-  id: DeviceSizeId;
-  /** Display name (not translated — device names are proper nouns). */
-  name: string;
-  /** Fixed CSS width, or null for "fill the available area". */
-  width: number | null;
-  height: number | null;
-  icon: LucideIcon;
-}
-
-// Viewport presets for the in-app browser. "responsive" fills the pane; the
-// others render a fixed-size, centered frame so the user can preview how a page
-// behaves at common device sizes. Content is centered (not left-aligned).
-const DEVICE_SIZE_PRESETS: readonly DeviceSizePreset[] = [
-  { id: "responsive", name: "Responsive", width: null, height: null, icon: Maximize },
-  { id: "iphone-se", name: "iPhone SE", width: 375, height: 667, icon: Smartphone },
-  { id: "iphone-14", name: "iPhone 14", width: 390, height: 844, icon: Smartphone },
-  { id: "iphone-14-pro-max", name: "iPhone 14 Pro Max", width: 430, height: 932, icon: Smartphone },
-  { id: "pixel-7", name: "Pixel 7", width: 412, height: 915, icon: Smartphone },
-  { id: "galaxy-s20", name: "Galaxy S20", width: 360, height: 800, icon: Smartphone },
-  { id: "ipad-mini", name: "iPad Mini", width: 768, height: 1024, icon: Tablet },
-  { id: "ipad-air", name: "iPad Air", width: 820, height: 1180, icon: Tablet },
-  { id: "ipad-pro-11", name: 'iPad Pro 11"', width: 834, height: 1194, icon: Tablet },
-  { id: "ipad-pro-12", name: 'iPad Pro 12.9"', width: 1024, height: 1366, icon: Tablet },
-  { id: "surface-pro", name: "Surface Pro", width: 912, height: 1368, icon: Tablet },
-  { id: "laptop", name: "Laptop", width: 1366, height: 768, icon: Monitor },
-  { id: "desktop-1080", name: "Desktop 1080p", width: 1920, height: 1080, icon: Monitor },
-  { id: "desktop-1440", name: "Desktop 1440p", width: 2560, height: 1440, icon: Monitor },
-];
+const DEVICE_SIZE_ICONS = {
+  responsive: Maximize,
+  phone: Smartphone,
+  tablet: Tablet,
+  desktop: Monitor,
+};
+const DEVICE_SIZE_PRESETS = BrowserDevicePresetSchema.options.map((id) => {
+  const { name, width, height, kind } = BROWSER_DEVICE_PRESETS[id];
+  return { id, name, width, height, icon: DEVICE_SIZE_ICONS[kind] };
+});
+type DeviceSizePreset = (typeof DEVICE_SIZE_PRESETS)[number];
 
 const RESPONSIVE_DEVICE_LABEL_KEY = "workspace.browser.devices.responsive";
 
@@ -220,58 +196,6 @@ function getLoadUrlRejectionMessage(error: unknown, failedToLoadLabel: string): 
   return failedToLoadLabel;
 }
 
-function formatElementAttachment(
-  selection: BrowserElementSelection,
-  annotation?: BrowserElementAnnotation,
-): string {
-  const textPreview = truncateText(selection.text.trim(), 200);
-  const html = truncateText(selection.outerHTML.trim(), 800);
-  const parts: string[] = [];
-
-  if (selection.reactSource?.fileName) {
-    const loc = [
-      selection.reactSource.fileName,
-      selection.reactSource.lineNumber != null ? `:${selection.reactSource.lineNumber}` : "",
-      selection.reactSource.columnNumber != null ? `:${selection.reactSource.columnNumber}` : "",
-    ].join("");
-    parts.push(`source: ${selection.reactSource.componentName ?? selection.tag} @ ${loc}`);
-  }
-
-  parts.push(`selector: ${selection.selector}`);
-
-  if (textPreview) {
-    parts.push(`text: ${JSON.stringify(textPreview)}`);
-  }
-
-  parts.push(`size: ${selection.boundingRect.width}x${selection.boundingRect.height}`);
-
-  const keyStyles = Object.entries(selection.computedStyles)
-    .filter(([key]) =>
-      ["display", "position", "font-size", "color", "background-color"].includes(key),
-    )
-    .map(([key, value]) => `${key}: ${value}`)
-    .join("; ");
-  if (keyStyles) {
-    parts.push(`styles: ${keyStyles}`);
-  }
-
-  if (selection.parentChain.length > 0) {
-    parts.push(`parents: ${selection.parentChain.slice(0, 3).join(" > ")}`);
-  }
-
-  const comment = annotation?.comment.trim();
-  if (comment) {
-    parts.push(`feedback: ${comment}`);
-  }
-
-  return [
-    `<browser-element url="${selection.url}">`,
-    parts.map((part) => `  ${part}`).join("\n"),
-    `  html: ${html}`,
-    `</browser-element>`,
-  ].join("\n");
-}
-
 function buildBrowserElementAttachment(
   selection: BrowserElementSelection,
   annotation?: BrowserElementAnnotation,
@@ -291,7 +215,7 @@ function buildBrowserElementAttachment(
     children: selection.children,
     ...(comment ? { comment } : {}),
     ...(screenshot ? { screenshot } : {}),
-    formatted: formatElementAttachment(selection, annotation),
+    formatted: formatBrowserElementFeedback(selection, annotation?.comment),
   };
 }
 
@@ -823,6 +747,11 @@ export function BrowserPane({
   const browserViewportRef = useRef(browserViewport);
   browserViewportRef.current = browserViewport;
   const isPresented = useRetainedPanelActive();
+  const browserHydrated = useBrowserHydrated();
+  useEffect(() => {
+    if (!isPresented || !browserHydrated) return;
+    return preparePresentedBrowserRoutingPane({ browserId, serverId, workspaceId });
+  }, [browserId, browserHydrated, isPresented, serverId, workspaceId]);
   const isPresentedRef = useRef(isPresented);
   isPresentedRef.current = isPresented;
   const webviewRef = useRef<ElectronWebview | null>(null);
@@ -1393,7 +1322,7 @@ export function BrowserPane({
 
   const screenshotElementToClipboard = useCallback(
     async (selection: BrowserElementSelection) => {
-      const text = formatElementAttachment(selection);
+      const text = formatBrowserElementFeedback(selection);
       const copyElement = getDesktopHost()?.browser?.copyElement;
       const captureElement = getDesktopHost()?.browser?.captureElement;
       const { x, y, width, height } = selection.boundingRect;
@@ -1667,15 +1596,7 @@ export function BrowserPane({
 
   const handleSelectDeviceSize = useCallback(
     (deviceSizeId: DeviceSizeId) => {
-      const preset =
-        DEVICE_SIZE_PRESETS.find((candidate) => candidate.id === deviceSizeId) ??
-        DEVICE_SIZE_PRESETS[0];
-      setBrowserViewport(
-        browserId,
-        preset.width === null || preset.height === null
-          ? RESPONSIVE_BROWSER_VIEWPORT
-          : createFixedBrowserViewport(preset.width, preset.height),
-      );
+      setBrowserViewport(browserId, browserDeviceViewport(deviceSizeId));
     },
     [browserId, setBrowserViewport],
   );

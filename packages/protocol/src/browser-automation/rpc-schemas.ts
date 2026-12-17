@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BrowserDevicePresetSchema } from "./device-presets.js";
 
 export const BrowserAutomationErrorCodeSchema = z.enum([
   "browser_disabled",
@@ -43,6 +44,9 @@ export const BROWSER_AUTOMATION_COMMAND_NAMES = [
   "evaluate",
   "scroll",
   "resize",
+  "device",
+  "route",
+  "retry_proxy",
   "close_tab",
 ] as const;
 
@@ -227,6 +231,22 @@ export const BrowserAutomationResizeCommandSchema = z.object({
   }),
 });
 
+const BrowserAutomationDeviceCommandSchema = z.object({
+  command: z.literal("device"),
+  args: BrowserAutomationTabTargetSchema.extend({ preset: BrowserDevicePresetSchema }),
+});
+
+export const BROWSER_ROUTE_APPROVAL_TIMEOUT_MS = 40_000;
+const BrowserRoutingModeSchema = z.enum(["local", "host"]);
+const BrowserAutomationRouteCommandSchema = z.object({
+  command: z.literal("route"),
+  args: BrowserAutomationTabTargetSchema.extend({ mode: BrowserRoutingModeSchema }),
+});
+const BrowserAutomationRetryProxyCommandSchema = z.object({
+  command: z.literal("retry_proxy"),
+  args: BrowserAutomationTabTargetSchema,
+});
+
 export const BrowserAutomationCloseTabCommandSchema = z.object({
   command: z.literal("close_tab"),
   args: BrowserAutomationTabTargetSchema,
@@ -254,6 +274,9 @@ export const BrowserAutomationCommandSchema = z.discriminatedUnion("command", [
   BrowserAutomationEvaluateCommandSchema,
   BrowserAutomationScrollCommandSchema,
   BrowserAutomationResizeCommandSchema,
+  BrowserAutomationDeviceCommandSchema,
+  BrowserAutomationRouteCommandSchema,
+  BrowserAutomationRetryProxyCommandSchema,
   BrowserAutomationCloseTabCommandSchema,
 ]);
 
@@ -459,6 +482,31 @@ export const BrowserAutomationResizeResultSchema = z.object({
   height: z.number().int().positive(),
 });
 
+const BrowserAutomationDeviceResultSchema = z.object({
+  command: z.literal("device"),
+  browserId: BrowserAutomationBrowserIdSchema,
+  preset: BrowserDevicePresetSchema,
+  viewport: z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("responsive") }),
+    z.object({
+      mode: z.literal("fixed"),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+    }),
+  ]),
+});
+
+const BrowserAutomationRouteResultSchema = z.object({
+  command: z.literal("route"),
+  browserId: BrowserAutomationBrowserIdSchema,
+  mode: BrowserRoutingModeSchema,
+});
+const BrowserAutomationRetryProxyResultSchema = z.object({
+  command: z.literal("retry_proxy"),
+  browserId: BrowserAutomationBrowserIdSchema,
+  mode: z.literal("host"),
+});
+
 export const BrowserAutomationCloseTabResultSchema = z.object({
   command: z.literal("close_tab"),
   browserId: BrowserAutomationBrowserIdSchema,
@@ -486,6 +534,9 @@ export const BrowserAutomationResultSchema = z.discriminatedUnion("command", [
   BrowserAutomationEvaluateResultSchema,
   BrowserAutomationScrollResultSchema,
   BrowserAutomationResizeResultSchema,
+  BrowserAutomationDeviceResultSchema,
+  BrowserAutomationRouteResultSchema,
+  BrowserAutomationRetryProxyResultSchema,
   BrowserAutomationCloseTabResultSchema,
 ]);
 
@@ -513,6 +564,9 @@ export const BrowserAutomationExecuteRequestSchema = z
     agentId: z.string().min(1).optional(),
     cwd: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
+    // The broker sends commit only after it receives consent on a live CLI request.
+    routingPhase: z.enum(["commit", "cancel"]).optional(),
+    includeUnreadyTabs: z.boolean().optional(),
     command: BrowserAutomationCommandSchema,
   })
   .strict();
@@ -524,6 +578,7 @@ export const BrowserAutomationExecutePayloadSchema = z.union([
     requestId: z.string().min(1),
     ok: z.literal(true),
     result: BrowserAutomationResultSchema,
+    routingConsent: z.literal("approved").optional(),
     dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
   }),
   z.object({
