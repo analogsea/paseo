@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, machine, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -263,15 +263,35 @@ export function runDeep(commands, run = spawnSync, checkCleanup = verifyDeepClea
   for (const [command, args] of commands) {
     const owner = randomUUID();
     const started = performance.now();
+    const browserHome = args.includes("--config=playwright.deep.config.ts")
+      ? mkdtempSync(join(tmpdir(), "paseo-deep-browser-"))
+      : null;
+    // The browser lane needs local binaries and browser/Metro caches, but no
+    // account credentials, SSH agent, daemon identity, or user home.
+    const env = browserHome
+      ? {
+          PATH: process.env.PATH,
+          CI: process.env.CI,
+          LANG: process.env.LANG,
+          TMPDIR: process.env.TMPDIR,
+          HOME: browserHome,
+          PLAYWRIGHT_BROWSERS_PATH:
+            process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), ".cache", "ms-playwright"),
+        }
+      : process.env;
     let result;
     try {
       result = run(command, args, {
         cwd: root,
         stdio: "inherit",
-        env: { ...process.env, CI_DEEP_OWNER: owner },
+        env: { ...env, CI_DEEP_OWNER: owner },
       });
     } finally {
-      checkCleanup(owner);
+      try {
+        checkCleanup(owner);
+      } finally {
+        if (browserHome) rmSync(browserHome, { recursive: true, force: true });
+      }
     }
     console.log(
       `[deep] ${command} ${args.join(" ")}: ${((performance.now() - started) / 1000).toFixed(2)}s`,
