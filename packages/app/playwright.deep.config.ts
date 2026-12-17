@@ -4,7 +4,7 @@ import base from "./playwright.config";
 // Keep this bounded journey separate from the full browser/provider inventory.
 export default defineConfig({
   ...base,
-  testMatch: ["new-workspace-launch-terminal.spec.ts"],
+  testMatch: ["new-workspace-launch-terminal.spec.ts", "ui-cli-parity.spec.ts"],
   workers: 1,
   retries: 0,
   globalTimeout: 600_000,

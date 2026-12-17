@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import type {
   AgentCapabilityFlags,
@@ -304,9 +304,10 @@ function parseBackgroundShellMs(prompt: AgentPromptInput): number | null {
 }
 
 function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | null {
-  const match = /^emit settled assistant image markdown:\s*(!\[[^\]\r\n]*\]\(.+\))\s*$/i.exec(
-    promptToText(prompt),
-  );
+  const match =
+    /^emit (?:settled|parity) assistant image markdown:\s*(!\[[^\]\r\n]*\]\(.+\))\s*$/i.exec(
+      promptToText(prompt),
+    );
   return match?.[1] ?? null;
 }
 
@@ -1032,6 +1033,13 @@ export class MockLoadTestAgentSession implements AgentSession {
             turn.timer = setTimeout(() => this.emitSettledAssistantTurn(turn, "Done."), 1500);
           }, 1000);
         }, 1000);
+      } else if (promptToText(prompt) === "Hold a parity turn until steered or stopped.") {
+        this.emitToolForParity(turn, "running");
+        this.emitTimeline(turn.turnId, {
+          type: "assistant_message",
+          text: "Parity turn waiting.",
+          messageId: turn.assistantMessageId,
+        });
       } else if (heldToolCallMs !== null) {
         this.scheduleHeldToolCallTurn(turn, heldToolCallMs);
       } else if (backgroundShellMs !== null) {
@@ -1048,6 +1056,21 @@ export class MockLoadTestAgentSession implements AgentSession {
       } else if (structuredBranchName) {
         this.scheduleSettledAssistantTurn(turn, JSON.stringify(structuredBranchName));
       } else if (settledAssistantImageMarkdown) {
+        if (promptToText(prompt).startsWith("Emit parity assistant image Markdown:")) {
+          const digests =
+            typeof prompt === "string"
+              ? []
+              : prompt.flatMap((block) =>
+                  block.type === "image"
+                    ? [createHash("sha256").update(Buffer.from(block.data, "base64")).digest("hex")]
+                    : [],
+                );
+          this.emitTimeline(turn.turnId, {
+            type: "assistant_message",
+            text: `Parity input image SHA-256: ${digests.join(", ")}`,
+            messageId: `${turn.assistantMessageId}:input-image`,
+          });
+        }
         this.scheduleSettledAssistantTurn(turn, settledAssistantImageMarkdown);
       } else if (shouldEmitPlanApprovalPrompt(prompt)) {
         this.schedulePlanApprovalTurn(turn);
@@ -1196,7 +1219,12 @@ export class MockLoadTestAgentSession implements AgentSession {
       ...(turn ? { turnId: turn.turnId } : {}),
     });
 
-    if (turn) {
+    if (turn && promptToText(turn.prompt) === "Emit synthetic questions for parity.") {
+      const answers = response.behavior === "allow" ? response.updatedInput?.answers : null;
+      const values = answers as Record<string, unknown> | null | undefined;
+      const summary = [values?.surface, values?.rollout, values?.success].join(" / ");
+      this.emitSettledAssistantTurn(turn, `Parity answers: ${summary}`);
+    } else if (turn) {
       this.finishTurnWithText(
         turn,
         request.kind === "question"
@@ -1241,17 +1269,49 @@ export class MockLoadTestAgentSession implements AgentSession {
   }
 
   async steerActiveTurn(
-    _prompt: AgentPromptInput,
+    prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
-    if (this.activeTurn?.turnId !== options.expectedTurnId) {
+    const turn = this.activeTurn;
+    if (!turn || turn.turnId !== options.expectedTurnId) {
       return { status: "unavailable" };
     }
     if (this.remainingSteerFailures > 0) {
       this.remainingSteerFailures -= 1;
       throw new Error("Requested mock steer transport failure");
     }
+    if (promptToText(turn.prompt) === "Hold a parity turn until steered or stopped.") {
+      // Deliver the steer result before settling, as an asynchronous provider would.
+      turn.timer = setTimeout(() => {
+        if (this.activeTurn !== turn) return;
+        this.emitToolForParity(turn, "completed");
+        const text = `Parity steer received: ${promptToText(prompt)}`;
+        this.emitTimeline(turn.turnId, {
+          type: "assistant_message",
+          text,
+          messageId: `${turn.assistantMessageId}:steer`,
+        });
+        this.finishTurnWithText(turn, text);
+      }, 0);
+    }
     return { status: "accepted" };
+  }
+
+  private emitToolForParity(turn: ActiveTurn, status: "running" | "completed"): void {
+    this.emitTimeline(
+      turn.turnId,
+      createToolCall({
+        callId: `${turn.turnId}:parity`,
+        name: "bash",
+        status,
+        detail: {
+          type: "shell",
+          command: "printf parity",
+          cwd: "/tmp/paseo-mock-load",
+          ...(status === "completed" ? { exitCode: 0, output: "parity" } : {}),
+        },
+      }),
+    );
   }
 
   async close(): Promise<void> {

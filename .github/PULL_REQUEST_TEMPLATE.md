@@ -45,5 +45,6 @@ This is the section I read most carefully. I need to see that *you* tested this,
 - [ ] `npm run typecheck` passes
 - [ ] `npm run lint` passes
 - [ ] `npm run format` passes
+- [ ] UI entry points and CLI parity assessed in the [action inventory](../docs/ui-cli-parity.md) for new or changed human actions (if applicable)
 - [ ] QA evidence
 - [ ] Tests added or updated where it made sense
