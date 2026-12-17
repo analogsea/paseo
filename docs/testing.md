@@ -43,6 +43,27 @@ assessment in the [action inventory](ui-cli-parity.md). Name the matching
 registered command or record the gap, client-local behavior, or intentional
 guard. Include the evidence and any limits in the PR. For a regression across
 the two surfaces, use the existing deep browser journey with an isolated daemon.
+Run it from the repository root at the commit under test.
+
+```bash
+node .github/scripts/ci-deep.mjs browser "$(git rev-parse HEAD)"
+```
+
+The journey compares the saved Git base, empty workspace archive and undo,
+file revision conflicts, and manual heartbeat delivery. It starts the web
+app and invokes the built CLI against the same fixture daemon.
+
+Run the Electron browser device comparison separately. It selects a preset in
+the actual browser pane, switches the same guest between fixed and responsive
+viewports with the CLI, and checks that a sibling workspace cannot resize it.
+Use a disposable home, the locked dependencies, and the repository Electron
+binary. Keeping this in the existing desktop browser regression avoids a second
+app startup in the required deep lane.
+
+```bash
+npm run build:server
+PASEO_DESKTOP_BROWSER_E2E_BROWSER_ONLY=1 npm run test:e2e:browser-tabs --workspace=@getpaseo/desktop
+```
 
 New IDs in `packages/app/src/core-actions/internal/actions.ts` are review cues for
 registered actions. UI controls can also call app code directly, as queue

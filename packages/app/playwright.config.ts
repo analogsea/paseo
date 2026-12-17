@@ -40,7 +40,11 @@ export default defineConfig({
   projects: [
     {
       name: "browser",
-      testIgnore: ["**/*.real.spec.ts", "**/ui-cli-parity.spec.ts"],
+      testIgnore: [
+        "**/*.real.spec.ts",
+        "**/ui-cli-parity.spec.ts",
+        "**/ui-cli-workspace-parity.spec.ts",
+      ],
       use: { ...devices["Desktop Chrome"] },
     },
     {

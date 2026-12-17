@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { forkPaseoHomeMetadata, resolvePaseoHomePath } from "./paseo-home-fork";
 import { startIsolatedHostDaemon } from "./isolated-host-daemon";
+import { mockOnlyProviderOverrides } from "../mock-provider-overrides.mjs";
 
 export interface E2EWorker {
   close(): Promise<void>;
@@ -180,11 +181,21 @@ export async function startE2EWorker(
     await applyMetadataFork(paseoHome, options.forkProviders ?? []);
     // Worker-scoped fixture config lets a spec exercise provider discovery without
     // reading the developer's provider state or sharing configuration with other specs.
-    if (options.daemonConfig) {
-      await writeFile(
-        path.join(paseoHome, "config.json"),
-        `${JSON.stringify(options.daemonConfig, null, 2)}\n`,
-      );
+    const mockProvidersOnly = process.env.PASEO_E2E_MOCK_PROVIDERS_ONLY === "1";
+    const daemonConfig = options.daemonConfig;
+    if (mockProvidersOnly || daemonConfig) {
+      const agents = daemonConfig?.agents;
+      const config = mockProvidersOnly
+        ? {
+            version: 1,
+            ...daemonConfig,
+            agents: {
+              ...(agents && typeof agents === "object" ? agents : {}),
+              providers: mockOnlyProviderOverrides,
+            },
+          }
+        : daemonConfig;
+      await writeFile(path.join(paseoHome, "config.json"), `${JSON.stringify(config, null, 2)}\n`);
     }
     if (options.injectPaseoTools) {
       await enablePaseoTools(paseoHome);

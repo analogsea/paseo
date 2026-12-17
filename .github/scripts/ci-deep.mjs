@@ -275,6 +275,9 @@ export function runDeep(commands, run = spawnSync, checkCleanup = verifyDeepClea
           LANG: process.env.LANG,
           TMPDIR: process.env.TMPDIR,
           HOME: browserHome,
+          GIT_ALLOW_PROTOCOL: "file",
+          GIT_TERMINAL_PROMPT: "0",
+          PASEO_E2E_MOCK_PROVIDERS_ONLY: "1",
           PLAYWRIGHT_BROWSERS_PATH:
             process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), ".cache", "ms-playwright"),
         }

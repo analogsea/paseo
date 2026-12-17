@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
+import { mockOnlyProviderOverrides } from "../../app/e2e/support/mock-provider-overrides.mjs";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
 import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
@@ -153,6 +154,7 @@ function seedPaseoHome(paseoHome, listen, workspaceRoot) {
 
   writeJson(path.join(paseoHome, "config.json"), {
     version: 1,
+    agents: { providers: mockOnlyProviderOverrides },
     daemon: {
       listen,
       relay: { enabled: false },
@@ -1166,6 +1168,49 @@ async function runRegression({
     { width: 375, height: 667 },
   );
 
+  // Both entry points must resize the same live guest. Rejecting a sibling scope
+  // must leave that guest in its prior mode.
+  const siblingDevice = await callBrowserCli(["device", browserId, "responsive"], {
+    ...client,
+    callerAgentId: typingAgent.agentId,
+    workspaceId: typingAgent.workspaceId,
+    label: "device in sibling workspace",
+    expectedError: true,
+  });
+  expect(siblingDevice.error).toMatchObject({ code: "browser_tab_not_found" });
+  await expect
+    .poll(() => readViewport(client, browserId))
+    .toMatchObject({ width: 375, height: 667 });
+
+  const responsive = await callBrowserCli(["device", browserId, "responsive"], {
+    ...client,
+    label: "responsive device",
+  });
+  assert(
+    responsive.ok === true && responsive.result.viewport.mode === "responsive",
+    `CLI did not return the responsive viewport: ${JSON.stringify(responsive)}`,
+  );
+  await expect
+    .poll(() => readViewport(client, browserId))
+    .toMatchObject({
+      width: firstGuest.width,
+      height: firstGuest.height,
+    });
+  const iphone = await callBrowserCli(["device", browserId, "iphone-se"], {
+    ...client,
+    label: "iPhone SE device",
+  });
+  assert(iphone.ok === true, `CLI device selection failed: ${JSON.stringify(iphone)}`);
+  expect(iphone.result).toMatchObject({
+    command: "device",
+    browserId,
+    preset: "iphone-se",
+    viewport: { mode: "fixed", width: 375, height: 667 },
+  });
+  await expect
+    .poll(() => readViewport(client, browserId))
+    .toMatchObject({ width: 375, height: 667 });
+
   await callBrowserTool(client, "browser_wait", {
     browserId,
     text: "Bridge target",
@@ -1602,6 +1647,12 @@ async function runRegression({
     originalWebContentsId: firstGuest.webContentsId,
     finalWebContentsId: parkedGuest.webContentsId,
     viewport: "passed",
+    browserDeviceParity: {
+      uiFixed: deviceViewport,
+      cliResponsive: responsive.result.viewport,
+      cliFixed: iphone.result.viewport,
+      siblingScopeError: siblingDevice.error.code,
+    },
     guestFocus: "passed",
     overlayPlane: "passed",
     inactiveCapture: "passed",
@@ -1640,14 +1691,17 @@ async function runSettingsRegressions(page, inspectorPort, artifactDir, browserO
 }
 
 async function main() {
+  const browserOnly = process.env.PASEO_DESKTOP_BROWSER_E2E_BROWSER_ONLY === "1";
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
     fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"));
   const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-"));
   fs.mkdirSync(artifactDir, { recursive: true });
+  const userHome = path.join(runtimeDir, "home");
   const paseoHome = path.join(runtimeDir, "paseo-home");
   const userData = path.join(runtimeDir, "electron-user-data");
   const workspaceRoot = path.join(runtimeDir, "workspaces");
+  fs.mkdirSync(userHome, { recursive: true });
   fs.mkdirSync(paseoHome, { recursive: true });
 
   const [daemonPort, expoPort, cdpPort, inspectorPort, remotePort] = await Promise.all([
@@ -1660,7 +1714,7 @@ async function main() {
   const listen = `127.0.0.1:${daemonPort}`;
   seedPaseoHome(paseoHome, listen, workspaceRoot);
   const target = await startTargetPage();
-  seedPluginLinks(paseoHome, workspaceIds[0], target.url, workspaceIds[1]);
+  if (!browserOnly) seedPluginLinks(paseoHome, workspaceIds[0], target.url, workspaceIds[1]);
   const remoteHome = path.join(runtimeDir, "remote-home");
   seedPaseoHome(remoteHome, `127.0.0.1:${remotePort}`, path.join(runtimeDir, "remote-workspaces"));
   const children = [];
@@ -1681,7 +1735,16 @@ async function main() {
       { mode: 0o755 },
     );
     const commonEnv = {
-      ...process.env,
+      HOME: userHome,
+      USERPROFILE: userHome,
+      XDG_CONFIG_HOME: path.join(userHome, ".config"),
+      XDG_CACHE_HOME: path.join(userHome, ".cache"),
+      TMPDIR: runtimeDir,
+      LANG: process.env.LANG,
+      SystemRoot: process.env.SystemRoot,
+      CI_DEEP_OWNER: process.env.CI_DEEP_OWNER,
+      GIT_ALLOW_PROTOCOL: "file",
+      GIT_TERMINAL_PROMPT: "0",
       PATH: `${openerDirectory}${path.delimiter}${process.env.PATH}`,
       PASEO_TEST_EXTERNAL_OPEN_LOG: externalOpenLog,
       PASEO_HOME: paseoHome,
@@ -1772,8 +1835,6 @@ async function main() {
     const status = await waitForDesktopStatus(page);
     await settleDesktopStartup(page);
     await captureStartupDiagnostics(page, artifactDir, "startup", rendererConsole, pageErrors);
-
-    const browserOnly = process.env.PASEO_DESKTOP_BROWSER_E2E_BROWSER_ONLY === "1";
 
     const checkPluginLinks = () =>
       runPluginLinksRegression({

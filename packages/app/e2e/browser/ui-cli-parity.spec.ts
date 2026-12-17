@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
@@ -37,8 +36,8 @@ import {
   waitForQuestionPrompt,
 } from "../support/helpers/questions";
 import { killProcessTree } from "../support/helpers/spawn-node";
+import { cli, startCli } from "../support/helpers/parity-cli";
 
-const cliEntry = path.resolve(__dirname, "../../../cli/dist/index.js");
 const heldPrompt = "Hold a parity turn until steered or stopped.";
 const holding = "Parity turn waiting.";
 const steeringText = "prefer the second route";
@@ -47,51 +46,6 @@ const questionPrompt = "Emit synthetic questions for parity.";
 const success = "Keep the same thread.";
 const answer = { surface: "App", rollout: "Behind feature flag", success };
 const answered = `Parity answers: ${Object.values(answer).join(" / ")}`;
-
-function startCli(session: MockAgentWorkspace, args: string[], port = Number(getE2EDaemonPort())) {
-  const home = process.env.E2E_PASEO_HOME;
-  if (!home) throw new Error("Missing isolated daemon home");
-  const child = spawn(process.execPath, [cliEntry, "--host", `127.0.0.1:${port}`, ...args], {
-    cwd: session.cwd,
-    env: {
-      NODE_ENV: "test",
-      PATH: process.env.PATH,
-      HOME: home,
-      USERPROFILE: home,
-      SystemRoot: process.env.SystemRoot,
-      PASEO_HOME: home,
-      CI_DEEP_OWNER: process.env.CI_DEEP_OWNER,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  const closed = once(child, "close");
-  // An executable launch error belongs to the bounded wait or the follow assertion.
-  void closed.catch(() => {});
-  return { child, closed, stdout: () => stdout, stderr: () => stderr };
-}
-
-async function cli(session: MockAgentWorkspace, ...args: string[]): Promise<unknown> {
-  const run = startCli(session, [...args, "--json"]);
-  const deadline = setTimeout(() => {
-    run.child.kill("SIGKILL");
-  }, 20_000);
-  try {
-    const result = await run.closed;
-    expect(result, `paseo ${args.join(" ")}\n${run.stderr()}\n${run.stdout()}`).toEqual([0, null]);
-    return JSON.parse(run.stdout());
-  } finally {
-    clearTimeout(deadline);
-    await killProcessTree(run.child);
-  }
-}
 
 async function send(session: MockAgentWorkspace, prompt: string, ...options: string[]) {
   expect(
@@ -112,9 +66,9 @@ function startFollow(session: MockAgentWorkspace, port: number) {
   const run = startCli(
     session,
     ["agent", "logs", session.agentId, "--follow", "--tail", "0", "--json", "--full"],
-    port,
+    { port },
   );
-  const lines = createInterface({ input: run.child.stdout });
+  const lines = createInterface({ input: run.child.stdout! });
   const frames: string[] = [];
   lines.on("line", (line) => frames.push(line));
   return {
