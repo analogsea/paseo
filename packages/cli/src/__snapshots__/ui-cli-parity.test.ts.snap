@@ -100,7 +100,10 @@ paseo file rename <path> <name> --cwd <path> --workspace <id>
 paseo file rm <path> --cwd <path> --workspace <id>
 paseo file suggest <query> --cwd <path> --workspace <id>
 paseo file upload <local-file> --cwd <path> --workspace <id>
-paseo file write <path> --cwd <path> --input <file> --workspace <id>
+paseo file watch <path> --cwd <path> --once --timeout <ms> --workspace <id>
+paseo file write <path> --cwd <path> --expected-revision <revision> --input <file> --workspace <id>
+paseo forge -v, --version
+paseo forge search [query] --cwd <path> --kind <kind> --workspace <id>
 paseo git -v, --version
 paseo git base [ref] --workspace <id>
 paseo git commit --cwd <path> --no-add-all --workspace <id> -m, --message <message>
@@ -211,6 +214,12 @@ paseo provider refresh [provider] --cwd <path>
 paseo provider rm <provider>
 paseo reload -v, --version
 paseo restart --allowed-hosts <hosts> --expected-worker-pid <pid> --foreground --hostnames <hosts> --kill-terminals --listen <listen> --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --replace-supervisor --timeout <seconds> --web-ui -v, --version
+paseo review -v, --version
+paseo review add <path> --base <ref> --draft <path> --ignore-whitespace --input <file> --line <n> --mode <mode> --side <side> --workspace <id>
+paseo review discard <id> --draft <path>
+paseo review edit <id> --draft <path> --input <file>
+paseo review list --draft <path>
+paseo review send <agent-id> --draft <path>
 paseo run [prompt] --attach <kind:value> --base <ref> --branch <name> --cwd <path> --detach --env <key=value> --feature <id=value> --features-json <object> --forge <forge> --image <path> --label <key=value> --mode <mode> --model <model> --name <name> --new-branch <name> --new-workspace <local|worktree> --no-background --no-notify-on-finish --no-wait --notifications <policy> --notify-on-finish --output-schema <schema> --pr-number <n> --profile <id> --project <id> --prompt <text> --prompt-file <path> --provider <provider> --relationship <relationship> --thinking <id> --title <title> --wait --wait-timeout <duration> --workspace <id> --worktree <name> --worktree-mode <mode> --worktree-slug <slug> -d, --background -v, --version
 paseo schedule -v, --version
 paseo schedule create <prompt> --archive-on-finish --cron <expr> --cwd <path> --every <duration> --expires-in <duration> --isolation <mode> --max-runs <n> --mode <mode> --name <name> --no-archive-on-finish --provider <provider> --replace --run-now --target <target> --thinking <id> --timezone <iana>

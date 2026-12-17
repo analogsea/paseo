@@ -34,6 +34,18 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/git/index.js")).createGitCommand(),
   },
   {
+    name: "review",
+    args: [],
+    description: "Draft feedback on diff lines and send it to an agent",
+    load: async () => (await import("./commands/review/index.js")).createReviewCommand(),
+  },
+  {
+    name: "forge",
+    args: [],
+    description: "Find forge issues and pull requests",
+    load: async () => (await import("./commands/forge/index.js")).createForgeCommand(),
+  },
+  {
     name: "file",
     args: [],
     description: "Manage files through the selected host",

@@ -139,6 +139,57 @@ from help, and print a warning to stderr. Use `--no-wait` in scripts. Workspace 
 selected separately with `workspace create --background`; this release does not repurpose
 `run --background`.
 
+## Workspace files, forge context, and review
+
+Use `--workspace <id>` to select the checkout. File and forge commands also accept
+`--cwd <host-path>`. Use `--host` when the workspace lives on another Paseo host.
+
+```bash
+paseo file cat src/config.ts --workspace "$WORKSPACE" --json > opened.json
+revision=$(jq -er .revision opened.json)
+paseo file write src/config.ts --workspace "$WORKSPACE" --input edited.ts --expected-revision "$revision"
+paseo file watch src/config.ts --workspace "$WORKSPACE" --timeout 30000 --json
+```
+
+`file cat --json` returns base64 `content`. A stale save exits with status 1 and
+error code `FILE_CONFLICT`. Read again to obtain the current bytes and revision.
+`file watch` returns the next changed version, including when the file disappears.
+Read again to load its content. `file write --input -` accepts bytes on stdin.
+Omitting `--expected-revision` uses the revision read just before the write.
+
+`file upload <local-file>` returns the host attachment path used for terminal
+drops and composer attachments. `file download <host-path> <local-file>` saves
+the complete bytes for opening or sharing, fails if the destination exists, and
+uses mode 0600 on POSIX filesystems.
+
+```bash
+paseo forge search cache --workspace "$WORKSPACE" --kind issue --json
+# Select one item by its URL and save that JSON object in a private directory.
+paseo forge search cache --workspace "$WORKSPACE" --json |
+  jq --arg url "$ISSUE_URL" '.items[] | select(.url == $url)' > selected-item.json
+paseo send "$AGENT" "Investigate this issue" --attach forge-item:selected-item.json --no-wait
+```
+
+The JSON search response includes `authState`. Use `--kind pr` for pull or merge
+requests. Both `run` and `send` accept the selected item, including its body.
+
+```bash
+paseo git diff --workspace "$WORKSPACE" --json
+paseo review add src/config.ts --workspace "$WORKSPACE" --side new --line 12 --input comment.txt --draft ./review.json
+paseo review list --draft ./review.json
+paseo review edit "$COMMENT_ID" --input revised.txt --draft ./review.json
+paseo review send "$AGENT" --draft ./review.json
+```
+
+Use `review discard <comment-id>` to remove a draft comment. The draft file
+contains private comment text and diff excerpts. Keep it outside tracked files.
+Draft operations require POSIX ownership, permissions, and no-follow opens.
+The selected agent must belong to the draft workspace. If a line or its context
+changed, check the diff and select the line again. Drafts are cleared after the
+daemon accepts the chat message. If a terminated command leaves a
+`<draft>.lock` directory, confirm the command ended before removing that empty
+directory. Check the chat before retrying an interrupted send.
+
 ## Projects
 
 Register the current directory as a project, then list the projects known to the daemon:

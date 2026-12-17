@@ -64,7 +64,7 @@ export function addSendOptions(cmd: Command): Command {
     .argument("[prompt]", "The message to send")
     .option(
       "--attach <kind:value>",
-      "Attach text:<text>, file:<local-path>, github-issue:<url>, or github-pr:<url> (repeatable)",
+      "Attach text:<text>, file:<local-path>, github-issue:<url>, github-pr:<url>, or forge-item:<json-file> (repeatable)",
       collectAttachment,
       [],
     )
@@ -274,7 +274,9 @@ async function resolveSendAttachments(
   agentId: string,
 ) {
   if (!prepared.length) return undefined;
-  if (prepared.every((attachment) => attachment.kind === "text"))
+  if (
+    prepared.every((attachment) => attachment.kind === "text" || attachment.kind === "forge-item")
+  )
     return resolveAttachments(client, prepared, "");
   const target = await client.fetchAgent({ agentId });
   if (!target) throw new Error(`No agent found matching: ${agentId}`);

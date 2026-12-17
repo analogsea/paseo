@@ -17,7 +17,7 @@ import {
   updateCommentInState,
 } from "@/review/state";
 import { generateMessageId } from "@/types/stream";
-import { buildNumberedDiffHunks, type NumberedDiffLine } from "@/utils/diff-layout";
+import { buildReviewComment } from "@getpaseo/protocol/review-context";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 
@@ -25,11 +25,9 @@ export type { ReviewDraftComment, ReviewDraftMode, ReviewDraftSide } from "@/rev
 
 // v2 dropped the legacy persisted activeModesByScope field.
 const STORE_VERSION = 2;
-const CONTEXT_RADIUS = 3;
 const EMPTY_REVIEW_DRAFT_COMMENTS: ReviewDraftComment[] = [];
 
 type ReviewAttachment = Extract<AgentAttachment, { type: "review" }>;
-type ReviewAttachmentContextLine = ReviewAttachment["comments"][number]["context"]["targetLine"];
 type ReviewComposerAttachment = Extract<ComposerAttachment, { kind: "review" }>;
 
 export interface BuildReviewDraftKeyInput {
@@ -158,86 +156,13 @@ export const useReviewDraftStore = create<ReviewDraftStore>()(
   ),
 );
 
-function toContextLine(line: NumberedDiffLine): ReviewAttachmentContextLine | null {
-  if (line.line.type === "header") {
-    return null;
-  }
-  return {
-    oldLineNumber: line.oldLineNumber,
-    newLineNumber: line.newLineNumber,
-    type: line.line.type,
-    content: line.line.content,
-  };
-}
-
-function findTarget(input: { comment: ReviewDraftComment; diffFiles: readonly ParsedDiffFile[] }): {
-  hunkHeader: string;
-  hunkLines: NumberedDiffLine[];
-  targetIndex: number;
-  targetLine: NumberedDiffLine;
-} | null {
-  const file = input.diffFiles.find((candidate) => candidate.path === input.comment.filePath);
-  if (!file) {
-    return null;
-  }
-
-  for (const hunk of buildNumberedDiffHunks(file)) {
-    const targetIndex = hunk.lines.findIndex((line) => {
-      const cell = input.comment.side === "old" ? line.oldCell : line.newCell;
-      return cell?.lineNumber === input.comment.lineNumber;
-    });
-    const targetLine = hunk.lines[targetIndex];
-    if (targetLine) {
-      return {
-        hunkHeader: hunk.hunkHeader,
-        hunkLines: hunk.lines,
-        targetIndex,
-        targetLine,
-      };
-    }
-  }
-
-  return null;
-}
-
 export function buildReviewAttachmentSnapshot(
   input: BuildReviewAttachmentSnapshotInput,
 ): ReviewComposerAttachment | null {
-  const comments: ReviewAttachment["comments"] = [];
-
-  for (const draftComment of input.comments) {
-    const target = findTarget({
-      comment: draftComment,
-      diffFiles: input.diffFiles,
-    });
-    if (!target) {
-      continue;
-    }
-
-    const targetLine = toContextLine(target.targetLine);
-    if (!targetLine) {
-      continue;
-    }
-
-    const contextStart = Math.max(0, target.targetIndex - CONTEXT_RADIUS);
-    const contextEnd = Math.min(target.hunkLines.length, target.targetIndex + CONTEXT_RADIUS + 1);
-    const lines = target.hunkLines
-      .slice(contextStart, contextEnd)
-      .map(toContextLine)
-      .filter((line): line is ReviewAttachmentContextLine => line !== null);
-
-    comments.push({
-      filePath: draftComment.filePath,
-      side: draftComment.side,
-      lineNumber: draftComment.lineNumber,
-      body: draftComment.body,
-      context: {
-        hunkHeader: target.hunkHeader,
-        targetLine,
-        lines,
-      },
-    });
-  }
+  const comments = input.comments.flatMap((draft) => {
+    const comment = buildReviewComment(draft, input.diffFiles);
+    return comment ? [comment] : [];
+  });
 
   if (comments.length === 0) {
     return null;
