@@ -118,9 +118,17 @@ test("deep configuration cannot inherit paid-provider or deployment projects", (
       `
     import assert from 'node:assert/strict';
     import loaded from './packages/app/playwright.deep.config.ts';
+    import regularLoaded from './packages/app/playwright.config.ts';
     const config = loaded.default ?? loaded;
+    const regularConfig = regularLoaded.default ?? regularLoaded;
     assert.deepEqual(config.projects.map(project => project.name), ['browser']);
-    assert.deepEqual(config.testMatch, ['new-workspace-launch-terminal.spec.ts', 'ui-cli-parity.spec.ts']);
+    assert.deepEqual(config.testMatch, [
+      'new-workspace-launch-terminal.spec.ts',
+      'ui-cli-parity.spec.ts',
+      'ui-cli-workspace-parity.spec.ts',
+    ]);
+    assert.ok(regularConfig.projects.find(project => project.name === 'browser').testIgnore
+      .includes('**/ui-cli-workspace-parity.spec.ts'));
     assert.equal(config.workers, 1);
     assert.equal(config.retries, 0);
     assert.equal(config.use.trace, 'on');
@@ -315,6 +323,9 @@ test("deep browser processes get a temporary home and no inherited account envir
       assert.equal(env.GITHUB_TOKEN, undefined);
       assert.equal(env.SSH_AUTH_SOCK, undefined);
       assert.equal(env.PASEO_HOME, undefined);
+      assert.equal(env.GIT_ALLOW_PROTOCOL, "file");
+      assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+      assert.equal(env.PASEO_E2E_MOCK_PROVIDERS_ONLY, "1");
       assert.ok(env.PLAYWRIGHT_BROWSERS_PATH);
       return { status: 0 };
     },

@@ -154,9 +154,10 @@ These assessments describe the original static audit, before the stream and cont
 
 ## Runtime checks
 
-The existing deep browser lane runs `ui-cli-parity.spec.ts` with Chromium, a
-temporary daemon and the deterministic mock provider. The test process has a
-fresh home and receives an allowlisted environment. The fixture seeds the
+The deep browser lane runs `ui-cli-parity.spec.ts` and
+`ui-cli-workspace-parity.spec.ts` with Chromium, a temporary daemon and the
+deterministic mock provider. The test process uses a fresh home, a restricted
+environment and local Git repositories. The fixture seeds the
 workspace and agent. All actions under comparison use the UI or the built CLI.
 
 | Audit rows                         | Assertion in the deep browser lane                                                                                                                                                                                                                                                                                                                                         |
@@ -164,6 +165,20 @@ workspace and agent. All actions under comparison use the UI or the built CLI.
 | chat-04, chat-07                   | Steer a held turn and observe the provider echo the actual steer text. Stop a separate held turn. Continue after UI navigation and after CLI runtime close, using the original agent and prior transcript.                                                                                                                                                                 |
 | chat-12                            | Compare the same selected answers and free text at the provider after the UI question card and CLI `permit allow`.                                                                                                                                                                                                                                                         |
 | chat-04, chat-09, chat-14, chat-15 | Check ordered live JSON frames including tool detail and completion. Disconnect the follow transport, recover a durable marker and compare it with the reopened UI. Send a PNG through both surfaces and compare the bytes received by the provider. Match local Markdown images to their emitting messages and compare downloaded bytes with the raster rendered in chat. |
+
+The workspace comparisons exercise these parts of the inventory.
+
+| Audit rows                 | Assertion in the deep browser lane                                                                                                                                                            |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| file-05                    | Select a base in Changes and read its exact ref with `git base`. Set another with the CLI and reopen Changes to verify its diff. An unavailable ref leaves the selection and checkout intact. |
+| workspace-12, workspace-13 | Archive an empty workspace in the sidebar, find it on the selected host with `workspace archives`, and restore the same workspace with `workspace undo-archive`.                              |
+| file-02                    | Save in the editor, reject a CLI write based on the preceding revision, and observe a successful fresh CLI write in the same editor.                                                          |
+| execution-10               | Trigger a fixture heartbeat from the chat track and from `heartbeat run-once`. Both deliver to the target. The same command using a different fixture caller fails.                           |
+
+The separate Electron browser-tabs regression covers the device-preset part of
+execution-07. The UI and CLI resize the same live guest, and a CLI request from
+another workspace leaves its viewport intact. See [Testing](testing.md#human-actions-in-the-ui-and-cli)
+for both invocations.
 
 The focused daemon test `agent-send-behavior.e2e.test.ts` also runs the real CLI
 against a deterministic fixture. It exercises queue selection, withdrawal and
