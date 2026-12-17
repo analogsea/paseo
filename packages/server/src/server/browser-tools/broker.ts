@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import {
+  BROWSER_ROUTE_APPROVAL_TIMEOUT_MS,
   BrowserAutomationExecuteRequestSchema,
   BrowserAutomationExecuteResponseSchema,
   type BrowserAutomationCommand,
@@ -24,6 +25,8 @@ export interface BrowserHostClient {
 
 export interface BrowserToolsExecuteInput {
   command: BrowserAutomationCommand;
+  canManageRouting?: () => boolean;
+  includeUnreadyTabs?: boolean;
   agentId?: string;
   cwd?: string;
   workspaceId?: string;
@@ -36,6 +39,11 @@ export interface BrowserToolsExecuteInput {
 interface PendingBrowserToolsRequest {
   host: RegisteredBrowserHost;
   rememberAffinity: boolean;
+  localRoute?: {
+    request: BrowserAutomationExecuteRequest;
+    canManageRouting: () => boolean;
+    committed: boolean;
+  };
   timeout: ReturnType<typeof setTimeout>;
   resolve: (payload: BrowserToolsResponsePayload) => void;
   reject: (error: Error) => void;
@@ -134,6 +142,13 @@ export class BrowserToolsBroker {
   public async execute(input: BrowserToolsExecuteInput): Promise<BrowserToolsResponsePayload> {
     if (input.signal?.aborted) throw createBrowserToolsAbortError(input.signal);
     const requestId = input.requestId ?? this.createRequestId();
+    if (!isBrowserCommandAuthorized(input)) {
+      return browserToolsFailure({
+        requestId,
+        code: "browser_denied",
+        message: "Browser routing and retry require workspace.write and tunnel.manage.",
+      });
+    }
 
     const request = BrowserAutomationExecuteRequestSchema.safeParse({
       type: "browser.automation.execute.request",
@@ -155,6 +170,7 @@ export class BrowserToolsBroker {
     if (request.data.command.command === "list_tabs") {
       return this.executeListTabs({
         request: request.data,
+        includeUnreadyTabs: input.includeUnreadyTabs === true,
         timeoutMs: input.timeoutMs ?? this.defaultTimeoutMs,
         signal: input.signal,
       });
@@ -181,8 +197,9 @@ export class BrowserToolsBroker {
     return this.sendRequest({
       host: host.value,
       request: request.data,
-      timeoutMs: input.timeoutMs ?? this.defaultTimeoutMs,
+      timeoutMs: input.timeoutMs ?? browserCommandTimeout(command, this.defaultTimeoutMs),
       signal: input.signal,
+      canManageRouting: input.canManageRouting,
     });
   }
 
@@ -219,17 +236,75 @@ export class BrowserToolsBroker {
       return false;
     }
 
-    this.pending.delete(parsed.data.payload.requestId);
+    const payload = parsed.data.payload;
+    if (this.acceptRoutingConsent(pending, payload)) return true;
+
+    this.pending.delete(payload.requestId);
     clearPendingBrowserRequest(pending);
-    if (pending.rememberAffinity && parsed.data.payload.ok) {
-      this.rememberBrowserHostForPayload(pending.host.target.browserHostId, parsed.data.payload);
+    if (pending.rememberAffinity && payload.ok) {
+      this.rememberBrowserHostForPayload(pending.host.target.browserHostId, payload);
     }
-    pending.resolve(attachBrowserHost(parsed.data.payload, pending.host.target));
+    pending.resolve(attachBrowserHost(payload, pending.host.target));
+    return true;
+  }
+
+  private acceptRoutingConsent(
+    pending: PendingBrowserToolsRequest,
+    payload: BrowserAutomationExecuteResponse["payload"],
+  ): boolean {
+    const local = pending.localRoute;
+    if (!payload.ok) return false;
+    if (local?.committed && payload.routingConsent === undefined) return false;
+    if (!local && payload.routingConsent === undefined) return false;
+
+    const command = local?.request.command;
+    if (
+      local &&
+      !local.committed &&
+      payload.routingConsent === "approved" &&
+      command?.command === "route" &&
+      payload.result.command === "route" &&
+      payload.result.mode === "local" &&
+      payload.result.browserId === command.args.browserId &&
+      local.canManageRouting()
+    ) {
+      local.committed = true;
+      void Promise.resolve()
+        .then(async () => {
+          if (this.pending.get(payload.requestId) !== pending || !local.canManageRouting())
+            return undefined;
+          return pending.host.client.sendBrowserAutomationRequest({
+            ...local.request,
+            routingPhase: "commit",
+          });
+        })
+        .catch((error: unknown) => {
+          resolveSendFailure({
+            requestId: payload.requestId,
+            pending: this.pending,
+            entry: pending,
+            error,
+          });
+        });
+      return true;
+    }
+
+    this.pending.delete(payload.requestId);
+    clearPendingBrowserRequest(pending);
+    cancelPendingLocalRoute(pending);
+    pending.resolve(
+      browserToolsFailure({
+        requestId: payload.requestId,
+        code: "browser_denied",
+        message: "The desktop could not confirm this browser route change.",
+      }),
+    );
     return true;
   }
 
   private async executeListTabs(params: {
     request: BrowserAutomationExecuteRequest;
+    includeUnreadyTabs: boolean;
     timeoutMs: number;
     signal?: AbortSignal;
   }): Promise<BrowserToolsResponsePayload> {
@@ -249,10 +324,15 @@ export class BrowserToolsBroker {
       }
     }
 
+    const discoveryRequest = (host: RegisteredBrowserHost): BrowserAutomationExecuteRequest =>
+      params.includeUnreadyTabs && host.supportedCommands.has("retry_proxy")
+        ? { ...params.request, includeUnreadyTabs: true }
+        : params.request;
+
     if (hosts.length === 1) {
       return this.sendRequest({
         host: hosts[0],
-        request: params.request,
+        request: discoveryRequest(hosts[0]),
         timeoutMs: params.timeoutMs,
         signal: params.signal,
       });
@@ -264,7 +344,7 @@ export class BrowserToolsBroker {
         payload: await this.sendRequest({
           host,
           request: {
-            ...params.request,
+            ...discoveryRequest(host),
             requestId: `${params.request.requestId}:${host.client.id}`,
           },
           rememberAffinity: false,
@@ -423,6 +503,7 @@ export class BrowserToolsBroker {
     host: RegisteredBrowserHost;
     request: BrowserAutomationExecuteRequest;
     rememberAffinity?: boolean;
+    canManageRouting?: (() => boolean) | undefined;
     timeoutMs: number;
     signal?: AbortSignal;
   }): Promise<BrowserToolsResponsePayload> {
@@ -430,15 +511,30 @@ export class BrowserToolsBroker {
     const signal = params.signal;
     const client = host.client;
     if (signal?.aborted) throw createBrowserToolsAbortError(signal);
+    if (this.pending.has(request.requestId)) {
+      return Promise.resolve(
+        browserToolsFailure({
+          requestId: request.requestId,
+          code: "browser_denied",
+          message: "Browser request ID is already in use.",
+        }),
+      );
+    }
 
     return new Promise<BrowserToolsResponsePayload>((resolve, reject) => {
       const pending: PendingBrowserToolsRequest = {
         host,
         rememberAffinity: params.rememberAffinity ?? true,
+        ...(request.command.command === "route" &&
+        request.command.args.mode === "local" &&
+        params.canManageRouting
+          ? { localRoute: { request, canManageRouting: params.canManageRouting, committed: false } }
+          : {}),
         timeout: setTimeout(() => {
           if (this.pending.get(request.requestId) !== pending) return;
           this.pending.delete(request.requestId);
           clearPendingBrowserRequest(pending);
+          cancelPendingLocalRoute(pending);
           resolve(
             browserToolsFailure({
               requestId: request.requestId,
@@ -457,6 +553,7 @@ export class BrowserToolsBroker {
           if (this.pending.get(request.requestId) !== pending) return;
           this.pending.delete(request.requestId);
           clearPendingBrowserRequest(pending);
+          cancelPendingLocalRoute(pending);
           reject(createBrowserToolsAbortError(signal));
         };
       }
@@ -486,6 +583,32 @@ export class BrowserToolsBroker {
       }
     });
   }
+}
+
+function isBrowserCommandAuthorized(input: BrowserToolsExecuteInput): boolean {
+  const { command } = input.command;
+  return (command !== "route" && command !== "retry_proxy") || input.canManageRouting?.() === true;
+}
+
+function browserCommandTimeout(command: BrowserAutomationCommand, defaultTimeout: number): number {
+  return command.command === "route" && command.args.mode === "local"
+    ? BROWSER_ROUTE_APPROVAL_TIMEOUT_MS + 5_000
+    : defaultTimeout;
+}
+
+function cancelPendingLocalRoute(pending: PendingBrowserToolsRequest): void {
+  if (!pending.localRoute) return;
+  const request = pending.localRoute.request;
+  void Promise.resolve()
+    .then(() =>
+      pending.host.client.sendBrowserAutomationRequest({
+        ...request,
+        routingPhase: "cancel",
+      }),
+    )
+    .catch(() => {
+      // A disconnected renderer also discards the pending consent on expiry.
+    });
 }
 
 function attachBrowserHost(

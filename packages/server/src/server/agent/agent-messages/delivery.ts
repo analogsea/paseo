@@ -4,6 +4,7 @@ import {
   type PromptDispatchDisposition,
   type PromptDispatchResult,
 } from "../agent-prompt.js";
+import { MessageWorkspaceMismatchError } from "../message-workspace-binding.js";
 import { cursorSkillPromptText } from "../cursor-skill-tokens.js";
 import { randomUUID } from "node:crypto";
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
@@ -37,6 +38,7 @@ const MAX_COLLECTING_MS = 10_000;
 
 interface Message {
   recipientId: string;
+  expectedWorkspaceId?: string;
   messageId?: string;
   source?: AgentPromptSource;
   text: string;
@@ -117,6 +119,7 @@ interface Inbox {
   stops: number;
 }
 interface DispatchRequest {
+  expectedWorkspaceId?: string;
   /** Each human row separately, before envelope formatting and without pasted attachments. */
   humanTexts: readonly string[];
   recipientId: string;
@@ -142,6 +145,7 @@ interface DispatchRequest {
 }
 /** A prompt that does not wait its turn: a person's, or the daemon's own. */
 interface DirectPrompt {
+  expectedWorkspaceId?: string;
   recipientId: string;
   prompt: AgentPromptInput;
   /** Raw message text when the caller has it, used if queueing behind a boundary. */
@@ -179,10 +183,18 @@ interface Dependencies {
   /** Where uploaded image attachments are read from at dispatch. */
   paseoHome?: string;
   isRemoteRecipient?: (recipientId: string) => Promise<boolean>;
+  withMessageWorkspace?<T>(
+    recipientId: string,
+    workspaceId: string,
+    work: () => Promise<T>,
+  ): Promise<T>;
   /** What startup recovery may do with a recipient's saved messages. Absent: active. */
   recipientStatus?: (recipientId: string) => Promise<"active" | "archived" | "deleted">;
   /** The recipient's history, to tell which interrupted dispatches already reached it. */
-  readHistory?: (recipientId: string) => Promise<readonly AgentTimelineItem[]>;
+  readHistory?: (
+    recipientId: string,
+    options: { storedOnly: boolean },
+  ) => Promise<readonly AgentTimelineItem[]>;
   /** A message reached its recipient. Resolves before the message leaves the store. */
   onDelivered?: (
     message: Pick<EnqueueStoreInput, "recipientId" | "id" | "fingerprint">,
@@ -224,7 +236,10 @@ export interface AgentMessageDelivery {
    * end; a steer or an interrupt releases at once, and human or promoted ones take queued items
    * ahead of them.
    */
-  enqueue(message: Message): Promise<AgentMessageReceipt>;
+  enqueue(
+    message: Message,
+    options?: { resolveAttachments?: () => Promise<AgentAttachment[]> },
+  ): Promise<AgentMessageReceipt>;
   /**
    * Send a prompt directly without sweeping queued messages. Queued messages remain in the queue
    * and dispatch once the turn settles. A non-command prompt that starts after a Stop reopens any
@@ -346,6 +361,7 @@ function beforeSwitch(messages: Admitted[]): Admitted[] {
 }
 
 interface DispatchBoundary {
+  readonly expectedWorkspaceId?: string;
   readonly prompt: AgentPromptInput;
   readonly source: AgentPromptSource | null | undefined;
   readonly sessionMode?: string;
@@ -376,6 +392,7 @@ function dispatchGroups<Entry>(input: {
   const groups: Entry[][] = [];
   let group: Entry[] = [];
   let mode: string | undefined;
+  let workspaceId: string | undefined;
   for (const entry of input.entries) {
     const boundary = input.boundaryOf(entry);
     if (travelsAlone(boundary)) {
@@ -389,13 +406,15 @@ function dispatchGroups<Entry>(input: {
     }
     if (
       group.length > 0 &&
-      hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode })
+      (workspaceId !== boundary.expectedWorkspaceId ||
+        hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode }))
     ) {
       groups.push(group);
       group = [];
       mode = undefined;
     }
     group.push(entry);
+    workspaceId = boundary.expectedWorkspaceId;
     mode ??= boundary.sessionMode;
   }
   if (group.length) groups.push(group);
@@ -405,6 +424,7 @@ function dispatchGroups<Entry>(input: {
 function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
   return {
     prompt: message.text,
+    expectedWorkspaceId: message.expectedWorkspaceId,
     source: message.source,
     sessionMode: message.sessionMode,
     providerSwitch: message.providerSwitch,
@@ -483,6 +503,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       return () => clearTimeout(timer);
     });
   const inboxes = new Map<string, Inbox>();
+  const completing = new Map<string, Admitted>();
   const releasing = new Map<string, Promise<void>>();
   /** Store writes that no caller awaits. Shutdown waits for them. */
   const writes = new Set<Promise<void>>();
@@ -573,6 +594,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return true;
       },
       messageIds: idsOf(messages),
+      expectedWorkspaceId: messages[0]?.expectedWorkspaceId,
       prompt: formatBatch(batch),
       humanTexts: batch.flatMap(({ message, resolved }) =>
         message.source ? [] : [cursorSkillPromptText(resolved.prompt)],
@@ -659,6 +681,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await reverted;
   }
 
+  function receiptKey(recipientId: string, messageId: string): string {
+    return JSON.stringify([recipientId, messageId]);
+  }
+
+  function findAdmitted(recipientId: string, messageId: string): Admitted | undefined {
+    return (
+      inboxes.get(recipientId)?.messages.find((item) => item.id === messageId) ??
+      completing.get(receiptKey(recipientId, messageId))
+    );
+  }
+
   /** The provider admitted these, or already had them. */
   async function complete(
     recipientId: string,
@@ -667,6 +700,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   ): Promise<void> {
     if (!messages.length) return;
     const ids = idsOf(messages);
+    // Claim closes the inbox entry immediately. Keep retries discoverable until the receipt
+    // is written, or a retry can hold its receipt lock while waiting behind this queue step.
+    const completingKeys = messages.map((message) => {
+      const key = receiptKey(recipientId, message.id);
+      completing.set(key, message);
+      return key;
+    });
     // The record goes only after the delivery is recorded elsewhere, so a retry finds one of them.
     const removed = write(
       recordDelivered(messages).then(() => store.remove(recipientId, ids)),
@@ -674,7 +714,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       ids,
     );
     for (const message of messages) claim(message, disposition);
-    await removed;
+    try {
+      await removed;
+    } finally {
+      for (const key of completingKeys) completing.delete(key);
+    }
   }
 
   async function recordDelivered(messages: Admitted[]): Promise<void> {
@@ -688,6 +732,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   /** These can never be delivered. They leave the queue so later messages are not stuck. */
   async function discard(recipientId: string, messages: Admitted[], error: unknown): Promise<void> {
+    if (!messages.length) return;
     const ids = idsOf(messages);
     const removed = write(store.remove(recipientId, ids), recipientId, ids);
     for (const message of messages) fail(message, error);
@@ -695,22 +740,48 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await removed;
   }
 
+  async function inMessageWorkspace<T>(
+    message: Pick<QueuedContent, "recipientId" | "expectedWorkspaceId">,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    if (message.expectedWorkspaceId === undefined) return work();
+    if (!dependencies.withMessageWorkspace) throw new MessageWorkspaceMismatchError();
+    return dependencies.withMessageWorkspace(
+      message.recipientId,
+      message.expectedWorkspaceId,
+      work,
+    );
+  }
+
+  async function matchesMessageWorkspace(
+    message: Pick<QueuedContent, "recipientId" | "expectedWorkspaceId">,
+  ): Promise<boolean> {
+    try {
+      await inMessageWorkspace(message, async () => {});
+      return true;
+    } catch (error) {
+      if (error instanceof MessageWorkspaceMismatchError) return false;
+      throw error;
+    }
+  }
+
   /** The saved messages of a batch that are still queued, as the prompts they become. */
   async function prepare(recipientId: string, batch: Admitted[]): Promise<Ready[]> {
     await Promise.allSettled(batch.map((message) => message.saved));
     const ready: Ready[] = [];
     const messages = batch.filter(isQueued);
-    const remoteExecution =
-      messages.some((message) =>
-        message.attachments.some((attachment) => attachment.type === "uploaded_file"),
-      ) && (await dependencies.isRemoteRecipient?.(recipientId));
     for (const message of messages.filter(isQueued)) {
       try {
-        const resolved = await resolveAgentPrompt({
-          paseoHome: dependencies.paseoHome,
-          remoteExecution,
-          text: message.text,
-          attachments: message.attachments,
+        const resolved = await inMessageWorkspace(message, async () => {
+          const remoteExecution =
+            message.attachments.some((attachment) => attachment.type === "uploaded_file") &&
+            (await dependencies.isRemoteRecipient?.(recipientId));
+          return resolveAgentPrompt({
+            paseoHome: dependencies.paseoHome,
+            remoteExecution,
+            text: message.text,
+            attachments: message.attachments,
+          });
         });
         ready.push({ message, resolved });
       } catch (error) {
@@ -778,6 +849,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     stopped: () => boolean;
   }): Promise<"retry" | "done"> {
     const { error, recipientId, messages, request, stopped } = input;
+    let mismatch = error instanceof MessageWorkspaceMismatchError ? error : undefined;
+    if (!mismatch && request.expectedWorkspaceId !== undefined) {
+      try {
+        // Archive may have canceled a pending start before it reached its admission check.
+        await inMessageWorkspace(request, async () => {});
+      } catch (checkError) {
+        if (checkError instanceof MessageWorkspaceMismatchError) mismatch = checkError;
+        else report(checkError, recipientId, request.messageIds);
+      }
+    }
+    if (mismatch) {
+      const remaining = messages.filter((message) => !isWithdrawn(message));
+      await discard(recipientId, remaining, mismatch);
+      return "done";
+    }
     // A Stop reached the recipient before the provider admitted the prompt.
     if (stopped()) {
       await handBack(recipientId, messages);
@@ -1149,7 +1235,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     resolveAttachments?: () => Promise<AgentAttachment[]>,
   ): Promise<void> {
     const { recipientId, id } = item;
-    try {
+    const persist = async () => {
+      // Guarded admission can wait for lifecycle ownership after an archive or withdrawal.
+      if (isWithdrawn(item)) {
+        throw new DOMException("Agent message withdrawn", "AbortError");
+      }
       if (resolveAttachments) {
         item.attachments = [...(await resolveAttachments())];
         // A Stop, withdrawal, or archive during lazy attachment saving may have mutated or removed item.
@@ -1177,6 +1267,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         unarchive: item.unarchive,
         clearPendingPermissions: item.clearPendingPermissions,
         fingerprint: item.fingerprint,
+        expectedWorkspaceId: item.expectedWorkspaceId,
         urgency: item.urgency,
         held: item.held,
         ...(storeInsertBeforeId ? { insertBeforeId: storeInsertBeforeId } : {}),
@@ -1189,6 +1280,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (result.status === "duplicate" && result.record.state === "dispatching")
         claim(item, "turn_started");
       changed(recipientId);
+    };
+    try {
+      await inMessageWorkspace(item, persist);
     } catch (error) {
       fail(item, error);
       throw error;
@@ -1249,24 +1343,47 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   /** Settle the dispatches a crash or shutdown interrupted, from what the history shows. */
   async function reconcile(recipientId: string, interrupted: Admitted[]): Promise<void> {
-    let history: readonly AgentTimelineItem[] = [];
-    try {
-      history = (await dependencies.readHistory?.(recipientId)) ?? [];
-    } catch (error) {
-      // Without a history, send again: a repeat is recoverable and a lost message is not.
-      report(error, recipientId, idsOf(interrupted));
+    const groups = new Map<string | undefined, Admitted[]>();
+    for (const message of interrupted.filter(isQueued)) {
+      const workspaceId = message.expectedWorkspaceId;
+      const group = groups.get(workspaceId);
+      if (group) group.push(message);
+      else groups.set(workspaceId, [message]);
     }
-    const queued = interrupted.filter(isQueued);
-    const submitted = findSubmitted(history, queued);
-    await complete(
-      recipientId,
-      queued.filter((message) => submitted.has(message.id)),
-      "turn_started",
-    );
-    await handBack(
-      recipientId,
-      queued.filter((message) => !submitted.has(message.id)),
-    );
+    for (const [workspaceId, messages] of groups) {
+      const readHistory = async (): Promise<readonly AgentTimelineItem[]> =>
+        (await dependencies.readHistory?.(recipientId, {
+          storedOnly: workspaceId !== undefined,
+        })) ?? [];
+      let history: readonly AgentTimelineItem[] = [];
+      try {
+        history =
+          workspaceId === undefined
+            ? await readHistory()
+            : await inMessageWorkspace(
+                { recipientId, expectedWorkspaceId: workspaceId },
+                readHistory,
+              );
+      } catch (error) {
+        if (error instanceof MessageWorkspaceMismatchError) {
+          await discard(recipientId, messages.filter(isQueued), error);
+          continue;
+        }
+        // Without a history, send again: a repeat is recoverable and a lost message is not.
+        report(error, recipientId, idsOf(messages));
+      }
+      const queued = messages.filter(isQueued);
+      const submitted = findSubmitted(history, queued);
+      await complete(
+        recipientId,
+        queued.filter((message) => submitted.has(message.id)),
+        "turn_started",
+      );
+      await handBack(
+        recipientId,
+        queued.filter((message) => !submitted.has(message.id)),
+      );
+    }
   }
 
   /** The recipient's restart resume is over, so its restored queue may move. */
@@ -1341,9 +1458,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       throw new Error("Agent message is empty");
     }
     const id = message.messageId ?? randomUUID();
-    const queued = inboxes.get(recipientId)?.messages.find((entry) => entry.id === id);
+    const queued = findAdmitted(recipientId, id);
     if (queued) {
-      if (queued.fingerprint !== fingerprint) throw new Error("agent_request_key_conflict");
+      if (
+        queued.fingerprint !== fingerprint ||
+        queued.expectedWorkspaceId !== message.expectedWorkspaceId
+      )
+        throw new Error("agent_request_key_conflict");
+      await inMessageWorkspace(message, async () => {});
       await queued.saved;
       return queued.receipt;
     }
@@ -1363,7 +1485,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         source,
         sessionMode: message.sessionMode,
         providerSwitch: message.providerSwitch,
-        unarchive: message.unarchive !== false,
+        unarchive: message.expectedWorkspaceId === undefined && message.unarchive !== false,
+        expectedWorkspaceId: message.expectedWorkspaceId,
         clearPendingPermissions: message.clearPendingPermissions === true,
         fingerprint,
       },
@@ -1391,6 +1514,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return enqueueMessage(
       {
         recipientId: direct.recipientId,
+        expectedWorkspaceId: direct.expectedWorkspaceId,
         messageId: direct.messageId,
         source: direct.source,
         text,
@@ -1417,9 +1541,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       }
       for (const [recipientId, records] of queues) {
         const status = (await dependencies.recipientStatus?.(recipientId)) ?? "active";
-        const purged = records.filter(
-          (record) => status === "deleted" || (status === "archived" && !record.unarchive),
-        );
+        const purged: PersistedQueuedMessage[] = [];
+        for (const record of records) {
+          if (
+            status === "deleted" ||
+            (status === "archived" && !record.unarchive) ||
+            !(await matchesMessageWorkspace(record))
+          ) {
+            purged.push(record);
+          }
+        }
         if (purged.length) {
           await store.remove(
             recipientId,
@@ -1434,8 +1565,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         );
       }
     },
-    enqueue(message) {
-      return enqueueMessage(message);
+    enqueue(message, options) {
+      return enqueueMessage(message, options);
     },
     async sendDirect<Result extends PromptDispatchResult>(
       direct: DirectPrompt,
@@ -1445,12 +1576,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       // A retried direct send whose earlier attempt was queued must return that queued entry
       // rather than duplicating or interrupting the turn ahead of it.
       if (direct.messageId) {
-        const existing = inboxes
-          .get(recipientId)
-          ?.messages.find((entry) => entry.id === direct.messageId);
+        const existing = findAdmitted(recipientId, direct.messageId);
         if (existing) {
-          if (existing.fingerprint !== direct.fingerprint)
+          if (
+            existing.fingerprint !== direct.fingerprint ||
+            existing.expectedWorkspaceId !== direct.expectedWorkspaceId
+          )
             throw new Error("agent_request_key_conflict");
+          if (direct.expectedWorkspaceId !== undefined)
+            await inMessageWorkspace(direct, async () => {});
           await existing.saved;
           return { disposition: "queued", receipt: existing.receipt };
         }

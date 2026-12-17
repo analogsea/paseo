@@ -94,7 +94,10 @@ export const useBrowserStore = create<BrowserStoreState>()(
       partialize: (state) => sanitizeBrowsersForPersist(state),
       merge: (persistedState, currentState) => ({
         ...currentState,
-        ...normalizeBrowserIndexState(persistedState),
+        browsersById: {
+          ...currentState.browsersById,
+          ...normalizeBrowserIndexState(persistedState).browsersById,
+        },
       }),
     },
   ),
@@ -122,6 +125,22 @@ export function createWorkspaceBrowser(input?: {
     browserId,
     url: record?.url ?? normalizeBrowserUrl(input?.initialUrl),
   };
+}
+
+// A restored workspace layout can still contain a browser tab after its
+// browser data is missing. Reuse the layout's ID and the ordinary defaults.
+export function ensureWorkspaceBrowserRecord(browserId: string): void {
+  const parsed = BrowserAutomationBrowserIdSchema.safeParse(browserId);
+  if (!parsed.success) return;
+  useBrowserStore.setState((state) => {
+    if (state.browsersById[browserId]) return state;
+    return {
+      browsersById: {
+        ...state.browsersById,
+        [browserId]: createBrowserRecord({ browserId, initialUrl: undefined, now: Date.now() }),
+      },
+    };
+  });
 }
 
 export function normalizeWorkspaceBrowserUrl(value: string | null | undefined): string {

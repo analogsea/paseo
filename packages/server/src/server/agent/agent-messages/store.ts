@@ -25,6 +25,8 @@ export interface PersistedQueuedMessage {
   state: QueuedMessageState;
   dispatchAttemptedAt?: string;
   fingerprint?: string;
+  /** If present, the recipient must still be active in this workspace at delivery. */
+  expectedWorkspaceId?: string;
 }
 
 export type EnqueueStoreInput = Omit<

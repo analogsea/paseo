@@ -1,3 +1,8 @@
+import {
+  BROWSER_ELEMENT_DESCRIPTION_SCRIPT,
+  BrowserElementDescriptionSchema,
+  formatBrowserElementFeedback,
+} from "@getpaseo/protocol/browser-automation/element-feedback";
 import { access, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Command } from "commander";
@@ -23,7 +28,7 @@ import {
 } from "../../output/index.js";
 import type { DaemonTarget } from "../../utils/daemon-target.js";
 
-type BrowserOperation = BrowserAutomationCommand["command"];
+type BrowserOperation = BrowserAutomationCommand["command"] | "comment";
 type BrowserOutput = Record<string, unknown>;
 
 const BrowserCommandOptionsSchema = z.record(z.string(), z.unknown());
@@ -96,11 +101,30 @@ export function createBrowserCommand(): Command {
   addBrowserAction(browser, "reload", "Reload a browser tab", "reload", [
     { name: "<browser-id>", description: "Tab ID" },
   ]);
-  addBrowserAction(browser, "screenshot", "Save a tab screenshot as a PNG", "screenshot", [
-    { name: "<browser-id>", description: "Tab ID" },
-  ])
-    .requiredOption("--output <path>", "Local path for the PNG artifact")
+  addBrowserAction(
+    browser,
+    "screenshot",
+    "Save a PNG or send it to a workspace chat",
+    "screenshot",
+    [{ name: "<browser-id>", description: "Tab ID" }],
+  )
+    .option("--output <path>", "Local path for the PNG artifact")
+    .option("--attach-to <agent>", "Send the PNG to this chat in the tab's workspace")
     .option("--full-page", "Capture the full page");
+  addBrowserAction(
+    browser,
+    "comment",
+    "Send feedback about a page element to a workspace chat",
+    "comment",
+    [
+      { name: "<browser-id>", description: "Tab ID" },
+      { name: "<ref>", description: "Element ref from the latest snapshot" },
+    ],
+  ).requiredOption("--comment <text>", "Feedback to send with the selected element");
+  addBrowserAction(browser, "device", "Set the viewport to a browser device preset", "device", [
+    { name: "<browser-id>", description: "Tab ID" },
+    { name: "<preset>", description: "Device preset ID, such as iphone-se or responsive" },
+  ]);
   addBrowserAction(browser, "upload", "Upload files through a page file input", "upload", [
     { name: "<browser-id>", description: "Tab ID" },
     { name: "<ref>", description: "File input ref from the latest snapshot" },
@@ -136,6 +160,23 @@ export function createBrowserCommand(): Command {
     { name: "<width>", description: "Viewport width in pixels" },
     { name: "<height>", description: "Viewport height in pixels" },
   ]);
+  addBrowserAction(
+    browser,
+    "route",
+    "Choose the network route of a remote workspace tab",
+    "route",
+    [
+      { name: "<browser-id>", description: "Tab ID" },
+      { name: "<local-or-host>", description: "Local needs approval in the owning desktop window" },
+    ],
+  );
+  addBrowserAction(
+    browser,
+    "retry-proxy",
+    "Retry a failed, unshared browser proxy",
+    "retry_proxy",
+    [{ name: "<browser-id>", description: "Tab ID" }],
+  );
   addBrowserAction(browser, "close-tab", "Close a browser tab", "close_tab", [
     { name: "<browser-id>", description: "Tab ID" },
   ]);
@@ -155,9 +196,9 @@ function addBrowserAction(
   command
     .option(
       "--agent <id>",
-      "Agent (ID, prefix, or full session ID) whose runtime directory scopes tab creation and listing",
+      "Agent (ID, prefix, or full session ID) that scopes browser actions and receives element comments",
     )
-    .option("--workspace <id>", "Workspace that scopes tab creation and listing");
+    .option("--workspace <id>", "Workspace that scopes browser actions");
   addJsonAndDaemonHostOptions(command);
   command.action(withOutput(createBrowserAction(operation)));
   return command;
@@ -175,48 +216,50 @@ function createBrowserAction(
       .parse(actionArgs.slice(0, -2))
       .filter((argument): argument is string => argument !== undefined);
     const parsedCommand = buildBrowserCommand(operation, positionalArgs, options);
-    const requestedAgentId = getOptionString(options, "agent");
-    const workspaceId = getOptionString(options, "workspace");
-    const browserHostId = readBrowserHostId(options);
-    if (requestedAgentId !== undefined && !requestedAgentId.trim()) {
-      throw invalidBrowserCommand("--agent cannot be empty.");
-    }
-    if (workspaceId !== undefined && !workspaceId.trim()) {
-      throw invalidBrowserCommand("--workspace cannot be empty.");
-    }
-
-    const outputPath =
-      operation === "screenshot" ? await validateScreenshotOutput(options) : undefined;
+    const target = readBrowserActionTarget(operation, options, positionalArgs);
+    const outputPath = target.output ? await validateScreenshotOutput(options) : undefined;
     const client = await connectToDaemon({ target: getDaemonTarget(options) });
     const abortController = new AbortController();
     const abort = () => abortController.abort(new Error("Browser command interrupted."));
     process.once("SIGINT", abort);
     process.once("SIGTERM", abort);
     try {
-      // COMPAT(browserCommandCli): added in v0.11.2; remove gate after 2027-04-10 once daemon floor >= v0.11.2.
-      if (client.getLastServerInfoMessage()?.features?.browserCommandCli !== true) {
+      assertBrowserCommandSupport(client, operation);
+      if (
+        target.feedback &&
+        client.getLastServerInfoMessage()?.features?.workspaceBoundAgentMessages !== true
+      ) {
         throw {
           code: "UNSUPPORTED_FEATURE",
-          message: "The connected daemon does not support browser commands.",
-          details: "Update the daemon before using browser commands.",
+          message: "Update the daemon before sending browser feedback to a chat.",
         } satisfies CommandError;
       }
-      const explicitAgentId = requestedAgentId?.trim();
-      const agentId = explicitAgentId
-        ? await resolveAgentTarget(client, explicitAgentId)
-        : await resolveCallerAgentId(client);
+      const scope = await resolveBrowserActionScope(client, target);
+      const { agentId, workspaceId, callerAgentId, recipient } = scope;
       const response = await client.executeBrowserCommand(
         {
           command: parsedCommand,
           ...(agentId ? { agentId } : {}),
-          ...(workspaceId ? { workspaceId: workspaceId.trim() } : {}),
-          ...(browserHostId ? { browserHostId } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(target.browserHostId ? { browserHostId: target.browserHostId } : {}),
         },
         { signal: abortController.signal },
       );
       if (!response.result.ok) throw formatBrowserCommandError(response.result);
 
-      const result = await prepareBrowserResult(response.result.result, outputPath);
+      abortController.signal.throwIfAborted();
+      const result =
+        target.feedback && recipient
+          ? await sendBrowserFeedback({
+              client,
+              recipient,
+              callerAgentId,
+              response,
+              result: response.result.result,
+              feedback: target.feedback,
+              signal: abortController.signal,
+            })
+          : await prepareBrowserResult(response.result.result, outputPath);
       const data = BrowserResultSchema.parse({
         ok: true,
         result,
@@ -230,6 +273,150 @@ function createBrowserAction(
       await client.close().catch(() => undefined);
     }
   };
+}
+
+type BrowserFeedback = { kind: "screenshot" } | { kind: "comment"; comment: string; ref: string };
+
+function readBrowserActionTarget(
+  operation: BrowserOperation,
+  options: Record<string, unknown>,
+  positionalArgs: string[],
+): {
+  workspaceId?: string | undefined;
+  browserHostId?: string | undefined;
+  agent?: string | undefined;
+  output?: string | undefined;
+  feedback?: BrowserFeedback;
+} {
+  const requestedAgent = readNonemptyBrowserOption(options, "agent");
+  const workspaceId = readNonemptyBrowserOption(options, "workspace");
+  const browserHostId = readBrowserHostId(options);
+  const scope = { workspaceId, browserHostId };
+  if (operation === "comment") {
+    const comment = readNonemptyBrowserOption(options, "comment");
+    const ref = positionalArgs[1];
+    if (!requestedAgent || !comment || !ref) {
+      throw invalidBrowserCommand("Comments require an element ref, --agent and --comment.");
+    }
+    const feedback: BrowserFeedback = { kind: "comment", comment, ref };
+    return { ...scope, agent: requestedAgent, feedback };
+  }
+  if (operation === "screenshot") {
+    const attachmentTarget = readNonemptyBrowserOption(options, "attachTo", "attach-to");
+    const output = readNonemptyBrowserOption(options, "output");
+    if (Boolean(attachmentTarget) === Boolean(output)) {
+      throw invalidBrowserCommand("Choose exactly one of --output or --attach-to.");
+    }
+    if (attachmentTarget) {
+      if (requestedAgent) {
+        throw invalidBrowserCommand("--attach-to already selects the agent for the screenshot.");
+      }
+      const feedback: BrowserFeedback = { kind: "screenshot" };
+      return { ...scope, agent: attachmentTarget, feedback };
+    }
+    return { ...scope, agent: requestedAgent, output };
+  }
+  return { ...scope, agent: requestedAgent };
+}
+
+type BrowserDaemonClient = Awaited<ReturnType<typeof connectToDaemon>>;
+
+interface BrowserFeedbackRecipient {
+  agentId: string;
+  workspaceId: string;
+}
+
+async function resolveBrowserActionScope(
+  client: BrowserDaemonClient,
+  target: ReturnType<typeof readBrowserActionTarget>,
+) {
+  if (target.feedback) {
+    const recipient = await requireBrowserFeedbackRecipient(
+      client,
+      target.agent,
+      target.workspaceId,
+    );
+    return { ...recipient, recipient, callerAgentId: await resolveCallerAgentId(client) };
+  }
+  const agentId = target.agent
+    ? await resolveAgentTarget(client, target.agent)
+    : await resolveCallerAgentId(client);
+  return {
+    agentId,
+    workspaceId: target.workspaceId,
+    callerAgentId: undefined,
+    recipient: undefined,
+  };
+}
+
+async function requireBrowserFeedbackRecipient(
+  client: BrowserDaemonClient,
+  agent: string | undefined,
+  workspaceId: string | undefined,
+): Promise<BrowserFeedbackRecipient> {
+  if (!agent)
+    throw invalidBrowserCommand("Choose the chat that should receive the browser feedback.");
+  const recipient = (await client.fetchAgent({ agentId: agent }))?.agent;
+  if (!recipient) {
+    throw {
+      code: "AGENT_NOT_FOUND",
+      message: `No agent found matching: ${agent}`,
+    } satisfies CommandError;
+  }
+  if (
+    !recipient.workspaceId ||
+    (workspaceId !== undefined && workspaceId !== recipient.workspaceId)
+  ) {
+    throw invalidBrowserCommand(
+      "The target chat and browser tab must belong to the same workspace.",
+    );
+  }
+  if (recipient.archivedAt) {
+    throw invalidBrowserCommand("Choose an active chat to receive the browser feedback.");
+  }
+  return { agentId: recipient.id, workspaceId: recipient.workspaceId };
+}
+
+function readNonemptyBrowserOption(
+  options: Record<string, unknown>,
+  key: string,
+  flag = key,
+): string | undefined {
+  const value = getOptionString(options, key)?.trim();
+  if (value === "") throw invalidBrowserCommand(`--${flag} cannot be empty.`);
+  return value;
+}
+
+function assertBrowserCommandSupport(
+  client: Awaited<ReturnType<typeof connectToDaemon>>,
+  operation: BrowserOperation,
+): void {
+  const features = client.getLastServerInfoMessage()?.features;
+  // COMPAT(browserCommandCli): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
+  if (features?.browserCommandCli !== true) {
+    throw {
+      code: "UNSUPPORTED_FEATURE",
+      message: "The connected daemon does not support browser commands.",
+      details: "Update the daemon before using browser commands.",
+    } satisfies CommandError;
+  }
+  // COMPAT(browserDevicePresets): added in v0.45.1, remove after 2027-06-17 once daemon floor >= v0.45.1.
+  // COMPAT(browserRoutingCli): added in v0.45.1, remove after 2027-06-17 once daemon floor >= v0.45.1.
+  if (
+    (operation === "route" || operation === "retry_proxy") &&
+    features.browserRoutingCli !== true
+  ) {
+    throw {
+      code: "UNSUPPORTED_FEATURE",
+      message: "Update the daemon before using CLI browser routing.",
+    } satisfies CommandError;
+  }
+  if (operation === "device" && features.browserDevicePresets !== true) {
+    throw {
+      code: "UNSUPPORTED_FEATURE",
+      message: "Update the daemon before using browser device presets.",
+    } satisfies CommandError;
+  }
 }
 
 function readBrowserHostId(options: Record<string, unknown>): string | undefined {
@@ -273,6 +460,7 @@ function buildBrowserCommand(
     case "forward":
     case "reload":
     case "close_tab":
+    case "retry_proxy":
       args.browserId = positional(0, "<browser-id>");
       break;
     case "click":
@@ -348,6 +536,27 @@ function buildBrowserCommand(
         maxEntries: getOptionNumber(options, "maxEntries"),
       });
       break;
+    case "comment":
+      return buildBrowserCommand(
+        "evaluate",
+        [
+          positional(0, "<browser-id>"),
+          `function (element) { ${BROWSER_ELEMENT_DESCRIPTION_SCRIPT}; return describeBrowserElement(element); }`,
+        ],
+        { ref: positional(1, "<ref>") },
+      );
+    case "route":
+      Object.assign(args, {
+        browserId: positional(0, "<browser-id>"),
+        mode: positional(1, "<local-or-host>"),
+      });
+      break;
+    case "device":
+      Object.assign(args, {
+        browserId: positional(0, "<browser-id>"),
+        preset: positional(1, "<preset>"),
+      });
+      break;
     case "evaluate":
       Object.assign(args, {
         browserId: positional(0, "<browser-id>"),
@@ -411,6 +620,61 @@ async function prepareBrowserResult(
   const { dataBase64, ...metadata } = result;
   await writeFile(outputPath, Buffer.from(dataBase64, "base64"));
   return BrowserResultSchema.parse({ ...metadata, outputPath });
+}
+
+async function sendBrowserFeedback(input: {
+  client: BrowserDaemonClient;
+  recipient: BrowserFeedbackRecipient;
+  callerAgentId: string | undefined;
+  response: BrowserCommandExecuteResponse["payload"];
+  result: unknown;
+  feedback: BrowserFeedback;
+  signal: AbortSignal;
+}): Promise<BrowserOutput> {
+  const { client, recipient, callerAgentId, response, feedback, signal } = input;
+  const { agentId, workspaceId } = recipient;
+  if (response.context.agentId !== agentId || response.context.workspaceId !== workspaceId) {
+    throw invalidBrowserCommand(
+      "The target chat and browser tab must belong to the same workspace.",
+    );
+  }
+  const currentRecipient = await requireBrowserFeedbackRecipient(client, agentId, workspaceId);
+  if (currentRecipient.agentId !== agentId) {
+    throw invalidBrowserCommand("The target chat changed while capturing browser feedback.");
+  }
+  signal.throwIfAborted();
+  const result = BrowserAutomationResultSchema.parse(input.result);
+  const options = {
+    sourceAgentId: callerAgentId,
+    expectedWorkspaceId: workspaceId,
+    ...(client.getLastServerInfoMessage()?.features?.agentOrchestrationParity
+      ? { notifyOnFinish: false }
+      : {}),
+  };
+  if (result.command === "screenshot" && feedback.kind === "screenshot") {
+    const { dataBase64, ...metadata } = result;
+    const delivery = await client.sendAgentMessage(agentId, "", {
+      ...options,
+      images: [{ data: dataBase64, mimeType: result.mimeType }],
+    });
+    return { ...metadata, ...delivery };
+  }
+  if (result.command !== "evaluate" || result.truncated || feedback.kind !== "comment") {
+    throw invalidBrowserCommand("The browser did not return a complete element description.");
+  }
+  const element = BrowserElementDescriptionSchema.parse(JSON.parse(result.resultJson));
+  const delivery = await client.sendAgentMessage(agentId, "", {
+    ...options,
+    attachments: [
+      {
+        type: "text",
+        mimeType: "text/plain",
+        title: `Browser element · ${element.tag}`,
+        text: formatBrowserElementFeedback(element, feedback.comment),
+      },
+    ],
+  });
+  return { command: "comment", browserId: result.browserId, ref: feedback.ref, ...delivery };
 }
 
 function summarizeBrowserOutput(result: BrowserOutput): string {

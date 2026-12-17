@@ -5,6 +5,7 @@ interface Candidate {
   id: string;
   text: string;
   source: AgentPromptSource | null;
+  expectedWorkspaceId?: string;
 }
 
 /** The ids of the messages a recipient's history shows it already received. */
@@ -17,12 +18,14 @@ export function findSubmitted(
     candidates.filter(({ id }) => projected.has(id)).map((candidate) => candidate.id),
   );
   // A person's prompt sent alone carries no marker, and not every provider keeps its
-  // clientMessageId. The history's last user message being that exact text is the evidence left.
+  // clientMessageId. A guarded message requires its own ID: matching only text or an
+  // empty image message could treat unrelated workspace history as proof of delivery.
   const [only] = candidates;
   const last = history.findLast((item) => item.type === "user_message");
   if (
     candidates.length === 1 &&
     only!.source === null &&
+    only!.expectedWorkspaceId === undefined &&
     last &&
     !last.clientMessageId &&
     last.text.trim() === only!.text.trim()

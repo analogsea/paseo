@@ -1,5 +1,19 @@
+import { BROWSER_ROUTE_APPROVAL_TIMEOUT_MS } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { randomUUID } from "node:crypto";
-import { BrowserWindow, ipcMain, session as electronSession, type WebContents } from "electron";
+import {
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  session as electronSession,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from "electron";
+import {
+  getPaseoBrowserScope,
+  getPaseoBrowserWebviewRegistry,
+  getPaseoBrowserWebContentsForHostWindow,
+  listRegisteredPaseoBrowserIds,
+} from "../browser-webviews/index.js";
 import log from "electron-log/main";
 import {
   createBrowserProxyManager,
@@ -37,6 +51,38 @@ interface PendingTicketRequest {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readBrowserProxyScope(value: unknown) {
+  if (!isRecord(value)) return null;
+  const { serverId, workspaceId, browserId } = value;
+  if (
+    typeof serverId !== "string" ||
+    !serverId ||
+    typeof workspaceId !== "string" ||
+    !workspaceId ||
+    typeof browserId !== "string" ||
+    !browserId
+  )
+    return null;
+  return { serverId, workspaceId, browserId };
+}
+
+function browserProxyOwner(event: IpcMainInvokeEvent) {
+  if (event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) return null;
+  const window = BrowserWindow.fromWebContents(event.sender);
+  return window && !window.isDestroyed() ? window : null;
+}
+
+function safeBrowserOrigin(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:")
+      return parsed.origin.slice(0, 300);
+  } catch {
+    // An empty or internal guest URL has no external origin to disclose.
+  }
+  return "the selected browser tab";
 }
 
 export function createElectronBrowserProxyController(deps: {
@@ -126,6 +172,80 @@ export function createElectronBrowserProxyController(deps: {
         ...(rawInput.profileSlug !== undefined ? { profileSlug: rawInput.profileSlug } : {}),
         forceReconnect: rawInput.forceReconnect === true,
       });
+    });
+
+    ipcMain.handle("paseo:browser-proxy:confirm-local-route", async (event, raw: unknown) => {
+      const scope = readBrowserProxyScope(raw);
+      const window = browserProxyOwner(event);
+      if (!scope || !window || !isRecord(raw) || typeof raw.url !== "string") return false;
+      const { browserId, serverId, workspaceId } = scope;
+      const scopeMatches = () => {
+        const registered = getPaseoBrowserScope(browserId);
+        return (
+          (!registered ||
+            (registered.serverId === serverId && registered.workspaceId === workspaceId)) &&
+          !getPaseoBrowserWebviewRegistry().hasBrowserInOtherHostWindow(event.sender.id, browserId)
+        );
+      };
+      if (!scopeMatches()) return false;
+      const contents = getPaseoBrowserWebContentsForHostWindow(browserId, event.sender.id);
+      if (!contents && listRegisteredPaseoBrowserIds().includes(browserId)) return false;
+      const originalUrl = contents?.getURL();
+      if (originalUrl && originalUrl !== raw.url) return false;
+      const result = await dialog.showMessageBox(window, {
+        type: "warning",
+        title: "Switch browser network?",
+        message: `Browse ${safeBrowserOrigin(raw.url)} on this desktop's network?`,
+        detail: "A command requested this change for the selected remote workspace tab.",
+        buttons: ["Cancel", "Browse locally"],
+        defaultId: 0,
+        cancelId: 0,
+        signal: AbortSignal.timeout(BROWSER_ROUTE_APPROVAL_TIMEOUT_MS),
+      });
+      return (
+        result.response === 1 &&
+        browserProxyOwner(event) === window &&
+        scopeMatches() &&
+        getPaseoBrowserWebContentsForHostWindow(browserId, event.sender.id) === contents &&
+        (!contents || contents.getURL() === originalUrl)
+      );
+    });
+
+    ipcMain.handle("paseo:browser-proxy:retry-failed", async (event, raw: unknown) => {
+      const scope = readBrowserProxyScope(raw);
+      const owner = browserProxyOwner(event);
+      if (!scope || !owner || !isRecord(raw) || typeof raw.profileSlug !== "string")
+        return "unavailable";
+      const target = parseBrowserProxyTarget(raw.target);
+      if (!target) return "unavailable";
+
+      // Another window can own a failed pane before it has a registered guest.
+      // With no IPC ownership for that pane, main cannot prove the route is unshared.
+      if (
+        BrowserWindow.getAllWindows().some((window) => window !== owner && !window.isDestroyed())
+      ) {
+        return "unavailable";
+      }
+      const registered = getPaseoBrowserScope(scope.browserId);
+      if (
+        registered &&
+        (registered.serverId !== scope.serverId || registered.workspaceId !== scope.workspaceId)
+      ) {
+        return "unavailable";
+      }
+      for (const id of listRegisteredPaseoBrowserIds()) {
+        if (id === scope.browserId || getPaseoBrowserScope(id)?.serverId !== scope.serverId)
+          continue;
+        const contents = getPaseoBrowserWebContentsForHostWindow(id, event.sender.id);
+        if (contents && manager.isProxiedSession(contents.session)) return "unavailable";
+      }
+      const snapshot = await manager.retryFailedHostProxy({
+        serverId: scope.serverId,
+        target,
+        profileSlug: raw.profileSlug,
+      });
+      if (!snapshot) return "unavailable";
+      return snapshot.status === "ready" ? "ready" : "failed";
     });
 
     ipcMain.handle("paseo:browser-proxy:update-target", (_event, rawInput: unknown) => {

@@ -86,6 +86,70 @@ describe("BrowserToolsBroker", () => {
     vi.useRealTimers();
   });
 
+  test.each([true, false])(
+    "local route only commits for a live authorized request (abort: %s)",
+    async (abort) => {
+      const broker = createBroker();
+      const client = new FakeBrowserHostClient("host-1");
+      const controller = new AbortController();
+      broker.registerClient(client);
+      const result = { command: "route", browserId: BROWSER_ID, mode: "local" } as const;
+      const done = broker.execute({
+        command: { command: "route", args: { browserId: BROWSER_ID, mode: "local" } },
+        workspaceId: "scope",
+        signal: controller.signal,
+        canManageRouting: () => true,
+      });
+      const initial = client.receivedRequests[0]!;
+      if (abort) {
+        const rejected = expect(done).rejects.toMatchObject({ name: "AbortError" });
+        controller.abort();
+        expect(
+          client.resolveRequestWith(broker, initial, {
+            requestId: initial.requestId,
+            ok: true,
+            routingConsent: "approved",
+            result,
+          }),
+        ).toBe(false);
+        await rejected;
+        expect(client.receivedRequests.slice(1).map((request) => request.routingPhase)).toEqual([
+          "cancel",
+        ]);
+        return;
+      }
+      expect(
+        client.resolveRequestWith(broker, initial, {
+          requestId: initial.requestId,
+          ok: true,
+          routingConsent: "approved",
+          result,
+        }),
+      ).toBe(true);
+      await vi.waitFor(() => expect(client.receivedRequests.at(-1)?.routingPhase).toBe("commit"));
+      client.resolveLatestWith(broker, { requestId: initial.requestId, ok: true, result });
+      await expect(done).resolves.toMatchObject({ ok: true, result });
+    },
+  );
+
+  test("route and retry cannot dispatch without the CLI authorization check", async () => {
+    const broker = createBroker();
+    const client = new FakeBrowserHostClient("host-1");
+    broker.registerClient(client);
+    for (const command of [
+      { command: "route", args: { browserId: BROWSER_ID, mode: "host" } },
+      { command: "retry_proxy", args: { browserId: BROWSER_ID } },
+    ] as const) {
+      await expect(
+        broker.execute({ command, canManageRouting: () => false }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "browser_denied" },
+      });
+    }
+    expect(client.receivedRequests).toEqual([]);
+  });
+
   test("no connected browser host returns a retryable browser_no_host error", async () => {
     const broker = createBroker();
 

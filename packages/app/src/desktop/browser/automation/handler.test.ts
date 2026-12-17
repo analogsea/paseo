@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { createJSONStorage, type StateStorage } from "zustand/middleware";
+import { preparePresentedBrowserRoutingPane, registerPresentedBrowserRoutingPane } from "./routing";
 import { mountBrowserAutomationHandler, type BrowserAutomationHandlerOptions } from "./handler";
 import type { DesktopAutomationExecutionContext, DesktopHostBridge } from "@/desktop/host";
-import { useBrowserStore } from "@/desktop/browser/store";
+import { getBrowserRecord, useBrowserStore } from "@/desktop/browser/store";
 import { useSessionStore } from "@/stores/session-store";
 import { findPaneById } from "@/stores/workspace-layout-actions";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -476,6 +477,171 @@ describe("mountBrowserAutomationHandler", () => {
     });
     expect(browser.browser.executedRequests).toHaveLength(1);
   });
+
+  test("browser device presets select fixed and responsive viewports in the tab workspace", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.mount({ serverId: "server-1" });
+    browser.receive(browserNewTabRequest());
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
+    const { browserId } = newTabResultFrom(browser.client.payloadAt(0));
+
+    const request = {
+      ...browserResizeRequest(browserId),
+      command: { command: "device", args: { browserId, preset: "iphone-se" } },
+    } as const;
+    browser.receive(request);
+    expect(browser.client.payloadAt(1)).toMatchObject({
+      ok: true,
+      result: {
+        command: "device",
+        preset: "iphone-se",
+        viewport: { mode: "fixed", width: 375, height: 667 },
+      },
+    });
+    browser.receive({ ...request, workspaceId: "wks_workspace_b" });
+    expect(browser.client.payloadAt(2)).toMatchObject({
+      ok: false,
+      error: { code: "browser_tab_not_found" },
+    });
+    expect(useBrowserStore.getState().browsersById[browserId]?.viewport).toEqual({
+      mode: "fixed",
+      width: 375,
+      height: 667,
+    });
+    browser.receive({
+      ...request,
+      command: { command: "device", args: { browserId, preset: "responsive" } },
+    });
+    expect(browser.client.payloadAt(3)).toMatchObject({
+      ok: true,
+      result: { command: "device", viewport: { mode: "responsive" } },
+    });
+    expect(useBrowserStore.getState().browsersById[browserId]?.viewport).toEqual({
+      mode: "responsive",
+    });
+  });
+
+  test("initializes a presented browser only in its current workspace and preserves persisted state", () => {
+    const serverId = "server-1";
+    const workspaceId = "wks_workspace_a";
+    const movedWorkspace = "wks_workspace_b";
+    const browserId = "11111111-1111-4111-8111-111111111111";
+    const workspaceKey = `${serverId}:${workspaceId}`;
+    const store = useWorkspaceLayoutStore.getState();
+    const target = { kind: "browser" as const, browserId };
+    const tabId = store.openTab({ workspaceKey, target, intent: "background" });
+    if (!tabId) throw new Error("Expected the fixture tab to open");
+
+    const release = preparePresentedBrowserRoutingPane({ serverId, workspaceId, browserId });
+    expect(getBrowserRecord(browserId)).toMatchObject({ browserId, url: "about:blank" });
+    release?.();
+
+    useBrowserStore.getState().setBrowserRoutingMode(browserId, "local");
+    const prior = getBrowserRecord(browserId);
+    preparePresentedBrowserRoutingPane({ serverId, workspaceId, browserId })?.();
+    expect(getBrowserRecord(browserId)).toBe(prior);
+    expect(prior?.routingMode).toBe("local");
+
+    store.closeTab(workspaceKey, tabId);
+    useBrowserStore.getState().removeBrowser(browserId);
+    expect(
+      preparePresentedBrowserRoutingPane({ serverId, workspaceId, browserId }),
+    ).toBeUndefined();
+    expect(getBrowserRecord(browserId)).toBeNull();
+
+    store.openTab({ workspaceKey: `${serverId}:${movedWorkspace}`, target, intent: "background" });
+    expect(
+      preparePresentedBrowserRoutingPane({ serverId, workspaceId, browserId }),
+    ).toBeUndefined();
+    expect(getBrowserRecord(browserId)).toBeNull();
+  });
+
+  test.each(["approved", "declined", "stale", "cancelled"] as const)(
+    "local browser consent only applies on a valid daemon commit (%s)",
+    async (outcome) => {
+      const browser = new BrowserAutomationHandlerHarness();
+      const dialog = Promise.withResolvers<boolean>();
+      const confirmLocalBrowserRoute = vi.fn(() => dialog.promise);
+      browser.mount({
+        serverId: "server-1",
+        host: {
+          browser: {
+            executeAutomationCommand: browser.browser.executeAutomationCommand,
+            confirmLocalBrowserRoute,
+          },
+        },
+        readHostBrowserRouting: () => ({
+          kind: "remote",
+          support: "supported",
+          target: "tcp://127.0.0.1:24101",
+        }),
+        prepareHostBrowserPartition: async () => ({
+          ok: true,
+          partition: "fixture-host",
+          isRemoteHost: true,
+        }),
+      });
+      browser.receive(browserNewTabRequest());
+      await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
+      const { browserId } = newTabResultFrom(browser.client.payloadAt(0));
+      const release = registerPresentedBrowserRoutingPane({
+        serverId: "server-1",
+        workspaceId: "wks_workspace_a",
+        browserId,
+      });
+      const request = {
+        type: "browser.automation.execute.request",
+        requestId: "route-request",
+        workspaceId: "wks_workspace_a",
+        command: { command: "route", args: { browserId, mode: "local" } },
+      } as const;
+      const readMode = () => useBrowserStore.getState().browsersById[browserId]?.routingMode;
+      try {
+        browser.receive(request);
+        expect(confirmLocalBrowserRoute).toHaveBeenCalledWith({
+          serverId: "server-1",
+          workspaceId: "wks_workspace_a",
+          browserId,
+          url: "https://example.com",
+        });
+        expect(readMode()).toBe("host");
+        if (outcome === "stale") release();
+        if (outcome === "cancelled") browser.receive({ ...request, routingPhase: "cancel" });
+        dialog.resolve(outcome !== "declined");
+        await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(2));
+        expect(readMode()).toBe("host");
+
+        if (outcome === "approved") {
+          expect(browser.client.payloadAt(1)).toMatchObject({
+            ok: true,
+            routingConsent: "approved",
+          });
+          browser.receive({ ...request, routingPhase: "commit" });
+          await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(3));
+          expect(browser.client.payloadAt(2)).toMatchObject({
+            ok: true,
+            result: { mode: "local" },
+          });
+          expect(readMode()).toBe("local");
+        } else {
+          expect(browser.client.payloadAt(1)).toMatchObject({
+            ok: false,
+            error: { code: "browser_denied" },
+          });
+          browser.receive({ ...request, routingPhase: "commit" });
+          await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(3));
+          expect(browser.client.payloadAt(2)).toMatchObject({
+            ok: false,
+            error: { code: "browser_denied" },
+          });
+          expect(readMode()).toBe("host");
+        }
+      } finally {
+        release();
+        browser.unmount();
+      }
+    },
+  );
 
   test("browser_resize returns not found for a tab outside the request workspace", async () => {
     const browser = new BrowserAutomationHandlerHarness();

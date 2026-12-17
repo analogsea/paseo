@@ -768,6 +768,8 @@ export interface AgentMessageReceipt {
 }
 
 export interface SendMessageOptions {
+  /** Require an exact agent ID in this workspace through delivery. */
+  expectedWorkspaceId?: string;
   sourceAgentId?: string;
   sourceAgentServerId?: string;
   sessionMode?: string;
@@ -870,12 +872,20 @@ function sendAgentMessageOptions(
   options: SendMessageOptions | undefined,
 ): Pick<
   SendAgentMessageRequest,
-  "activeTurnBehavior" | "sessionMode" | "notifyOnFinish" | "images" | "attachments"
+  | "activeTurnBehavior"
+  | "sessionMode"
+  | "notifyOnFinish"
+  | "images"
+  | "attachments"
+  | "expectedWorkspaceId"
 > {
   return {
     ...(options?.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
     ...(options?.sessionMode !== undefined ? { sessionMode: options.sessionMode } : {}),
     ...(options?.notifyOnFinish !== undefined ? { notifyOnFinish: options.notifyOnFinish } : {}),
+    ...(options?.expectedWorkspaceId !== undefined
+      ? { expectedWorkspaceId: options.expectedWorkspaceId }
+      : {}),
     ...(options?.images ? { images: options.images } : {}),
     ...(options?.attachments ? { attachments: options.attachments } : {}),
   };
@@ -5501,6 +5511,12 @@ export class DaemonClientCore {
   }
 
   private requireSendAgentMessageCapabilities(options?: SendMessageOptions): void {
+    if (
+      options?.expectedWorkspaceId !== undefined &&
+      this.lastServerInfoMessage?.features?.workspaceBoundAgentMessages !== true
+    ) {
+      throw new Error("Update the Paseo host to send workspace-bound messages.");
+    }
     if (
       options?.sourceAgentId &&
       this.lastServerInfoMessage?.features?.agentMessageProvenance !== true

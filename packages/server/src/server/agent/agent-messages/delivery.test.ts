@@ -1,3 +1,5 @@
+import { MessageReceipts, fingerprintRequest } from "../../message-receipts/index.js";
+import { MessageWorkspaceMismatchError } from "../message-workspace-binding.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "../agent-prompt.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -4374,4 +4376,159 @@ test("promote resolves dispatched: [] and holds the row queued when Stop or fail
   });
   expect(errors.length).toBeGreaterThanOrEqual(1);
   await failDelivery.close();
+});
+
+test.each([false, true])(
+  "a workspace-bound direct steer fallback rechecks before saving attachments (changed=%s)",
+  async (changed) => {
+    const store = createMemoryAgentMessageQueueStore();
+    const clock = createClock();
+    let workspaceId = "original";
+    const resolveAttachments = vi.fn(async () => []);
+    const delivery = createAgentMessageDelivery({
+      store,
+      schedule: clock.schedule,
+      withMessageWorkspace: async (_recipientId, expected, work) => {
+        if (expected !== workspaceId) throw new MessageWorkspaceMismatchError();
+        return work();
+      },
+      dispatch: async (request) => {
+        expect(request.expectedWorkspaceId).toBe("original");
+        expect(request.admit()).toBe(true);
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    onTestFinished(() => delivery.close());
+    const direct = {
+      recipientId: "agent",
+      messageId: "send",
+      fingerprint: "same",
+      expectedWorkspaceId: "original",
+      activeTurnBehavior: "steer" as const,
+      prompt: "feedback",
+      resolveAttachments,
+    };
+    const result = delivery.sendDirect(direct, async () => {
+      if (changed) workspaceId = "new";
+      throw new AgentTurnBusyError("steering is unavailable");
+    });
+    if (changed) {
+      await expect(result).rejects.toBeInstanceOf(MessageWorkspaceMismatchError);
+      expect(resolveAttachments).not.toHaveBeenCalled();
+      expect(await store.listByRecipient("agent")).toEqual([]);
+      return;
+    }
+    expect(await result).toMatchObject({ disposition: "queued" });
+    expect(resolveAttachments).toHaveBeenCalledTimes(1);
+    await expect(
+      delivery.sendDirect(direct, async () => {
+        throw new Error("duplicate was dispatched");
+      }),
+    ).resolves.toEqual(await result);
+    await expect(
+      delivery.sendDirect({ ...direct, expectedWorkspaceId: "other" }, async () => {
+        throw new Error("duplicate was dispatched");
+      }),
+    ).rejects.toThrow("agent_request_key_conflict");
+    expect(await store.listByRecipient("agent")).toMatchObject([
+      { id: "send", expectedWorkspaceId: "original", unarchive: false },
+    ]);
+    clock.advance(2_000);
+    const queued = await result;
+    if (queued.disposition === "queued")
+      await expect(queued.receipt.dispatched).resolves.toBe("turn_started");
+  },
+);
+
+test("a guarded steer retry finds its queue entry while receipt completion waits for the retry", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-guarded-receipt-"));
+  onTestFinished(() => rm(home, { recursive: true, force: true }));
+  const clock = createClock();
+  const messageReceipts = new MessageReceipts(home);
+  const completing = Promise.withResolvers<void>();
+  const awaitingRetry = Promise.withResolvers<void>();
+  const finishValidation = Promise.withResolvers<void>();
+  const direct = {
+    recipientId: "agent",
+    messageId: "screenshot",
+    fingerprint: fingerprintRequest({ expectedWorkspaceId: "ws" }),
+    expectedWorkspaceId: "ws",
+    activeTurnBehavior: "steer" as const,
+    prompt: "private feedback",
+  };
+  const dispatch = vi.fn(async () => "turn_started" as const);
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    withMessageWorkspace: async (_recipient, _workspace, work) => work(),
+    dispatch,
+    onDelivered: ({ recipientId, id, fingerprint }) => {
+      if (!fingerprint) throw new Error("Expected a fingerprint");
+      completing.resolve();
+      return messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  onTestFinished(() => delivery.close());
+  await delivery.sendDirect(direct, async () => {
+    throw new AgentTurnBusyError("steer declined");
+  });
+  const retry = messageReceipts.send({
+    agentId: direct.recipientId,
+    messageId: direct.messageId,
+    request: { expectedWorkspaceId: direct.expectedWorkspaceId },
+    validateWorkspace: async () => {
+      awaitingRetry.resolve();
+      await finishValidation.promise;
+    },
+    send: async () => {
+      const result = await delivery.sendDirect(direct, async () => {
+        throw new Error("Retry tried to submit another prompt");
+      });
+      expect(result.disposition).toBe("queued");
+      return "queued";
+    },
+  });
+  await awaitingRetry.promise;
+  clock.advance(2_000);
+  await completing.promise;
+  finishValidation.resolve();
+  await retry;
+  await delivery.close();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+test("archive before guarded queue admission skips attachments and persistence", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const reservation = Promise.withResolvers<void>();
+  const resolveAttachments = vi.fn(async () => []);
+  const delivery = createAgentMessageDelivery({
+    store,
+    withMessageWorkspace: async (_recipient, _workspace, work) => {
+      await reservation.promise;
+      return work();
+    },
+    dispatch: async () => {
+      throw new Error("Canceled message dispatched");
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  onTestFinished(() => delivery.close());
+  const pending = delivery.enqueue(
+    { recipientId: "agent", expectedWorkspaceId: "workspace", text: "private feedback" },
+    { resolveAttachments },
+  );
+  const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await delivery.clearRecipient("agent");
+  reservation.resolve();
+  await rejected;
+  expect(resolveAttachments).not.toHaveBeenCalled();
+  expect(await store.listAll()).toEqual([]);
 });

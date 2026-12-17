@@ -181,6 +181,19 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
         "paseo:browser-proxy:ensure-host",
         input,
       ) as Promise<BrowserProxyStatusSnapshot>,
+    confirmLocalBrowserRoute: (input: {
+      browserId: string;
+      serverId: string;
+      workspaceId: string;
+      url: string;
+    }) => ipcRenderer.invoke("paseo:browser-proxy:confirm-local-route", input),
+    retryFailedBrowserProxy: (input: {
+      browserId: string;
+      serverId: string;
+      workspaceId: string;
+      target: HostTransportSpec;
+      profileSlug: string;
+    }) => ipcRenderer.invoke("paseo:browser-proxy:retry-failed", input),
     updateHostProxyTarget: (input: { serverId: string; target: HostTransportSpec }) =>
       ipcRenderer.invoke("paseo:browser-proxy:update-target", input),
     getHostProxyStatus: (serverId: string) =>

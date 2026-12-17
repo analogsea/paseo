@@ -1,3 +1,4 @@
+import { browserDeviceViewport } from "@getpaseo/protocol/browser-automation/device-presets";
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -16,6 +17,11 @@ import {
   prepareHostBrowserPartition as prepareHostBrowserPartitionDefault,
   readHostBrowserRouting as readHostBrowserRoutingDefault,
 } from "@/desktop/browser/proxy";
+import {
+  createBrowserRoutingCommands,
+  findWorkspaceBrowserTab,
+  listPresentedHostRouteTabs,
+} from "@/desktop/browser/automation/routing";
 import { installBrowserFocusGuardBridge } from "./focus-guard";
 import {
   createFixedBrowserViewport,
@@ -25,7 +31,7 @@ import {
   waitForBrowserHydration,
 } from "@/desktop/browser/store";
 import { useSessionStore } from "@/stores/session-store";
-import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 
 type BrowserAutomationExecuteRequest = Extract<
@@ -66,7 +72,34 @@ export function mountBrowserAutomationHandler(
   installBrowserProxyRendererBridge();
   installBrowserFocusGuardBridge();
   const getHost = options.getHost ?? getDesktopHost;
+  const routingCommands = createBrowserRoutingCommands();
   const unsubscribe = options.client.on("browser.automation.execute.request", (request) => {
+    const command = request.command;
+    if (command.command === "route" || command.command === "retry_proxy") {
+      void routingCommands
+        .execute({
+          request,
+          command,
+          ...(options.serverId ? { serverId: options.serverId } : {}),
+          host: getHost()?.browser,
+          readRouting: options.readHostBrowserRouting ?? readHostBrowserRoutingDefault,
+          ownsTab: (pane) => findWorkspaceBrowserTab(pane) !== null,
+        })
+        .then((payload) => {
+          if (!payload) return undefined;
+          return options.client.sendBrowserAutomationExecuteResponse({
+            type: "browser.automation.execute.response",
+            payload,
+          });
+        })
+        .catch((error: unknown) => {
+          options.client.sendBrowserAutomationExecuteResponse({
+            type: "browser.automation.execute.response",
+            payload: normalizeThrownBridgeError(request.requestId, error),
+          });
+        });
+      return;
+    }
     void handleBrowserAutomationRequest({
       client: options.client,
       getHost,
@@ -87,6 +120,7 @@ export function mountBrowserAutomationHandler(
   });
   return () => {
     unsubscribe();
+    routingCommands.dispose();
   };
 }
 
@@ -98,7 +132,9 @@ export function getDesktopBrowserHostRegistration(): BrowserHostRegistration | n
     hostKind: "desktop app",
     label: desktop.browserHostLabel,
     instanceId: desktop.browserHostInstanceId,
-    supportedCommands: [...BROWSER_AUTOMATION_COMMAND_NAMES],
+    supportedCommands: BROWSER_AUTOMATION_COMMAND_NAMES.filter(
+      (command) => command !== "device" && command !== "route" && command !== "retry_proxy",
+    ),
   };
 }
 
@@ -107,7 +143,20 @@ export function mountBrowserAutomationDaemonClientHandler(
   registration: BrowserHostRegistration,
   options?: { serverId?: string },
 ): () => void {
-  const observation = client.registerBrowserHost(registration);
+  // COMPAT(browserDevicePresets/browserRoutingCli): added in v0.45.1, remove after
+  // 2027-06-17 once daemon floor >= v0.45.1.
+  const features = client.getLastServerInfoMessage()?.features;
+  const supportedCommands = [...registration.supportedCommands];
+  if (features?.browserDevicePresets) supportedCommands.push("device");
+  const browser = getDesktopHost()?.browser;
+  if (
+    features?.browserRoutingCli &&
+    browser?.confirmLocalBrowserRoute &&
+    browser.retryFailedBrowserProxy
+  ) {
+    supportedCommands.push("route", "retry_proxy");
+  }
+  const observation = client.registerBrowserHost({ ...registration, supportedCommands });
   const unmount = mountBrowserAutomationHandler({
     client: {
       on: (_type, handler) =>
@@ -179,7 +228,7 @@ async function handleBrowserAutomationRequest(params: {
     return;
   }
 
-  if (request.command.command === "resize") {
+  if (request.command.command === "resize" || request.command.command === "device") {
     client.sendBrowserAutomationExecuteResponse({
       type: "browser.automation.execute.response",
       payload: resizeBrowserTabForRequest({ request, serverId }),
@@ -279,6 +328,26 @@ async function forwardAutomationRequest(params: {
       serverId: normalizedServerId,
       uploadRoot,
     });
+    if (
+      request.includeUnreadyTabs &&
+      payload.ok &&
+      payload.result.command === "list_tabs" &&
+      readHostBrowserRouting(normalizedServerId).kind === "remote"
+    ) {
+      const tabs = payload.result.tabs;
+      const presented = listPresentedHostRouteTabs(
+        { serverId: normalizedServerId, workspaceId: normalizedWorkspaceId },
+        (pane) => findWorkspaceBrowserTab(pane) !== null,
+      );
+      const observedIds = new Set(tabs.map(({ browserId }) => browserId));
+      return normalizeBridgePayload(request.requestId, {
+        ...payload,
+        result: {
+          ...payload.result,
+          tabs: [...tabs, ...presented.filter((tab) => !observedIds.has(tab.browserId))],
+        },
+      });
+    }
     return normalizeBridgePayload(request.requestId, payload);
   } catch (error) {
     return normalizeThrownBridgeError(request.requestId, error);
@@ -292,7 +361,7 @@ function resizeBrowserTabForRequest(params: {
   const { request, serverId } = params;
   const command = request.command as Extract<
     BrowserAutomationExecuteRequest["command"],
-    { command: "resize" }
+    { command: "resize" | "device" }
   >;
   const browserId = command.args.browserId;
   const normalizedServerId = serverId?.trim();
@@ -318,6 +387,20 @@ function resizeBrowserTabForRequest(params: {
       code: "browser_tab_not_found",
       message: `No browser tab found for ID: ${browserId}`,
     });
+  }
+
+  if (command.command === "device") {
+    const { preset } = command.args;
+    const viewport = browserDeviceViewport(preset);
+    if (viewport.mode === "fixed") {
+      resizeResidentBrowserWebview({ browserId, width: viewport.width, height: viewport.height });
+    }
+    useBrowserStore.getState().setBrowserViewport(browserId, viewport);
+    return {
+      requestId: request.requestId,
+      ok: true,
+      result: { command: "device", browserId, preset, viewport },
+    };
   }
 
   const dimensions = resizeResidentBrowserWebview({
@@ -397,32 +480,6 @@ async function discardBrowserTab(
   useBrowserStore.getState().removeBrowser(browserId);
   removeResidentBrowserWebview(browserId);
   await browserHost?.unregisterWorkspaceBrowser?.(browserId);
-}
-
-function findWorkspaceBrowserTab(input: {
-  serverId: string;
-  workspaceId: string | undefined;
-  browserId: string;
-}): { workspaceKey: string; tabId: string } | null {
-  if (!input.workspaceId) {
-    return null;
-  }
-  const workspaceKey = buildWorkspaceTabPersistenceKey({
-    serverId: input.serverId,
-    workspaceId: input.workspaceId,
-  });
-  if (!workspaceKey) {
-    return null;
-  }
-  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
-  const tab = layout
-    ? collectAllTabs(layout.root).find((candidate) => {
-        return (
-          candidate.target.kind === "browser" && candidate.target.browserId === input.browserId
-        );
-      })
-    : null;
-  return tab ? { workspaceKey, tabId: tab.tabId } : null;
 }
 
 async function openBrowserTabForRequest(params: {

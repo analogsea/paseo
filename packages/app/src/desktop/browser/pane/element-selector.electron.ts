@@ -1,8 +1,10 @@
+import { BROWSER_ELEMENT_DESCRIPTION_SCRIPT } from "@getpaseo/protocol/browser-automation/element-feedback";
 import type { BrowserElementAttachment } from "@/attachments/types";
 
-export type BrowserElementSelection = Omit<BrowserElementAttachment, "formatted" | "comment"> & {
-  attributes?: Record<string, string>;
-};
+export type BrowserElementSelection = Omit<
+  BrowserElementAttachment,
+  "formatted" | "comment" | "screenshot"
+>;
 
 export type ElementSelectorMode = "annotate" | "screenshot";
 
@@ -237,75 +239,7 @@ function buildElementSelectorScript(sessionToken: string): string {
           hoverLabel.style.display = 'none';
         }
       }
-      function buildSelector(el) {
-        if (el.id) return '#' + el.id;
-        var path = [];
-        while (el && el.nodeType === 1) {
-          var seg = el.tagName.toLowerCase();
-          if (el.id) { path.unshift('#' + el.id); break; }
-          var sib = el, nth = 1;
-          while (sib = sib.previousElementSibling) { if (sib.tagName === el.tagName) nth++; }
-          if (nth > 1) seg += ':nth-of-type(' + nth + ')';
-          path.unshift(seg);
-          el = el.parentElement;
-        }
-        return path.join(' > ');
-      }
-      function getReactSource(el) {
-        var keys = Object.keys(el);
-        for (var i = 0; i < keys.length; i++) {
-          if (keys[i].startsWith('__reactFiber$') || keys[i].startsWith('__reactInternalInstance$')) {
-            var fiber = el[keys[i]];
-            while (fiber) {
-              if (fiber._debugSource) {
-                return {
-                  fileName: fiber._debugSource.fileName || null,
-                  lineNumber: fiber._debugSource.lineNumber || null,
-                  columnNumber: fiber._debugSource.columnNumber || null,
-                  componentName: (fiber.type && (typeof fiber.type === 'string' ? fiber.type : fiber.type.displayName || fiber.type.name)) || null
-                };
-              }
-              if (fiber._debugOwner) { fiber = fiber._debugOwner; }
-              else if (fiber.return) { fiber = fiber.return; }
-              else break;
-            }
-          }
-        }
-        return null;
-      }
-      function getParentChain(el, depth) {
-        var chain = [];
-        var cur = el.parentElement;
-        for (var i = 0; i < (depth || 5) && cur; i++) {
-          var desc = cur.tagName.toLowerCase();
-          if (cur.id) desc += '#' + cur.id;
-          if (cur.className && typeof cur.className === 'string') { var cls = cur.className.trim().replace(/  +/g, ' ').split(' ').slice(0,2).join('.'); if (cls) desc += '.' + cls; }
-          chain.push(desc);
-          cur = cur.parentElement;
-        }
-        return chain;
-      }
-      function getChildSummary(el, max) {
-        var kids = [];
-        for (var i = 0; i < Math.min(el.children.length, max || 8); i++) {
-          var c = el.children[i];
-          var desc = c.tagName.toLowerCase();
-          if (c.id) desc += '#' + c.id;
-          kids.push(desc);
-        }
-        if (el.children.length > (max || 8)) kids.push('...(' + el.children.length + ' total)');
-        return kids;
-      }
-      function getRelevantStyles(el) {
-        var cs = window.getComputedStyle(el);
-        var pick = ['display','position','width','height','color','background-color','font-size','font-family','padding','margin','border','flex','grid-template-columns','gap','overflow','opacity','z-index'];
-        var out = {};
-        pick.forEach(function(p) {
-          var v = cs.getPropertyValue(p);
-          if (v && v !== 'none' && v !== 'normal' && v !== 'auto' && v !== '0px' && v !== 'rgba(0, 0, 0, 0)') out[p] = v;
-        });
-        return out;
-      }
+      ${BROWSER_ELEMENT_DESCRIPTION_SCRIPT}
       function onClick(e) {
         e.preventDefault();
         e.stopPropagation();
@@ -313,25 +247,8 @@ function buildElementSelectorScript(sessionToken: string): string {
         var el = e.target;
         if (last) last.classList.remove('__paseo-hover');
         hoverLabel.style.display = 'none';
-        var attrs = {};
-        for (var i = 0; i < el.attributes.length; i++) {
-          attrs[el.attributes[i].name] = el.attributes[i].value;
-        }
-        var rect = el.getBoundingClientRect();
-        var result = {
-          tag: el.tagName.toLowerCase(),
-          text: (el.innerText || '').substring(0, 500),
-          selector: buildSelector(el),
-          attributes: attrs,
-          url: location.href,
-          outerHTML: el.outerHTML.substring(0, 2000),
-          computedStyles: getRelevantStyles(el),
-          __paseoSessionToken: sessionToken,
-          boundingRect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-          reactSource: getReactSource(el),
-          parentChain: getParentChain(el, 5),
-          children: getChildSummary(el, 8)
-        };
+        var result = describeBrowserElement(el);
+        result.__paseoSessionToken = sessionToken;
         destroy();
         window.__paseoSelectorResult = result;
       }

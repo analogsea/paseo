@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+export class InactiveWorkspaceError extends Error {}
+
 interface AdmissionContext {
   keys: Set<string>;
   parent?: AdmissionContext;

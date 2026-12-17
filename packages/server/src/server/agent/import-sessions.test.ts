@@ -7,6 +7,15 @@ import {
   type ManagedAgent,
   type ManagedImportableProviderSession,
 } from "./agent-manager.js";
+import { openDaemonDatabase } from "../database/index.js";
+import { writeUploadedImage } from "../file-upload/index.js";
+import {
+  agentMessageQueueSchema,
+  createAgentMessageDelivery,
+  createSqliteAgentMessageQueueStore,
+} from "./agent-messages/index.js";
+import { MessageWorkspaceMismatchError } from "./message-workspace-binding.js";
+import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "./agent-prompt.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
 import { openTestTimelineDatabase } from "./timeline/testing.js";
@@ -1459,6 +1468,227 @@ test("importProviderSession reconciles newer external CLI turns when re-importin
     labels: { team: "core", reimported: "yes" },
     metadata: { source: "paseo", custom: { kept: true } },
   });
+});
+
+test.each(["SQLite restart", "dispatch already prepared"])(
+  "workspace-bound screenshots cannot follow a re-imported chat after %s",
+  async (boundary) => {
+    const env = await createRealReimportEnvironment();
+    const { manager, storage, logger, workdir } = env;
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-before",
+    });
+    const screenshot = await writeUploadedImage({
+      paseoHome: workdir,
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9WQAAAAASUVORK5CYII=",
+      mimeType: "image/png",
+    });
+    const providerStart = vi.spyOn(ReimportableDiskSession.prototype, "startTurn");
+    onTestFinished(() => providerStart.mockRestore());
+    const errors: unknown[] = [];
+    const received: string[] = [];
+    let reimported = false;
+    async function reimport() {
+      await manager.archiveAgent(agent.id);
+      const result = await importProviderSession({
+        request: {
+          requestId: "reimport-for-workspace-binding",
+          provider: "codex",
+          providerHandleId: env.sessionId,
+          cwd: workdir,
+        },
+        workspaceProvisioning: createImportWorkspace("ws-after"),
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      });
+      expect(result.snapshot.id).toBe(agent.id);
+      expect(await storage.get(agent.id)).toMatchObject({
+        archivedAt: null,
+        workspaceId: "ws-after",
+      });
+      reimported = true;
+    }
+
+    const databasePath = path.join(workdir, "queue.db");
+    // Write a real version-one row before running the new migration.
+    const v1 = openDaemonDatabase({
+      path: databasePath,
+      modules: [
+        { ...agentMessageQueueSchema, migrations: agentMessageQueueSchema.migrations.slice(0, 1) },
+      ],
+      logger,
+    });
+    v1.write((sql) => {
+      sql.run("INSERT INTO agent_message_queue_recipients VALUES (?, ?)", agent.id, 2);
+      sql.run(
+        "INSERT INTO agent_message_queue_items " +
+          "(recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, unarchive, clear_pending_permissions, held, state) " +
+          "VALUES (?, ?, 1, ?, ?, '[]', 1, 0, 0, 'queued')",
+        agent.id,
+        JSON.stringify("legacy"),
+        "2026-04-30T10:00:00.000Z",
+        JSON.stringify("legacy message"),
+      );
+    });
+    v1.close();
+
+    let running = true;
+    function openQueue() {
+      const db = openDaemonDatabase({
+        path: databasePath,
+        modules: [agentMessageQueueSchema],
+        logger,
+      });
+      const store = createSqliteAgentMessageQueueStore(db);
+      const delivery = createAgentMessageDelivery({
+        store,
+        paseoHome: workdir,
+        withMessageWorkspace: (agentId, workspaceId, work) =>
+          manager.withMessageWorkspace(agentId, workspaceId, work),
+        isRunning: () => running || manager.hasInFlightRun(agent.id),
+        schedule: (_delay, callback) => {
+          const timer = setImmediate(callback);
+          return () => clearImmediate(timer);
+        },
+        dispatch: async (request) => {
+          if (
+            boundary === "dispatch already prepared" &&
+            request.expectedWorkspaceId === "ws-before" &&
+            !reimported
+          ) {
+            expect(request.prompt).toEqual(
+              expect.arrayContaining([expect.objectContaining({ type: "image" })]),
+            );
+            await reimport();
+          }
+          const sent = await sendPreparedPromptToAgent({
+            agentManager: manager,
+            agentStorage: storage,
+            agentId: agent.id,
+            expectedWorkspaceId: request.expectedWorkspaceId,
+            prompt: request.prompt,
+            uploadedImages: request.uploadedImages,
+            admit: request.admit,
+            idleOnly: request.idleOnly,
+            runOptions: { clientMessageId: request.messageIds[0] },
+            logger,
+          });
+          if (sent.disposition === "turn_started") {
+            await waitForQueuedRunStart(manager, agent.id, sent.started);
+            await manager.waitForAgentEvent(agent.id, { signal: AbortSignal.timeout(2_000) });
+          }
+          received.push(...request.messageIds);
+          return sent.disposition;
+        },
+        onError: (error) => errors.push(error),
+      });
+      let closed = false;
+      const close = async () => {
+        if (closed) return;
+        closed = true;
+        await delivery.close();
+        db.close();
+      };
+      onTestFinished(close);
+      return { store, delivery, close };
+    }
+
+    let queue = openQueue();
+    await queue.delivery.start();
+    const old = await queue.delivery.enqueue({
+      messageId: "stale-screenshot",
+      recipientId: agent.id,
+      expectedWorkspaceId: "ws-before",
+      text: "private screenshot",
+      attachments: [screenshot],
+    });
+    await queue.delivery.enqueue({
+      messageId: "legacy-sibling",
+      recipientId: agent.id,
+      text: "unbound sibling message",
+    });
+    expect(await queue.store.listByRecipient(agent.id)).toMatchObject([
+      { id: "legacy", text: "legacy message" },
+      { id: "stale-screenshot", expectedWorkspaceId: "ws-before", unarchive: false },
+      { id: "legacy-sibling", text: "unbound sibling message" },
+    ]);
+    if (boundary === "SQLite restart") {
+      // Simulate the queue row surviving archive cleanup and restart at an uncertain dispatch.
+      await queue.store.markDispatching(agent.id, [old.messageId], "2026-04-30T10:01:00.000Z");
+      await queue.close();
+      await reimport();
+      queue = openQueue();
+      await queue.delivery.start();
+    }
+    running = false;
+    queue.delivery.notifyTurnEnded(agent.id);
+    if (boundary === "dispatch already prepared") {
+      await expect(old.dispatched).rejects.toBeInstanceOf(MessageWorkspaceMismatchError);
+      expect(errors).toEqual([expect.any(MessageWorkspaceMismatchError)]);
+    }
+    const valid = await queue.delivery.enqueue({
+      messageId: "valid-feedback",
+      recipientId: agent.id,
+      expectedWorkspaceId: "ws-after",
+      text: "valid feedback",
+    });
+    await expect(valid.dispatched).resolves.toBe("turn_started");
+    expect(received).toEqual(["legacy", "legacy-sibling", "valid-feedback"]);
+    expect(await queue.store.listByRecipient(agent.id)).toEqual([]);
+    expect(JSON.stringify(env.diskTranscript)).toContain("valid feedback");
+    expect(JSON.stringify(providerStart.mock.calls)).not.toMatch(
+      /private screenshot|image\/png|iVBORw0KGgo/,
+    );
+    expect(JSON.stringify(env.diskTranscript)).not.toContain("private screenshot");
+    expect(JSON.stringify(await manager.getTimeline(agent.id))).not.toContain(screenshot.id);
+    expect(JSON.stringify(await manager.getTimeline(agent.id))).not.toContain("private screenshot");
+  },
+);
+
+test("archive waits for workspace-bound direct provider admission", async () => {
+  const env = await createRealReimportEnvironment();
+  const { manager, storage, logger, workdir } = env;
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: "ws-bound",
+  });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const start = ReimportableDiskSession.prototype.startTurn;
+  const spy = vi
+    .spyOn(ReimportableDiskSession.prototype, "startTurn")
+    .mockImplementation(async function (this: ReimportableDiskSession, prompt, options) {
+      entered.resolve();
+      await release.promise;
+      return start.call(this, prompt, options);
+    });
+  onTestFinished(() => spy.mockRestore());
+  const dispatched = await sendPreparedPromptToAgent({
+    agentManager: manager,
+    agentStorage: storage,
+    agentId: agent.id,
+    expectedWorkspaceId: "ws-bound",
+    prompt: "accepted in original workspace",
+    runOptions: { clientMessageId: "direct-feedback" },
+    logger,
+  });
+  expect(dispatched.disposition).toBe("turn_started");
+  if (dispatched.disposition !== "turn_started") throw new Error("Expected a foreground turn");
+  await entered.promise;
+  const archived = manager.archiveAgent(agent.id);
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const stored = await storage.get(agent.id);
+    expect(stored?.workspaceId).toBe("ws-bound");
+    expect(stored?.archivedAt).toBeFalsy();
+  } finally {
+    release.resolve();
+  }
+  await expect(dispatched.started).resolves.toBeUndefined();
+  await archived;
+  expect((await storage.get(agent.id))?.archivedAt).not.toBeNull();
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(env.diskTranscript)).toContain("accepted in original workspace");
 });
 
 test("importProviderSession keeps the archived timeline when the provider cannot replay history", async () => {

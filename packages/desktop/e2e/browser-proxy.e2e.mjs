@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -10,8 +10,7 @@ import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { experimental_createMCPClient } from "ai";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { WebSocket, WebSocketServer } from "ws";
@@ -90,7 +89,6 @@ function seedPaseoHome({
   workspaceId,
   workspaceTitle,
   relay,
-  mcpEnabled = false,
   extraWorkspaces = [],
 }) {
   const timestamp = "2026-01-01T00:00:00.000Z";
@@ -132,7 +130,6 @@ function seedPaseoHome({
     daemon: {
       listen,
       relay: relay ?? { enabled: false },
-      mcp: { enabled: mcpEnabled, injectIntoAgents: mcpEnabled },
       browserTools: { enabled: true },
       cors: { allowedOrigins: ["*"] },
     },
@@ -236,6 +233,7 @@ async function startLocalRelayBridge() {
   const clientSockets = new Map();
   const pendingClientMessages = new Map();
   const statsByServerId = new Map();
+  const blockedClientHosts = new Set();
   let nextConnSeq = 0;
 
   function getStats(serverId) {
@@ -265,6 +263,10 @@ async function startLocalRelayBridge() {
     }
 
     if (role === "client") {
+      if (blockedClientHosts.has(serverId)) {
+        ws.close(1013, "Fixture tunnel unavailable");
+        return;
+      }
       const id = `conn-${++nextConnSeq}`;
       const connStats = { id, clientToServerBytes: 0, serverToClientBytes: 0, binaryFrames: 0 };
       const stats = getStats(serverId);
@@ -336,6 +338,10 @@ async function startLocalRelayBridge() {
   return {
     port,
     getStats,
+    blockNewClients(serverId) {
+      blockedClientHosts.add(serverId);
+      return () => blockedClientHosts.delete(serverId);
+    },
     waitForServerControl: (serverId) => {
       if (controlByServerId.has(serverId)) return Promise.resolve();
       return new Promise((resolve, reject) => {
@@ -640,6 +646,205 @@ async function acceptNextDialog(inspect, label) {
       dialog.showMessageBox = show;
       return { response: options.buttons.indexOf(${JSON.stringify(label)}), checkboxChecked: false };
     }; return true;`);
+}
+
+const execFileAsync = promisify(execFile);
+
+async function runBrowserCli(daemonPort, workspaceId, args, password) {
+  const env = { ...process.env };
+  delete env.PASEO_PASSWORD;
+  if (password) env.PASEO_PASSWORD = password;
+  try {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        path.join(rootDir, "packages/cli/bin/paseo"),
+        "browser",
+        ...args,
+        "--host",
+        `127.0.0.1:${daemonPort}`,
+        "--workspace",
+        workspaceId,
+        "--json",
+      ],
+      {
+        cwd: rootDir,
+        timeout: 55_000,
+        env,
+      },
+    );
+    return JSON.parse(stdout);
+  } catch (error) {
+    if (error.code !== 1 || !error.stderr) throw error;
+    return { ...JSON.parse(error.stderr), ok: false };
+  }
+}
+
+async function verifyRoutingPermissions(daemonPort, browserId, workspaceId) {
+  for (const permission of ["workspace.write", "tunnel.manage"]) {
+    const socket = new WebSocket(`ws://127.0.0.1:${daemonPort}/ws`);
+    const exchange = (frame, matches) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("Missing browser authorization response")),
+          5000,
+        );
+        const handle = (data, binary) => {
+          if (binary) return;
+          const message = JSON.parse(String(data)).message;
+          if (!message || !matches(message)) return;
+          clearTimeout(timer);
+          socket.off("message", handle);
+          resolve(message.payload);
+        };
+        socket.on("message", handle);
+        socket.send(JSON.stringify(frame));
+      });
+    try {
+      await new Promise((resolve, reject) => {
+        socket.once("open", resolve);
+        socket.once("error", reject);
+      });
+      await exchange(
+        {
+          type: "hello",
+          clientId: `routing-e2e-${permission}`,
+          clientType: "browser",
+          protocolVersion: 1,
+          sessionPermissions: ["daemon.read", permission],
+        },
+        (message) => message.type === "status" && message.payload.status === "server_info",
+      );
+      for (const command of [
+        { command: "route", args: { browserId, mode: "local" } },
+        { command: "retry_proxy", args: { browserId } },
+      ]) {
+        const requestId = command.command;
+        const result = await exchange(
+          {
+            type: "session",
+            message: { type: "browser.command.execute.request", requestId, workspaceId, command },
+          },
+          (message) => message.type === "rpc_error" && message.payload.requestId === requestId,
+        );
+        expect(result.code).toBe("access_denied");
+      }
+    } finally {
+      socket.close();
+    }
+  }
+}
+
+async function holdBrowserRouteDialog(inspect) {
+  await inspect(`
+    const show = electron.dialog.showMessageBox;
+    globalThis.routingTestDialog = null;
+    electron.dialog.showMessageBox = async (owner, options) => {
+      if (options.title !== "Switch browser network?") return show.call(electron.dialog, owner, options);
+      electron.dialog.showMessageBox = show;
+      return new Promise((resolve) => {
+        globalThis.routingTestDialog = {
+          owner: owner?.id ?? null, defaultId: options.defaultId, cancelId: options.cancelId,
+          checkbox: !!options.checkboxLabel, resolve,
+        };
+      });
+    };
+    return true;
+  `);
+}
+
+async function verifyBrowserRoutingCli({
+  page,
+  inspect,
+  daemonPort,
+  routingPill,
+  workspaceButton,
+}) {
+  const workspaceId = "wks-remote-proxy";
+  const clip = page.locator('[data-testid^="browser-webview-clip-"]:visible').first();
+  const id = async () =>
+    (await clip.getAttribute("data-testid"))?.replace("browser-webview-clip-", "");
+  const browserId = await id();
+  assert(browserId, "Expected an active remote browser tab");
+  const guestPartition = () =>
+    page.locator(`webview[data-paseo-browser-id="${browserId}"]`).getAttribute("partition");
+  const hostPartition = await guestPartition();
+  const run = (...args) => runBrowserCli(daemonPort, workspaceId, args);
+  const stillHost = () =>
+    expect(routingPill).toHaveAttribute(
+      "aria-label",
+      "Switch browser routing from Remote Proxy Host to Local",
+    );
+  const waitForDialog = async () => {
+    await expect
+      .poll(() =>
+        inspect(`
+      const entry = globalThis.routingTestDialog;
+      return entry && { owner: entry.owner, defaultId: entry.defaultId, cancelId: entry.cancelId, checkbox: entry.checkbox };
+    `),
+      )
+      .toMatchObject({ owner: expect.any(Number), defaultId: 0, cancelId: 0, checkbox: false });
+  };
+  const answer = (response) =>
+    inspect(`globalThis.routingTestDialog.resolve({ response: ${response} }); return true;`);
+
+  await verifyRoutingPermissions(daemonPort, browserId, workspaceId);
+  expect((await run("retry-proxy", browserId)).error.code).toBe("browser_denied");
+
+  await holdBrowserRouteDialog(inspect);
+  const declined = run("route", browserId, "local");
+  await waitForDialog();
+  await answer(0);
+  expect((await declined).error.code).toBe("browser_denied");
+  await stillHost();
+
+  await holdBrowserRouteDialog(inspect);
+  const stale = run("route", browserId, "local");
+  await waitForDialog();
+  await page.getByRole("button", { name: "Local Workspace", exact: true }).click();
+  await answer(1);
+  expect((await stale).error.code).toBe("browser_denied");
+  await workspaceButton.click();
+  await stillHost();
+
+  await holdBrowserRouteDialog(inspect);
+  const approved = run("route", browserId, "local");
+  await waitForDialog();
+  await stillHost();
+  await answer(1);
+  expect((await approved).result).toMatchObject({ command: "route", browserId, mode: "local" });
+  await expect(routingPill).toHaveAttribute(
+    "aria-label",
+    "Switch browser routing from Local to Remote Proxy Host",
+  );
+  await expect.poll(guestPartition).toBe("persist:paseo-browser");
+  expect((await run("route", browserId, "host")).result).toMatchObject({
+    command: "route",
+    browserId,
+    mode: "host",
+  });
+  await stillHost();
+
+  await expect.poll(guestPartition).toBe(hostPartition);
+
+  const url = await page.getByLabel("Browser URL").filter({ visible: true }).first().inputValue();
+  await openNewBrowserTabAndNavigate(page, url);
+  await expect.poll(id).not.toBe(browserId);
+  const secondId = await id();
+  assert(secondId, "Expected a second browser tab sharing the host route");
+  expect((await run("retry-proxy", secondId)).error.message).toContain("shared");
+  expect((await run("close-tab", secondId)).result.command).toBe("close_tab");
+  await stillHost();
+
+  return {
+    declined: true,
+    stale: true,
+    approved: true,
+    host: true,
+    dualPermission: true,
+    healthyDenied: true,
+    sharedDenied: true,
+  };
 }
 
 async function openBrowserProfileSettings(page) {
@@ -1064,193 +1269,74 @@ async function verifyRoutedHostBrowsing({ page, targetServer, targetUrl }) {
   };
 }
 
-async function createMcpClient({ daemonPort, password, paseoHome, callerAgentId }) {
-  const url = new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`);
-  if (callerAgentId) {
-    url.searchParams.set("callerAgentId", callerAgentId);
-  }
-  const token =
-    password ??
-    (paseoHome ? fs.readFileSync(path.join(paseoHome, "local-credential"), "utf8").trim() : null);
-  const transport = new StreamableHTTPClientTransport(
-    url,
-    token ? { requestInit: { headers: { Authorization: `Bearer ${token}` } } } : undefined,
-  );
-  return await experimental_createMCPClient({ transport });
-}
-
-async function createMcpCallerAgent({ daemonPort, password, paseoHome, workspaceId }) {
-  const client = await createMcpClient({ daemonPort, password, paseoHome });
-  try {
-    const response = await client.callTool({
-      name: "create_agent",
-      args: {
-        relationship: { kind: "detached" },
-        workspace: { kind: "existing", workspaceId },
-        title: `Browser boundary E2E caller (${workspaceId})`,
-        provider: "mock/ten-second-stream",
-        settings: { modeId: "load-test" },
-        initialPrompt: "Remain available while browser automation checks run.",
-      },
-    });
-    const agentId = response.structuredContent?.agentId;
-    assert(
-      typeof agentId === "string",
-      `create_agent returned no agentId: ${JSON.stringify(response)}`,
-    );
-    return agentId;
-  } finally {
-    await client.close();
-  }
-}
-
-async function callMcpBrowserTool(client, name, args = {}) {
-  const response = await client.callTool({ name, args });
-  const payload = response.structuredContent;
-  assert(payload && payload.ok === true, `${name} failed: ${JSON.stringify(response)}`);
-  return payload.result;
-}
-
 /**
- * Verifies cross-host tab isolation when local and remote daemons share an identical
- * workspaceId, and verifies remote browser_upload fails closed with browser_unsupported.
+ * Two hosts advertise the same workspace ID. Their tabs and file access remain
+ * bound to the daemon selected by the caller.
  */
 async function verifyCrossHostAutomationAndUploadBoundary({
   localDaemonPort,
   localDaemonPassword,
   remoteDaemonPort,
-  remoteHome,
   sharedWorkspaceId,
   targetUrl,
   runtimeDir,
 }) {
   const localOnlyFile = path.join(runtimeDir, "local-host-file.txt");
   fs.writeFileSync(localOnlyFile, "local-host-file-content");
-
-  const localAgentId = await createMcpCallerAgent({
-    daemonPort: localDaemonPort,
-    password: localDaemonPassword,
-    workspaceId: sharedWorkspaceId,
-  });
-  const remoteAgentId = await createMcpCallerAgent({
-    daemonPort: remoteDaemonPort,
-    paseoHome: remoteHome,
-    workspaceId: sharedWorkspaceId,
-  });
-
-  const localClient = await createMcpClient({
-    daemonPort: localDaemonPort,
-    password: localDaemonPassword,
-    callerAgentId: localAgentId,
-  });
-  const remoteClient = await createMcpClient({
-    daemonPort: remoteDaemonPort,
-    paseoHome: remoteHome,
-    callerAgentId: remoteAgentId,
-  });
-
-  let localBrowserId = null;
-  let remoteBrowserId = null;
+  const local = (...args) =>
+    runBrowserCli(localDaemonPort, sharedWorkspaceId, args, localDaemonPassword);
+  const remote = (...args) => runBrowserCli(remoteDaemonPort, sharedWorkspaceId, args);
+  let localBrowserId;
+  let remoteBrowserId;
   try {
-    const localTab = await callMcpBrowserTool(localClient, "browser_new_tab", { url: targetUrl });
-    localBrowserId = localTab.browserId;
-    await callMcpBrowserTool(localClient, "browser_wait", {
-      browserId: localBrowserId,
-      text: "Proxied HTTP OK",
-      timeoutMs: 15_000,
-    });
+    const localTab = await local("new-tab", targetUrl);
+    expect(localTab.ok).toBe(true);
+    localBrowserId = localTab.result.browserId;
+    expect(
+      (await local("wait", localBrowserId, "--text", "Proxied HTTP OK", "--timeout-ms", "15000"))
+        .ok,
+    ).toBe(true);
 
-    const remoteTab = await callMcpBrowserTool(remoteClient, "browser_new_tab", { url: targetUrl });
-    remoteBrowserId = remoteTab.browserId;
-    await callMcpBrowserTool(remoteClient, "browser_wait", {
-      browserId: remoteBrowserId,
-      text: "Proxied HTTP OK",
-      timeoutMs: 15_000,
-    });
+    const remoteTab = await remote("new-tab", targetUrl);
+    expect(remoteTab.ok).toBe(true);
+    remoteBrowserId = remoteTab.result.browserId;
+    expect(
+      (await remote("wait", remoteBrowserId, "--text", "Proxied HTTP OK", "--timeout-ms", "15000"))
+        .ok,
+    ).toBe(true);
 
-    // Each host sees only its own tab even though both share the same workspaceId.
-    const localTabs = await callMcpBrowserTool(localClient, "browser_list_tabs");
-    const remoteTabs = await callMcpBrowserTool(remoteClient, "browser_list_tabs");
-    assert(
-      localTabs.tabs.map((tab) => tab.browserId).includes(localBrowserId) &&
-        !localTabs.tabs.map((tab) => tab.browserId).includes(remoteBrowserId),
-      `Local list_tabs leaked cross-host tab: ${JSON.stringify(localTabs)}`,
-    );
-    assert(
-      remoteTabs.tabs.map((tab) => tab.browserId).includes(remoteBrowserId) &&
-        !remoteTabs.tabs.map((tab) => tab.browserId).includes(localBrowserId),
-      `Remote list_tabs leaked cross-host tab: ${JSON.stringify(remoteTabs)}`,
-    );
+    const localTabs = (await local("list-tabs")).result.tabs.map((tab) => tab.browserId);
+    const remoteTabs = (await remote("list-tabs")).result.tabs.map((tab) => tab.browserId);
+    expect(localTabs).toContain(localBrowserId);
+    expect(localTabs).not.toContain(remoteBrowserId);
+    expect(remoteTabs).toContain(remoteBrowserId);
+    expect(remoteTabs).not.toContain(localBrowserId);
 
-    // Direct tab commands across hosts with matching workspaceId return browser_tab_not_found.
-    const remoteToLocal = await remoteClient.callTool({
-      name: "browser_snapshot",
-      args: { browserId: localBrowserId },
-    });
-    assert(
-      remoteToLocal.structuredContent?.ok === false &&
-        remoteToLocal.structuredContent?.error?.code === "browser_tab_not_found",
-      `Expected cross-host snapshot to fail with browser_tab_not_found, got ${JSON.stringify(remoteToLocal.structuredContent)}`,
-    );
+    const wrongHost = { ok: false, error: { code: "browser_tab_not_found" } };
+    expect(await remote("snapshot", localBrowserId)).toMatchObject(wrongHost);
+    expect(await local("snapshot", remoteBrowserId)).toMatchObject(wrongHost);
 
-    const localToRemote = await localClient.callTool({
-      name: "browser_snapshot",
-      args: { browserId: remoteBrowserId },
+    const snapshot = (await remote("snapshot", remoteBrowserId)).result.snapshot;
+    const ref = snapshot.match(/Proxy upload"[^\n]*ref=(@e\d+)/)?.[1];
+    assert(ref, `Could not find file input ref in remote snapshot:\n${snapshot}`);
+    expect(await remote("upload", remoteBrowserId, ref, "--file", localOnlyFile)).toMatchObject({
+      ok: false,
+      error: { code: "browser_unsupported" },
     });
-    assert(
-      localToRemote.structuredContent?.ok === false &&
-        localToRemote.structuredContent?.error?.code === "browser_tab_not_found",
-      `Expected local->remote snapshot to fail with browser_tab_not_found, got ${JSON.stringify(localToRemote.structuredContent)}`,
+    const evaluated = await remote(
+      "evaluate",
+      remoteBrowserId,
+      "() => document.getElementById('proxy-upload')?.files?.length ?? -1",
     );
-
-    // Remote browser_upload targeting a local file fails closed with browser_unsupported.
-    const remoteSnapshot = await callMcpBrowserTool(remoteClient, "browser_snapshot", {
-      browserId: remoteBrowserId,
-    });
-    const refMatch = remoteSnapshot.snapshot.match(/Proxy upload"[^\n]*ref=(@e\d+)/);
-    assert(
-      refMatch,
-      `Could not find file input ref in remote snapshot:\n${remoteSnapshot.snapshot}`,
-    );
-    const remoteUpload = await remoteClient.callTool({
-      name: "browser_upload",
-      args: {
-        browserId: remoteBrowserId,
-        ref: refMatch[1],
-        filePaths: [localOnlyFile],
-      },
-    });
-    assert(
-      remoteUpload.structuredContent?.ok === false &&
-        remoteUpload.structuredContent?.error?.code === "browser_unsupported",
-      `Expected remote browser_upload to fail with browser_unsupported, got ${JSON.stringify(remoteUpload.structuredContent)}`,
-    );
-    const attachedCount = await callMcpBrowserTool(remoteClient, "browser_evaluate", {
-      browserId: remoteBrowserId,
-      function: "() => document.getElementById('proxy-upload')?.files?.length ?? -1",
-    });
-    assert(
-      JSON.parse(attachedCount.resultJson) === 0,
-      `Expected remote file input to remain empty, got ${attachedCount.resultJson}`,
-    );
+    expect(JSON.parse(evaluated.result.resultJson)).toBe(0);
 
     return {
       crossHostTabIsolation: "passed",
       remoteUploadRejected: "passed",
     };
   } finally {
-    if (localBrowserId) {
-      await localClient
-        .callTool({ name: "browser_close_tab", args: { browserId: localBrowserId } })
-        .catch(() => undefined);
-    }
-    if (remoteBrowserId) {
-      await remoteClient
-        .callTool({ name: "browser_close_tab", args: { browserId: remoteBrowserId } })
-        .catch(() => undefined);
-    }
-    await localClient.close().catch(() => undefined);
-    await remoteClient.close().catch(() => undefined);
+    if (localBrowserId) await local("close-tab", localBrowserId).catch(() => undefined);
+    if (remoteBrowserId) await remote("close-tab", remoteBrowserId).catch(() => undefined);
     fs.rmSync(localOnlyFile, { force: true });
   }
 }
@@ -1305,7 +1391,6 @@ async function main() {
       workspaceRoot,
       workspaceId: "wks-local-proxy",
       workspaceTitle: "Local Workspace",
-      mcpEnabled: true,
       extraWorkspaces: [
         {
           workspaceId: sharedWorkspaceId,
@@ -1320,7 +1405,6 @@ async function main() {
       workspaceRoot,
       workspaceId: "wks-remote-proxy",
       workspaceTitle: "Remote Proxy Workspace",
-      mcpEnabled: true,
       extraWorkspaces: [
         {
           workspaceId: sharedWorkspaceId,
@@ -1359,6 +1443,7 @@ async function main() {
       NO_COLOR: "1",
       PASEO_NODE_ENV: "development",
     };
+    delete baseEnv.PASEO_PASSWORD;
 
     const localDaemon = spawnLogged(
       "local-daemon",
@@ -1491,6 +1576,19 @@ async function main() {
     children.push(desktop.child);
     await waitForPort(cdpPort, "Electron CDP", desktop);
 
+    await expect
+      .poll(
+        async () => {
+          const targets = await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((reply) =>
+            reply.json(),
+          );
+          return targets.some(
+            (target) => target.type === "page" && target.url.includes(`localhost:${expoPort}`),
+          );
+        },
+        { timeout: timeoutMs, message: "Wait for Electron to publish the app CDP target" },
+      )
+      .toBe(true);
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
     const page = await waitForAppPage(browser, expoPort);
     appPage = page;
@@ -1569,7 +1667,46 @@ async function main() {
     await expect(remoteWsButton).toBeVisible({ timeout: timeoutMs });
     await remoteWsButton.click();
 
-    await openNewBrowserTabAndNavigate(page, targetUrl);
+    const targetConnections = targetServer.wsClientPorts.length;
+    const unblock = relayBridge.blockNewClients("e2e-remote-host");
+    let recoveredBrowserId;
+    try {
+      await openNewBrowserTabAndNavigate(page, targetUrl);
+      await expect(page.getByTestId("browser-proxy-retry").filter({ visible: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      expect(targetServer.wsClientPorts).toHaveLength(targetConnections);
+      const list = await runBrowserCli(remoteDaemonPort, "wks-remote-proxy", ["list-tabs"]);
+      const clip = page.locator('[data-testid^="browser-webview-clip-"]:visible').first();
+      const presentedId = (await clip.getAttribute("data-testid"))?.replace(
+        "browser-webview-clip-",
+        "",
+      );
+      const retryWhileBlocked = presentedId
+        ? await runBrowserCli(remoteDaemonPort, "wks-remote-proxy", ["retry-proxy", presentedId])
+        : null;
+      writeJson(path.join(artifactDir, "failed-route-list.json"), {
+        list,
+        presentedId,
+        retryWhileBlocked,
+      });
+      recoveredBrowserId = list.result.tabs.find((tab) => tab.browserId === presentedId)?.browserId;
+      assert(
+        recoveredBrowserId,
+        "The CLI should list a presented tab whose proxy failed before it had a guest",
+      );
+    } finally {
+      unblock();
+    }
+    const recovered = await runBrowserCli(remoteDaemonPort, "wks-remote-proxy", [
+      "retry-proxy",
+      recoveredBrowserId,
+    ]);
+    expect(recovered.result).toMatchObject({
+      command: "retry_proxy",
+      browserId: recoveredBrowserId,
+      mode: "host",
+    });
 
     const routingPill = page
       .getByTestId("browser-routing-pill")
@@ -1615,6 +1752,20 @@ async function main() {
         secondaryTunnelConn.binaryFrames > 0,
       `Expected binary traffic on secondary tunnel WebSocket, got ${JSON.stringify(secondaryTunnelConn)}`,
     );
+
+    const routingCli = await verifyBrowserRoutingCli({
+      page,
+      inspect: (expression) => evaluateMainProcess(inspectorPort, expression),
+      daemonPort: remoteDaemonPort,
+      routingPill,
+      workspaceButton: remoteWsButton,
+    });
+
+    writeJson(path.join(artifactDir, "routing-cli.json"), {
+      recoveredBrowserId,
+      retry: recovered.result,
+      ...routingCli,
+    });
 
     // Write storage marker in host proxy partition to verify isolation on toggle
     await page.evaluate(async () => {
@@ -1768,7 +1919,6 @@ async function main() {
       localDaemonPort,
       localDaemonPassword,
       remoteDaemonPort,
-      remoteHome,
       sharedWorkspaceId,
       targetUrl,
       runtimeDir,
@@ -1789,6 +1939,7 @@ async function main() {
           hostProfiles,
           oldDaemonFailClosedAndBrowseLocally: "passed",
           routedHost,
+          routingCli,
           crossHostBoundary,
           artifactDir,
         },

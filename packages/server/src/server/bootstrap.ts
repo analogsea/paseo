@@ -1,3 +1,4 @@
+import { InactiveWorkspaceError } from "./workspace-lifecycle-lock.js";
 import { resolveRemoteWorkspace } from "./remote-workspace.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { cursorSkillRoots } from "./agent/cursor-skill-catalog.js";
@@ -1481,7 +1482,7 @@ async function assemblePaseoDaemon({
     assertActive: async (workspaceId) => {
       const workspace = await workspaceRegistry.get(workspaceId);
       if (!workspace || workspace.archivedAt) {
-        throw new Error(
+        throw new InactiveWorkspaceError(
           `Workspace is archived or missing: ${workspaceId}. Restore the workspace before creating or unarchiving agents.`,
         );
       }

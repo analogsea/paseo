@@ -58,6 +58,9 @@ export function cloneQueuedMessage(record: PersistedQueuedMessage): PersistedQue
   if (record.fingerprint !== undefined) {
     cloned.fingerprint = record.fingerprint;
   }
+  if (record.expectedWorkspaceId !== undefined) {
+    cloned.expectedWorkspaceId = record.expectedWorkspaceId;
+  }
   return cloned;
 }
 
@@ -116,7 +119,10 @@ export function enqueueIntoQueue(
 
   const existing = current.items.find((item) => item.id === input.id);
   if (existing) {
-    if (existing.fingerprint !== input.fingerprint) {
+    if (
+      existing.fingerprint !== input.fingerprint ||
+      existing.expectedWorkspaceId !== input.expectedWorkspaceId
+    ) {
       return { nextState: current, changed: false, result: { status: "conflict" } };
     }
     return {
@@ -161,6 +167,9 @@ export function enqueueIntoQueue(
       ? { providerSwitch: structuredClone(input.providerSwitch) }
       : {}),
     ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
+    ...(input.expectedWorkspaceId !== undefined
+      ? { expectedWorkspaceId: input.expectedWorkspaceId }
+      : {}),
   };
 
   if (insertIndex >= 0) {

@@ -1688,8 +1688,9 @@ export const FetchAgentRequestMessageSchema = z.object({
 export const SendAgentMessageRequestSchema = z.object({
   type: z.literal("send_agent_message_request"),
   requestId: z.string(),
-  /** Accepts full ID, unique prefix, or exact full title (server resolves). */
+  /** An exact agent ID is required when expectedWorkspaceId is set. */
   agentId: z.string(),
+  expectedWorkspaceId: z.string().min(1).optional(),
   text: z.string(),
   /** Opaque sender identity for agent-originated prompts. */
   sourceAgentId: z.string().min(1).optional(),
@@ -5040,6 +5041,9 @@ export const ServerInfoStatusPayloadSchema = z
         scheduleCallerArchiveOnFinish: z.boolean().optional(),
         // COMPAT(browserCommandCli): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         browserCommandCli: z.boolean().optional(),
+        browserDevicePresets: z.boolean().optional(),
+        browserRoutingCli: z.boolean().optional(),
+        workspaceBoundAgentMessages: z.boolean().optional(),
         // COMPAT(browserCommandHostSelection): added in v0.38.4, remove after 2027-05-27.
         browserCommandHostSelection: z.boolean().optional(),
         // COMPAT(voiceSpeakCli): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.

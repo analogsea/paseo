@@ -346,9 +346,11 @@ describe("BrowserProxyManager", () => {
     expect(initialFail.profilePartitions).toEqual({});
 
     failTicket = false;
-    const ready = await manager.ensureHostProxy({ serverId: "remote-flaky", target });
-    expect(ready.status).toBe("ready");
-    expect(ready.socksPort).toBeGreaterThan(0);
+    const ready = await manager.retryFailedHostProxy({ serverId: "remote-flaky", target });
+    expect(ready?.status).toBe("ready");
+    expect(ready?.socksPort).toBeGreaterThan(0);
+    expect(await manager.retryFailedHostProxy({ serverId: "remote-flaky", target })).toBeNull();
+    if (!ready?.socksPort) throw new Error("Expected a bound SOCKS port");
 
     // Simulate outage + background page poll (e.g. HMR) failing tunnel reconnect.
     failTicket = true;
@@ -362,22 +364,26 @@ describe("BrowserProxyManager", () => {
 
     // Host recovers -> next ensureHostProxy brings the same fixed port back to ready.
     failTicket = false;
-    const recovered = await manager.ensureHostProxy({
-      serverId: "remote-flaky",
-      target,
-      forceReconnect: true,
-    });
-    expect(recovered.status).toBe("ready");
-    expect(recovered.socksPort).toBe(ready.socksPort);
+    await expect(
+      manager.retryFailedHostProxy({ serverId: "remote-flaky", target: "tcp://127.0.0.1:24101" }),
+    ).resolves.toBeNull();
+    // The closed socket can remain in the ownership set until its close event.
+    await expect
+      .poll(() => manager.retryFailedHostProxy({ serverId: "remote-flaky", target }))
+      .toMatchObject({ status: "ready", socksPort: ready.socksPort });
   });
 
   test("binds every profile session on a host to the same SOCKS5 port and tunnel", async () => {
     const sessionsByPartition = new Map<string, ReturnType<typeof createFakeSession>>();
     const wires: Array<ReturnType<typeof createEchoTunnelWire>> = [];
+    let rejectTicket = false;
     const statuses: BrowserProxyStatusSnapshot[] = [];
     const manager = createBrowserProxyManager({
       verifySocketOwner: async () => true,
-      requestTicket: async () => "ticket",
+      requestTicket: async () => {
+        if (rejectTicket) throw new Error("fixture outage");
+        return "ticket";
+      },
       openTunnelWire: async () => {
         const created = createEchoTunnelWire();
         wires.push(created);
@@ -427,6 +433,18 @@ describe("BrowserProxyManager", () => {
 
     const reply = await socks5ConnectAndExchange(first.socksPort!, "localhost", 5173, "work");
     expect(reply).toBe("ECHO:work");
+    expect(wires).toHaveLength(1);
+
+    rejectTicket = true;
+    wires[0]!.drop();
+    await expect(
+      socks5ConnectAndExchange(first.socksPort!, "localhost", 5173, "during-outage"),
+    ).rejects.toThrow(/SOCKS5 CONNECT failed/);
+    expect(manager.getHostProxyStatus(route.serverId)?.status).toBe("error");
+    rejectTicket = false;
+    await expect(
+      manager.retryFailedHostProxy({ serverId: route.serverId, target }),
+    ).resolves.toBeNull();
     expect(wires).toHaveLength(1);
 
     await manager.releaseHostProxy("remote-profiles");

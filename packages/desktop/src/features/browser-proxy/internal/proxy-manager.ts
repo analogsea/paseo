@@ -63,6 +63,9 @@ export interface EnsureHostProxyInput {
 
 export interface BrowserProxyManager {
   ensureHostProxy(input: EnsureHostProxyInput): Promise<BrowserProxyStatusSnapshot>;
+  retryFailedHostProxy(
+    input: Omit<EnsureHostProxyInput, "forceReconnect">,
+  ): Promise<BrowserProxyStatusSnapshot | null>;
   updateHostProxyTarget(input: { serverId: string; target: HostTransportSpec }): void;
   getHostProxyStatus(serverId: string): BrowserProxyStatusSnapshot | null;
   isAllowedHostPartition(partition: string): boolean;
@@ -489,6 +492,30 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     return snapshotOf(entry);
   }
 
+  async function retryFailedHostProxy(
+    input: Omit<EnsureHostProxyInput, "forceReconnect">,
+  ): Promise<BrowserProxyStatusSnapshot | null> {
+    const entry = entriesByServerId.get(input.serverId);
+    const profileSlug = input.profileSlug ?? DEFAULT_BROWSER_PROFILE_SLUG;
+    if (
+      !entry ||
+      entry.disposed ||
+      entry.status !== "error" ||
+      !targetsEqual(entry.target, input.target) ||
+      entry.mux ||
+      entry.connectPromise ||
+      entry.routePromise ||
+      entry.bindPromises.size > 0 ||
+      entry.activeSockets.size > 0 ||
+      (entry.boundPartitions.size > 0 &&
+        (entry.boundPartitions.size !== 1 || !entry.boundPartitions.has(profileSlug)))
+    ) {
+      return null;
+    }
+    // No force flag: the existing route and its fixed SOCKS port remain intact.
+    return ensureHostProxy({ serverId: input.serverId, target: input.target, profileSlug });
+  }
+
   function updateHostProxyTarget(input: { serverId: string; target: HostTransportSpec }): void {
     const entry = entriesByServerId.get(input.serverId.trim());
     if (!entry || entry.disposed) return;
@@ -589,6 +616,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
 
   return {
     ensureHostProxy,
+    retryFailedHostProxy,
     updateHostProxyTarget,
     getHostProxyStatus,
     isAllowedHostPartition,
