@@ -27,7 +27,7 @@ export function createWorkspaceCommand(): Command {
     workspace
       .command("create")
       .description("Create a workspace")
-      .requiredOption(
+      .option(
         "--isolation <local|worktree>",
         "Register a local directory or create a managed worktree",
       )
@@ -35,7 +35,8 @@ export function createWorkspaceCommand(): Command {
         "after",
         "\n--isolation local registers --path without creating a worktree. Returned isolation and workspace.kind reflect the directory's actual Git classification: an external linked worktree reports worktree even when registered with local. Classification does not establish Paseo ownership.",
       )
-      .option("--path <path>", "Local directory or source checkout (default: current)")
+      .option("--target <id>", "Daemon-approved Codex execution target")
+      .option("--path <path>", "Local directory, source checkout, or absolute remote cwd")
       .option("--project <id>", "Existing project id")
       .option("--title <title>", "Workspace title")
       .addOption(

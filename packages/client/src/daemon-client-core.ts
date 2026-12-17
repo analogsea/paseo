@@ -6829,6 +6829,13 @@ export class DaemonClientCore {
   }
 
   private assertWorkspaceCreateOptions(input: CreateWorkspaceRequestOptions): void {
+    if (input.source.kind === "remote") {
+      const targets = this.lastServerInfoMessage?.features?.codexExecutionTargets;
+      if (!targets) throw new Error("Update the host to create remote execution workspaces.");
+      if (!targets.includes(input.source.targetId)) {
+        throw new Error(`Remote execution target ${input.source.targetId} is unavailable.`);
+      }
+    }
     this.requireCursorSdkSkillSelection(input.agent?.attachments);
     this.requireCursorSdkSkillSelection(input.firstAgentContext?.attachments);
     if (

@@ -1,3 +1,4 @@
+import { CodexRemoteEnvironment } from "./codex/remote-environment.js";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { buildVoiceModeToolPolicy } from "../../voice-config.js";
@@ -11672,5 +11673,86 @@ describe("Codex interrupt recovery", () => {
         params: expect.objectContaining({ threadId: "thread-1" }),
       }),
     );
+  });
+});
+
+describe("Codex native remote environment", () => {
+  test("does not render an executor image path as a controller file in the timeline", async () => {
+    const collisionPath = "/controller/collision.png";
+    const view = { type: "imageView", id: "image", path: collisionPath };
+    await expect(threadItemToTimeline(view)).resolves.toMatchObject({
+      text: expect.stringContaining(collisionPath),
+    });
+    await expect(threadItemToTimeline(view, { remote: true })).resolves.toBeNull();
+    await expect(
+      threadItemToTimeline(
+        {
+          type: "imageGeneration",
+          id: "generation",
+          savedPath: collisionPath,
+        },
+        { remote: true },
+      ),
+    ).resolves.toBeNull();
+  });
+
+  const binding = {
+    targetId: "example",
+    cwd: "/remote/repo",
+    url: "ws://127.0.0.1:45678",
+    controllerCwd: "/controller",
+    checkApproval: () => {},
+    recordThread: async () => {},
+  };
+  const selection = [{ environmentId: "paseo-example", cwd: "/remote/repo" }];
+
+  test("restores and verifies the registered cwd after a thread resume", async () => {
+    const request = vi.fn(async (method: string, params: unknown) => {
+      if (method === "environment/status") {
+        return {
+          status:
+            (params as { environmentId: string }).environmentId === "local" ? "unknown" : "ready",
+        };
+      }
+      if (method === "thread/read") return { thread: { environments: selection } };
+      return {};
+    });
+    const remote = new CodexRemoteEnvironment(binding);
+    await remote.register({ request }, new AbortController().signal);
+    await remote.restoreThread({ request }, "fixture-thread");
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "environment/status",
+      "environment/add",
+      "environment/status",
+      "thread/settings/update",
+      "environment/status",
+      "thread/read",
+      "environment/status",
+    ]);
+    expect(request).toHaveBeenCalledWith("thread/settings/update", {
+      threadId: "fixture-thread",
+      environments: selection,
+    });
+  });
+
+  test("rejects the native local environment before registering a target", async () => {
+    const request = vi.fn(async () => ({ status: "ready" }));
+    const remote = new CodexRemoteEnvironment(binding);
+    await expect(remote.register({ request }, new AbortController().signal)).rejects.toThrow(
+      "still exposes a local environment",
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    [...selection, { environmentId: "local", cwd: "/controller" }],
+    [{ environmentId: "paseo-example", cwd: "/controller" }],
+  ])("rejects a restored thread with a different selection", async (...environments) => {
+    const request = vi.fn(async (method: string) =>
+      method === "thread/read" ? { thread: { environments } } : { status: "unknown" },
+    );
+    await expect(
+      new CodexRemoteEnvironment(binding).verifyThread({ request }, "fixture-thread"),
+    ).rejects.toThrow("did not select the requested remote cwd");
   });
 });

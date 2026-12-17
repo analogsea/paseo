@@ -3609,6 +3609,13 @@ const WorkspaceLaunchModelSchema = z.object({
   agentId: z.uuid().optional(),
 });
 
+export const RemoteWorkspaceExecutionSchema = z.object({
+  targetId: z.string().min(1),
+  cwd: z.string().min(1),
+  controllerGlobalInstructions: z.literal(true),
+});
+export type RemoteWorkspaceExecution = z.infer<typeof RemoteWorkspaceExecutionSchema>;
+
 export const WorkspaceCreateRequestSchema = z.object({
   type: z.literal("workspace.create.request"),
   verifyWorktreeAction: z.boolean().optional(),
@@ -3635,6 +3642,11 @@ export const WorkspaceCreateRequestSchema = z.object({
   callerAgentId: z.string().optional(),
   callerContext: WorkspaceCallerContextSchema.optional(),
   source: z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("remote"),
+      targetId: z.string().min(1),
+      cwd: z.string().min(1),
+    }),
     z.object({
       kind: z.literal("directory"),
       // Path of the existing checkout/directory to back the workspace.
@@ -4760,6 +4772,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentRequestReceipts: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
         workspaceRequestReceipts: z.boolean().optional(),
+        codexExecutionTargets: z.array(z.string()).optional(),
         creationLifecycle: z.boolean().optional(),
         cursorSdkSkillSelection: z.boolean().optional(),
         // COMPAT(cursorSdkTextSkills): added in v0.39.0; remove gate after 2027-05-26.
@@ -5439,6 +5452,7 @@ export const WorkspaceDescriptorPayloadSchema = z
     // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
     projectCustomIconRevision: z.string().nullable().optional(),
     projectRootPath: z.string(),
+    execution: RemoteWorkspaceExecutionSchema.optional(),
     workspaceDirectory: z.string().optional(),
     // COMPAT(workspaceSetupObservation): added in v0.12.0, remove optional after 2027-04-19.
     setupStatus: z.enum(["running", "completed", "failed", "blocked"]).nullable().optional(),

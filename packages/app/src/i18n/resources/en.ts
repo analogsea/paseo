@@ -1617,6 +1617,16 @@ export const en = {
       },
     },
   },
+  remoteExecution: {
+    choose: "Create a remote Codex workspace",
+    target: "Execution target",
+    path: "Remote working directory",
+    create: "Create remote workspace",
+    back: "Back to local workspace",
+    globalInstructions: "Uses the controller’s global Codex instructions.",
+    workspace: "Remote Codex on {{target}}",
+    unavailable: "Paseo’s files, terminals, and browser automation are unavailable here.",
+  },
   newWorkspace: {
     title: "New workspace",
     create: "Create",

@@ -7,6 +7,7 @@ export const ja: TranslationResources = {
     empty: "結果がありません",
     failed: "検索に失敗しました: {{message}}",
   },
+  remoteExecution: en.remoteExecution,
   nativePermissions: en.nativePermissions,
   nativeBrowser: en.nativeBrowser,
   nativeNotifications: en.nativeNotifications,

@@ -3,7 +3,10 @@ import { promises as fs } from "node:fs";
 
 import type { Logger } from "pino";
 import { z } from "zod";
-import { WorkspaceNotificationsSchema } from "@getpaseo/protocol/messages";
+import {
+  RemoteWorkspaceExecutionSchema,
+  WorkspaceNotificationsSchema,
+} from "@getpaseo/protocol/messages";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
 import { applyRecordPatch } from "./record-patch.js";
@@ -54,6 +57,9 @@ const PersistedProjectRecordSchema = z.object({
 const PersistedWorkspaceRecordSchema = z.object({
   parentWorkspaceId: z.string().optional(),
   workspaceId: z.string(),
+  remoteExecution: RemoteWorkspaceExecutionSchema.extend({
+    endpointDigest: z.string(),
+  }).optional(),
   projectId: z.string(),
   cwd: z.string(),
   kind: z.enum(["local_checkout", "worktree", "directory"]),

@@ -1,3 +1,4 @@
+import { resolveRemoteWorkspace } from "./remote-workspace.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { cursorSkillRoots } from "./agent/cursor-skill-catalog.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
@@ -1139,7 +1140,10 @@ async function assemblePaseoDaemon({
           : [],
       ),
   });
+  const remoteWorkspace = resolveRemoteWorkspace(config.paseoHome);
   const agentManager = new AgentManager({
+    resolveCodexRemote: async (workspaceId) =>
+      remoteWorkspace(await workspaceRegistry.get(workspaceId)),
     resolveWorkspaceProjectId: async (workspaceId) =>
       (await workspaceRegistry?.get(workspaceId))?.projectId,
     resolveCursorSkillRoots: (target) =>

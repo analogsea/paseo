@@ -469,6 +469,26 @@ test.each([
   },
 );
 
+test("remote workspace creation never sends a request to an older daemon", async () => {
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "remote-workspace",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen({ features: { workspaceRequestReceipts: true } });
+  await connecting;
+  await expect(
+    client.createWorkspace({
+      source: { kind: "remote", targetId: "executor", cwd: "/repo" },
+    }),
+  ).rejects.toThrow("Update the host");
+  expect(transport.sent).toHaveLength(0);
+});
+
 test.each([false, true])(
   "legacy workspace creation preserves availability with receipt support=%s",
   async (receipts) => {
@@ -1677,6 +1697,7 @@ test("advertises client capabilities in hello", async () => {
       workspace_setup_blocked: true,
       workspace_setup_observation: true,
       workspace_waiting_status: true,
+      remote_workspace_execution: true,
       hello_rejection: true,
       evolvable_hello_rejection: true,
       background_agents: true,

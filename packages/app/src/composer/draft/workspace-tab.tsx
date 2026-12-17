@@ -323,6 +323,7 @@ export function WorkspaceDraftComposer({
   const isConnected = useHostRuntimeIsConnected(serverId);
   const workspaceFields = useWorkspaceFields(serverId, workspaceId, (w) => ({
     workspaceDirectory: w.workspaceDirectory,
+    execution: w.execution,
     id: w.id,
   }));
   const workspaceDirectory = workspaceFields?.workspaceDirectory || null;
@@ -331,9 +332,9 @@ export function WorkspaceDraftComposer({
     workspaceDirectory,
     initialSetup: draftSetup,
   });
-  const draftInitialValues = buildDraftInitialValues({
-    initialSetup: draftSetup,
-  });
+  const draftInitialValues = workspaceFields?.execution
+    ? { provider: "codex" as const }
+    : buildDraftInitialValues({ initialSetup: draftSetup });
   const draftStoreKey = useMemo(
     () =>
       buildDraftStoreKey({

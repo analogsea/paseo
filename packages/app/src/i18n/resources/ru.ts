@@ -7,6 +7,7 @@ export const ru: TranslationResources = {
     empty: "Нет результатов",
     failed: "Не удалось выполнить поиск: {{message}}",
   },
+  remoteExecution: en.remoteExecution,
   nativePermissions: en.nativePermissions,
   nativeBrowser: en.nativeBrowser,
   nativeNotifications: en.nativeNotifications,

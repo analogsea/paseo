@@ -1,3 +1,4 @@
+import { isRemoteWorkspacePath, readRemoteThreadWorkspace } from "../remote-workspace.js";
 import type { AgentModelDefinition } from "./agent-sdk-types.js";
 import { skillRoots, watchSkillChanges } from "./skill-catalog-watch.js";
 import type {
@@ -445,6 +446,7 @@ interface PreparedSessionConfig {
 }
 
 interface NormalizeConfigOptions {
+  remoteExecution?: boolean;
   resolveDefaultModel?: boolean;
   env?: Record<string, string>;
   /** Defaults to interactive. A history load reads persisted state and runs nothing. */
@@ -706,6 +708,7 @@ export interface CreateAgentOptions {
 }
 
 export interface AgentManagerOptions {
+  resolveCodexRemote?: (workspaceId: string) => Promise<AgentLaunchContext["codexRemote"]>;
   resolveWorkspaceProjectId?: (workspaceId: string) => Promise<string | undefined>;
   resolveCursorSkillRoots?: (target: CursorSkillTarget) => Promise<CursorSkillRoot[]>;
   pluginLifecycle?: PluginLifecycle;
@@ -1542,6 +1545,7 @@ export class AgentManager {
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
   private voiceToolsEnabled = false;
   private readonly paseoToolPolicies = new Map<string, ProviderPaseoToolsPolicy | undefined>();
+  private readonly resolveCodexRemote: AgentManagerOptions["resolveCodexRemote"];
   private readonly resolveWorkspaceProjectId: AgentManagerOptions["resolveWorkspaceProjectId"];
   private readonly resolvePaseoToolPolicy: (
     provider: AgentProvider,
@@ -1640,6 +1644,7 @@ export class AgentManager {
     this.onAgentAttention = options?.onAgentAttention;
     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
     this.configurePaseoTools(options);
+    this.resolveCodexRemote = options.resolveCodexRemote;
     this.resolveWorkspaceProjectId = options.resolveWorkspaceProjectId;
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
@@ -2895,15 +2900,15 @@ export class AgentManager {
     );
   }
 
-  private async createAgentSession(
-    config: AgentSessionConfig,
-    resolvedAgentId: string,
-    options: CreateAgentOptions,
-    { history }: { history: "discard" | "keep" } = { history: "discard" },
-  ): Promise<ManagedAgent> {
-    this.assertAcceptingAgentRegistrations();
+  private async prepareAgentCreation(config: AgentSessionConfig, options: CreateAgentOptions) {
     config = this.withConvertedOptions(config);
-    if (this.pluginLifecycle && !config.internal) {
+    const remoteExecution = options.workspaceId
+      ? await this.resolveCodexRemote?.(options.workspaceId)
+      : undefined;
+    if (remoteExecution && config.provider !== "codex") {
+      throw new Error("Remote execution workspaces require Codex.");
+    }
+    if (this.pluginLifecycle && !config.internal && !remoteExecution) {
       const sent = exposeFeatureValuesToHook(config);
       const request = await this.pluginLifecycle.before("agent.create.before", {
         config: sent,
@@ -2923,12 +2928,25 @@ export class AgentManager {
       };
       options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
     }
+    return { config, options, remoteExecution: Boolean(remoteExecution) };
+  }
+
+  private async createAgentSession(
+    config: AgentSessionConfig,
+    resolvedAgentId: string,
+    options: CreateAgentOptions,
+    { history }: { history: "discard" | "keep" } = { history: "discard" },
+  ): Promise<ManagedAgent> {
+    this.assertAcceptingAgentRegistrations();
+    const setup = await this.prepareAgentCreation(config, options);
+    config = setup.config;
+    options = setup.options;
     config = await this.withInheritedToolPolicy(config, options.labels);
     if (history === "keep") this.discardRuntimeState(resolvedAgentId);
     else await this.deleteAgentState(resolvedAgentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
-      { env: options?.env },
+      { env: options?.env, remoteExecution: setup.remoteExecution },
     );
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
@@ -3035,6 +3053,18 @@ export class AgentManager {
     );
   }
 
+  private async assertRemoteThreadWorkspace(
+    provider: AgentProvider,
+    sessionId: string,
+    workspaceId: string | null | undefined,
+  ): Promise<void> {
+    if (!this.paseoHome || this.adapterOf(provider) !== "codex") return;
+    const owner = await readRemoteThreadWorkspace(this.paseoHome, sessionId);
+    if (owner !== null && owner !== workspaceId) {
+      throw new Error("This Codex thread requires its remote execution workspace.");
+    }
+  }
+
   private async resumeAgentSession(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
@@ -3058,6 +3088,8 @@ export class AgentManager {
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
+    const workspaceId = resolveResumeWorkspaceId({ options, record });
+    await this.assertRemoteThreadWorkspace(handle.provider, handle.sessionId, workspaceId);
     const client = this.requireClient(handle.provider);
     const { purpose, prepared } = await this.preparePersistedResume(
       client,
@@ -3071,7 +3103,6 @@ export class AgentManager {
     const entity = record ?? options;
     const { title = mergedConfig.title ?? null, labels: recordLabels = labels } = record ?? {};
     const launchEnv = record?.launchEnv;
-    const workspaceId = resolveResumeWorkspaceId({ options, record });
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
@@ -3165,17 +3196,24 @@ export class AgentManager {
     options: { workspaceId?: string } | undefined,
     resumeOptions?: AgentResumeSessionOptions,
   ): Promise<{ purpose: AgentResumePurpose; prepared: PreparedSessionConfig }> {
+    const workspaceId = resolveResumeWorkspaceId({ options, record });
+    const remoteExecution = workspaceId ? await this.resolveCodexRemote?.(workspaceId) : undefined;
     const supportsOfflineHistory = client.capabilities.supportsOfflineHistory === true;
-    const purpose =
-      supportsOfflineHistory && resumeOptions?.purpose === "history"
-        ? "history"
-        : await resolveResumePurpose(record, resumeOptions?.purpose, config.cwd);
+    let purpose: AgentResumePurpose;
+    if (supportsOfflineHistory && resumeOptions?.purpose === "history") {
+      purpose = "history";
+    } else if (remoteExecution && !record?.archivedAt && resumeOptions?.purpose !== "history") {
+      purpose = "interactive";
+    } else {
+      purpose = await resolveResumePurpose(record, resumeOptions?.purpose, config.cwd);
+    }
     await this.assertWorkspaceResumeAllowed(record, options, purpose);
     const offlineHistory = purpose === "history" && supportsOfflineHistory;
     const prepared = await this.prepareSessionConfig(config, {
       purpose,
       env: record?.launchEnv,
       resolveDefaultModel: offlineHistory ? false : undefined,
+      remoteExecution: Boolean(remoteExecution),
     });
     if (!offlineHistory)
       await this.requireProviderAvailableForSession(client.provider, {
@@ -3208,6 +3246,7 @@ export class AgentManager {
     resolvedAgentId: string,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
+    await this.assertRemoteThreadWorkspace(input.provider, input.providerHandleId, undefined);
     this.requireEnabledProvider(input.provider);
 
     const client = await this.requireAvailableClient({ provider: input.provider });
@@ -3670,6 +3709,12 @@ export class AgentManager {
     });
   }
 
+  private async requireLocalProviderSwitch(workspaceId: string | undefined): Promise<void> {
+    if (workspaceId && (await this.resolveCodexRemote?.(workspaceId))) {
+      throw new Error("Remote execution workspaces require Codex.");
+    }
+  }
+
   private async switchAgentProviderUnlocked(
     agentId: string,
     input: SwitchAgentProviderInput,
@@ -3699,6 +3744,7 @@ export class AgentManager {
       throw new AgentAlreadyOnProviderError(agentId, input.toProvider);
     }
 
+    await this.requireLocalProviderSwitch(source.workspaceId);
     this.requireEnabledProvider(input.toProvider);
     const targetClient = await this.requireAvailableClient({ provider: input.toProvider });
 
@@ -3939,7 +3985,12 @@ export class AgentManager {
     } as AgentSessionConfig;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       refreshConfig,
-      { env: existing.launchEnv },
+      {
+        env: existing.launchEnv,
+        remoteExecution: Boolean(
+          existing.workspaceId && (await this.resolveCodexRemote?.(existing.workspaceId)),
+        ),
+      },
     );
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -10075,7 +10126,10 @@ export class AgentManager {
       // Only a session that will run in the directory needs it to still be there. Reading
       // an archived agent's history runs nothing, and must survive the worktree it ran in
       // being removed when its workspace was archived.
-      if (options.purpose !== "history") {
+      if (!options.remoteExecution && options.purpose !== "history") {
+        if (this.paseoHome && isRemoteWorkspacePath(this.paseoHome, normalized.cwd)) {
+          throw new Error("Choose the remote workspace by ID to start a chat there.");
+        }
         await assertUsableWorkingDirectory(normalized.cwd);
       }
     }
@@ -10220,15 +10274,19 @@ export class AgentManager {
     const storedConfig = await this.normalizeConfig(stripLegacyInternalPaseoMcpServer(config), {
       env: options.env,
       purpose: options.purpose,
-      resolveDefaultModel: options.resolveDefaultModel,
+      resolveDefaultModel: options.remoteExecution ? false : options.resolveDefaultModel,
+      remoteExecution: options.remoteExecution,
     });
-    const paseoToolPolicy = this.agentToolsEnabled
-      ? this.resolvePaseoToolPolicy(storedConfig.provider)
-      : { enabled: false };
-    const launchConfig = this.applyDaemonAppendSystemPrompt(
-      storedConfig,
-      this.shouldExposePaseoCli(storedConfig.provider, paseoToolPolicy),
-    );
+    const paseoToolPolicy =
+      this.agentToolsEnabled && !options.remoteExecution
+        ? this.resolvePaseoToolPolicy(storedConfig.provider)
+        : { enabled: false };
+    const launchConfig = options.remoteExecution
+      ? storedConfig
+      : this.applyDaemonAppendSystemPrompt(
+          storedConfig,
+          this.shouldExposePaseoCli(storedConfig.provider, paseoToolPolicy),
+        );
     return { storedConfig, launchConfig, paseoToolPolicy };
   }
 
@@ -10336,6 +10394,23 @@ export class AgentManager {
     );
   }
 
+  private async buildRemoteLaunchContext(
+    agentId: string,
+    provider: AgentProvider,
+    opening: { workspaceId?: string | null } | undefined,
+    env: Record<string, string> | undefined,
+  ): Promise<AgentLaunchContext | undefined> {
+    const workspaceId = opening?.workspaceId;
+    if (!workspaceId) return undefined;
+    const codexRemote = await this.resolveCodexRemote?.(workspaceId);
+    if (!codexRemote) return undefined;
+    if (provider !== "codex") throw new Error("Remote execution workspaces require Codex.");
+    if (env && Object.keys(env).length) {
+      throw new Error("Custom agent environment is unavailable in remote execution workspaces.");
+    }
+    return { agentId, codexRemote };
+  }
+
   private async buildLaunchContext(
     agentId: string,
     client: AgentClient,
@@ -10355,6 +10430,13 @@ export class AgentManager {
       internal?: boolean;
     },
   ): Promise<AgentLaunchContext> {
+    const remoteContext = await this.buildRemoteLaunchContext(
+      agentId,
+      client.provider,
+      opening,
+      env,
+    );
+    if (remoteContext) return remoteContext;
     let appendSystemPrompt: string[] | undefined;
     let mcpServers: AgentSessionConfig["mcpServers"];
     let mcpServerOwners: Record<string, string> | undefined;

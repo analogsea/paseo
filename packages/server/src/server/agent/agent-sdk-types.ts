@@ -814,6 +814,8 @@ export interface AgentSessionConfig {
 }
 
 export interface AgentLaunchContext {
+  /** Daemon-resolved execution target for a remote Codex workspace. */
+  codexRemote?: import("./providers/codex/remote-environment.js").CodexRemoteLaunch;
   /** Launch-only instructions contributed by plugins. */
   appendSystemPrompt?: string[];
   /** Launch-only plugin MCP servers and their owners; never persisted. */

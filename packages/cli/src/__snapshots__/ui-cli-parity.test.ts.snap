@@ -252,7 +252,7 @@ paseo usage spend --time-zone <iana>
 paseo wait <id> --timeout <seconds> -v, --version
 paseo workspace -v, --version
 paseo workspace archive <workspace-id> --force
-paseo workspace create --background --base <ref> --branch <name> --forge <forge> --isolation <local|worktree> --mode <mode> --new-branch <name> --no-background --notifications <on|off> --path <path> --pr-number <n> --project <id> --title <title> --worktree-slug <slug>
+paseo workspace create --background --base <ref> --branch <name> --forge <forge> --isolation <local|worktree> --mode <mode> --new-branch <name> --no-background --notifications <on|off> --path <path> --pr-number <n> --project <id> --target <id> --title <title> --worktree-slug <slug>
 paseo workspace inspect <workspace-id>
 paseo workspace label
 paseo workspace label create <name> --color <color> --workspace <id>

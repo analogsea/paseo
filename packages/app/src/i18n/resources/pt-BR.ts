@@ -7,6 +7,7 @@ export const ptBR: TranslationResources = {
     empty: "Nenhum resultado",
     failed: "Falha na pesquisa: {{message}}",
   },
+  remoteExecution: en.remoteExecution,
   nativePermissions: en.nativePermissions,
   nativeBrowser: en.nativeBrowser,
   nativeNotifications: en.nativeNotifications,

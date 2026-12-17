@@ -163,7 +163,8 @@ export interface AgentRunResult {
   guidance?: string;
   workspaceId?: string;
   projectId?: string;
-  isolation?: "local" | "worktree";
+  isolation?: "local" | "worktree" | "remote";
+  execution?: WorkspaceDescriptorPayload["execution"];
   background?: boolean;
   model?: string | null;
   thinkingOptionId?: string | null;
@@ -264,18 +265,21 @@ function workspaceIsolation(
 function toRunResult(
   agent: AgentSnapshotPayload,
   statusOverride?: AgentRunResult["status"],
-  workspace?: Pick<RunWorkspace, "isolation" | "background">,
+  workspace?: Pick<RunWorkspace, "isolation" | "background" | "execution">,
 ): AgentRunResult {
   const settings = resolvedAgentLaunchSettings(agent);
   return {
     agentId: agent.id,
     status: statusOverride ?? (agent.status === "running" ? "running" : "created"),
     provider: agent.provider,
-    cwd: agent.cwd,
+    cwd: workspace?.execution?.cwd ?? agent.cwd,
+    ...(workspace?.execution ? { execution: workspace.execution } : {}),
     title: agent.title,
     workspaceId: agent.workspaceId,
     projectId: agent.projectId,
-    isolation: workspace?.isolation ?? workspaceIsolation(agent.workspaceKind),
+    isolation: workspace?.execution
+      ? "remote"
+      : (workspace?.isolation ?? workspaceIsolation(agent.workspaceKind)),
     background: workspace?.background ?? agent.workspaceBackground ?? agent.background ?? false,
     model: settings.model,
     thinkingOptionId: settings.thinkingOptionId,
@@ -688,6 +692,7 @@ function parseKeyValueFlags(
 // runs in. The CLI resolves one before creating any agent, so no run leans on
 // createAgent's legacy cwd->workspace fallback.
 interface RunWorkspace {
+  execution?: WorkspaceDescriptorPayload["execution"];
   modelValidationWarning?: string;
   modelPreflight?: Pick<CreateAgentRequestOptions, "agentId" | "modelPreflightKey">;
   background?: boolean;
@@ -706,6 +711,7 @@ export interface RunWorkspaceLookupClient {
     entries: Array<{
       id: string;
       workspaceDirectory: string;
+      execution?: WorkspaceDescriptorPayload["execution"];
       workspaceKind?: WorkspaceDescriptorPayload["workspaceKind"];
       background?: boolean;
     }>;
@@ -726,6 +732,7 @@ export async function resolveExistingRunWorkspace(
     return {
       id: workspace.id,
       cwd: workspace.workspaceDirectory,
+      execution: workspace.execution,
       ...(workspace.background === undefined ? {} : { background: workspace.background }),
       ...(workspace.workspaceKind
         ? { isolation: workspace.workspaceKind === "worktree" ? "worktree" : "local" }
@@ -762,6 +769,14 @@ async function resolveRunWorkspace(
     if (workspaceId) {
       console.error(`Using workspace ${workspaceId}`);
       const workspace = await resolveExistingRunWorkspace(client, workspaceId);
+      if (workspace.execution) {
+        if (options.cwd !== undefined) {
+          throw new Error("--cwd cannot change the execution directory of a remote workspace.");
+        }
+        console.error(
+          `Remote execution on ${workspace.execution.targetId} at ${workspace.execution.cwd} · Uses controller Codex global instructions`,
+        );
+      }
       return options.cwd !== undefined ? { ...workspace, cwd: resolve(cwd) } : workspace;
     }
   }

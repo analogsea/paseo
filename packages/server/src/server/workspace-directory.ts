@@ -957,7 +957,9 @@ export class WorkspaceDirectory {
     ]);
     return activeWorkspaceRecords(workspaces, projects)
       .filter(
-        (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
+        (workspace) =>
+          !workspace.remoteExecution &&
+          !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
       )
       .sort(compareWorkspaceObservationPriority)
       .map((workspace) => ({
@@ -1543,6 +1545,15 @@ export function projectWorkspaceDescriptorRecord(input: {
     id: workspace.workspaceId,
     ...resolveDescriptorProjectFields(workspace, resolvedProjectRecord),
     workspaceDirectory: workspace.cwd,
+    ...(workspace.remoteExecution
+      ? {
+          execution: {
+            targetId: workspace.remoteExecution.targetId,
+            cwd: workspace.remoteExecution.cwd,
+            controllerGlobalInstructions: true,
+          },
+        }
+      : {}),
     setupStatus,
     worktreeSlug,
     workspaceKind: workspace.kind,

@@ -7,6 +7,7 @@ export const zhCN: TranslationResources = {
     empty: "无结果",
     failed: "搜索失败：{{message}}",
   },
+  remoteExecution: en.remoteExecution,
   nativePermissions: en.nativePermissions,
   nativeBrowser: en.nativeBrowser,
   nativeNotifications: en.nativeNotifications,

@@ -1,3 +1,4 @@
+import { readCodexExecutionTargets } from "./remote-workspace.js";
 import { LRUCache } from "lru-cache";
 import {
   FrameTransport,
@@ -2606,6 +2607,7 @@ export class VoiceAssistantWebSocketServer {
           : {}),
         agentRequestReceipts: true,
         workspaceRequestReceipts: true,
+        codexExecutionTargets: Object.keys(readCodexExecutionTargets(this.paseoHome)).sort(),
         creationLifecycle: true,
         hubAgentRpc: true,
         // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.

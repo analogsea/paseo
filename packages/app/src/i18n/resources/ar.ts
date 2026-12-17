@@ -7,6 +7,7 @@ export const ar: TranslationResources = {
     empty: "لا توجد نتائج",
     failed: "فشل البحث: {{message}}",
   },
+  remoteExecution: en.remoteExecution,
   nativePermissions: en.nativePermissions,
   nativeBrowser: en.nativeBrowser,
   nativeNotifications: en.nativeNotifications,
