@@ -201,9 +201,14 @@ async function fixture() {
       "reachable daemon worker status",
     );
   }
-  async function configure(home: string, listen: string) {
+  async function configure(
+    home: string,
+    listen: string,
+    agents?: Parameters<typeof savePersistedConfig>[1]["agents"],
+  ) {
     savePersistedConfig(home, {
       daemon: { listen, relay: { enabled: false } },
+      agents,
       features: {
         webUi: { enabled: false },
         dictation: { enabled: false },
@@ -654,7 +659,8 @@ describe.concurrent("daemon lifecycle", () => {
     let followerClosed: Promise<unknown> | undefined;
     try {
       await f.configure(a, ownPort);
-      await f.configure(b, ownPort);
+      // Reading a stored, handle-less chat must work with its provider unavailable.
+      await f.configure(b, ownPort, { providers: { codex: { enabled: false } } });
       const agentId = "4de8b157-7614-4c38-b189-e50e57fb9498";
       const now = new Date().toISOString();
       await mkdir(path.join(b, "agents"));

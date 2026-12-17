@@ -40,14 +40,15 @@ export type AgentHistorySource =
   | { kind: "stored"; record: StoredAgentRecord };
 
 export interface LoadAgentHistoryDeps extends EnsureAgentLoadedDeps {
-  agentManager: AgentLoaderManager & Pick<AgentManager, "hasStoredHistory">;
+  agentManager: AgentLoaderManager &
+    Pick<AgentManager, "hasStoredHistory" | "openStoredEmptyHistory">;
 }
 
 /**
  * Resolves an agent for reading its history. A loaded agent is read live. A stored agent whose
  * history the timeline holds is read without resuming its provider, so it reads even when its
- * provider is no longer available. Otherwise the provider is resumed, which imports its history
- * and requires the provider.
+ * provider is no longer available. A stored agent without a provider session can start with an
+ * empty timeline. Otherwise the provider is resumed to import its history.
  */
 export async function loadAgentHistory(
   agentId: string,
@@ -60,6 +61,10 @@ export async function loadAgentHistory(
   if (!record) throw new AgentNotFoundError(agentId);
   if (await deps.agentManager.hasStoredHistory(agentId)) {
     return { kind: "stored", record };
+  }
+  if (!record.persistence && !record.internal) {
+    const dormant = await deps.agentManager.openStoredEmptyHistory(agentId);
+    if (dormant) return { kind: "stored", record: dormant };
   }
   return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
 }
