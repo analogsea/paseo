@@ -237,6 +237,67 @@ test("reopening an agent with no resumable session keeps a metadata write that o
   }
 });
 
+test("opens an empty stored timeline before the first provider session and keeps it when work starts", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-empty-history-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const client = createTestAgentClient("codex");
+  const createSession = vi.spyOn(client, "createSession");
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const deps = { agentManager: manager, agentStorage: storage, logger };
+  const agentId = "00000000-0000-4000-8000-000000000603";
+  const now = new Date().toISOString();
+
+  try {
+    await storage.upsert({
+      id: agentId,
+      provider: "codex",
+      cwd: root,
+      createdAt: now,
+      updatedAt: now,
+      lastStatus: "closed",
+      labels: {},
+      persistence: null,
+    });
+    storage.beginDelete(agentId);
+    await expect(loadAgentHistory(agentId, deps)).rejects.toBeInstanceOf(AgentNotFoundError);
+    expect(await manager.hasStoredHistory(agentId)).toBe(false);
+    storage.abandonDelete(agentId);
+
+    const readers = await Promise.all([
+      loadAgentHistory(agentId, { ...deps, validProviders: [] }),
+      loadAgentHistory(agentId, deps),
+    ]);
+    for (const reader of readers) expect(reader).toMatchObject({ kind: "stored" });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(manager.getAgent(agentId)).toBeNull();
+    const before = await manager.fetchTimeline(agentId, { direction: "tail", limit: 1 });
+    expect(before.epoch).not.toBe("");
+    expect(before.window).toEqual({ minSeq: 0, maxSeq: 0, nextSeq: 1 });
+    expect(before.rows).toEqual([]);
+
+    await ensureAgentLoaded(agentId, deps);
+    expect(createSession).toHaveBeenCalledOnce();
+    await manager.runAgent(agentId, "first prompt");
+    const after = await manager.fetchTimeline(agentId, {
+      direction: "after",
+      cursor: { epoch: before.epoch, seq: 0 },
+      limit: 20,
+    });
+    expect(after.epoch).toBe(before.epoch);
+    expect(after.gap).toBe(false);
+    expect(after.rows[0]).toMatchObject({
+      seqStart: 1,
+      item: { type: "assistant_message", text: "Hello world" },
+    });
+  } finally {
+    await manager.closeAgent(agentId);
+    await manager.flush();
+    await storage.flush();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("reads stored history without starting or requiring the provider, and imports history that is not stored", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-history-"));
   const logger = createTestLogger();

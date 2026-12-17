@@ -4156,6 +4156,21 @@ export class AgentManager {
     return (await this.timeline.describe({ agentId })) !== null;
   }
 
+  /** Gives a stored agent with no provider handle a timeline without opening a runtime. */
+  async openStoredEmptyHistory(agentId: string): Promise<StoredAgentRecord | null> {
+    const id = validateAgentId(agentId, "openStoredEmptyHistory");
+    return this.runLifecycleMutation(id, async () => {
+      const registry = this.requireRegistry();
+      const record = await registry.get(id);
+      if (!record || registry.isDeleting(id)) throw new AgentNotFoundError(id);
+      // A concurrent first open or provider switch may have acquired a handle.
+      if (record.persistence || record.internal) return null;
+      // Queue the timeline operation before yielding so a later delete removes it.
+      await this.timeline.open({ agentId: id });
+      return record;
+    });
+  }
+
   /** Validates a reload's launch before it closes the running session. */
   private resolveReloadLaunchConfig(
     existing: ActiveManagedAgent,

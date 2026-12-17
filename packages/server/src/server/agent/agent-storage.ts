@@ -521,6 +521,10 @@ export class AgentStorage {
     this.deleting.add(agentId);
   }
 
+  isDeleting(agentId: string): boolean {
+    return this.deleting.has(agentId);
+  }
+
   /** Ends a delete that did not happen; the agent's record takes writes again. */
   abandonDelete(agentId: string): void {
     this.deleting.delete(agentId);
