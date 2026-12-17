@@ -7,6 +7,7 @@ export const ko: TranslationResources = {
     empty: "결과 없음",
     failed: "검색 실패: {{message}}",
   },
+  remoteExecution: en.remoteExecution,
   nativePermissions: en.nativePermissions,
   nativeBrowser: en.nativeBrowser,
   nativeNotifications: en.nativeNotifications,

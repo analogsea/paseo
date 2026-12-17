@@ -1191,7 +1191,9 @@ function WorkspaceScreenContent({
   const workspaceDirectory = workspaceDescriptor?.workspaceDirectory || null;
   const isMissingWorkspaceDirectory = Boolean(workspaceDescriptor) && !workspaceDirectory;
   const [isImportSheetVisible, setIsImportSheetVisible] = useState(false);
-  const canOpenImportSheet = [client, isConnected, workspaceDirectory].every(Boolean);
+  const remoteExecution = workspaceDescriptor?.execution;
+  const localWorkspaceDirectory = workspaceLocalDirectory(workspaceDescriptor, workspaceDirectory);
+  const canOpenImportSheet = [client, isConnected, localWorkspaceDirectory].every(Boolean);
   const openImportSheet = useCallback(() => {
     setIsImportSheetVisible(true);
   }, []);
@@ -1329,7 +1331,7 @@ function WorkspaceScreenContent({
     isRouteFocused,
     normalizedServerId,
     normalizedWorkspaceId,
-    workspaceDirectory,
+    workspaceDirectory: localWorkspaceDirectory,
     workspaceScripts,
     hasHydratedWorkspaces,
     isMissingWorkspaceDirectory,
@@ -1353,7 +1355,7 @@ function WorkspaceScreenContent({
     isRouteFocused,
     normalizedServerId,
     normalizedWorkspaceId,
-    workspaceDirectory,
+    workspaceDirectory: localWorkspaceDirectory,
   });
   const hasHydratedAgents = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.hasHydratedAgents ?? false,
@@ -1903,7 +1905,7 @@ function WorkspaceScreenContent({
 
   const handleCreateBrowserTab = useCallback(
     (input?: { paneId?: string }) => {
-      if (!persistenceKey || !getIsElectron()) {
+      if (remoteExecution || !persistenceKey || !getIsElectron()) {
         return;
       }
       const { browserId } = createWorkspaceBrowser();
@@ -1913,7 +1915,7 @@ function WorkspaceScreenContent({
         paneLocalPlacement(input?.paneId),
       );
     },
-    [openWorkspaceTabFocused, persistenceKey],
+    [openWorkspaceTabFocused, persistenceKey, remoteExecution],
   );
 
   const handleCreateNewTab = useCallback(
@@ -1929,6 +1931,10 @@ function WorkspaceScreenContent({
   const launchWorkspaceTab = useCallback(
     (selection: NewTabSelection, destination: WorkspaceTabLaunchDestination) => {
       if (!persistenceKey) {
+        return;
+      }
+      if (remoteExecution && selection.kind !== "agent") {
+        toast.error(t("remoteExecution.unavailable"));
         return;
       }
       const openTarget = (target: WorkspaceTab["target"]) => {
@@ -1959,11 +1965,23 @@ function WorkspaceScreenContent({
       const { browserId } = createWorkspaceBrowser();
       openTarget({ kind: "browser", browserId });
     },
-    [createTerminal, createWorkspaceTab, persistenceKey, replaceWorkspaceTabTarget],
+    [
+      createTerminal,
+      createWorkspaceTab,
+      persistenceKey,
+      remoteExecution,
+      replaceWorkspaceTabTarget,
+      t,
+      toast,
+    ],
   );
 
   const handleOpenUrlInBrowserTab = useCallback(
     (url: string, request?: { sourceBrowserId?: string }) => {
+      if (remoteExecution) {
+        toast.error(t("remoteExecution.unavailable"));
+        return;
+      }
       if (!persistenceKey || !getIsElectron()) {
         return;
       }
@@ -1981,7 +1999,7 @@ function WorkspaceScreenContent({
         FOCUSED_PANE_PLACEMENT,
       );
     },
-    [openWorkspaceTabFocused, persistenceKey],
+    [openWorkspaceTabFocused, persistenceKey, remoteExecution, t, toast],
   );
 
   useDesktopBrowserNewTabRequests({
@@ -3051,6 +3069,7 @@ function WorkspaceScreenContent({
   const showCreateBrowserTab = getIsElectron();
   const newTabLauncher = useMemo<NewTabLauncher>(
     () => ({
+      remoteExecution: Boolean(remoteExecution),
       showChanges: isGitCheckout,
       showPullRequest: hasPullRequest,
       showBrowser: showCreateBrowserTab,
@@ -3062,6 +3081,7 @@ function WorkspaceScreenContent({
       hasPullRequest,
       isGitCheckout,
       launchWorkspaceTab,
+      remoteExecution,
       showCreateBrowserTab,
     ],
   );
@@ -3470,6 +3490,7 @@ function WorkspaceScreenContent({
       floating={centerColumnChromeState.floating}
       headerHeight={centerChrome.headerHeight}
       sheets={compactSheets}
+      execution={remoteExecution}
     >
       {workspaceBody}
     </WorkspaceCenterColumn>
@@ -3588,6 +3609,10 @@ function WorkspaceScreenContent({
   }, [markdownPathOpener, isRouteFocused, activeTabId]);
   const openMarkdownPath = useStableEvent(
     (target: InlinePathTarget, disposition: OpenFileDisposition) => {
+      if (remoteExecution) {
+        toast.error(t("remoteExecution.unavailable"));
+        return;
+      }
       if (isRouteFocused) void markdownPathOpener.open(target, disposition);
     },
   );
@@ -3749,6 +3774,10 @@ function WorkspaceMarkdownLinks({
       </ForgeShorthandProvider>
     </AssistantFileLinkResolverProvider>
   );
+}
+
+function workspaceLocalDirectory(workspace: WorkspaceDescriptor | null, directory: string | null) {
+  return workspace?.execution ? null : directory;
 }
 
 const styles = StyleSheet.create((theme) => ({

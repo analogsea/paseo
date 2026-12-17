@@ -31,6 +31,7 @@ Read the entries relevant to your task before non-trivial work. Fork notes live 
 - [upstream/file-icons.md](upstream/file-icons.md): Material icon theme integration for the file explorer
 - [upstream/providers.md](upstream/providers.md): Adding a new agent provider end-to-end
 - [upstream/forge-providers.md](upstream/forge-providers.md): Adding a git forge: registry/manifest, drop-in checklist, self-host/GHES, the two facts tiers
+- [Codex remote workspaces](codex-remote-workspaces.md): Run Codex tools on a daemon-approved native executor
 - [upstream/custom-providers.md](upstream/custom-providers.md): Custom provider config: Z.AI, Alibaba/Qwen, ACP agents, profiles, custom binaries
 - [upstream/plugins.md](upstream/plugins.md): Local plugin manifest, directory source config, RPCs, native surfaces, and attachment sources
 - [upstream/i18n.md](upstream/i18n.md): App UI translations, supported locales and translation keys

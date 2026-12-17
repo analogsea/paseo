@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { FormTextInput } from "@/components/ui/form-field";
 import type { DraftCommandTarget } from "@/agent-commands";
 import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
@@ -52,7 +54,11 @@ import {
   navigateToWorkspace,
   useLastWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import { normalizeWorkspaceDescriptor, type WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  normalizeWorkspaceDescriptor,
+  useSessionStore,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { buildNewWorkspaceDraftKey, generateDraftId } from "@/stores/draft-keys";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
@@ -1679,7 +1685,6 @@ export function NewWorkspaceScreen({
   });
 
   const importSession = useImportSession({ serverId: selectedServerId, newWorkspace: true });
-
   const isComposerFullscreen = composerEditing.isFullscreen(isTerminalLaunch);
   const commandDraft = useMemo(
     () => scopeNewWorkspaceCommands(composerState?.commandDraft, effectiveIsolation === "worktree"),
@@ -1753,19 +1758,189 @@ export function NewWorkspaceScreen({
       error={errorMessage}
     />
   );
+  const remoteWorkspace = useRemoteWorkspaceForm({
+    selectedServerId,
+    creationKey: creationIdentity.draftId,
+    withConnectedClient,
+    mergeWorkspaces,
+    isPending,
+    isComposerFullscreen,
+  });
   return (
     <FileDropZone style={styles.container}>
       <NewWorkspaceLayout
         isCompact={isCompact}
-        fullscreen={isComposerFullscreen}
+        fullscreen={!remoteWorkspace.form && isComposerFullscreen}
         title={t("newWorkspace.title")}
-        formStack={formStack}
+        formStack={
+          remoteWorkspace.form ? null : (
+            <>
+              {formStack}
+              {remoteWorkspace.entry}
+            </>
+          )
+        }
         onImportSession={importSession.open}
       >
-        {composer}
+        {remoteWorkspace.form ?? composer}
       </NewWorkspaceLayout>
       {importSession.sheet}
     </FileDropZone>
+  );
+}
+
+function useRemoteWorkspaceForm({
+  selectedServerId,
+  creationKey,
+  withConnectedClient,
+  mergeWorkspaces,
+  isPending,
+  isComposerFullscreen,
+}: {
+  selectedServerId: string;
+  creationKey: string;
+  withConnectedClient: () => DaemonClient;
+  mergeWorkspaces: (serverId: string, workspaces: Iterable<WorkspaceDescriptor>) => void;
+  isPending: boolean;
+  isComposerFullscreen: boolean;
+}) {
+  const { t } = useTranslation();
+  const executionTargets = useSessionStore(
+    (state) => state.sessions[selectedServerId]?.serverInfo?.features?.codexExecutionTargets,
+  );
+  const [remoteHost, setRemoteHost] = useState<string | null>(null);
+  const remoteFormOpen = remoteHost !== null && remoteHost === selectedServerId;
+  const [executionTarget, setExecutionTarget] = useState<string | null>(null);
+  const [remoteCwd, setRemoteCwd] = useState("");
+  const [remotePending, setRemotePending] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+
+  const createRemoteWorkspace = useCallback(async () => {
+    if (remotePending || !executionTarget || !executionTargets?.includes(executionTarget)) return;
+    const cwd = remoteCwd.trim();
+    setRemotePending(true);
+    setRemoteError(null);
+    try {
+      const source = { kind: "remote" as const, targetId: executionTarget, cwd };
+      const result = await withConnectedClient().createWorkspace({
+        source,
+        idempotencyKey: draftCreationKey(creationKey, source),
+      });
+      if (
+        !result.workspace ||
+        result.workspace.execution?.targetId !== executionTarget ||
+        result.workspace.execution.cwd !== cwd
+      ) {
+        throw new Error(result.error ?? t("newWorkspace.errors.createWorktreeFailed"));
+      }
+      mergeWorkspaces(selectedServerId, [normalizeWorkspaceDescriptor(result.workspace)]);
+      navigateToWorkspace({ serverId: selectedServerId, workspaceId: result.workspace.id });
+    } catch (error) {
+      setRemoteError(toErrorMessage(error));
+    } finally {
+      setRemotePending(false);
+    }
+  }, [
+    creationKey,
+    executionTarget,
+    executionTargets,
+    mergeWorkspaces,
+    remoteCwd,
+    remotePending,
+    selectedServerId,
+    t,
+    withConnectedClient,
+  ]);
+
+  const submit = useCallback(() => {
+    void createRemoteWorkspace();
+  }, [createRemoteWorkspace]);
+  const close = useCallback(() => {
+    setRemoteHost(null);
+  }, []);
+  const open = useCallback(() => {
+    setRemoteHost(selectedServerId);
+    setExecutionTarget(executionTargets?.length === 1 ? (executionTargets[0] ?? null) : null);
+    setRemoteError(null);
+  }, [selectedServerId, executionTargets]);
+  const remoteForm = remoteFormOpen ? (
+    <View style={styles.remoteForm} testID="remote-workspace-form">
+      <Text style={styles.remoteText}>{t("remoteExecution.target")}</Text>
+      <View style={styles.remoteTargets}>
+        {(executionTargets ?? []).map((target) => (
+          <RemoteTargetButton
+            key={target}
+            target={target}
+            pending={remotePending}
+            selected={target === executionTarget}
+            onSelect={setExecutionTarget}
+          />
+        ))}
+      </View>
+      <FormTextInput
+        initialValue={remoteCwd}
+        onChangeText={setRemoteCwd}
+        accessibilityLabel={t("remoteExecution.path")}
+        placeholder={t("remoteExecution.path")}
+        autoCapitalize="none"
+        autoCorrect={false}
+        editable={!remotePending}
+        monospace
+      />
+      <Text style={styles.remoteText}>{t("remoteExecution.globalInstructions")}</Text>
+      {remoteError ? (
+        <Text accessibilityRole="alert" style={styles.remoteText}>
+          {remoteError}
+        </Text>
+      ) : null}
+      <Button
+        variant="default"
+        disabled={
+          !remoteCwd.trim() || !executionTarget || !executionTargets?.includes(executionTarget)
+        }
+        loading={remotePending}
+        onPress={submit}
+      >
+        {t("remoteExecution.create")}
+      </Button>
+      <Button variant="ghost" disabled={remotePending} onPress={close}>
+        {t("remoteExecution.back")}
+      </Button>
+    </View>
+  ) : null;
+  const entry =
+    executionTargets?.length && !isComposerFullscreen ? (
+      <Button variant="ghost" disabled={isPending} onPress={open}>
+        {t("remoteExecution.choose")}
+      </Button>
+    ) : null;
+  return { form: remoteForm, entry };
+}
+
+const REMOTE_TARGET_SELECTED = { selected: true };
+const REMOTE_TARGET_UNSELECTED = { selected: false };
+
+function RemoteTargetButton({
+  target,
+  pending,
+  selected,
+  onSelect,
+}: {
+  target: string;
+  pending: boolean;
+  selected: boolean;
+  onSelect: (target: string) => void;
+}) {
+  const select = useCallback(() => onSelect(target), [onSelect, target]);
+  return (
+    <Button
+      disabled={pending}
+      accessibilityState={selected ? REMOTE_TARGET_SELECTED : REMOTE_TARGET_UNSELECTED}
+      variant={selected ? "default" : "outline"}
+      onPress={select}
+    >
+      {target}
+    </Button>
   );
 }
 
@@ -1906,6 +2081,19 @@ function NewWorkspaceLayout({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  remoteForm: {
+    gap: theme.spacing[3],
+    paddingHorizontal: theme.spacing[4],
+  },
+  remoteTargets: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+  },
+  remoteText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+  },
   container: {
     flex: 1,
     backgroundColor: theme.colors.surface0,

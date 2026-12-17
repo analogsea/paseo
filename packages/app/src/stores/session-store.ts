@@ -123,6 +123,7 @@ export interface Agent {
 export type AgentOverlay = (agent: Agent) => Agent;
 
 export interface WorkspaceDescriptor {
+  execution?: WorkspaceDescriptorPayload["execution"];
   parentWorkspaceId?: string;
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
@@ -178,6 +179,7 @@ export function normalizeWorkspaceDescriptor(
     projectCustomName: payload.projectCustomName ?? null,
     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
     projectRootPath: payload.projectRootPath,
+    execution: payload.execution,
     // Canonicalize the workspace directory once, at the store boundary, so every
     // consumer can read workspace.workspaceDirectory directly. Empty means "no
     // usable directory" (older daemons may omit it; the wire field is optional).

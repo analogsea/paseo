@@ -84,6 +84,7 @@ function createSlowRequestHarness(options?: {
     })),
   };
   const daemonConfigStore = {
+    listCodexExecutionTargetIds: () => [],
     onApply: vi.fn(() => () => {}),
     onChange: vi.fn(() => () => {}),
   };

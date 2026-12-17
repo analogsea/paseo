@@ -1,6 +1,8 @@
+import { isRemoteControllerDirectory } from "../../remote-workspace.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
+import { CodexRemoteEnvironment } from "./codex/remote-environment.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
 import {
   type CodexPromptInput,
@@ -367,6 +369,7 @@ interface CodexAppServerProcessPort {
 }
 
 interface CodexAppServerAgentDeps {
+  remote?: NonNullable<AgentLaunchContext["codexRemote"]>;
   appServerProcess?: CodexAppServerProcessPort;
   readBundledModelSlugs?: (signal: AbortSignal) => Promise<string[]>;
   environment?: Record<string, string>;
@@ -2254,9 +2257,11 @@ function codexImageOutputFromResult(result: unknown): ProviderImageOutput | null
 async function mapCodexThreadImageItem(
   normalizedType: string,
   normalizedItem: Record<string, unknown>,
+  remote: boolean,
 ): Promise<AgentTimelineItem | null> {
   const itemId = firstStringField(normalizedItem, ["id"]);
   if (normalizedType === "imageView") {
+    if (remote) return null;
     return await renderProviderImageOutputAsAssistantMarkdown(
       {
         path: firstStringField(normalizedItem, ["path"]),
@@ -2278,8 +2283,8 @@ async function mapCodexThreadImageItem(
   const result = codexImageOutputFromResult(normalizedItem.result);
   return await renderProviderImageOutputAsAssistantMarkdown(
     {
-      path: savedPath ?? result?.path ?? null,
-      url: result?.url ?? null,
+      path: remote ? null : (savedPath ?? result?.path ?? null),
+      url: remote ? null : (result?.url ?? null),
       data: result?.data ?? null,
       mimeType: result?.mimeType ?? null,
     },
@@ -2302,6 +2307,7 @@ export async function threadItemToTimeline(
   item: unknown,
   options?: {
     includeUserMessage?: boolean;
+    remote?: boolean;
     cwd?: string | null;
     /** Codex has not finished the item. Only items without their own status read it. */
     inFlight?: boolean;
@@ -2320,7 +2326,7 @@ export async function threadItemToTimeline(
       : itemRecord;
 
   if (normalizedType === "imageView" || normalizedType === "imageGeneration") {
-    return await mapCodexThreadImageItem(normalizedType, normalizedItem);
+    return await mapCodexThreadImageItem(normalizedType, normalizedItem, options?.remote === true);
   }
   if (normalizedType && CODEX_TOOL_THREAD_ITEM_TYPES.has(normalizedType)) {
     return mapCodexToolCallFromThreadItem(normalizedItem, { cwd });
@@ -2348,7 +2354,11 @@ export async function threadItemToTimeline(
   }
 }
 
-async function mcpToolResultImagesToTimeline(item: unknown): Promise<AgentTimelineItem[]> {
+async function mcpToolResultImagesToTimeline(
+  item: unknown,
+  remote?: CodexRemoteEnvironment,
+): Promise<AgentTimelineItem[]> {
+  if (remote) return [];
   const itemRecord = toObjectRecord(item);
   if (!itemRecord) {
     return [];
@@ -2378,6 +2388,7 @@ async function threadItemToTimelineEntries(
   item: unknown,
   options: {
     inFlight?: boolean;
+    remote?: boolean;
     cwd: string | null;
     skillTexts: CodexSkillTextSource;
     turnId: string | undefined;
@@ -2387,6 +2398,7 @@ async function threadItemToTimelineEntries(
   if (!timelineItem) {
     return [];
   }
+  if (options.remote) return [timelineItem];
   if (timelineItem.type === "user_message") {
     return [
       timelineItem,
@@ -2460,6 +2472,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   threadId: string;
   cwd: string | null;
   readLatestTurn?: boolean;
+  remote?: boolean;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2495,6 +2508,7 @@ async function loadCodexThreadHistoryTimeline(params: {
 async function projectCodexThreadHistory(
   params: {
     rows: Iterable<CodexHistoryRow> | AsyncIterable<CodexHistoryRow>;
+    remote?: boolean;
     cwd: string | null;
     client: CodexAppServerClientLike;
     threadId: string;
@@ -2533,6 +2547,7 @@ async function projectCodexThreadHistory(
       }
     }
     for (const timelineItem of await threadItemToTimelineEntries(item, {
+      remote: params.remote,
       cwd: params.cwd,
       inFlight: row.inFlight,
       skillTexts,
@@ -4054,6 +4069,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
+  private readonly remote: CodexRemoteEnvironment | undefined;
+
   constructor(
     config: AgentSessionConfig,
     private readonly resumeHandle: { sessionId: string; metadata?: Record<string, unknown> } | null,
@@ -4083,6 +4100,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.providerOptions =
       validateProviderOptions("codex", CodexProviderOptionsSchema, config.providerOptions) ?? {};
     this.config = config;
+    this.remote = CodexRemoteEnvironment.forLaunch(deps.remote);
     this.instructionSnapshot = new CodexInstructionSnapshot(
       composeAgentSystemPrompt(config),
       resumeHandle?.metadata?.paseoInstructionReceipt,
@@ -4219,6 +4237,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     try {
       const userAgent = toObjectRecord(initialized)?.userAgent;
+      await this.registerRemoteEnvironment(client, userAgent);
       this.threadRollbackAvailable = codexServerHasThreadRollback(userAgent);
       this.supportsUnadvertisedFlex =
         typeof userAgent === "string" &&
@@ -4279,8 +4298,35 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  private async registerRemoteEnvironment(client: CodexAppServerClient, userAgent: unknown) {
+    if (this.remote) {
+      if (typeof userAgent !== "string" || !codexVersionAtLeast(userAgent, [0, 178, 0])) {
+        throw new Error("Remote execution requires Codex 0.178.0 or newer.");
+      }
+      await this.remote.register(client, this.startupAbort.signal);
+    }
+  }
+
+  private async validateRemoteControllerConfig(client: CodexAppServerClientLike): Promise<void> {
+    const response = toObjectRecord(await client.request("config/read", { cwd: this.config.cwd }));
+    const config = toObjectRecord(response?.config);
+    if (!config) throw new Error("Could not verify Codex controller configuration.");
+    const shellPolicy = toObjectRecord(config.shell_environment_policy);
+    if (Object.keys(toObjectRecord(shellPolicy?.set) ?? {}).length > 0) {
+      // Codex forwards literal controller shell overrides to the remote process.
+      throw new Error(
+        "Controller shell_environment_policy.set is unavailable for remote execution.",
+      );
+    }
+    const servers = Object.values(toObjectRecord(config.mcp_servers) ?? {});
+    if (servers.some((server) => toObjectRecord(server)?.enabled !== false)) {
+      throw new Error("Controller MCP servers are unsupported for remote execution.");
+    }
+  }
+
   private async loadResolvedConfig(): Promise<void> {
     if (!this.client) return;
+    if (this.remote) await this.validateRemoteControllerConfig(this.client);
     try {
       const response = toObjectRecord(
         await this.client.request("config/read", { cwd: this.config.cwd ?? null }),
@@ -4430,6 +4476,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async loadSkills(): Promise<void> {
+    if (this.remote) return;
     if (!this.client) return;
     try {
       const response = toObjectRecord(
@@ -4740,6 +4787,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
       client,
       threadId,
+      remote: Boolean(this.remote),
       cwd: this.config.cwd ?? null,
     });
     this.subAgentCallsByCallId.clear();
@@ -4812,6 +4860,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         const childHistory = await loadCodexThreadHistoryTimeline({
           client,
           threadId: next.route.childThreadId,
+          remote: Boolean(this.remote),
           cwd: this.config.cwd ?? null,
           readLatestTurn:
             next.route.legacyCollaboration && !isTerminalSubAgentStatus(toolCall.status),
@@ -4864,6 +4913,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       threadId: this.currentThreadId,
       cwd: this.config.cwd ?? null,
       excludeTurns: true,
+      ...(this.remote ? { environments: this.remote.selection } : {}),
     };
     const developerInstructions = this.threadDeveloperInstructions();
     if (developerInstructions) {
@@ -4877,25 +4927,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const loaded = toObjectRecord(await this.client.request("thread/loaded/list", {}));
       const ids = Array.isArray(loaded?.data) ? loaded.data : [];
       if (!ids.includes(this.currentThreadId)) {
-        const customConfig = this.deps.customCodexConfig;
-        if (customConfig && codexConfig) {
-          const metadata = toObjectRecord(
-            await this.client.request("thread/read", {
-              threadId: this.currentThreadId,
-              includeTurns: false,
-            }),
-          );
-          const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
-          // Use the thread's provider when it belongs to this custom provider.
-          // Keep the explicit selection for other threads so Codex can reject a mismatch.
-          const provider =
-            typeof savedProvider === "string" &&
-            Object.hasOwn(customConfig.model_providers, savedProvider)
-              ? savedProvider
-              : customConfig.model_provider;
-          params.modelProvider = provider;
-          codexConfig.model_provider = provider;
-        }
+        await this.selectResumedModelProvider(this.client, params, codexConfig);
         const response = await this.client.request("thread/resume", params);
         this.rememberResolvedSandboxPolicy(response);
         this.rememberRestoredCollaborationMode(response);
@@ -4922,11 +4954,38 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
       }
     }
+    await this.remote?.restoreThread(this.client, this.currentThreadId);
     await this.instructionSnapshot.apply(
       this.currentThreadId,
       this.client.request.bind(this.client),
       this.supportsInstructionSnapshots,
     );
+  }
+
+  private async selectResumedModelProvider(
+    client: CodexAppServerClient,
+    params: Record<string, unknown>,
+    codexConfig: Record<string, unknown> | null,
+  ) {
+    const customConfig = this.deps.customCodexConfig;
+    if (customConfig && codexConfig) {
+      const metadata = toObjectRecord(
+        await client.request("thread/read", {
+          threadId: this.currentThreadId,
+          includeTurns: false,
+        }),
+      );
+      const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
+      // Use the thread's provider when it belongs to this custom provider.
+      // Keep the explicit selection for other threads so Codex can reject a mismatch.
+      const provider =
+        typeof savedProvider === "string" &&
+        Object.hasOwn(customConfig.model_providers, savedProvider)
+          ? savedProvider
+          : customConfig.model_provider;
+      params.modelProvider = provider;
+      codexConfig.model_provider = provider;
+    }
   }
 
   private rememberRestoredCollaborationMode(response: unknown): void {
@@ -5242,17 +5301,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error("Codex client not initialized");
       }
 
-      const isLiteralFollowUp =
-        typeof prompt === "string" && prompt === this.pendingLiteralFollowUpPrompt;
-      this.pendingLiteralFollowUpPrompt = null;
-
-      let effectivePrompt: CodexPromptInput = prompt;
-      if (!isLiteralFollowUp) {
-        const slashCommand = await this.resolveSlashCommandInvocation(prompt);
-        effectivePrompt = slashCommand
-          ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
-          : (await this.resolveMentionedSkills(prompt)).prompt;
-      }
+      const effectivePrompt = await this.resolveEffectivePrompt(prompt);
 
       if (this.currentThreadId) {
         await this.ensureThreadLoaded();
@@ -5297,6 +5346,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         );
         if (program) turnStart.params.cyberAccessProgram = program;
       }
+      await this.verifyRemoteTurn(this.client, turnStart.params);
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
@@ -5323,6 +5373,29 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       pendingStart.resolve();
     }
+  }
+
+  private async resolveEffectivePrompt(prompt: AgentPromptInput): Promise<CodexPromptInput> {
+    const isLiteralFollowUp =
+      typeof prompt === "string" && prompt === this.pendingLiteralFollowUpPrompt;
+    this.pendingLiteralFollowUpPrompt = null;
+
+    let effectivePrompt: CodexPromptInput = prompt;
+    if (!isLiteralFollowUp && !this.remote) {
+      const slashCommand = await this.resolveSlashCommandInvocation(prompt);
+      effectivePrompt = slashCommand
+        ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
+        : (await this.resolveMentionedSkills(prompt)).prompt;
+    }
+
+    return effectivePrompt;
+  }
+
+  private async verifyRemoteTurn(client: CodexAppServerClient, params: Record<string, unknown>) {
+    if (!this.remote || !this.currentThreadId) return;
+    await this.validateRemoteControllerConfig(client);
+    await this.remote.verifyThread(client, this.currentThreadId);
+    params.environments = this.remote.selection;
   }
 
   private recordAcceptedTurnResponse(foregroundTurnId: string, response: unknown): void {
@@ -5432,6 +5505,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     const admission = await this.resolveSteerAdmission(options.expectedTurnId);
     if (!admission || !(await this.canSteerPrompt(prompt, admission))) {
       return { status: "unavailable" };
+    }
+    if (this.remote) {
+      await this.validateRemoteControllerConfig(admission.client);
+      await this.remote.verifyThread(admission.client, admission.threadId);
     }
     return this.submitTurnSteer(prompt, options, admission);
   }
@@ -5947,6 +6024,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       metadata: {
         provider: CODEX_PROVIDER,
         cwd: this.config.cwd,
+        ...(this.remote ? { paseoRemoteExecution: true } : {}),
         title: this.config.title ?? null,
         threadId,
         modeId: this.config.modeId,
@@ -5970,6 +6048,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindResult> {
+    if (this.remote) throw new Error("Rewind is unavailable for remote Codex workspaces.");
     let threadBefore: string | null;
     let client: CodexAppServerClient;
     try {
@@ -6488,6 +6567,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
+    if (this.remote) return [];
     const prompts = await listCodexCustomPrompts(this.codexHome);
     if (this.connectionState === "disconnected") {
       await this.connect();
@@ -6528,7 +6608,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   tryHandleOutOfBand(
     prompt: AgentPromptInput,
   ): { run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void> } | null {
-    if (typeof prompt !== "string") return null;
+    if (this.remote || typeof prompt !== "string") return null;
     const parsed = this.parseSlashCommandInput(prompt);
     if (!parsed) return null;
 
@@ -6734,6 +6814,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.currentMode = "auto-review";
       this.cachedRuntimeInfo = null;
     }
+    await this.remote?.verifyThread(this.client, threadId);
+    await this.remote?.recordThread(threadId);
     this.currentThreadId = threadId;
     this.instructionSnapshot.recordNewThread(threadId);
   }
@@ -6752,6 +6834,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const params: Record<string, unknown> = {
       model,
       cwd: this.config.cwd ?? null,
+      ...(this.remote ? { environments: this.remote.selection } : {}),
       ...(approvalPolicy && this.providerOptions.approval_policy === undefined
         ? { approvalPolicy }
         : {}),
@@ -8272,13 +8355,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     const foregroundTurnId = this.activeForegroundTurnId;
     const timelineItem = await threadItemToTimeline(parsed.item, {
+      remote: Boolean(this.remote),
       includeUserMessage: false,
       cwd: this.config.cwd ?? null,
     });
     if (!timelineItem) {
       return;
     }
-    const imageItems = await mcpToolResultImagesToTimeline(parsed.item);
+    const imageItems = await mcpToolResultImagesToTimeline(parsed.item, this.remote);
     if (!this.ownsNotificationTurn(foregroundTurnId)) return;
     const registeredChildThreadIds =
       timelineItem.type === "tool_call"
@@ -8463,6 +8547,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
     const timelineItem = await threadItemToTimeline(parsed.item, {
+      remote: Boolean(this.remote),
       includeUserMessage: false,
       cwd: this.config.cwd ?? null,
       inFlight: true,
@@ -8513,6 +8598,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   ): Promise<void> {
     const itemId = parsed.item.id;
     const timelineItem = await threadItemToTimeline(parsed.item, {
+      remote: Boolean(this.remote),
       includeUserMessage: true,
       cwd: this.config.cwd ?? null,
     });
@@ -8534,7 +8620,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.emitProviderSubagentTimeline(parsed.threadId, timelineItem);
       }
       this.emitSubAgentActivityUpdate(childSubAgentCallId, "running");
-      if (parsed.threadId) {
+      if (parsed.threadId && !this.remote) {
         // History replays a child's skill cards too, so live shows them in the same place.
         for (const skillCall of await userMessageSkillCalls(
           parsed.item,
@@ -8552,6 +8638,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const item = clientMessageId ? { ...timelineItem, clientMessageId } : timelineItem;
     this.activeClientMessageId = null;
     this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item });
+    if (this.remote) return;
     for (const skillCall of await userMessageSkillCalls(parsed.item, liveCodexSkillTextSource)) {
       this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: skillCall });
     }
@@ -9165,12 +9252,45 @@ export class CodexAppServerAgentClient implements AgentClient {
     environment: Record<string, string>;
     cwd?: string;
     goalsEnabled?: boolean;
+    remote?: AgentLaunchContext["codexRemote"];
     agentId?: string;
     wrap?: AgentLaunchContext["wrap"];
   }): Promise<() => ChildProcessWithoutNullStreams> {
     const processPort = this.deps.appServerProcess ?? defaultCodexAppServerProcess;
     const launchPrefix = await processPort.resolvePrefix({ runtimeSettings: this.runtimeSettings });
     const args = [...launchPrefix.args, "app-server"];
+    if (options.remote) {
+      const environmentsPath = path.join(
+        resolveCodexHomeDir(options.environment),
+        "environments.toml",
+      );
+      try {
+        await fs.lstat(environmentsPath);
+        throw new Error("Remote workspaces require Codex without an environments.toml override.");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      for (const feature of [
+        "goals",
+        "codex_hooks",
+        "plugins",
+        "apps",
+        "multi_agent",
+        "multi_agent_v2",
+      ]) {
+        args.push("--disable", feature);
+      }
+      args.push(
+        "--enable",
+        "skip_host_skill_discovery",
+        "--enable",
+        "executor_capability_discovery_v2",
+        "-c",
+        "skills.bundled.enabled=false",
+        "-c",
+        "cloud.skills.enabled=false",
+      );
+    }
     if (options.goalsEnabled) {
       args.push("--enable", "goals");
     }
@@ -9194,7 +9314,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           wrap: options.wrap,
           detached,
           stdio: ["pipe", "pipe", "pipe"],
-          cwd: options.cwd,
+          cwd: options.remote?.controllerCwd ?? options.cwd,
           baseEnv: options.environment,
         },
       });
@@ -9227,6 +9347,36 @@ export class CodexAppServerAgentClient implements AgentClient {
     return client;
   }
 
+  private async prepareSessionLaunch(
+    config: AgentSessionConfig,
+    launchContext?: AgentLaunchContext,
+  ) {
+    const remote = launchContext?.codexRemote;
+    if (remote) {
+      config.cwd = remote.controllerCwd;
+      if (Object.keys(config.mcpServers ?? {}).length > 0) {
+        throw new Error("Agent MCP servers are unsupported for remote execution.");
+      }
+    }
+    const goalsEnabled = remote ? false : await this.resolveGoalsEnabled();
+    const autoReviewEnabled = await this.resolveAutoReviewEnabled();
+    const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
+    if (remote) {
+      for (const name of Object.keys(environment)) {
+        if (name.startsWith("CODEX_EXEC_SERVER_")) delete environment[name];
+      }
+      environment.CODEX_EXEC_SERVER_URL = "none";
+    }
+    const spawn = await this.prepareAppServerSpawn({
+      remote,
+      environment,
+      goalsEnabled,
+      agentId: launchContext?.agentId,
+      wrap: remote ? undefined : launchContext?.wrap,
+    });
+    return { remote, goalsEnabled, autoReviewEnabled, environment, spawn };
+  }
+
   async createSession(
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,
@@ -9240,15 +9390,8 @@ export class CodexAppServerAgentClient implements AgentClient {
       // utility generations through `codex exec --ephemeral` in a larger change.
     }
     const sessionConfig: AgentSessionConfig = { ...config, provider: CODEX_PROVIDER };
-    const goalsEnabled = await this.resolveGoalsEnabled();
-    const autoReviewEnabled = await this.resolveAutoReviewEnabled();
-    const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
-    const spawn = await this.prepareAppServerSpawn({
-      environment,
-      goalsEnabled,
-      agentId: launchContext?.agentId,
-      wrap: launchContext?.wrap,
-    });
+    const { remote, goalsEnabled, autoReviewEnabled, environment, spawn } =
+      await this.prepareSessionLaunch(sessionConfig, launchContext);
     const session = new CodexAppServerAgentSession(
       sessionConfig,
       null,
@@ -9257,6 +9400,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       {
         ...this.sessionDeps(launchContext?.env),
         environment,
+        remote,
       },
       options?.persistSession === false,
       goalsEnabled,
@@ -9290,6 +9434,9 @@ export class CodexAppServerAgentClient implements AgentClient {
     options?: AgentResumeSessionOptions;
     readImportedSettings?: boolean;
   }): Promise<AgentSession> {
+    if (handle.metadata?.paseoRemoteExecution === true && !launchContext?.codexRemote) {
+      throw new Error("This Codex thread requires its remote execution workspace.");
+    }
     const storedConfig = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     const merged: AgentSessionConfig = {
       ...storedConfig,
@@ -9297,15 +9444,8 @@ export class CodexAppServerAgentClient implements AgentClient {
       provider: CODEX_PROVIDER,
       cwd: overrides?.cwd ?? storedConfig.cwd ?? process.cwd(),
     };
-    const goalsEnabled = await this.resolveGoalsEnabled();
-    const autoReviewEnabled = await this.resolveAutoReviewEnabled();
-    const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
-    const spawn = await this.prepareAppServerSpawn({
-      environment,
-      goalsEnabled,
-      agentId: launchContext?.agentId,
-      wrap: launchContext?.wrap,
-    });
+    const { remote, goalsEnabled, autoReviewEnabled, environment, spawn } =
+      await this.prepareSessionLaunch(merged, launchContext);
     const session = new CodexAppServerAgentSession(
       merged,
       handle,
@@ -9314,6 +9454,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       {
         ...this.sessionDeps(launchContext?.env),
         environment,
+        remote,
         previousTotalCostUsd: options?.previousTotalCostUsd,
       },
       false,
@@ -9356,11 +9497,13 @@ export class CodexAppServerAgentClient implements AgentClient {
       const modelProviders = customProviderConfig
         ? Object.keys(customProviderConfig.model_providers)
         : undefined;
-      const allThreads = await readCodexThreadWindow(client, this.logger, {
-        limit: listLimit,
-        cwd: options?.cwd,
-        ...(modelProviders ? { modelProviders } : {}),
-      });
+      const allThreads = (
+        await readCodexThreadWindow(client, this.logger, {
+          limit: listLimit,
+          cwd: options?.cwd,
+          ...(modelProviders ? { modelProviders } : {}),
+        })
+      ).filter((thread) => !isRemoteControllerDirectory(thread.cwd));
       const threads = filterCodexThreadsByCwd(allThreads, options?.cwd);
       return threads.slice(0, limit).map((thread) => {
         const threadId = typeof thread.id === "string" ? thread.id : "";

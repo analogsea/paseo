@@ -7,6 +7,7 @@ export const fr: TranslationResources = {
     empty: "Aucun résultat",
     failed: "Échec de la recherche : {{message}}",
   },
+  remoteExecution: en.remoteExecution,
   nativePermissions: en.nativePermissions,
   nativeBrowser: en.nativeBrowser,
   nativeNotifications: en.nativeNotifications,

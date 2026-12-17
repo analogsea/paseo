@@ -42,6 +42,7 @@ export type WorkspaceTabLaunchDestination =
   | { kind: "replace"; tabId: string };
 
 export interface NewTabLauncher {
+  remoteExecution?: boolean;
   showChanges: boolean;
   showPullRequest: boolean;
   showBrowser: boolean;
@@ -198,17 +199,22 @@ export function useWorkspaceTabLaunchCatalog(input: {
     };
     const tabItems = getBuiltInLaunchOrder(purpose).flatMap((id) => {
       const item = builtIns[id];
+      if (launcher.remoteExecution && id !== "agent") return [];
       return item.hidden || !panelSupportsHost(item.panelKind, host) ? [] : [item];
     });
 
-    const pluginItems = buildPluginWorkspaceTabLaunchItems({
-      plugins,
-      serverId,
-      host,
-      launchSelection,
-    });
+    const pluginItems = launcher.remoteExecution
+      ? []
+      : buildPluginWorkspaceTabLaunchItems({
+          plugins,
+          serverId,
+          host,
+          launchSelection,
+        });
 
-    const profiles = resolveTerminalProfiles(config?.terminalProfiles);
+    const profiles = launcher.remoteExecution
+      ? []
+      : resolveTerminalProfiles(config?.terminalProfiles);
     const groups: WorkspaceTabLaunchGroup[] = [
       { id: "tabs", label: null, items: [...tabItems, ...pluginItems] },
     ];

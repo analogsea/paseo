@@ -6,7 +6,8 @@ export interface WorkspaceRow {
   workspaceId: string;
   project: string;
   name: string;
-  isolation: "local" | "worktree";
+  isolation: "local" | "worktree" | "remote";
+  execution?: WorkspaceDescriptorPayload["execution"];
   status: WorkspaceDescriptorPayload["status"];
   cwd: string;
   background: boolean;
@@ -15,7 +16,7 @@ export interface WorkspaceRow {
     workspaceId: string;
     projectId: string;
     cwd: string;
-    isolation: "local" | "worktree";
+    isolation: "local" | "worktree" | "remote";
     kind: "directory" | "local_checkout" | "worktree";
     title: string | null;
     background?: boolean;
@@ -32,6 +33,12 @@ export const workspaceSchema: OutputSchema<WorkspaceRow> = {
     { header: "ISOLATION", field: "isolation", width: 10 },
     { header: "STATUS", field: "status", width: 10 },
     { header: "CWD", field: "cwd", width: 42 },
+    {
+      header: "EXECUTION",
+      field: (row) =>
+        row.execution ? `${row.execution.targetId} (controller global instructions)` : "",
+      width: 38,
+    },
     { header: "NOTIFICATIONS", field: "notifications", width: 13 },
   ],
 };
@@ -46,7 +53,10 @@ export const workspaceWithBackgroundSchema: OutputSchema<WorkspaceRow> = {
 };
 
 export function toWorkspaceRow(workspace: WorkspaceDescriptorPayload): WorkspaceRow {
-  const isolation = workspace.workspaceKind === "worktree" ? "worktree" : "local";
+  let isolation: WorkspaceRow["isolation"] = "local";
+  if (workspace.execution) isolation = "remote";
+  else if (workspace.workspaceKind === "worktree") isolation = "worktree";
+  const cwd = workspace.execution?.cwd ?? workspace.workspaceDirectory;
   let kind: WorkspaceRow["workspace"]["kind"] = "directory";
   if (workspace.workspaceKind === "worktree") kind = "worktree";
   else if (workspace.workspaceKind === "local_checkout") kind = "local_checkout";
@@ -57,13 +67,14 @@ export function toWorkspaceRow(workspace: WorkspaceDescriptorPayload): Workspace
     project: workspace.projectDisplayName,
     name: workspace.name,
     isolation,
-    cwd: workspace.workspaceDirectory,
+    cwd,
+    ...(workspace.execution ? { execution: workspace.execution } : {}),
     background: workspace.background === true,
     notifications: workspace.notifications ?? "on",
     workspace: {
       workspaceId: workspace.id,
       projectId: workspace.projectId,
-      cwd: workspace.workspaceDirectory,
+      cwd,
       isolation,
       kind,
       title: workspace.title ?? null,

@@ -684,6 +684,10 @@ export class DaemonConfigStore {
     return this.current;
   }
 
+  public listCodexExecutionTargetIds(): string[] {
+    return Object.keys(this.lastKnownPersisted.daemon?.codexExecutionTargets ?? {}).sort();
+  }
+
   public getReplyRules(): readonly ReplyRule[] {
     return this.current.replyRules ?? [];
   }
@@ -999,6 +1003,10 @@ export class DaemonConfigStore {
         )
       );
     });
+    const executionTargetsPath = "daemon.codexExecutionTargets";
+    if (changedSinceLastApply.some((path) => pathBelongsTo(path, executionTargetsPath))) {
+      appliedPaths.push(executionTargetsPath);
+    }
     const listenChange = await this.listeners?.apply(resolved.listen ?? persisted.daemon?.listen);
     if (listenChange?.applied) appliedPaths.push("daemon.listen");
     const passwordOverrideControlled = resolved.overrideControlledPaths.some((owner) =>
@@ -1014,6 +1022,7 @@ export class DaemonConfigStore {
         if (path === "daemon.listen" && listenChange) return false;
         if (this.passwordOwner && pathBelongsTo(path, "daemon.auth.password")) return false;
         if (path === "$schema" || path === "version") return false;
+        if (pathBelongsTo(path, executionTargetsPath)) return false;
         if (RELOADABLE_PATHS.some((owner) => pathBelongsTo(path, owner))) return false;
         if (this.speechOwner && SPEECH_PERSISTED_PATHS.some((owner) => pathBelongsTo(path, owner)))
           return false;

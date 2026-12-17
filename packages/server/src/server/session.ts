@@ -1,3 +1,5 @@
+import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
+import { bindRemoteExecution, isRemoteWorkspacePath } from "./remote-workspace.js";
 import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 import { agentLaunchSettingsMismatches } from "@getpaseo/protocol/agent-launch-settings";
 import type { CursorSkillTarget } from "./agent/cursor-skill-catalog.js";
@@ -248,7 +250,10 @@ import {
 } from "./agent/import-sessions.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import { DaemonStateGuard } from "./daemon-state-guard.js";
-import { checkoutFromPersistedWorkspacePlacement } from "./workspace-registry-model.js";
+import {
+  generateWorkspaceId,
+  checkoutFromPersistedWorkspacePlacement,
+} from "./workspace-registry-model.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   resolveProjectDisplayName,
@@ -2025,6 +2030,7 @@ export class Session {
   }
 
   async syncWorkspaceGitObserverForWorkspace(workspace: PersistedWorkspaceRecord): Promise<void> {
+    if (workspace.remoteExecution) return;
     if (this.workspaceUpdatesSubscriptions.size === 0 && !this.wantsEvent("checkout_status_update"))
       return;
     const descriptor = await this.describeWorkspaceRecord(workspace);
@@ -2968,6 +2974,8 @@ export class Session {
         return;
       }
       try {
+        const remoteGuard = this.guardRemoteWorkspaceOperation(msg);
+        if (remoteGuard) await remoteGuard;
         await this.dispatchInboundMessage(msg, source);
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
@@ -3214,6 +3222,55 @@ export class Session {
 
   private dispatchDomainSessionMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     return this.connectedHostSession?.dispatch(msg) ?? this.tunnelSession?.dispatch(msg);
+  }
+
+  private guardRemoteWorkspaceOperation(msg: SessionInboundMessage): Promise<void> | undefined {
+    // These RPCs operate on the controller. Workspace/agent IDs and legacy
+    // local path requests are both checked before they reach a host service.
+    const usesLocalHost =
+      /^(fs\.|diff[._]|checkout[._]|workspace[._](script|setup|base_branch|recovery)|stash_|terminal[._]|project_icon_|file_explorer_|file_download_token_|start_workspace_script_|paseo_worktree_|create_paseo_worktree_|open_in_editor_|validate_branch_|branch_suggestions_|directory_suggestions_|pull_request_timeline_|subscribe_checkout_diff_|unsubscribe_checkout_diff_)/.test(
+        msg.type,
+      ) ||
+      /^(create|list|subscribe|unsubscribe|capture|kill)_terminals?_request$/.test(msg.type) ||
+      msg.type === "agent.fork_context.request" ||
+      msg.type === "agent.rewind.request";
+    if (!usesLocalHost) return;
+
+    const request = msg as Record<string, unknown>;
+    return this.assertLocalOperationScopes([request, request.scope, request.callerContext]);
+  }
+
+  private async assertLocalOperationScopes(scopes: unknown[]): Promise<void> {
+    for (const scope of scopes) {
+      await this.assertLocalOperationScope(scope);
+    }
+  }
+
+  private async assertLocalOperationScope(value: unknown): Promise<void> {
+    if (!value || typeof value !== "object") return;
+    const scope = value as Record<string, unknown>;
+    for (const field of ["cwd", "path", "repoRoot", "worktreePath"]) {
+      const path = scope[field];
+      if (typeof path === "string" && isRemoteWorkspacePath(this.paseoHome, path)) {
+        throw new Error("This operation is unavailable in a remote execution workspace.");
+      }
+    }
+    if (typeof scope.workspaceId === "string") {
+      this.assertLocalWorkspace(await this.workspaceRegistry.get(scope.workspaceId));
+    }
+    const agentId = scope.agentId ?? scope.callerAgentId;
+    if (typeof agentId === "string") {
+      const agent = await this.resolveMessageTarget(agentId);
+      if (agent?.workspaceId) {
+        this.assertLocalWorkspace(await this.workspaceRegistry.get(agent.workspaceId));
+      }
+    }
+  }
+
+  private assertLocalWorkspace(workspace: PersistedWorkspaceRecord | null): void {
+    if (workspace?.remoteExecution) {
+      throw new Error("This operation is unavailable in a remote execution workspace.");
+    }
   }
 
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
@@ -3491,6 +3548,7 @@ export class Session {
     if (request.workspaceId) {
       const workspace = await this.workspaceRegistry.get(request.workspaceId);
       if (!workspace) throw new Error(`Unknown workspace: ${request.workspaceId}`);
+      this.assertLocalWorkspace(workspace);
       if (agent?.workspaceId && agent.workspaceId !== request.workspaceId) {
         throw new Error("The selected workspace does not belong to the selected agent.");
       }
@@ -3499,6 +3557,7 @@ export class Session {
     } else if (workspaceId) {
       const workspace = await this.workspaceRegistry.get(workspaceId);
       if (!workspace) throw new Error(`Unknown workspace: ${workspaceId}`);
+      this.assertLocalWorkspace(workspace);
       cwd ??= workspace.cwd;
     }
 
@@ -5182,6 +5241,7 @@ export class Session {
     if (!matched) {
       return null;
     }
+    await this.assertRemoteClientCapability(matched.id);
     const didUnarchive = await unarchiveAgentState(
       this.agentStorage,
       this.agentManager,
@@ -6092,6 +6152,7 @@ export class Session {
     const launchModel = agent
       ? { provider: agent.config.provider, model: agent.config.model, env: agent.env }
       : launch.launchModel;
+    if (request.source.kind === "remote") return;
     if (!launchModel?.model || this.agentManager.hasAgentLaunchHooks?.()) return;
     const source = request.source;
     const cwd =
@@ -6120,6 +6181,29 @@ export class Session {
     }
   }
 
+  private validateRemoteWorkspaceCreation(request: WorkspaceCreateRequest): void {
+    if (request.source.kind === "remote") {
+      if (!this.supports(CLIENT_CAPS.remoteWorkspaceExecution)) {
+        throw new Error("Update the client to create a remote execution workspace.");
+      }
+      if (request.callerAgentId || request.callerContext) {
+        throw new Error("Choose a remote workspace from a user session.");
+      }
+      if (request.agent && request.agent.config.provider !== "codex") {
+        throw new Error("Remote execution workspaces require Codex.");
+      }
+    }
+  }
+
+  private async initialWorkspaceAgentSourceCwd(
+    source: WorkspaceCreateRequest["source"],
+    agentCwd: string,
+  ): Promise<string> {
+    if (source.kind === "remote") return agentCwd;
+    if (source.kind === "directory") return source.path;
+    return resolveWorktreeSourceCwd(source, this.projectRegistry);
+  }
+
   private async handleWorkspaceCreation(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     source?: object,
@@ -6134,6 +6218,7 @@ export class Session {
       : undefined;
     try {
       this.assertWorkspaceAgentCreateAllowed(request);
+      this.validateRemoteWorkspaceCreation(request);
       const agentInput = request.agent;
       assertCursorSkillTarget(
         agentInput?.attachments,
@@ -6191,10 +6276,10 @@ export class Session {
             ? async (id, workspace, onReady) => {
                 if (!workspace?.workspaceDirectory)
                   throw new Error("Created workspace has no directory");
-                const sourceCwd =
-                  request.source.kind === "directory"
-                    ? request.source.path
-                    : await resolveWorktreeSourceCwd(request.source, this.projectRegistry);
+                const sourceCwd = await this.initialWorkspaceAgentSourceCwd(
+                  request.source,
+                  agentInput.config.cwd,
+                );
                 const relativeCwd = relative(resolve(sourceCwd), resolve(agentInput.config.cwd));
                 if (
                   relativeCwd === ".." ||
@@ -6340,7 +6425,8 @@ export class Session {
     const workspace = request.workspaceId
       ? await this.workspaceRegistry.get(request.workspaceId)
       : null;
-    if (request.workspaceId && (!workspace || workspace.archivedAt)) return;
+    if (request.workspaceId && (!workspace || workspace.archivedAt || workspace.remoteExecution))
+      return;
     return this.providerSnapshotManager.validateLaunchModel({
       provider: request.config.provider,
       model: request.config.model,
@@ -6360,6 +6446,43 @@ export class Session {
       throw new Error(
         "Public internal agents were removed; create a background workspace instead.",
       );
+  }
+
+  private async prepareSessionAgentPlacement(msg: CreateAgentRequestMessage) {
+    const workspaceId =
+      msg.workspaceId ?? (await this.resolveCreationCaller(msg.callerAgentId))?.workspaceId;
+    const workspaceBinding = workspaceId ? await this.workspaceRegistry.get(workspaceId) : null;
+    if (workspaceBinding?.remoteExecution && !this.supports(CLIENT_CAPS.remoteWorkspaceExecution)) {
+      throw new Error("Update the client to start a chat in a remote execution workspace.");
+    }
+    if (
+      workspaceBinding?.remoteExecution &&
+      (msg.config.provider !== "codex" ||
+        msg.runtimeCwd !== undefined ||
+        msg.worktree !== undefined)
+    ) {
+      throw new Error("Remote workspaces require Codex and the configured remote cwd.");
+    }
+    const runtimeCwd = await this.resolveSessionRuntimeCwd(msg);
+    const requestedCwd = resolve(msg.config.cwd);
+    if (!workspaceBinding?.remoteExecution && isRemoteWorkspacePath(this.paseoHome, requestedCwd)) {
+      throw new Error("Choose the remote workspace by ID to start a chat there.");
+    }
+    const needsRequestedDirectory =
+      Boolean(msg.worktree) || (!msg.workspaceId && !msg.callerAgentId);
+    if (needsRequestedDirectory && !(await this.filesystem.isDirectory(requestedCwd))) {
+      throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
+    }
+    return { runtimeCwd, remoteExecution: Boolean(workspaceBinding?.remoteExecution) };
+  }
+
+  private async validateSessionAgentDirectory(
+    cwd: string,
+    remoteExecution: boolean,
+  ): Promise<void> {
+    if (!remoteExecution && !(await this.filesystem.isDirectory(cwd))) {
+      throw new Error(`Working directory does not exist or is not a directory: ${cwd}`);
+    }
   }
 
   private async createSessionAgent(
@@ -6382,7 +6505,7 @@ export class Session {
       env,
     } = msg;
     assertCursorSkillTarget(attachments, config.provider, msg.callerAgentId);
-    const runtimeCwd = await this.resolveSessionRuntimeCwd(msg);
+    const { runtimeCwd, remoteExecution } = await this.prepareSessionAgentPlacement(msg);
     this.sessionLogger.info(
       { cwd: config.cwd, provider: config.provider, worktreeName },
       `Creating agent in ${config.cwd} (${config.provider})${
@@ -6393,11 +6516,6 @@ export class Session {
     let createdWorktreeForCleanup: CreatePaseoWorktreeWorkflowResult | null = null;
     let createdAgentId: string | null = null;
     try {
-      const requestedCwd = resolve(config.cwd);
-      const needsRequestedDirectory = Boolean(worktree) || (!msg.workspaceId && !msg.callerAgentId);
-      if (needsRequestedDirectory && !(await this.filesystem.isDirectory(requestedCwd))) {
-        throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
-      }
       this.validatePublicAgentWorkspaceIntent(msg);
       const trimmedPrompt = initialPrompt?.trim();
       // Reject attachments before provisioning a workspace or worktree.
@@ -6434,9 +6552,7 @@ export class Session {
         runtimeCwd,
       });
       const resolvedCwd = resolve(resolvedIntent.config.cwd);
-      if (!(await this.filesystem.isDirectory(resolvedCwd))) {
-        throw new Error(`Working directory does not exist or is not a directory: ${resolvedCwd}`);
-      }
+      await this.validateSessionAgentDirectory(resolvedCwd, remoteExecution);
 
       const selectedSkills = cursorSkillReferences(attachments);
       if (selectedSkills.length) {
@@ -8057,6 +8173,13 @@ export class Session {
   ): Promise<WorkspaceDescriptorPayload> {
     const resolvedProjectRecord =
       projectRecord ?? (await this.projectRegistry.get(workspace.projectId));
+    if (workspace.remoteExecution) {
+      return projectWorkspaceDescriptorRecord({
+        workspace,
+        resolvedProjectRecord,
+        includeGitData: false,
+      });
+    }
     const snapshot = this.workspaceRuntimeStore.get(workspace.cwd);
     const project = resolvedProjectRecord
       ? await this.buildProjectPlacementForWorkspace(workspace, resolvedProjectRecord)
@@ -9507,16 +9630,51 @@ export class Session {
     return { cwd, workspaceId: workspace.workspaceId };
   }
 
-  private async createRequestedWorkspace(
-    request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
-    workspaceId?: string,
-  ): Promise<{ descriptor: WorkspaceDescriptorPayload; modelValidationWarning?: string }> {
-    if (request.internal)
-      throw new Error(
-        "Public internal workspaces were removed; use background workspace creation.",
-      );
-    if (request.agent?.background !== undefined)
-      throw new Error("Configure background on the workspace, not its initial agent.");
+  private async createRemoteWorkspace(
+    request: WorkspaceCreateRequest,
+    source: Extract<WorkspaceCreateRequest["source"], { kind: "remote" }>,
+    workspaceId: string | undefined,
+  ): Promise<{ descriptor: WorkspaceDescriptorPayload }> {
+    const binding = bindRemoteExecution(this.paseoHome, source.targetId, source.cwd);
+    const id = workspaceId ?? generateWorkspaceId();
+    // Keep the remote path out of all legacy path fields consumed by old clients.
+    const cwd = join(this.paseoHome, "remote-workspaces", id);
+    const now = new Date().toISOString();
+    const project = await this.projectRegistry.getOrCreateActiveByRoot({
+      rootPath: join(this.paseoHome, "remote-targets", binding.targetId),
+      kind: "non_git",
+      displayName: binding.targetId,
+      timestamp: now,
+    });
+    const workspace: PersistedWorkspaceRecord = {
+      workspaceId: id,
+      projectId: project.projectId,
+      cwd,
+      remoteExecution: binding,
+      kind: "directory",
+      displayName: binding.cwd,
+      title: request.title?.trim() || null,
+      branch: null,
+      baseBranch: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+      autoArchivedChangeRequestUrl: null,
+      pinnedAt: null,
+      metadata: request.metadata ?? {},
+      background: request.background ?? false,
+      notifications: request.notifications ?? "on",
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    };
+    await this.workspaceRegistry.upsert(workspace);
+    const descriptor = await this.describeWorkspaceRecord(workspace);
+    await this.emitCreatedWorkspaceUpdate(descriptor);
+    return { descriptor };
+  }
+
+  private async resolveWorkspaceProvisionRequest(request: WorkspaceCreateRequest) {
     let creationRequest = request;
     // Hooks belong to the operation: retries fingerprint the caller's input
     // and must not rerun hooks or compare their potentially changing output.
@@ -9525,6 +9683,9 @@ export class Session {
       const transformed = await this.pluginRuntime.before("workspace.create.before", input);
       creationRequest = { ...transformed, type, requestId };
       verifyWorkspaceHookAction(request, creationRequest);
+      if (creationRequest.source.kind === "remote") {
+        throw new Error("Workspace hooks cannot choose a remote execution target.");
+      }
     }
     creationRequest = withWorkspaceNamingImages(creationRequest, request);
     const callerContext = creationRequest.callerContext;
@@ -9539,6 +9700,7 @@ export class Session {
       }
       creationRequest = { ...creationRequest, callerAgentId };
       const source = creationRequest.source;
+      if (source.kind === "remote") throw new Error("Unexpected remote workspace source.");
       const shouldResolveCwd =
         source.kind === "directory" ||
         callerContext.requestedCwd !== undefined ||
@@ -9556,6 +9718,23 @@ export class Session {
         };
       }
     }
+    return creationRequest;
+  }
+
+  private async createRequestedWorkspace(
+    request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
+    workspaceId?: string,
+  ): Promise<{ descriptor: WorkspaceDescriptorPayload; modelValidationWarning?: string }> {
+    if (request.internal)
+      throw new Error(
+        "Public internal workspaces were removed; use background workspace creation.",
+      );
+    if (request.agent?.background !== undefined)
+      throw new Error("Configure background on the workspace, not its initial agent.");
+    if (request.source.kind === "remote") {
+      return this.createRemoteWorkspace(request, request.source, workspaceId);
+    }
+    const creationRequest = await this.resolveWorkspaceProvisionRequest(request);
     if (creationRequest.source.kind === "directory") {
       const modelValidationWarning = await this.validateWorkspaceLaunchModel(
         creationRequest,
@@ -9593,6 +9772,10 @@ export class Session {
     }
 
     const cwd = expandTilde(request.source.path);
+    if (isRemoteWorkspacePath(this.paseoHome, cwd)) {
+      throw new Error("This path represents a remote execution workspace.");
+    }
+    const projectId = request.source.projectId;
     const explicitTitle = request.title?.trim() || null;
     const promptTitle = resolveFirstAgentPromptTitle(request.firstAgentContext);
     const backgroundIntent = await this.workspaceBackgroundIntent(
@@ -9607,7 +9790,7 @@ export class Session {
       return this.workspaceProvisioning.createWorkspaceForDirectory(
         cwd,
         explicitTitle ?? promptTitle,
-        request.source.projectId,
+        projectId,
         {
           expectsInitialAgent: Boolean(request.firstAgentContext),
           workspaceId,
@@ -11677,6 +11860,18 @@ export class Session {
   private async resolveMessageTarget(agentId: string) {
     return this.agentManager.getAgent(agentId) ?? (await this.agentStorage.get(agentId));
   }
+  private async assertRemoteClientCapability(agentId: string): Promise<void> {
+    if (!this.supports(CLIENT_CAPS.remoteWorkspaceExecution)) {
+      const agent = await this.resolveMessageTarget(agentId);
+      if (
+        agent?.workspaceId &&
+        (await this.workspaceRegistry.get(agent.workspaceId))?.remoteExecution
+      ) {
+        throw new Error("Update the client to use a chat in a remote execution workspace.");
+      }
+    }
+  }
+
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
@@ -11696,6 +11891,7 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      await this.assertRemoteClientCapability(agentId);
 
       if (
         msg.notifyOnFinish &&

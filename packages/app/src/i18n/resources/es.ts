@@ -7,6 +7,7 @@ export const es: TranslationResources = {
     empty: "Sin resultados",
     failed: "La búsqueda falló: {{message}}",
   },
+  remoteExecution: en.remoteExecution,
   nativePermissions: en.nativePermissions,
   nativeBrowser: en.nativeBrowser,
   nativeNotifications: en.nativeNotifications,

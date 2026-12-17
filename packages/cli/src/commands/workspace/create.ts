@@ -11,6 +11,7 @@ import { warnAboutAliasedProject } from "./alias-warning.js";
 
 export interface WorkspaceCreateOptions extends CommandOptions {
   isolation?: string;
+  target?: string;
   path?: string;
   project?: string;
   title?: string;
@@ -128,6 +129,24 @@ function buildWorktreeWorkspaceSource(options: WorkspaceCreateOptions, path: str
 }
 
 export function buildWorkspaceSource(options: WorkspaceCreateOptions) {
+  if (options.target) {
+    assertOptionsAbsent(
+      [
+        options.isolation,
+        options.project,
+        options.mode,
+        options.worktreeSlug,
+        options.newBranch,
+        options.base,
+        options.branch,
+        options.prNumber,
+        options.forge,
+      ],
+      "--target selects a remote workspace and cannot be combined with local or worktree options",
+    );
+    if (!options.path) throw new Error("--target requires --path with the absolute remote cwd");
+    return { kind: "remote" as const, targetId: options.target, cwd: options.path };
+  }
   const callerPath =
     options.path === undefined ? undefined : resolveCallerPath(options.path, options.daemonTarget);
   if (options.isolation === "local") {
@@ -137,6 +156,7 @@ export function buildWorkspaceSource(options: WorkspaceCreateOptions) {
     const sourcePath = callerPath ?? (options.project ? undefined : process.cwd());
     return buildWorktreeWorkspaceSource(options, sourcePath);
   }
+  if (options.isolation === undefined) throw new Error("Choose --isolation or --target");
   throw new Error(`Unsupported workspace isolation: ${String(options.isolation)}`);
 }
 
@@ -188,6 +208,15 @@ export function guardWorktreeAction(
     : {};
 }
 
+function assertRemoteWorkspacePlacement(
+  workspace: WorkspaceDescriptorPayload,
+  source: Extract<ReturnType<typeof buildWorkspaceSource>, { kind: "remote" }>,
+) {
+  if (workspace.execution?.targetId !== source.targetId || workspace.execution.cwd !== source.cwd) {
+    throw new Error("The daemon did not create the requested remote workspace.");
+  }
+}
+
 export async function runCreateCommand(
   options: WorkspaceCreateOptions,
   _command: Command,
@@ -203,7 +232,7 @@ export async function runCreateCommand(
       ...(options.title ? { title: options.title } : {}),
       ...(options.background !== undefined ? { background: options.background } : {}),
       ...(callerAgentId ? { callerAgentId } : {}),
-      ...(callerAgentId
+      ...(callerAgentId && source.kind !== "remote"
         ? {
             callerContext: {
               agentId: callerAgentId,
@@ -222,7 +251,9 @@ export async function runCreateCommand(
       options.path && source.kind === "directory" ? source.path : undefined,
     );
     // An explicit --project is a deliberate choice; only a path-derived project can be a stray.
-    if (!options.project) {
+    if (source.kind === "remote") {
+      assertRemoteWorkspacePlacement(payload.workspace, source);
+    } else if (!options.project) {
       await warnAboutAliasedProject({
         client,
         daemonTarget: options.daemonTarget,

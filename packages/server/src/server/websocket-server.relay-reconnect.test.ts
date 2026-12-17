@@ -259,6 +259,7 @@ function createServer(options?: {
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   const daemonConfigStore = {
+    listCodexExecutionTargetIds: () => [],
     onApply: vi.fn(() => () => {}),
     onChange: vi.fn(() => () => {}),
   };

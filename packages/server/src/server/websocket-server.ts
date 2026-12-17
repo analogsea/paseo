@@ -2606,6 +2606,7 @@ export class VoiceAssistantWebSocketServer {
           : {}),
         agentRequestReceipts: true,
         workspaceRequestReceipts: true,
+        codexExecutionTargets: this.daemonConfigStore.listCodexExecutionTargetIds(),
         creationLifecycle: true,
         hubAgentRpc: true,
         // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.

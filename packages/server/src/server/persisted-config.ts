@@ -312,6 +312,27 @@ export const PersistedConfigSchema = z
           .optional(),
         usage: z.object({ enabled: z.boolean().optional() }).optional(),
         agentTools: z.object({ enabled: z.boolean().optional() }).passthrough().optional(),
+        codexExecutionTargets: z
+          .record(
+            z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+            z
+              .object({
+                url: z.url().refine((value) => {
+                  if (!URL.canParse(value)) return false;
+                  const url = new URL(value);
+                  return (
+                    !url.username &&
+                    !url.password &&
+                    !url.search &&
+                    !url.hash &&
+                    (url.protocol === "wss:" ||
+                      (url.protocol === "ws:" && ["127.0.0.1", "[::1]"].includes(url.hostname)))
+                  );
+                }, "Use wss or a loopback ws executor URL without credentials."),
+              })
+              .strict(),
+          )
+          .optional(),
         browserTools: z
           .object({
             enabled: z.boolean().optional(),

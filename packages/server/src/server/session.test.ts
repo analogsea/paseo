@@ -1916,7 +1916,7 @@ describe("workspace file access (behavior preservation)", () => {
     const session = createSessionForTest({ messages, paseoHome });
 
     const source = {};
-    await session.handleMessage(
+    const receipt = session.handleMessage(
       {
         type: "file.upload.request",
         fileName: "notes.txt",
@@ -1927,6 +1927,7 @@ describe("workspace file access (behavior preservation)", () => {
       },
       source,
     );
+    // The transport may deliver the first frame before the request promise settles.
     await session.handleBinaryFrame(
       {
         kind: "file_transfer",
@@ -1944,6 +1945,7 @@ describe("workspace file access (behavior preservation)", () => {
       },
       source,
     );
+    await receipt;
     await session.handleBinaryFrame(
       {
         kind: "file_transfer",

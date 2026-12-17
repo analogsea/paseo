@@ -132,6 +132,7 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
 // a resource supplied by the caller. Keep this exhaustive as the protocol evolves.
 export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.agentActiveTurnBehaviors]: true,
+  [CLIENT_CAPS.remoteWorkspaceExecution]: true,
   [CLIENT_CAPS.terminalChunkedReplay]: true,
   [CLIENT_CAPS.binaryChunkingV1]: true,
   [CLIENT_CAPS.helloRejection]: true,
