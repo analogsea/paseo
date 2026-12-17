@@ -471,6 +471,38 @@ describe("runFollowMode", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    { tail: "0", label: "no history" },
+    { tail: "1", label: "last 1 entry" },
+    { tail: "3", label: "last 3 entries" },
+    { tail: undefined, label: "last 10 entries" },
+  ])("prints the text follow notice on stdout for tail $tail", async ({ tail, label }) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const controller = new AbortController();
+    const harness = createFollowTestClient();
+
+    const run = runFollowMode({
+      client: harness.client,
+      agentId: "agent_1",
+      options: { daemonTarget: { kind: "endpoint", host: "127.0.0.1:1234" }, tail },
+      sinceTimestampMs: undefined,
+      signal: controller.signal,
+    });
+
+    try {
+      expect(harness.timelineSubscriptions).toBe(1);
+      expect(log).not.toHaveBeenCalled();
+      harness.resolveReady();
+      await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+      expect(log).toHaveBeenCalledWith(`\n--- Following logs (${label}; Ctrl+C to stop) ---\n`);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await run;
+    }
+  });
+
   it("stops cleanly without warning or stack trace when the daemon disconnects during history fetch", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});

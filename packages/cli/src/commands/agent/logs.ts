@@ -510,6 +510,8 @@ export async function runFollowMode({
   signal,
 }: FollowModeInput): Promise<void> {
   const tailCount = parseTailCount(options.tail) ?? 10;
+  const tailLabel =
+    tailCount === 0 ? "no history" : `last ${tailCount} entr${tailCount === 1 ? "y" : "ies"}`;
   const structured = usesJsonOutput(options) || options.full === true;
   let transcript: FollowTranscriptWriter | undefined;
   const history: AgentTimelineItem[] = [];
@@ -549,7 +551,9 @@ export async function runFollowMode({
         transcript?.end();
       }
       console.log(
-        record.type === "ready" ? "\n--- Following logs (Ctrl+C to stop) ---\n" : message,
+        record.type === "ready"
+          ? `\n--- Following logs (${tailLabel}; Ctrl+C to stop) ---\n`
+          : message,
       );
     },
   });
