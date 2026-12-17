@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -120,7 +120,7 @@ test("deep configuration cannot inherit paid-provider or deployment projects", (
     import loaded from './packages/app/playwright.deep.config.ts';
     const config = loaded.default ?? loaded;
     assert.deepEqual(config.projects.map(project => project.name), ['browser']);
-    assert.deepEqual(config.testMatch, ['new-workspace-launch-terminal.spec.ts']);
+    assert.deepEqual(config.testMatch, ['new-workspace-launch-terminal.spec.ts', 'ui-cli-parity.spec.ts']);
     assert.equal(config.workers, 1);
     assert.equal(config.retries, 0);
     assert.equal(config.use.trace, 'on');
@@ -295,6 +295,32 @@ test("deep entrypoint stops at a failed prerequisite or journey", () => {
     assert.equal(started.length, failure + 1);
     assert.deepEqual(cleaned, started);
   }
+});
+
+test("deep browser processes get a temporary home and no inherited account environment", (t) => {
+  const previousToken = process.env.GITHUB_TOKEN;
+  process.env.GITHUB_TOKEN = "fixture-token";
+  t.after(() => {
+    if (previousToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = previousToken;
+  });
+  const browserCommand = deepCommands("browser").at(-1);
+  let home;
+  runDeep(
+    [browserCommand],
+    (_command, _args, { env }) => {
+      home = env.HOME;
+      assert.notEqual(home, process.env.HOME);
+      assert.ok(existsSync(home));
+      assert.equal(env.GITHUB_TOKEN, undefined);
+      assert.equal(env.SSH_AUTH_SOCK, undefined);
+      assert.equal(env.PASEO_HOME, undefined);
+      assert.ok(env.PLAYWRIGHT_BROWSERS_PATH);
+      return { status: 0 };
+    },
+    () => {},
+  );
+  assert.ok(!existsSync(home));
 });
 
 test("deep cache keys ignore release version bumps and cache saves are restricted to dev dispatches", async () => {

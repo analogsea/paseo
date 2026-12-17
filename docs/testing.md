@@ -36,6 +36,19 @@ The workspace run includes the app's Chromium component tests. The separate
 Playwright end-to-end and real-provider lanes are listed in
 [upstream testing](upstream/testing.md#running-tests-locally).
 
+## Human actions in the UI and CLI
+
+When you add or change a human action, record its UI entry point and CLI
+assessment in the [action inventory](ui-cli-parity.md). Name the matching
+registered command or record the gap, client-local behavior, or intentional
+guard. Include the evidence and any limits in the PR. For a regression across
+the two surfaces, use the existing deep browser journey with an isolated daemon.
+
+New IDs in `packages/app/src/core-actions/internal/actions.ts` are review cues for
+registered actions. UI controls can also call app code directly, as queue
+withdrawal does in `packages/app/src/agent-queue/model.ts`. Review the changed
+entry points even when the registry stays the same.
+
 ## Test clocks
 
 When the code under test owns a timer, control its clock. For a debounce test,

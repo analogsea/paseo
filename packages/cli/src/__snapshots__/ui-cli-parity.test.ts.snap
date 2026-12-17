@@ -1,0 +1,273 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`UI and CLI parity inventory > flags command registration and option drift for audit review 1`] = `
+"paseo --home <path> --host <host> --json --no-color --no-headers -o, --format <format> -q, --quiet -v, --version
+paseo agent -v, --version
+paseo agent ack <ids...>
+paseo agent activity <agent-id> --limit <number>
+paseo agent archive <id>
+paseo agent attach <id> --full
+paseo agent background
+paseo agent background ls <agent>
+paseo agent background stop <agent> <task-id>
+paseo agent close <id>
+paseo agent commands <id>
+paseo agent delete [id] --all --cwd <path>
+paseo agent detach <id>
+paseo agent fork <id> [prompt] --at <message-id> --attach <kind:value> --base <ref> --branch <name> --cwd <path> --detach --env <key=value> --feature <id=value> --features-json <object> --forge <forge> --image <path> --label <key=value> --mode <mode> --model <model> --name <name> --new-branch <name> --new-workspace <local|worktree> --no-background --no-notify-on-finish --no-wait --notifications <policy> --notify-on-finish --output-schema <schema> --pr-number <n> --profile <id> --project <id> --prompt <text> --prompt-file <path> --provider <provider> --relationship <relationship> --thinking <id> --title <title> --wait --wait-timeout <duration> --workspace <id> --worktree <name> --worktree-mode <mode> --worktree-slug <slug> -d, --background
+paseo agent images
+paseo agent images download <agent> <image-id> --output <path>
+paseo agent images ls <agent>
+paseo agent import [id] --cwd <path> --label <key=value> --list --provider <provider>
+paseo agent inspect <id>
+paseo agent logs <id> --before <epoch:seq> --cursor <seq> --filter <type> --full --limit <n> --search <query> --since <time> --tail <n> -f, --follow
+paseo agent ls --attention --background --label <key=value> --parent <id> --thinking <id> -a, --all -g, --global
+paseo agent mode <id> [mode] --list
+paseo agent open <agent-id> --server <server-id>
+paseo agent prompts <id>
+paseo agent query --caller-agent <id> --cwd <path> --include-archived --include-background --limit <n> --since-hours <hours> --status <status>
+paseo agent queue
+paseo agent queue ls <agent>
+paseo agent queue promote <agent> <message-id> --behavior <behavior>
+paseo agent queue withdraw <agent> <message-id>
+paseo agent reload <id>
+paseo agent rewind <id> --mode <mode> --to <message-id>
+paseo agent run [prompt] --attach <kind:value> --base <ref> --branch <name> --cwd <path> --detach --env <key=value> --feature <id=value> --features-json <object> --forge <forge> --image <path> --label <key=value> --mode <mode> --model <model> --name <name> --new-branch <name> --new-workspace <local|worktree> --no-background --no-notify-on-finish --no-wait --notifications <policy> --notify-on-finish --output-schema <schema> --pr-number <n> --profile <id> --project <id> --prompt <text> --prompt-file <path> --provider <provider> --relationship <relationship> --thinking <id> --title <title> --wait --wait-timeout <duration> --workspace <id> --worktree <name> --worktree-mode <mode> --worktree-slug <slug> -d, --background
+paseo agent send <id> [prompt] --attach <kind:value> --behavior <behavior> --if-running <behavior> --image <path> --mode <id> --no-notify-on-finish --no-wait --notify-on-finish --prompt <text> --prompt-file <path> --wait
+paseo agent status <agent-id>
+paseo agent stop [id] --all --cwd <path>
+paseo agent subagents [parent]
+paseo agent subagents timeline <parent> <sub> --before <epoch:seq> --limit <n>
+paseo agent switch-provider <agent> <provider> [prompt] --mode <id> --model <id> --prompt <text> --prompt-file <path> --queue --thinking <id>
+paseo agent update <id> --clear-model --clear-thinking --feature <id=value> --features-json <object> --label <label> --mode <id> --model <id> --name <name> --profile <id> --thinking <id>
+paseo agent wait <id> --timeout <seconds>
+paseo archive <id> -v, --version
+paseo attach <id> --full -v, --version
+paseo browser -v, --version
+paseo browser back <browser-id> --agent <id> --workspace <id>
+paseo browser click <browser-id> <ref> --agent <id> --button <button> --double-click --modifier <modifier> --workspace <id>
+paseo browser close-tab <browser-id> --agent <id> --workspace <id>
+paseo browser drag <browser-id> <source-ref> <target-ref> --agent <id> --workspace <id>
+paseo browser evaluate <browser-id> <function> --agent <id> --ref <ref> --workspace <id>
+paseo browser fill <browser-id> <ref> <value> --agent <id> --workspace <id>
+paseo browser forward <browser-id> --agent <id> --workspace <id>
+paseo browser hover <browser-id> <ref> --agent <id> --workspace <id>
+paseo browser keypress <browser-id> <key> --agent <id> --ref <ref> --workspace <id>
+paseo browser list-tabs --agent <id> --workspace <id>
+paseo browser logs <browser-id> --agent <id> --max-entries <n> --workspace <id>
+paseo browser navigate <browser-id> <url> --agent <id> --workspace <id>
+paseo browser new-tab [url] --agent <id> --browser-host <id> --workspace <id>
+paseo browser reload <browser-id> --agent <id> --workspace <id>
+paseo browser resize <browser-id> <width> <height> --agent <id> --workspace <id>
+paseo browser screenshot <browser-id> --agent <id> --full-page --output <path> --workspace <id>
+paseo browser scroll <browser-id> <delta-x> <delta-y> --agent <id> --ref <ref> --workspace <id>
+paseo browser select <browser-id> <ref> <value> --agent <id> --workspace <id>
+paseo browser snapshot <browser-id> --agent <id> --workspace <id>
+paseo browser type <browser-id> <text> --agent <id> --ref <ref> --workspace <id>
+paseo browser upload <browser-id> <ref> --agent <id> --file <path> --workspace <id>
+paseo browser wait <browser-id> --agent <id> --text <text> --timeout-ms <ms> --url <url> --workspace <id>
+paseo clone [repo] --dir <path> --protocol <protocol> --search <query> -v, --version
+paseo daemon -v, --version
+paseo daemon config
+paseo daemon config get [path]
+paseo daemon config set <path> <value> --string
+paseo daemon config unset <path>
+paseo daemon diagnostics
+paseo daemon logs --tail <n> -f, --follow
+paseo daemon notifications
+paseo daemon notifications rules
+paseo daemon notifications rules clear
+paseo daemon notifications rules get
+paseo daemon notifications rules set <rules-json>
+paseo daemon pair --app-url <url> --relay
+paseo daemon reload
+paseo daemon restart --allowed-hosts <hosts> --expected-worker-pid <pid> --foreground --hostnames <hosts> --kill-terminals --listen <listen> --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --replace-supervisor --timeout <seconds> --web-ui
+paseo daemon run --allowed-hosts <hosts> --foreground --hostnames <hosts> --listen <listen> --no-agent-tools --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --web-ui
+paseo daemon set-password --remove
+paseo daemon start --allowed-hosts <hosts> --foreground --hostnames <hosts> --listen <listen> --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --timeout <seconds> --web-ui
+paseo daemon status --latency
+paseo daemon stop --force --if-idle --keep-terminals --kill-timeout <seconds> --timeout <seconds>
+paseo delete [id] --all --cwd <path> -v, --version
+paseo file -v, --version
+paseo file cat <path> --cwd <path> --workspace <id>
+paseo file create <path> --cwd <path> --kind <kind> --workspace <id>
+paseo file download <path> <local-file> --cwd <path> --workspace <id>
+paseo file duplicate <path> --cwd <path> --workspace <id>
+paseo file ls [path] --cwd <path> --workspace <id>
+paseo file rename <path> <name> --cwd <path> --workspace <id>
+paseo file rm <path> --cwd <path> --workspace <id>
+paseo file suggest <query> --cwd <path> --workspace <id>
+paseo file upload <local-file> --cwd <path> --workspace <id>
+paseo file write <path> --cwd <path> --input <file> --workspace <id>
+paseo git -v, --version
+paseo git commit --cwd <path> --no-add-all --workspace <id> -m, --message <message>
+paseo git diff --base <ref> --cwd <path> --ignore-whitespace --mode <mode> --path <path> --sha <sha> --workspace <id>
+paseo git discard <paths...> --cwd <path> --workspace <id>
+paseo git log --cwd <path> --workspace <id>
+paseo git merge --base <ref> --cwd <path> --from-base --strategy <strategy> --workspace <id>
+paseo git pull --cwd <path> --workspace <id>
+paseo git push --cwd <path> --workspace <id>
+paseo git refresh --cwd <path> --workspace <id>
+paseo git rename <branch> --cwd <path> --workspace <id>
+paseo git stash
+paseo git stash ls --cwd <path> --paseo-only --workspace <id>
+paseo git stash pop <index> --cwd <path> --hash <hash> --workspace <id>
+paseo git stash save --branch <branch> --cwd <path> --workspace <id>
+paseo git status --cwd <path> --workspace <id>
+paseo git switch <branch> --cwd <path> --workspace <id>
+paseo heartbeat -v, --version
+paseo heartbeat create <prompt> --cron <expr> --expires-in <duration> --max-runs <n> --name <name> --replace --timezone <iana>
+paseo heartbeat delete <id>
+paseo heartbeat ls
+paseo heartbeat pause <id>
+paseo heartbeat resume <id>
+paseo heartbeat update <id> --cron <expr> --timezone <iana>
+paseo hooks <agent> <event> -v, --version
+paseo host -v, --version
+paseo host add <connection> --label <name> --meta <key=value>
+paseo host disable <registration-id>
+paseo host enable <registration-id>
+paseo host inspect <registration-id>
+paseo host ls
+paseo host rm <registration-id>
+paseo host update <registration-id> --connection <connection> --label <name> --meta <key=value> --remove-meta <key> --replace-identity
+paseo hub -v, --version
+paseo hub connect [origin] --api-key <secret> --permission <permission...>
+paseo hub deploy --api-key <secret> --dry-run --hub <origin> -p, --project <slug>
+paseo hub disconnect --force
+paseo hub export [directory] --api-key <secret> --hub <origin>
+paseo hub init
+paseo hub login [origin]
+paseo hub logout --disconnect-daemon --force
+paseo hub permissions
+paseo hub permissions grant <permission>
+paseo hub permissions list
+paseo hub permissions revoke <permission>
+paseo hub projects --api-key <secret> --hub <origin>
+paseo hub run [trigger] [prompt] --actor <name> --api-key <secret> --delivery-key <key> --hub <origin> --prompt-file <path> -i, --input <name=value> -p, --project <slug>
+paseo hub status
+paseo import [id] --cwd <path> --label <key=value> --list --provider <provider> -v, --version
+paseo inspect <id> -v, --version
+paseo logs <id> --before <epoch:seq> --cursor <seq> --filter <type> --full --limit <n> --search <query> --since <time> --tail <n> -f, --follow -v, --version
+paseo ls --attention --background --label <key=value> --parent <id> --thinking <id> -a, --all -g, --global -v, --version
+paseo onboard --allowed-hosts <hosts> --hostnames <hosts> --listen <listen> --no-agent-tools --no-relay --port <port> --relay --timeout <seconds> --voice <mode> -v, --version
+paseo pair --app-url <url> --relay -v, --version
+paseo permit -v, --version
+paseo permit allow <agent> [req_id] --all --input <json> --selected-action-id <id> --updated-permissions <json>
+paseo permit deny <agent> [req_id] --all --interrupt --message <msg> --selected-action-id <id>
+paseo permit ls
+paseo plugin
+paseo plugin catalog
+paseo plugin disable <id>
+paseo plugin enable <id>
+paseo plugin init <directory> --id <id> --server-only
+paseo plugin install [alias: add] <source> --id <id> --path <path> --ref <ref>
+paseo plugin logs <id>
+paseo plugin ls [id]
+paseo plugin reload <id>
+paseo plugin remove <id>
+paseo plugin require <id> --offline
+paseo plugin status [id]
+paseo plugin unrequire <id> --offline
+paseo plugin update [id] --all --check --ref <ref> --version <version> --yes
+paseo pr -v, --version
+paseo pr auto-merge --cwd <path> --disable --method <method> --workspace <id>
+paseo pr check --check-run-id <id> --cwd <path> --number <number> --repo-name <name> --repo-owner <owner> --workflow-run-id <id> --workspace <id>
+paseo pr checks --cwd <path> --workspace <id>
+paseo pr create --base <ref> --body <body> --cwd <path> --title <title> --workspace <id>
+paseo pr merge --cwd <path> --method <method> --workspace <id>
+paseo pr status --cwd <path> --workspace <id>
+paseo pr timeline --cwd <path> --number <number> --repo-name <name> --repo-owner <owner> --workspace <id>
+paseo prime [topic] -v, --version
+paseo profile -v, --version
+paseo profile add <config-json>
+paseo profile ls
+paseo profile rm <id>
+paseo profile update <id> <config-json>
+paseo project -v, --version
+paseo project config
+paseo project config get --path <daemon-root> --project <id>
+paseo project config set <config-json> --path <daemon-root> --project <id> --revision <json>
+paseo project create [path] --mkdir --parent <daemon-path>
+paseo project delete <project-id>
+paseo project ls
+paseo project rename <project-id> [name] --reset
+paseo provider -v, --version
+paseo provider add <provider> [config]
+paseo provider commands <provider> --cwd <path> --mode <id> --model <id> --thinking <id>
+paseo provider diagnostic <provider>
+paseo provider disable <provider>
+paseo provider enable <provider>
+paseo provider features <provider> --cwd <path> --mode <id> --model <id> --thinking <id>
+paseo provider inspect [alias: modes] <provider> --caller-agent <id> --cwd <path> --feature <id=value> --features-json <object> --mode <id> --model <id> --thinking <id>
+paseo provider ls --full
+paseo provider models <provider> --full --thinking
+paseo provider refresh [provider] --cwd <path>
+paseo provider rm <provider>
+paseo reload -v, --version
+paseo restart --allowed-hosts <hosts> --expected-worker-pid <pid> --foreground --hostnames <hosts> --kill-terminals --listen <listen> --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --replace-supervisor --timeout <seconds> --web-ui -v, --version
+paseo run [prompt] --attach <kind:value> --base <ref> --branch <name> --cwd <path> --detach --env <key=value> --feature <id=value> --features-json <object> --forge <forge> --image <path> --label <key=value> --mode <mode> --model <model> --name <name> --new-branch <name> --new-workspace <local|worktree> --no-background --no-notify-on-finish --no-wait --notifications <policy> --notify-on-finish --output-schema <schema> --pr-number <n> --profile <id> --project <id> --prompt <text> --prompt-file <path> --provider <provider> --relationship <relationship> --thinking <id> --title <title> --wait --wait-timeout <duration> --workspace <id> --worktree <name> --worktree-mode <mode> --worktree-slug <slug> -d, --background -v, --version
+paseo schedule -v, --version
+paseo schedule create <prompt> --archive-on-finish --cron <expr> --cwd <path> --every <duration> --expires-in <duration> --isolation <mode> --max-runs <n> --mode <mode> --name <name> --no-archive-on-finish --provider <provider> --replace --run-now --target <target> --thinking <id> --timezone <iana>
+paseo schedule delete <id>
+paseo schedule inspect <id>
+paseo schedule logs <id>
+paseo schedule ls --status <status>
+paseo schedule pause <id>
+paseo schedule resume <id>
+paseo schedule run-once <id>
+paseo schedule update <id> --archive-on-finish --clear-mode --clear-model --clear-thinking --cron <expr> --cwd <path> --every <duration> --expires-in <duration> --isolation <mode> --max-runs <n> --mode <mode> --model <model> --name <name> --no-archive-on-finish --no-expires-in --no-max-runs --prompt <text> --provider <provider> --thinking <id> --timezone <iana>
+paseo script -v, --version
+paseo script ls --cwd <path> --workspace <workspace-id>
+paseo script start <name> --cwd <path> --workspace <workspace-id>
+paseo script stop <name> --cwd <path> --workspace <workspace-id>
+paseo send <id> [prompt] --attach <kind:value> --behavior <behavior> --if-running <behavior> --image <path> --mode <id> --no-notify-on-finish --no-wait --notify-on-finish --prompt <text> --prompt-file <path> --wait -v, --version
+paseo skills -v, --version
+paseo skills reconcile
+paseo skills select [names...] --all --none
+paseo skills status
+paseo skills uninstall
+paseo speech -v, --version
+paseo speech models
+paseo speech models download <model-id>
+paseo speech models ls
+paseo speech models rm <model-id>
+paseo speech speak <text> --agent <id>
+paseo start --allowed-hosts <hosts> --foreground --hostnames <hosts> --listen <listen> --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --timeout <seconds> --web-ui -v, --version
+paseo status --latency -v, --version
+paseo stop [id] --all --cwd <path> -v, --version
+paseo terminal -v, --version
+paseo terminal capture <terminal-id> --ansi --end <n> --start <n> -S, --scrollback
+paseo terminal create --arg <value> --cols <n> --command <command> --cwd <path> --name <name> --profile <id> --rows <n> --workspace <id>
+paseo terminal kill <terminal-id>
+paseo terminal ls --all --cwd <path> --workspace <id>
+paseo terminal rename <terminal-id> <name>
+paseo terminal send-keys <terminal-id> <keys...> -l, --literal
+paseo usage --agent <id> --refresh -v, --version
+paseo usage inspect <report-id> --refresh
+paseo usage ls --agent <id> --refresh
+paseo usage off
+paseo usage on
+paseo usage spend --time-zone <iana>
+paseo wait <id> --timeout <seconds> -v, --version
+paseo workspace -v, --version
+paseo workspace archive <workspace-id> --force
+paseo workspace create --background --base <ref> --branch <name> --forge <forge> --isolation <local|worktree> --mode <mode> --new-branch <name> --no-background --notifications <on|off> --path <path> --pr-number <n> --project <id> --title <title> --worktree-slug <slug>
+paseo workspace inspect <workspace-id>
+paseo workspace label
+paseo workspace label create <name> --color <color> --workspace <id>
+paseo workspace label delete <name> --inspect
+paseo workspace label ls
+paseo workspace label update <name> --color <color> --name <name>
+paseo workspace ls --background
+paseo workspace recover <workspace-id> --inspect
+paseo workspace refs --kind <kind> --path <cwd> --query <query>
+paseo workspace rename [workspace-id] [title] --current --reset
+paseo workspace setup <workspace-id> --status
+paseo workspace update <workspace-id> --add-label <name> --background --no-background --notifications <on|off> --pin --remove-label <name> --reset-title --title <title> --unpin
+paseo workspace validate-branch <branch> --path <cwd>
+paseo worktree -v, --version
+paseo worktree archive <name> --cwd <path> --force
+paseo worktree create --base <ref> --branch <name> --cwd <path> --mode <mode> --new-branch <name> --pr-number <n>
+paseo worktree ls --cwd <path>"
+`;
