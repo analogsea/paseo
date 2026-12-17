@@ -28,7 +28,10 @@ async function readShimmerEvidence(badge: Locator): Promise<ShimmerEvidence> {
       return {
         durationMs: Number(effect.getComputedTiming().duration),
         endPx,
-        label: shimmer.textContent ?? "",
+        label:
+          shimmer
+            .querySelector("[data-label-shimmer-text]")
+            ?.getAttribute("data-label-shimmer-text") ?? "",
         renderedWidth: shimmer.getBoundingClientRect().width,
         startPx,
       };
@@ -80,6 +83,15 @@ test("measures an overview heading that becomes loading after its idle mount", a
     await group.click();
     const runningChild = page.getByTestId("tool-call-badge").last();
     await expect(runningChild).toBeVisible();
+    const shimmer = runningChild.getByTestId("label-shimmer");
+    await expect(shimmer).toHaveAttribute("aria-hidden", "true");
+    await expect(shimmer).toHaveText("");
+    await expect(shimmer).toHaveText("", { useInnerText: true });
+    const paintText = shimmer.locator("[data-label-shimmer-text]").first();
+    await expect
+      .poll(() => paintText.evaluate((text) => getComputedStyle(text, "::before").content))
+      .toBe(JSON.stringify(await paintText.getAttribute("data-label-shimmer-text")));
+
     const header = await readShimmerEvidence(group);
     const child = await readShimmerEvidence(runningChild);
     const evidence = { sameGroupNode, header, child };
