@@ -107,18 +107,30 @@ describe("runStopCommand cancellation outcomes", () => {
     expect(client.cancelAgent).toHaveBeenCalledWith(agentId);
     expect(client.close).toHaveBeenCalledOnce();
   });
-  async function setTargets(client: ReturnType<typeof createClient>, ids: string[]) {
+  async function setTargets(
+    client: ReturnType<typeof createClient>,
+    targets: Array<{ id: string; status?: "closed" | "idle" | "running" }>,
+  ) {
     const entry = await client.client.fetchAgent({ agentId });
     client.fetchAgents.mockResolvedValue({
       requestId: "bulk",
-      entries: ids.map((id) => ({ ...entry!, agent: { ...entry!.agent, id } })),
+      entries: targets.map(({ id, status = "running" }) => ({
+        ...entry!,
+        agent: { ...entry!.agent, id, status },
+      })),
       pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
     });
   }
 
   it("renders every bulk outcome and preserves a failing exit through withOutput", async () => {
     const client = createClient(true);
-    await setTargets(client, ["stopped", "failed", "idle"]);
+    await setTargets(client, [
+      { id: "closed", status: "closed" },
+      { id: "closed-after-list" },
+      { id: "stopped" },
+      { id: "failed" },
+      { id: "idle", status: "idle" },
+    ]);
     client.cancelAgent.mockImplementation(async (id) => {
       if (id === "failed") throw { code: "REFUSED", message: "refused" };
       return id === "stopped";
@@ -134,6 +146,8 @@ describe("runStopCommand cancellation outcomes", () => {
       stoppedCount: 1,
       agentIds: ["stopped"],
       results: [
+        { agentId: "closed", cancelled: false },
+        { agentId: "closed-after-list", cancelled: false },
         { agentId: "stopped", cancelled: true },
         { agentId: "failed", error: "refused" },
         { agentId: "idle", cancelled: false },
@@ -141,13 +155,19 @@ describe("runStopCommand cancellation outcomes", () => {
     });
     expect(stderr).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
-    expect(client.cancelAgent.mock.calls).toEqual([["stopped"], ["failed"], ["idle"]]);
+    expect(client.cancelAgent.mock.calls).toEqual([
+      ["closed"],
+      ["closed-after-list"],
+      ["stopped"],
+      ["failed"],
+      ["idle"],
+    ]);
     expect(client.close).toHaveBeenCalledOnce();
   });
 
   it("reports all failed targets in human output", async () => {
     const client = createClient(true);
-    await setTargets(client, ["failed"]);
+    await setTargets(client, [{ id: "failed" }]);
     client.cancelAgent.mockRejectedValue(new Error("refused"));
     const result = await runStopCommand(undefined, { daemonTarget, all: true }, new Command());
 

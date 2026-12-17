@@ -7088,10 +7088,22 @@ export class Session {
     this.sessionLogger.info({ agentId }, `Cancel request received for agent ${agentId}`);
 
     try {
-      const cancellation = await cancelAgentRunCommand(
-        { agentManager: this.agentManager, logger: this.sessionLogger },
-        agentId,
-      );
+      const record = this.agentManager.getAgent(agentId)
+        ? null
+        : await this.agentStorage.get(agentId);
+      // The directory retains closed conversations. Recheck runtime ownership after
+      // reading storage because the conversation may have reopened in the meantime.
+      const alreadyClosed =
+        record?.lastStatus === "closed" &&
+        !record.internal &&
+        !this.agentManager.getAgent(agentId) &&
+        !this.agentManager.hasInFlightRun(agentId);
+      const cancellation = alreadyClosed
+        ? { cancelled: false }
+        : await cancelAgentRunCommand(
+            { agentManager: this.agentManager, logger: this.sessionLogger },
+            agentId,
+          );
       if (requestId) {
         const agent = this.agentManager.getAgent(agentId);
         const payload = agent ? await this.buildAgentPayload(agent) : null;
