@@ -12,7 +12,10 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const RASTER_EXTENSION = /\.(?:png|jpe?g|gif|webp|bmp|tiff?)$/i;
 const INLINE_HEADER = /^data:image\/(?:png|jpeg|gif|webp|bmp|tiff);base64,/i;
 
-type Source = { kind: "workspace"; path: string } | { kind: "inline"; data: string };
+type Source =
+  | { kind: "workspace"; cwd: string; path: string }
+  | { kind: "inline"; data: string }
+  | { kind: "provider" };
 interface Image {
   id: string;
   messageId: string | null;
@@ -20,7 +23,7 @@ interface Image {
 }
 type Client = Awaited<ReturnType<typeof connectToDaemon>>;
 
-function resolveImageSource(source: string, cwd: string): Source | null {
+function resolveImageSource(source: string, cwd: string | null): Source | null {
   const inline = INLINE_HEADER.exec(source);
   if (inline) {
     const data = source.slice(inline[0].length);
@@ -30,7 +33,7 @@ function resolveImageSource(source: string, cwd: string): Source | null {
     return null;
   }
 
-  return resolveWorkspaceImage(source, cwd);
+  return cwd ? resolveWorkspaceImage(source, cwd) : null;
 }
 
 function hasControlCharacters(text: string): boolean {
@@ -59,13 +62,14 @@ function resolveWorkspaceImage(source: string, cwd: string): Source | null {
   ) {
     return null;
   }
-  return { kind: "workspace", path: relative };
+  return { kind: "workspace", cwd, path: relative };
 }
 
-async function listImages(client: Client, agentId: string, cwd: string): Promise<Image[]> {
+async function listImages(client: Client, agentId: string, cwd: string | null): Promise<Image[]> {
   const items = await fetchOneShotTimelineItems(client, agentId, undefined, undefined);
   const occurrences = new Map<string, number>();
   const images: Image[] = [];
+  const providerIds = new Set<string>();
   for (const item of items) {
     if (item.type !== "assistant_message") continue;
     // Provider image outputs use whole Markdown paragraphs. Also accept inline
@@ -73,6 +77,11 @@ async function listImages(client: Client, agentId: string, cwd: string): Promise
     const markdownImage =
       /(?<![\\!])!\[[^\]\\\r\n]*(?:\\.[^\]\\\r\n]*){0,1024}\]\((?:<([^<>\r\n]+)>|([^)\\\r\n]*(?:\\.[^)\\\r\n]*){0,1024}))\)/g;
     const messageId = item.messageId ?? null;
+    for (const image of item.providerImages ?? []) {
+      if (providerIds.has(image.id)) continue;
+      providerIds.add(image.id);
+      images.push({ id: image.id, messageId, source: { kind: "provider" } });
+    }
     let messageFingerprint: string | undefined;
     for (const match of item.text.matchAll(markdownImage)) {
       const destination = (match[1] ?? match[2]).replace(/\\([\\)])/g, "$1").trim();
@@ -88,6 +97,20 @@ async function listImages(client: Client, agentId: string, cwd: string): Promise
     }
   }
   return images;
+}
+
+async function readImageBytes(client: Client, agentId: string, image: Image): Promise<Buffer> {
+  switch (image.source.kind) {
+    case "provider":
+      return Buffer.from((await client.readAgentImage(agentId, image.id)).bytes);
+    case "inline":
+      return decodeInlineImage(image.source.data);
+    case "workspace":
+      return Buffer.from(
+        (await client.readFile(image.source.cwd, image.source.path, undefined, MAX_IMAGE_BYTES))
+          .bytes,
+      );
+  }
 }
 
 function decodeInlineImage(data: string): Buffer {
@@ -135,15 +158,16 @@ function schema<T>(idField: (data: T) => string): OutputSchema<T> {
 async function withImages<T>(
   target: string,
   options: CommandOptions,
-  run: (client: Client, agentId: string, cwd: string, images: Image[]) => Promise<T>,
+  run: (client: Client, agentId: string, images: Image[]) => Promise<T>,
 ): Promise<T> {
   const client = await connectToDaemon({ target: options.daemonTarget });
   try {
     const found = await client.fetchAgent({ agentId: target });
     if (!found) throw { code: "AGENT_NOT_FOUND", message: "No matching agent." };
-    const { id, cwd } = found.agent;
-    const images = await listImages(client, id, cwd);
-    return await run(client, id, cwd, images);
+    const { id, cwd, workspaceId } = found.agent;
+    const workspace = workspaceId ? await client.fetchWorkspace(workspaceId) : null;
+    const images = await listImages(client, id, workspace?.execution ? null : cwd);
+    return await run(client, id, images);
   } finally {
     await client.close().catch(() => undefined);
   }
@@ -156,11 +180,11 @@ export function createAgentImagesCommand(): Command {
   addJsonAndDaemonHostOptions(
     group
       .command("ls")
-      .description("Find workspace and inline images in assistant messages")
+      .description("Find protected provider, workspace and inline images in assistant messages")
       .argument("<agent>", "Agent ID, prefix, or full session ID"),
   ).action(
     withOutput((target: string, options: CommandOptions, _command: Command) =>
-      withImages(target, options, async (_client, agentId, _cwd, images) => ({
+      withImages(target, options, async (_client, agentId, images) => ({
         type: "single" as const,
         data: {
           agentId,
@@ -180,19 +204,14 @@ export function createAgentImagesCommand(): Command {
       .requiredOption("--output <path>", "New local file to create"),
   ).action(
     withOutput((target: string, id: string, options: CommandOptions, _command: Command) =>
-      withImages(target, options, async (client, agentId, cwd, images) => {
+      withImages(target, options, async (client, agentId, images) => {
         const image = images.find((entry) => entry.id === id);
         if (!image)
           throw {
             code: "IMAGE_NOT_FOUND",
             message: "Image not found in this chat. Refresh agent images ls.",
           };
-        const bytes =
-          image.source.kind === "inline"
-            ? decodeInlineImage(image.source.data)
-            : Buffer.from(
-                (await client.readFile(cwd, image.source.path, undefined, MAX_IMAGE_BYTES)).bytes,
-              );
+        const bytes = await readImageBytes(client, agentId, image);
         const mimeType = rasterMime(bytes);
         if (!mimeType || bytes.length > MAX_IMAGE_BYTES) {
           throw { code: "INVALID_IMAGE", message: "Expected a raster image of at most 20 MiB." };

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { renderProviderImageOutputAsAssistantMarkdown } from "./provider-image-output.js";
 import type { Logger } from "pino";
 import type {
   AgentCapabilityFlags,
@@ -1017,7 +1018,7 @@ export class MockLoadTestAgentSession implements AgentSession {
     const steeringReplayShape = parseSteeringReplayShape(prompt);
     const heldToolCallMs = parseHeldToolCallMs(prompt);
     const backgroundShellMs = parseBackgroundShellMs(prompt);
-    const scheduleTurn = () => {
+    const scheduleRegularTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
       } else if (promptToText(prompt) === "Stream separate Thinking paragraphs.") {
@@ -1084,6 +1085,13 @@ export class MockLoadTestAgentSession implements AgentSession {
         this.scheduleSplitClosingFenceTurn(turn);
       } else {
         this.schedule(turn, 0);
+      }
+    };
+    const scheduleTurn = () => {
+      if (promptToText(prompt) === "Emit protected provider image fixture") {
+        void this.emitProtectedProviderImageFixture(turn);
+      } else {
+        scheduleRegularTurn();
       }
     };
     const emitUserMessage = () => {
@@ -1608,6 +1616,21 @@ export class MockLoadTestAgentSession implements AgentSession {
     };
     turn.timer = setTimeout(emitNext, 0);
     turn.timer.unref?.();
+  }
+
+  private async emitProtectedProviderImageFixture(turn: ActiveTurn): Promise<void> {
+    this.emitTurnStarted(turn);
+    const item = await renderProviderImageOutputAsAssistantMarkdown(
+      {
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC",
+        mimeType: "image/png",
+        altText: "Protected fixture image",
+      },
+      { protectProviderBytes: true, messageId: turn.assistantMessageId },
+    );
+    if (this.activeTurn !== turn) return;
+    if (item) this.emitTimeline(turn.turnId, item);
+    this.finishTurnWithText(turn, item?.type === "assistant_message" ? item.text : "");
   }
 
   private emitSettledAssistantTurn(turn: ActiveTurn, finalText: string): void {

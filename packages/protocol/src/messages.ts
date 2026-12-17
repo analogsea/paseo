@@ -1,3 +1,4 @@
+import { MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES } from "./provider-images.js";
 import { AgentMessageSchema } from "./agent-message.js";
 import { CursorSkillAttachmentSchema, CursorSkillReferenceSchema } from "./cursor-skill.js";
 export {
@@ -749,6 +750,16 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     type: z.literal("assistant_message"),
     text: z.string(),
     messageId: z.string().optional(),
+    providerImages: z
+      .array(
+        z.object({
+          id: z.string().uuid(),
+          mimeType: z.string(),
+          size: z.number().int().positive().max(MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES),
+          altText: z.string().optional(),
+        }),
+      )
+      .optional(),
   }),
   z.object({
     type: z.literal("reasoning"),
@@ -3743,6 +3754,13 @@ const FileExplorerDirectorySchema = z.object({
   entries: z.array(FileExplorerEntrySchema),
 });
 
+const AgentImageReadRequestSchema = z.object({
+  type: z.literal("agent.image.read.request"),
+  agentId: z.string().min(1),
+  imageId: z.string().uuid(),
+  requestId: z.string(),
+});
+
 export const FileExplorerRequestSchema = z.object({
   type: z.literal("file_explorer_request"),
   cwd: z.string(),
@@ -4529,6 +4547,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceClearAttentionRequestSchema,
   WorkspaceMarkUnreadRequestSchema,
   FileExplorerRequestSchema,
+  AgentImageReadRequestSchema,
   FileSubscribeRequestSchema,
   FileUnsubscribeRequestSchema,
   FileWriteRequestSchema,
@@ -4976,6 +4995,7 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceFileEditing: z.boolean().optional(),
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
         fileByteWrites: z.boolean().optional(),
+        agentImageRead: z.boolean().optional(),
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
@@ -7784,6 +7804,14 @@ export const CreatePaseoWorktreeResponseSchema = z.object({
   }),
 });
 
+const AgentImageReadResponseSchema = z.object({
+  type: z.literal("agent.image.read.response"),
+  payload: z.object({
+    requestId: z.string(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const FileExplorerResponseSchema = z.object({
   type: z.literal("file_explorer_response"),
   payload: z.object({
@@ -9253,6 +9281,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PaseoWorktreeArchiveResponseSchema,
   CreatePaseoWorktreeResponseSchema,
   FileExplorerResponseSchema,
+  AgentImageReadResponseSchema,
   FileSubscribeResponseSchema,
   FileUnsubscribeResponseSchema,
   FileWriteResponseSchema,

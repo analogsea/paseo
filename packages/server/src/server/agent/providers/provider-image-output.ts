@@ -1,9 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import path from "node:path";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
+import {
+  MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES,
+  PROVIDER_IMAGE_PLACEHOLDER,
+  type ProviderImageReference,
+} from "@getpaseo/protocol/provider-images";
+import { readImageDimensions, sniffRasterMimeType } from "../image-dimensions.js";
 
+import { PROTECTED_PROVIDER_IMAGE_DIR } from "../../daemon-state-guard.js";
 import { resolvePaseoHome } from "../../paseo-home.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 
@@ -37,19 +45,21 @@ const PROVIDER_IMAGE_ATTACHMENT_DIR = "paseo-attachments";
 const PRIVATE_ATTACHMENT_DIR_MODE = 0o700;
 const MATERIALIZED_IMAGE_FILE_MODE = 0o600;
 
-let attachmentDirectory: Promise<string> | undefined;
+const attachmentDirectories = new Map<string, Promise<string>>();
 const pendingWrites = new Map<string, Promise<MaterializedProviderImage>>();
 
-function getMaterializedImageAttachmentDir(): Promise<string> {
-  attachmentDirectory ??= createAttachmentDirectory().catch((error) => {
-    attachmentDirectory = undefined;
+function getMaterializedImageAttachmentDir(dir: string): Promise<string> {
+  const existing = attachmentDirectories.get(dir);
+  if (existing) return existing;
+  const pending = createAttachmentDirectory(dir).catch((error) => {
+    attachmentDirectories.delete(dir);
     throw error;
   });
-  return attachmentDirectory;
+  attachmentDirectories.set(dir, pending);
+  return pending;
 }
 
-async function createAttachmentDirectory(): Promise<string> {
-  const dir = path.join(resolvePaseoHome(), PROVIDER_IMAGE_ATTACHMENT_DIR);
+async function createAttachmentDirectory(dir: string): Promise<string> {
   await fs.mkdir(dir, { recursive: true, mode: PRIVATE_ATTACHMENT_DIR_MODE });
   return dir;
 }
@@ -209,19 +219,24 @@ async function* readFileChunks(file: fs.FileHandle): AsyncGenerator<Buffer> {
 async function writeAttachment({
   fileName,
   write,
+  directoryName = PROVIDER_IMAGE_ATTACHMENT_DIR,
 }: {
   fileName: string;
   write: (file: fs.FileHandle) => Promise<void>;
+  directoryName?: string;
 }): Promise<MaterializedProviderImage> {
-  const directory = getMaterializedImageAttachmentDir();
-  const dir = await directory;
+  const dir = path.join(resolvePaseoHome(), directoryName);
+  const directory = getMaterializedImageAttachmentDir(dir);
+  await directory;
   try {
     return await materializeInDirectory(dir, fileName, write);
   } catch (error) {
     if (!isMissingPath(error)) throw error;
     // Other requests may have already replaced the directory after the same deletion.
-    if (attachmentDirectory === directory) attachmentDirectory = undefined;
-    const replacement = await getMaterializedImageAttachmentDir();
+    if (attachmentDirectories.get(dir) === directory) {
+      attachmentDirectories.delete(dir);
+    }
+    const replacement = await getMaterializedImageAttachmentDir(dir);
     return materializeInDirectory(replacement, fileName, write);
   }
 }
@@ -242,14 +257,7 @@ function materializeInDirectory(
   return publishing;
 }
 
-async function publishImage(
-  dir: string,
-  filePath: string,
-  write: (file: fs.FileHandle) => Promise<void>,
-): Promise<MaterializedProviderImage> {
-  const [directory, existing] = await Promise.allSettled([fs.lstat(dir), fs.stat(filePath)]);
-  if (directory.status === "rejected") throw directory.reason;
-  const stats = directory.value;
+function assertPrivateImageDirectory(stats: Stats): void {
   const uid = process.platform === "win32" ? undefined : process.getuid?.();
   if (
     !stats.isDirectory() ||
@@ -259,6 +267,16 @@ async function publishImage(
       code: "ENOENT",
     });
   }
+}
+
+async function publishImage(
+  dir: string,
+  filePath: string,
+  write: (file: fs.FileHandle) => Promise<void>,
+): Promise<MaterializedProviderImage> {
+  const [directory, existing] = await Promise.allSettled([fs.lstat(dir), fs.stat(filePath)]);
+  if (directory.status === "rejected") throw directory.reason;
+  assertPrivateImageDirectory(directory.value);
   if (existing.status === "fulfilled") return { path: filePath };
   if (!isMissingPath(existing.reason)) throw existing.reason;
 
@@ -312,6 +330,115 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
   }
 }
 
+const MAX_PROVIDER_IMAGE_PIXELS = 50_000_000;
+const OPAQUE_IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function decodeProviderRaster(data: string): { bytes: Buffer; mimeType: string } | null {
+  const encodedLimit = Math.ceil(MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES / 3) * 4;
+  if (data.length > encodedLimit + 256) return null;
+  const encoded = data.replace(/^data:image\/[a-z0-9.+-]{1,64};base64,/i, "");
+  if (encoded.length > encodedLimit || encoded.length % 4 !== 0) return null;
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.length > MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES || bytes.toString("base64") !== encoded) {
+    return null;
+  }
+  const mimeType = sniffRasterMimeType(bytes);
+  const dimensions = readImageDimensions(bytes);
+  if (
+    !mimeType ||
+    !dimensions ||
+    dimensions.width * dimensions.height > MAX_PROVIDER_IMAGE_PIXELS
+  ) {
+    return null;
+  }
+  return { bytes, mimeType };
+}
+
+async function protectProviderRaster(
+  data: string,
+  altText?: string | null,
+): Promise<ProviderImageReference | null> {
+  const raster = decodeProviderRaster(data);
+  if (!raster) return null;
+  const { bytes, mimeType } = raster;
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  await writeAttachment({
+    fileName: `${digest}.${getImageExtension(mimeType)}`,
+    write: (file) => file.writeFile(bytes),
+    directoryName: PROTECTED_PROVIDER_IMAGE_DIR,
+  });
+
+  // Publish a small private pointer rather than another copy of the bytes.
+  // A pointer on disk grants nothing unless its id appears on an active row.
+  const id = randomUUID();
+  await writeAttachment({
+    fileName: `${id}.ref`,
+    write: (file) => file.writeFile(digest, "ascii"),
+    directoryName: PROTECTED_PROVIDER_IMAGE_DIR,
+  });
+  const label = nonEmptyString(altText)?.slice(0, 256);
+  return { id, mimeType, size: bytes.length, ...(label ? { altText: label } : {}) };
+}
+
+async function readBoundedPrivateImageFile(
+  directory: string,
+  name: string,
+  expectedSize: number,
+): Promise<Buffer> {
+  const file = await fs.open(
+    path.join(directory, name),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size !== expectedSize)
+      throw new Error("Provider image unavailable.");
+    const buffer = Buffer.alloc(expectedSize + 1);
+    let received = 0;
+    while (received < buffer.length) {
+      const { bytesRead } = await file.read(buffer, received, buffer.length - received, received);
+      if (bytesRead === 0) break;
+      received += bytesRead;
+    }
+    if (received !== expectedSize) throw new Error("Provider image unavailable.");
+    return buffer.subarray(0, received);
+  } finally {
+    await file.close();
+  }
+}
+
+/** Call only after resolving a reference from an authorized active timeline row. */
+export async function readProtectedProviderImage(
+  paseoHome: string,
+  reference: ProviderImageReference,
+): Promise<Buffer> {
+  if (
+    !OPAQUE_IMAGE_ID.test(reference.id) ||
+    !Number.isSafeInteger(reference.size) ||
+    reference.size <= 0 ||
+    reference.size > MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES
+  ) {
+    throw new Error("Invalid provider image reference.");
+  }
+  const directory = path.join(paseoHome, PROTECTED_PROVIDER_IMAGE_DIR);
+  assertPrivateImageDirectory(await fs.lstat(directory));
+  const pointer = await readBoundedPrivateImageFile(directory, `${reference.id}.ref`, 64);
+  const digest = pointer.toString("utf8");
+  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("Invalid provider image reference.");
+  const bytes = await readBoundedPrivateImageFile(
+    directory,
+    `${digest}.${getImageExtension(reference.mimeType)}`,
+    reference.size,
+  );
+  if (
+    createHash("sha256").update(bytes).digest("hex") !== digest ||
+    sniffRasterMimeType(bytes) !== reference.mimeType
+  ) {
+    throw new Error("Provider image unavailable.");
+  }
+  return bytes;
+}
+
 // Recognizes markdown rendered for a materialized provider image: its source is a content-hashed
 // file in the attachments dir. Matching the full <hash>.<ext> shape (not just a leading "![")
 // keeps user-authored text from being mistaken for a provider image during history replay. The
@@ -325,6 +452,7 @@ export function isProviderImageMarkdown(text: string): boolean {
 }
 
 interface RenderProviderImageOutputOptions {
+  protectProviderBytes?: boolean;
   materialize?: (image: MaterializeProviderImageInput) => Promise<MaterializedProviderImage>;
   toolCallId?: string | null;
   imageIndex?: number;
@@ -415,7 +543,12 @@ function imageMessage(source: string, altText: string | null | undefined): Agent
 const PROVIDER_IMAGE_MESSAGE = /^(?:\n\n!\[(?:[^\]\\]|\\.)*\]\((?:[^)\\]|\\.)*\)\n\n)+$/;
 
 export function isProviderImageMessage(text: string): boolean {
-  return text === OMITTED_IMAGE_TEXT || PROVIDER_IMAGE_MESSAGE.test(text);
+  const remaining = text.replaceAll(PROVIDER_IMAGE_PLACEHOLDER, "");
+  return (
+    text === OMITTED_IMAGE_TEXT ||
+    (remaining.length === 0 && text.length > 0) ||
+    PROVIDER_IMAGE_MESSAGE.test(remaining)
+  );
 }
 
 // Synchronous variant for an image that already has a file path, for callers
@@ -433,6 +566,35 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   image: ProviderImageOutput,
   options: RenderProviderImageOutputOptions = {},
 ): Promise<AgentTimelineItem | null> {
+  if (options.protectProviderBytes) {
+    const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
+    const data =
+      nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
+    if (data) {
+      const messageId =
+        nonEmptyString(options.messageId) ??
+        createProviderImageMessageId(options.toolCallId, options.imageIndex);
+      const reference = await protectProviderRaster(data, image.altText).catch(() => null);
+      if (!reference && source && !isDataImageSource(source)) {
+        // Preserve an independently readable legacy path, without copying bytes
+        // into the legacy workspace-readable store.
+        return renderLegacyProviderImage(image, { ...options, materialize: undefined });
+      }
+      return {
+        type: "assistant_message",
+        text: reference ? PROVIDER_IMAGE_PLACEHOLDER : OMITTED_PROVIDER_IMAGE_MESSAGE,
+        ...(messageId ? { messageId } : {}),
+        ...(reference ? { providerImages: [reference] } : {}),
+      };
+    }
+  }
+  return renderLegacyProviderImage(image, options);
+}
+
+async function renderLegacyProviderImage(
+  image: ProviderImageOutput,
+  options: RenderProviderImageOutputOptions = {},
+): Promise<AgentTimelineItem | null> {
   const messageId =
     nonEmptyString(options.messageId) ??
     createProviderImageMessageId(options.toolCallId, options.imageIndex);
@@ -443,6 +605,7 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   });
   const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
+  const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
   if (source && !isDataImageSource(source)) {
     const resolvedSource = markdownImageSource(source);
     if (resolvedSource) {
@@ -453,7 +616,6 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
     }
   }
 
-  const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
   if (!data) {
     return source ? assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE) : null;
   }

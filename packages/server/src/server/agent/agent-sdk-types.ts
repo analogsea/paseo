@@ -1,3 +1,4 @@
+import type { ProviderImageReference } from "@getpaseo/protocol/provider-images";
 import type { CursorSkillReference } from "@getpaseo/protocol/messages";
 import type { ResolvedCursorSkill } from "./cursor-skill-catalog.js";
 import {
@@ -459,7 +460,12 @@ export type AgentTimelineItem =
       clientMessageId?: string;
       cursorSkills?: CursorSkillReference[];
     }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "assistant_message";
+      text: string;
+      messageId?: string;
+      providerImages?: ProviderImageReference[];
+    }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }

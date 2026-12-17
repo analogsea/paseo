@@ -1,3 +1,4 @@
+import { PROVIDER_IMAGE_PLACEHOLDER } from "./provider-images.js";
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
 import {
@@ -376,6 +377,43 @@ describe("wire schema compatibility", () => {
       text: "new daemon shape",
       messageId: "msg-1",
     });
+  });
+
+  test("protected provider images preserve the legacy assistant message shape", () => {
+    const legacyAssistant = z.object({
+      type: z.literal("assistant_message"),
+      text: z.string(),
+      messageId: z.string().optional(),
+    });
+    const visible = { type: "assistant_message", text: PROVIDER_IMAGE_PLACEHOLDER };
+    const reference = {
+      id: "a6f90cd3-adbb-4960-9433-2a5f45bbb558",
+      mimeType: "image/png",
+      size: 68,
+      altText: "Fixture",
+    };
+    expect(legacyAssistant.parse({ ...visible, providerImages: [reference] })).toEqual(visible);
+    expect(AgentTimelineItemPayloadSchema.parse(visible)).toEqual(visible);
+    expect(
+      AgentTimelineItemPayloadSchema.parse({ ...visible, providerImages: [reference] }),
+    ).toEqual({
+      ...visible,
+      providerImages: [reference],
+    });
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "agent.image.read.request",
+        agentId: "agent",
+        imageId: reference.id,
+        requestId: "request",
+      }),
+    ).toMatchObject({ type: "agent.image.read.request", imageId: reference.id });
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "agent.image.read.response",
+        payload: { requestId: "request", error: null },
+      }),
+    ).toMatchObject({ type: "agent.image.read.response", payload: { error: null } });
   });
 
   test("task progress fields are optional on the wire", () => {

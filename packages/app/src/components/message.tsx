@@ -1,3 +1,8 @@
+import {
+  PROVIDER_IMAGE_PLACEHOLDER,
+  type ProviderImageReference,
+} from "@getpaseo/protocol/provider-images";
+import { ProviderImages } from "@/assistant-image/provider-image";
 import { AppearanceText } from "@/appearance/text";
 import { MessagePreview, MessageSender, useMessageSender } from "@/components/user-message";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
@@ -1020,6 +1025,8 @@ interface AssistantMessageProps {
   renderFullContent?: boolean;
   occurrenceKey: string;
   message: string;
+  providerImages?: ProviderImageReference[];
+  imageAgentId?: string;
   timestamp: number;
   workspaceRoot?: string;
   serverId?: string;
@@ -1335,6 +1342,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   renderFullContent = false,
   occurrenceKey,
   message,
+  providerImages,
+  imageAgentId,
   timestamp,
   workspaceRoot,
   serverId,
@@ -1344,10 +1353,11 @@ export const AssistantMessage = memo(function AssistantMessage({
   findItemId,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
+  const scopedImages = providerImages?.length ? providerImages : undefined;
+  const text = scopedImages ? message.replaceAll(PROVIDER_IMAGE_PLACEHOLDER, "\n\n") : message;
   const renderedMessage = useMemo(
-    () =>
-      renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
-    [message, renderFullContent],
+    () => (renderFullContent ? { text, capped: false } : capAssistantMessageForRender(text)),
+    [text, renderFullContent],
   );
   const revealedText = useRevealedText(renderedMessage.text, phase);
   const revealedMessage = renderFullContent ? renderedMessage.text : revealedText;
@@ -1398,8 +1408,22 @@ export const AssistantMessage = memo(function AssistantMessage({
   }, [findCurrent, findItemId, findMatches]);
 
   const measureMessage = useStableEvent((event: import("react-native").LayoutChangeEvent) => {
-    setAssistantMessageHeight({ markdown: revealedMessage, ...event.nativeEvent.layout });
+    if (!scopedImages)
+      setAssistantMessageHeight({ markdown: revealedMessage, ...event.nativeEvent.layout });
   });
+  const markdown = (
+    <MarkdownRenderer
+      text={revealedMessage}
+      agentCommands
+      streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
+      client={client}
+      workspaceRoot={workspaceRoot}
+      serverId={serverId}
+      occurrenceKey={occurrenceKey}
+      itemTimestampMs={phase === "complete" ? timestamp : undefined}
+      find={find}
+    />
+  );
   return (
     <View
       testID="assistant-message"
@@ -1407,17 +1431,13 @@ export const AssistantMessage = memo(function AssistantMessage({
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      <MarkdownRenderer
-        text={revealedMessage}
-        agentCommands
-        streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
-        client={client}
-        workspaceRoot={workspaceRoot}
-        serverId={serverId}
-        occurrenceKey={occurrenceKey}
-        itemTimestampMs={phase === "complete" ? timestamp : undefined}
-        find={find}
-      />
+      {scopedImages ? (
+        <ProviderImages serverId={serverId} agentId={imageAgentId} images={scopedImages}>
+          {revealedMessage.trim() ? markdown : null}
+        </ProviderImages>
+      ) : (
+        markdown
+      )}
       {fullMessageByteLength !== null ? (
         <Text
           testID="assistant-message-capped-notice"

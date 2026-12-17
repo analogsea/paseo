@@ -2257,7 +2257,7 @@ function codexImageOutputFromResult(result: unknown): ProviderImageOutput | null
 async function mapCodexThreadImageItem(
   normalizedType: string,
   normalizedItem: Record<string, unknown>,
-  remote: boolean,
+  { remote, providerChild }: { remote?: boolean; providerChild?: boolean } = {},
 ): Promise<AgentTimelineItem | null> {
   const itemId = firstStringField(normalizedItem, ["id"]);
   if (normalizedType === "imageView") {
@@ -2279,6 +2279,8 @@ async function mapCodexThreadImageItem(
     });
   }
 
+  if (remote && providerChild) return null;
+
   const savedPath = firstStringField(normalizedItem, ["savedPath", "saved_path"]);
   const result = codexImageOutputFromResult(normalizedItem.result);
   return await renderProviderImageOutputAsAssistantMarkdown(
@@ -2288,7 +2290,13 @@ async function mapCodexThreadImageItem(
       data: result?.data ?? null,
       mimeType: result?.mimeType ?? null,
     },
-    { materialize: materializeProviderImage, toolCallId: itemId, imageIndex: 0 },
+    {
+      ...(providerChild
+        ? { materialize: materializeProviderImage }
+        : { protectProviderBytes: true }),
+      toolCallId: itemId,
+      imageIndex: 0,
+    },
   );
 }
 
@@ -2308,6 +2316,7 @@ export async function threadItemToTimeline(
   options?: {
     includeUserMessage?: boolean;
     remote?: boolean;
+    providerChild?: boolean;
     cwd?: string | null;
     /** Codex has not finished the item. Only items without their own status read it. */
     inFlight?: boolean;
@@ -2326,7 +2335,7 @@ export async function threadItemToTimeline(
       : itemRecord;
 
   if (normalizedType === "imageView" || normalizedType === "imageGeneration") {
-    return await mapCodexThreadImageItem(normalizedType, normalizedItem, options?.remote === true);
+    return await mapCodexThreadImageItem(normalizedType, normalizedItem, options);
   }
   if (normalizedType && CODEX_TOOL_THREAD_ITEM_TYPES.has(normalizedType)) {
     return mapCodexToolCallFromThreadItem(normalizedItem, { cwd });
@@ -2389,6 +2398,7 @@ async function threadItemToTimelineEntries(
   options: {
     inFlight?: boolean;
     remote?: boolean;
+    providerChild?: boolean;
     cwd: string | null;
     skillTexts: CodexSkillTextSource;
     turnId: string | undefined;
@@ -2473,6 +2483,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   cwd: string | null;
   readLatestTurn?: boolean;
   remote?: boolean;
+  providerChild?: boolean;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2509,6 +2520,7 @@ async function projectCodexThreadHistory(
   params: {
     rows: Iterable<CodexHistoryRow> | AsyncIterable<CodexHistoryRow>;
     remote?: boolean;
+    providerChild?: boolean;
     cwd: string | null;
     client: CodexAppServerClientLike;
     threadId: string;
@@ -2548,6 +2560,7 @@ async function projectCodexThreadHistory(
     }
     for (const timelineItem of await threadItemToTimelineEntries(item, {
       remote: params.remote,
+      providerChild: params.providerChild,
       cwd: params.cwd,
       inFlight: row.inFlight,
       skillTexts,
@@ -4861,6 +4874,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           client,
           threadId: next.route.childThreadId,
           remote: Boolean(this.remote),
+          providerChild: true,
           cwd: this.config.cwd ?? null,
           readLatestTurn:
             next.route.legacyCollaboration && !isTerminalSubAgentStatus(toolCall.status),
@@ -8356,6 +8370,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const foregroundTurnId = this.activeForegroundTurnId;
     const timelineItem = await threadItemToTimeline(parsed.item, {
       remote: Boolean(this.remote),
+      providerChild: Boolean(childSubAgentCallId),
       includeUserMessage: false,
       cwd: this.config.cwd ?? null,
     });
@@ -8548,6 +8563,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     const timelineItem = await threadItemToTimeline(parsed.item, {
       remote: Boolean(this.remote),
+      providerChild: Boolean(childSubAgentCallId),
       includeUserMessage: false,
       cwd: this.config.cwd ?? null,
       inFlight: true,

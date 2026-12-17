@@ -2694,6 +2694,11 @@ export class AgentManager {
     return await this.timeline.describe({ agentId: id });
   }
 
+  async findProviderImage(agentId: string, imageId: string) {
+    await this.requireHistory(agentId);
+    return this.timeline.findProviderImage({ agentId }, imageId);
+  }
+
   async fetchTimeline(
     id: string,
     options?: AgentTimelineFetchOptions,

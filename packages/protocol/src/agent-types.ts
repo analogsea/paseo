@@ -1,3 +1,4 @@
+import type { ProviderImageReference } from "./provider-images.js";
 import type { CursorSkillReference } from "./cursor-skill.js";
 import type { AgentMessage } from "./agent-message.js";
 import type {
@@ -475,7 +476,12 @@ export type AgentTimelineItem =
       images?: UploadedImage[];
       cursorSkills?: CursorSkillReference[];
     }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "assistant_message";
+      text: string;
+      messageId?: string;
+      providerImages?: ProviderImageReference[];
+    }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }

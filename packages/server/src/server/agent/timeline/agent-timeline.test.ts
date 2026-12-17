@@ -82,6 +82,44 @@ describe.each(
     ]);
   });
 
+  it("only resolves provider image references from the requested active timeline", async () => {
+    const timeline = createTimeline();
+    const source = root("provider-image-source");
+    const fork = root("provider-image-fork");
+    const image = {
+      id: "a6f90cd3-adbb-4960-9433-2a5f45bbb558",
+      mimeType: "image/png",
+      size: 64,
+    };
+    const reply = { type: "assistant_message" as const, text: "Image", providerImages: [image] };
+    await timeline.create(source);
+    await timeline.create(fork);
+    await timeline.append(source, [
+      {
+        item: { type: "user_message", text: "Generate an image", messageId: "prompt" },
+        turnId: "turn",
+      },
+      { item: { type: "assistant_message", text: "before" }, turnId: "turn" },
+      { item: reply, turnId: "turn" },
+      { item: { type: "assistant_message", text: "after" }, turnId: "turn" },
+    ]);
+    await expect(timeline.findProviderImage(source, image.id)).resolves.toEqual(image);
+
+    await timeline.append(fork, [
+      { item: { type: "assistant_message", text: `![Image](${image.id})` } },
+    ]);
+    await expect(timeline.findProviderImage(fork, image.id)).resolves.toBeNull();
+    // A genuine trusted fork may copy the typed row into the destination timeline.
+    await timeline.append(fork, [{ item: reply }]);
+    await expect(timeline.findProviderImage(fork, image.id)).resolves.toEqual(image);
+
+    const intent = await timeline.beginRewind(source, "prompt");
+    await timeline.recordRewindCut(source, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(source, intent.id);
+    await expect(timeline.findProviderImage(source, image.id)).resolves.toBeNull();
+    await expect(timeline.findProviderImage(fork, image.id)).resolves.toEqual(image);
+  });
+
   it("publishes each commit before the next operation starts", async () => {
     const timeline = createTimeline();
     await timeline.create(root("a"), { epoch: "e" });

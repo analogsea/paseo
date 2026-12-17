@@ -1,5 +1,6 @@
 import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
 import { bindRemoteExecution, isRemoteWorkspacePath } from "./remote-workspace.js";
+import { readProtectedProviderImage } from "./agent/providers/provider-image-output.js";
 import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 import { agentLaunchSettingsMismatches } from "@getpaseo/protocol/agent-launch-settings";
 import type { CursorSkillTarget } from "./agent/cursor-skill-catalog.js";
@@ -105,6 +106,8 @@ import { TerminalSessionController } from "../terminal/terminal-session-controll
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import {
   type BinaryFrame,
+  encodeFileTransferFrame,
+  FileTransferOpcode,
   encodePluginEventFrame,
   encodePluginOutputFrame,
 } from "@getpaseo/protocol/binary-frames/index";
@@ -4627,6 +4630,8 @@ export class Session {
     source?: object,
   ): Promise<void> | undefined {
     switch (msg.type) {
+      case "agent.image.read.request":
+        return this.handleAgentImageRead(msg, source);
       case "file_explorer_request":
         return this.workspaceFilesSession.handleFileExplorerRequest(msg, source);
       case "fs.file.subscribe.request":
@@ -10914,6 +10919,77 @@ export class Session {
       type: "fetch_agent_response",
       payload: { requestId, agent, project, error: null },
     });
+  }
+
+  private async handleAgentImageRead(
+    msg: Extract<SessionInboundMessage, { type: "agent.image.read.request" }>,
+    source?: object,
+  ): Promise<void> {
+    const response = (error: string | null): SessionOutboundMessage => ({
+      type: "agent.image.read.response",
+      payload: { requestId: msg.requestId, error },
+    });
+    const reply = (error: string | null) => this.emitForSource(response(error), source);
+    if (!this.authorization.allowsOutbound(response(null))) return;
+
+    try {
+      const live = this.agentManager.getAgent(msg.agentId);
+      const stored = await this.agentStorage.get(msg.agentId);
+      const provider = live?.provider ?? stored?.provider;
+      if (
+        !provider ||
+        live?.internal ||
+        stored?.internal ||
+        !this.isProviderVisibleToClient(provider)
+      ) {
+        reply("Provider image not found in this chat.");
+        return;
+      }
+
+      // The serialized lookup of an active row is the read authorization point.
+      // A retirement blocks subsequent requests without invalidating a read already in progress.
+      const reference = await this.agentManager.findProviderImage(msg.agentId, msg.imageId);
+      if (!reference || !this.onBinaryMessage) {
+        reply("Provider image not found in this chat.");
+        return;
+      }
+      const bytes = await readProtectedProviderImage(this.paseoHome, reference);
+      const { requestId } = msg;
+      await this.emitBinaryReply(
+        encodeFileTransferFrame({
+          opcode: FileTransferOpcode.FileBegin,
+          requestId,
+          metadata: {
+            mime: reference.mimeType,
+            encoding: "binary",
+            size: bytes.length,
+            modifiedAt: new Date(0).toISOString(),
+          },
+        }),
+        source,
+      );
+      const chunkSize = 256 * 1024;
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        await this.emitBinaryReply(
+          encodeFileTransferFrame({
+            opcode: FileTransferOpcode.FileChunk,
+            requestId,
+            payload: bytes.subarray(offset, offset + chunkSize),
+          }),
+          source,
+        );
+      }
+      await this.emitBinaryReply(
+        encodeFileTransferFrame({
+          opcode: FileTransferOpcode.FileEnd,
+          requestId,
+        }),
+        source,
+      );
+      reply(null);
+    } catch {
+      reply("Provider image unavailable.");
+    }
   }
 
   private async handleFetchAgentTimelineRequest(
