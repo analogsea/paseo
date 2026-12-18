@@ -47,6 +47,17 @@ function reload(order: string[], projects: ProjectDescriptor[]) {
 }
 
 describe("sidebar project order across directory identity changes", () => {
+  it("inserts new projects by display name on first render and persists the same order", () => {
+    const middle = project("middle", "zz", "Middle");
+    const start = project("start", "start", "0 start");
+    const end = project("end", "aa", "ZZ end");
+    const projects = [end, first, middle, other, start];
+    const added = reload([otherKey, "offline", sharedKey], projects);
+    expect(added.displayed).toEqual(["start", otherKey, "zz", sharedKey, "aa"]);
+    expect(added.saved).toEqual(["start", otherKey, "offline", "zz", sharedKey, "aa"]);
+    expect(reload(added.saved, projects).update).toBeNull();
+  });
+
   it("retains a duplicate checkout's position when it becomes the unique shared project", () => {
     const saved = [placement("first"), otherKey, placement("second")];
     expect(reload(saved, [first, other, second]).displayed).toEqual(saved);
