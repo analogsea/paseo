@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.47.0](https://github.com/analogsea/paseo/compare/paseo-v0.46.2...paseo-v0.47.0) (2026-12-18)
+
+
+### Features
+
+* **cli:** answer exact workspace questions without approving tools ([#759](https://github.com/analogsea/paseo/issues/759)) ([c722003](https://github.com/analogsea/paseo/commit/c72200326ea7e6a0490726a885b7dc1bd2e6d704))
+
+
+### Bug Fixes
+
+* **app:** keep image pan bounds on the native UI thread ([#757](https://github.com/analogsea/paseo/issues/757)) ([87711e0](https://github.com/analogsea/paseo/commit/87711e00cf238f6f40fa0a9f913471c77d183580))
+
 ## [0.46.2](https://github.com/analogsea/paseo/compare/paseo-v0.46.1...paseo-v0.46.2) (2026-12-18)
 
 
