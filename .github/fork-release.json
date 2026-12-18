@@ -2,6 +2,6 @@
   "schemaVersion": 1,
   "repository": "iExalt/paseo",
   "lineage": "iExalt/paseo:semver-v1",
-  "version": "0.47.0",
+  "version": "0.47.1",
   "upstreamBase": "f65f2670bf0a906601958828715d15746fc71492"
 }
