@@ -1,6 +1,6 @@
 ---
 name: release-stable
-description: Cut a fork (iExalt/paseo) release by merging the release-please PR on `dev`. Use when the user says "release", "cut X.Y.Z", "ship a release", "release stable", "promote", or "/release-stable". Never use docs/upstream/release.md, npm `release:*` scripts, tags or a release branch.
+description: Cut a fork (analogsea/paseo) release by merging the release-please PR on `dev`. Use when the user says "release", "cut X.Y.Z", "ship a release", "release stable", "promote", or "/release-stable". Never use docs/upstream/release.md, npm `release:*` scripts, tags or a release branch.
 user-invocable: true
 ---
 
@@ -12,14 +12,14 @@ process; never follow or run them. Follow the steps below and inspect
 `.github/workflows/release.yml` for the current release pipeline.
 
 1. Find the release PR and read its version from the title (`chore(dev): release X.Y.Z`):
-   `gh pr list -R iExalt/paseo --label "autorelease: pending" --json number,title,url`.
+   `gh pr list -R analogsea/paseo --label "autorelease: pending" --json number,title,url`.
    The version follows the conventional commits since the last `paseo-v*` tag; any `feat` bumps
    the minor. With no open PR, nothing releasable has landed since the last release; say so.
 2. If the user named a different version, land a conventional commit on `dev` (through a PR) whose
    body ends with a `Release-As: X.Y.Z` footer, then wait for release-please to retitle the PR.
 3. Check the PR's checks, including the `deep (*)` lanes, which run only on release PRs. If only
    `test`, `ci` or `docs` commits landed since the PR last updated, its checks test an old `dev`:
-   run `gh pr update-branch <N> --rebase -R iExalt/paseo` and wait for the new checks.
+   run `gh pr update-branch <N> --rebase -R analogsea/paseo` and wait for the new checks.
    Before merging, check out the exact PR head in a fresh checkout and run
    `mise exec -- node scripts/fork-release-config.mjs` and
    `mise exec -- node .github/scripts/release-preflight.mjs`. Confirm the actual
