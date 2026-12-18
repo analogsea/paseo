@@ -96,6 +96,7 @@ function panBounds(
   viewport: ViewportSize,
   scale: number,
 ): ViewportPoint {
+  "worklet";
   return {
     x: Math.max(0, (fittedContent.width * scale - viewport.width) / 2),
     y: Math.max(0, (fittedContent.height * scale - viewport.height) / 2),
