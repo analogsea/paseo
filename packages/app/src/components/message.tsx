@@ -1,3 +1,6 @@
+import { persistAttachmentFromBytes } from "@/attachments/service";
+import { saveChatAttachment } from "@/stores/download-store";
+import type { UserMessageAttachment } from "@getpaseo/protocol/agent-types";
 import {
   PROVIDER_IMAGE_PLACEHOLDER,
   type ProviderImageReference,
@@ -99,6 +102,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  ActivityIndicator,
   Pressable,
   StyleProp,
   Text,
@@ -127,6 +131,8 @@ interface UserMessageProps {
   messageId?: string;
   message: string;
   images?: UserMessageImageAttachment[];
+  clientMessageId?: string;
+  messageAttachments?: UserMessageAttachment[];
   attachments?: AgentAttachment[];
   timestamp: number;
   capabilities?: AgentCapabilityFlags;
@@ -501,6 +507,71 @@ function userMessagePresentation(sender: AgentMessage["sender"] | undefined) {
 
 const MESSAGE_TEXT_DATASET = { messageText: "true" };
 
+function ProtectedUserAttachment({
+  attachment,
+  client,
+  agentId,
+  clientMessageId,
+  openImage,
+}: {
+  attachment: UserMessageAttachment;
+  client?: DaemonClient | null;
+  agentId?: string;
+  clientMessageId?: string;
+  openImage: (image: AttachmentMetadata) => void;
+}) {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<"ready" | "loading" | "failed">("ready");
+  const [preview, setPreview] = useState<AttachmentMetadata>();
+  const image = attachment.kind === "image";
+  const fileName =
+    attachment.name ||
+    (image ? t("panels.file.filePanels.builtin.image") : t("message.attachments.file"));
+  const read = useCallback(async () => {
+    if (!client || !agentId || !clientMessageId || status === "loading") return;
+    setStatus("loading");
+    try {
+      const { bytes, mimeType } = await client.readAgentAttachment(
+        agentId,
+        clientMessageId,
+        attachment.id,
+      );
+      if (image) {
+        const metadata = await persistAttachmentFromBytes({ bytes, mimeType });
+        setPreview(metadata);
+        openImage(metadata);
+      } else {
+        await saveChatAttachment({ bytes, mimeType, fileName });
+      }
+      setStatus("ready");
+    } catch {
+      setPreview(undefined);
+      setStatus("failed");
+    }
+  }, [client, agentId, clientMessageId, attachment.id, fileName, image, openImage, status]);
+  const handlePress = useCallback(() => void read(), [read]);
+  let body = <AttachmentLabel title={fileName} subtitle={attachment.mimeType} />;
+  if (status === "loading") body = <ActivityIndicator />;
+  else if (preview) body = <AttachmentThumbnail metadata={preview} />;
+  else if (status === "failed") {
+    body = (
+      <AttachmentLabel
+        title={fileName}
+        subtitle={t(image ? "message.attachments.imageUnavailable" : "downloads.failed")}
+      />
+    );
+  }
+  return (
+    <AttachmentFrame
+      onPress={client && agentId && clientMessageId ? handlePress : undefined}
+      accessibilityLabel={image ? t("composer.attachments.openImage") : fileName}
+      testID="chat-original-attachment"
+    >
+      {body}
+    </AttachmentFrame>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
@@ -510,6 +581,8 @@ export const UserMessage = memo(function UserMessage({
   message,
   images = [],
   attachments = [],
+  clientMessageId,
+  messageAttachments = [],
   timestamp,
   capabilities,
   client,
@@ -552,7 +625,7 @@ export const UserMessage = memo(function UserMessage({
   const findAnchorText = useChatFindAnchorText(findAnchor);
   const hasText = message.trim().length > 0;
   const hasImages = images.length > 0;
-  const hasAttachments = attachments.length > 0;
+  const hasAttachments = attachments.length > 0 || messageAttachments.length > 0;
   const showTrailingRow =
     !isPending && (Boolean(sender) || (hasText && (revealsWithoutHover || isHovered)));
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
@@ -604,6 +677,8 @@ export const UserMessage = memo(function UserMessage({
                   <UserMessageImagePill
                     key={image.id}
                     image={image}
+                    client={client}
+                    serverId={serverId}
                     onOpen={openImage}
                     accessibilityLabel={t("composer.attachments.openImage")}
                   />
@@ -612,6 +687,16 @@ export const UserMessage = memo(function UserMessage({
             ) : null}
             {hasAttachments ? (
               <View style={attachmentPreviewContainerStyle}>
+                {messageAttachments.map((attachment) => (
+                  <ProtectedUserAttachment
+                    key={attachment.id}
+                    attachment={attachment}
+                    client={client}
+                    agentId={agentId}
+                    clientMessageId={clientMessageId}
+                    openImage={openImage}
+                  />
+                ))}
                 {attachments.map((attachment, index) => {
                   const content = getAgentAttachmentPillContent(attachment, t);
                   return (

@@ -40,13 +40,19 @@ function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): Queued
 
 export function toQueuedAgentMessagePayload(
   record: PersistedQueuedMessage,
+  remote = false,
 ): QueuedAgentMessagePayload {
+  const attachments = remote
+    ? record.attachments.map((attachment) =>
+        attachment.type === "uploaded_file" ? { ...attachment, path: "" } : attachment,
+      )
+    : record.attachments;
   return {
     id: record.id,
     seq: record.seq,
     enqueuedAt: record.enqueuedAt,
     text: record.text,
-    ...(record.attachments.length > 0 ? { attachments: record.attachments } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
     ...(record.providerSwitch ? { providerSwitch: record.providerSwitch } : {}),
     sender: toQueuedMessageSender(record.source),
     held: record.held,
@@ -60,6 +66,7 @@ export function toQueuedAgentMessagePayload(
  */
 export function createAgentQueueBackend(options: {
   agentMessages: Pick<AgentMessageDelivery, "list" | "onChange">;
+  isRemoteRecipient?: (agentId: string) => Promise<boolean>;
   onError?: (error: unknown, args: { agentId: string }) => void;
 }): AgentQueueBackend {
   const { agentMessages } = options;
@@ -67,7 +74,11 @@ export function createAgentQueueBackend(options: {
     resource: AgentQueueCollection,
     read: async ({ agentId }) => {
       const { held, items } = await agentMessages.list(agentId);
-      return { items: items.map(toQueuedAgentMessagePayload), meta: { held } };
+      const remote = items.length > 0 && (await options.isRemoteRecipient?.(agentId));
+      return {
+        items: items.map((item) => toQueuedAgentMessagePayload(item, remote)),
+        meta: { held },
+      };
     },
     onChange: (notify) => agentMessages.onChange((agentId) => notify({ agentId })),
     onError: options.onError,

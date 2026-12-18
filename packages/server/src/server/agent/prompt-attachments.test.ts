@@ -496,3 +496,14 @@ describe("resolveAgentPrompt uploaded images", () => {
     expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
   });
 });
+
+it("keeps the exact workspace-bound prompt while preserving ordinary empty-input behavior", async () => {
+  const text = "  Exact choice.\r\n";
+  await expect(resolveAgentPrompt({ text, preserveText: true })).resolves.toMatchObject({
+    prompt: text,
+  });
+  await expect(resolveAgentPrompt({ text })).resolves.toMatchObject({ prompt: "Exact choice." });
+  await expect(resolveAgentPrompt({ text: "  \r\n", preserveText: true })).resolves.toMatchObject({
+    prompt: "",
+  });
+});

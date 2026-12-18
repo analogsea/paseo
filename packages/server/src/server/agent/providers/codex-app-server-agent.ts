@@ -1,3 +1,5 @@
+import type { AgentPromptContentBlock } from "../agent-sdk-types.js";
+import { formatAgentMessage, parseAgentMessage } from "../agent-messages/envelope.js";
 import { preprocessImages, MAX_IMAGES_PER_PROMPT } from "../preprocess-image.js";
 import { sniffRasterMimeType } from "../image-dimensions.js";
 import type { RemoteAttachment } from "./codex/remote-attachments.js";
@@ -2306,6 +2308,10 @@ async function mapCodexThreadImageItem(
   );
 }
 
+function codexAssistantPhase(value: unknown) {
+  return value === "commentary" || value === "final_answer" ? value : undefined;
+}
+
 function mapCodexAgentMessage(item: Record<string, unknown>): AgentTimelineItem {
   const question = codexAsyncQuestionToTimeline(item);
   if (question) return question;
@@ -2314,6 +2320,7 @@ function mapCodexAgentMessage(item: Record<string, unknown>): AgentTimelineItem 
     type: "assistant_message",
     text: typeof item.text === "string" ? item.text : "",
     ...(messageId ? { messageId } : {}),
+    ...(codexAssistantPhase(item.phase) ? { phase: codexAssistantPhase(item.phase) } : {}),
   };
 }
 
@@ -3807,6 +3814,45 @@ export async function codexAppServerTurnInputFromPrompt(
   return output;
 }
 
+function associateStagedAttachmentContext(
+  prompt: Exclude<CodexPromptInput, string>,
+  staged: Map<number, CodexAppServerUserInput[]>,
+) {
+  const markedPrompt = [...prompt];
+  let active:
+    | {
+        index: number;
+        message: NonNullable<ReturnType<typeof parseAgentMessage>>;
+        context: string[];
+      }
+    | undefined;
+  const finishMessage = () => {
+    if (!active?.context.length) return;
+    markedPrompt[active.index] = {
+      type: "text",
+      text: formatAgentMessage(active.message, active.context.join("\n\n")),
+    };
+  };
+  for (const [index, block] of prompt.entries()) {
+    if (block.type === "text") {
+      finishMessage();
+      const message = parseAgentMessage(block.text);
+      active = message ? { index, message, context: [] } : undefined;
+    }
+    const uploaded = staged.get(index);
+    if (!uploaded || !active || !("historyAttachment" in block) || !block.historyAttachment)
+      continue;
+    const images: CodexAppServerUserInput[] = [];
+    for (const item of uploaded) {
+      if (item.type === "text") active.context.push(item.text);
+      else images.push(item);
+    }
+    staged.set(index, images);
+  }
+  finishMessage();
+  return markedPrompt;
+}
+
 function toCodexTextInput(text: string): Extract<CodexAppServerUserInput, { type: "text" }> {
   return {
     type: "text",
@@ -3997,6 +4043,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private resolvedPermissionRequests = new Set<string>();
   // Denial reasons by Codex item id, held until Codex settles the item.
   private deniedItemErrors = new Map<string, { message: string }>();
+  private readonly pendingAgentMessagePhases = new Map<string, "commentary" | "final_answer">();
   private pendingAgentMessages = new Map<string, string>();
   private pendingReasoning = new Map<string, string[]>();
   private pendingCommandOutputDeltas = new Map<string, string[]>();
@@ -6913,6 +6960,65 @@ export class CodexAppServerAgentSession implements AgentSession {
     return Object.keys(configured).length > 0 ? configured : null;
   }
 
+  private async prepareRemoteAttachments(
+    remote: CodexRemoteEnvironment,
+    prompt: Exclude<CodexPromptInput, string>,
+  ) {
+    const files: Array<
+      RemoteAttachment & {
+        original?: NonNullable<AgentPromptContentBlock["historyAttachment"]>;
+      }
+    > = [];
+    const resolveInputs = new Map<number, (paths: string[]) => CodexAppServerUserInput[]>();
+    let byteCount = 0;
+    let imageCount = 0;
+    const add = (bytes: Buffer, extension: string, block: AgentPromptContentBlock) => {
+      byteCount += bytes.byteLength;
+      assertRemoteAttachmentBudget(files.length + 1, byteCount);
+      return files.push({ extension, bytes, original: block.historyAttachment }) - 1;
+    };
+
+    for (const [index, block] of prompt.entries()) {
+      if (block.type !== "uploaded_file" && block.type !== "image") continue;
+      assertRemoteAttachmentBudget(
+        files.length + 1,
+        byteCount + (block.type === "image" ? Buffer.byteLength(block.data, "base64") : block.size),
+      );
+      if (block.type === "uploaded_file" && block.role !== "image") {
+        const file = add(
+          await remote.readUpload(block),
+          path.extname(block.fileName).slice(1),
+          block,
+        );
+        resolveInputs.set(index, (paths) => [
+          toCodexTextInput(renderPromptAttachmentAsText({ ...block, path: paths[file]! })),
+        ]);
+        continue;
+      }
+
+      if (++imageCount > MAX_IMAGES_PER_PROMPT) throw new Error("Too many remote images.");
+      const bytes =
+        block.type === "image" ? Buffer.from(block.data, "base64") : await remote.readUpload(block);
+      const mimeType = sniffRasterMimeType(bytes) ?? block.mimeType;
+      const exact = add(bytes, mimeType.split("/")[1] ?? "", block);
+      const processed = await preprocessImages({
+        images: [{ data: bytes.toString("base64"), mimeType }],
+        logger: this.logger,
+      });
+      const image = processed?.[0];
+      if (!image) throw new Error("Codex could not prepare the remote image.");
+      resolveInputs.set(index, (paths) => [
+        toCodexTextInput(
+          `Uploaded image: ${block.type === "uploaded_file" ? block.fileName : "Image"}\nPath: ${paths[exact]!}`,
+        ),
+        // Native localImage is resolved on the app-server host in Codex 0.178.
+        { type: "image", url: `data:${image.mimeType};base64,${image.data}` },
+      ]);
+    }
+
+    return { files, resolveInputs };
+  }
+
   private async buildUserInput(
     prompt: CodexPromptInput,
     client: CodexAppServerClientLike | null = this.client,
@@ -6929,62 +7035,17 @@ export class CodexAppServerAgentSession implements AgentSession {
       throw new Error("Remote attachment delivery requires a Codex thread.");
     await this.validateRemoteControllerConfig(client);
 
-    const files: RemoteAttachment[] = [];
-    const resolveInputs = new Map<number, (paths: string[]) => CodexAppServerUserInput[]>();
-    let byteCount = 0;
-    let imageCount = 0;
-    const add = (bytes: Buffer, extension: string) => {
-      byteCount += bytes.byteLength;
-      assertRemoteAttachmentBudget(files.length + 1, byteCount);
-      return files.push({ extension, bytes }) - 1;
-    };
-
-    for (const [index, block] of prompt.entries()) {
-      if (block.type !== "uploaded_file" && block.type !== "image") continue;
-      assertRemoteAttachmentBudget(
-        files.length + 1,
-        byteCount + (block.type === "image" ? Buffer.byteLength(block.data, "base64") : block.size),
-      );
-      if (block.type === "uploaded_file" && block.role !== "image") {
-        const file = add(
-          await this.remote.readUpload(block),
-          path.extname(block.fileName).slice(1),
-        );
-        resolveInputs.set(index, (paths) => [
-          toCodexTextInput(renderPromptAttachmentAsText({ ...block, path: paths[file]! })),
-        ]);
-        continue;
-      }
-
-      if (++imageCount > MAX_IMAGES_PER_PROMPT) throw new Error("Too many remote images.");
-      const bytes =
-        block.type === "image"
-          ? Buffer.from(block.data, "base64")
-          : await this.remote.readUpload(block);
-      const mimeType = sniffRasterMimeType(bytes) ?? block.mimeType;
-      const exact = add(bytes, mimeType.split("/")[1] ?? "");
-      const processed = await preprocessImages({
-        images: [{ data: bytes.toString("base64"), mimeType }],
-        logger: this.logger,
-      });
-      const image = processed?.[0];
-      if (!image) throw new Error("Codex could not prepare the remote image.");
-      resolveInputs.set(index, (paths) => [
-        toCodexTextInput(
-          `Uploaded image: ${block.type === "uploaded_file" ? block.fileName : "Image"}\nPath: ${paths[exact]!}`,
-        ),
-        // Native localImage is resolved on the app-server host in Codex 0.178.
-        { type: "image", url: `data:${image.mimeType};base64,${image.data}` },
-      ]);
-    }
-
+    const { files, resolveInputs } = await this.prepareRemoteAttachments(this.remote, prompt);
     const paths = await this.remote.stageAttachments(client, threadId, files);
     await this.remote.verifyThread(client, threadId);
-    return await codexAppServerTurnInputFromPrompt(
-      prompt,
-      this.logger,
-      new Map([...resolveInputs].map(([index, resolve]) => [index, resolve(paths)])),
-    );
+    for (const file of files) {
+      if (file.original) await this.remote.saveOriginal(file.original, file.bytes);
+    }
+    const staged = new Map([...resolveInputs].map(([index, resolve]) => [index, resolve(paths)]));
+    // Codex joins text blocks in its user-message echo. Keep executor paths inside
+    // the corresponding marker's provider context, so the public projection strips them.
+    const marked = associateStagedAttachmentContext(prompt, staged);
+    return await codexAppServerTurnInputFromPrompt(marked, this.logger, staged);
   }
 
   private emitEvent(event: AgentStreamEvent): void {
@@ -7697,6 +7758,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.applyBufferedDeltaTextToTimelineItem(timelineItem, itemId);
     if (itemId) {
       this.pendingAgentMessages.delete(itemId);
+      this.pendingAgentMessagePhases.delete(itemId);
       this.pendingReasoning.delete(itemId);
       this.pendingCommandOutputDeltas.delete(itemId);
       this.pendingFileChangeOutputDeltas.delete(itemId);
@@ -7742,42 +7804,51 @@ export class CodexAppServerAgentSession implements AgentSession {
     return Boolean(itemId && this.emittedItemCompletedIds.has(itemId));
   }
 
+  private emitAssistantDelta(
+    parsed: Extract<CodexDeltaNotification, { kind: "agent_message_delta" }>,
+  ) {
+    const phase = this.pendingAgentMessagePhases.get(parsed.itemId);
+    const prev = this.pendingAgentMessages.get(parsed.itemId) ?? "";
+    const text = prev + parsed.delta;
+    this.pendingAgentMessages.set(parsed.itemId, text);
+    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    if (subAgentCallId) {
+      if (parsed.threadId) {
+        this.emitProviderSubagentTimeline(parsed.threadId, {
+          type: "assistant_message",
+          messageId: parsed.itemId,
+          ...(phase ? { phase } : {}),
+          text: parsed.delta,
+        });
+      }
+      this.emitSubAgentActivityUpdate(subAgentCallId, "running");
+      return;
+    }
+    const isFirstDeltaForItem = prev.length === 0;
+    this.emitEvent({
+      type: "timeline",
+      provider: CODEX_PROVIDER,
+      item: {
+        type: "assistant_message",
+        messageId: parsed.itemId,
+        ...(phase ? { phase } : {}),
+        text:
+          isFirstDeltaForItem && this.pendingAssistantMessageBoundary
+            ? `${ASSISTANT_MESSAGE_BOUNDARY_MARKDOWN}${parsed.delta}`
+            : parsed.delta,
+      },
+    });
+    if (isFirstDeltaForItem) {
+      this.pendingAssistantMessageBoundary = false;
+    }
+  }
+
   private handleCodexDeltaNotification(
     parsed: CodexDeltaNotification,
     routedSubAgentCallId: string | null = null,
   ): void {
     if (parsed.kind === "agent_message_delta") {
-      const prev = this.pendingAgentMessages.get(parsed.itemId) ?? "";
-      const text = prev + parsed.delta;
-      this.pendingAgentMessages.set(parsed.itemId, text);
-      const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
-      if (subAgentCallId) {
-        if (parsed.threadId) {
-          this.emitProviderSubagentTimeline(parsed.threadId, {
-            type: "assistant_message",
-            messageId: parsed.itemId,
-            text: parsed.delta,
-          });
-        }
-        this.emitSubAgentActivityUpdate(subAgentCallId, "running");
-        return;
-      }
-      const isFirstDeltaForItem = prev.length === 0;
-      this.emitEvent({
-        type: "timeline",
-        provider: CODEX_PROVIDER,
-        item: {
-          type: "assistant_message",
-          messageId: parsed.itemId,
-          text:
-            isFirstDeltaForItem && this.pendingAssistantMessageBoundary
-              ? `${ASSISTANT_MESSAGE_BOUNDARY_MARKDOWN}${parsed.delta}`
-              : parsed.delta,
-        },
-      });
-      if (isFirstDeltaForItem) {
-        this.pendingAssistantMessageBoundary = false;
-      }
+      this.emitAssistantDelta(parsed);
       return;
     }
     if (parsed.kind === "reasoning_delta") {
@@ -8029,6 +8100,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.emittedExecCommandStartedCallIds.clear();
     this.emittedExecCommandCompletedCallIds.clear();
     this.pendingAgentMessages.clear();
+    this.pendingAgentMessagePhases.clear();
     this.pendingReasoning.clear();
     this.pendingCommandOutputDeltas.clear();
     this.pendingFileChangeOutputDeltas.clear();
@@ -8546,6 +8618,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (timelineItem.type === "assistant_message" && this.pendingAgentMessages.has(itemId)) {
       const streamedText = this.pendingAgentMessages.get(itemId) ?? "";
       this.pendingAgentMessages.delete(itemId);
+      this.pendingAgentMessagePhases.delete(itemId);
       this.emitMissingFinalTextSuffix(timelineItem, streamedText);
       return true;
     }
@@ -8605,6 +8678,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  private rememberAssistantPhase(item: {
+    id?: string | null;
+    type?: string;
+    phase?: unknown;
+  }): void {
+    if (normalizeCodexThreadItemType(item.type) === "agentMessage" && item.id) {
+      const phase = codexAssistantPhase(item.phase);
+      if (phase) this.pendingAgentMessagePhases.set(item.id, phase);
+    }
+  }
+
   private async handleItemStartedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "item_started" }>,
   ): Promise<void> {
@@ -8612,6 +8696,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (shouldIgnoreMirroredLifecycleItem(parsed.source, parsed.item)) {
       return;
     }
+    this.rememberAssistantPhase(parsed.item);
     this.recordSpawnedThreads(parsed.threadId, parsed.item);
     if (this.isUserMessageItem(parsed.item)) {
       await this.handleUserMessageItem(parsed);

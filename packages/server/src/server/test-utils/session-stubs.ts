@@ -355,6 +355,7 @@ export function createProviderSnapshotManagerStub(): {
 
 export function createMessageReceiptsStub(): SessionOptions["messageReceipts"] {
   return {
+    withdrawQueued: ({ withdraw }) => withdraw(),
     send: (input) => input.send(async () => {}),
     accept: (input) => input.admit(),
   };

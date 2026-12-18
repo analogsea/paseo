@@ -3,7 +3,7 @@ import { resolveAgentTarget } from "../../utils/agent-target.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { rethrowCommandOrDisconnectError } from "../../utils/wait-for-stop.js";
 import { followTimeline, type TimelineFollowClient } from "../../utils/timeline-follow.js";
-import { createTimelineFollowOutput } from "../../utils/timeline-follow-output.js";
+import { createTimelineFollowOutput, publicItem } from "../../utils/timeline-follow-output.js";
 import type { CommandError, CommandOptions } from "../../output/index.js";
 import { fetchProjectedTimelineItems, readTimelinePages } from "../../utils/timeline.js";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -20,6 +20,8 @@ export function addLogsOptions(cmd: Command): Command {
     .argument("<id>", "Agent ID, prefix, or full session ID")
     .option("-f, --follow", "Follow log output (streaming)")
     .option("--tail <n>", "Show last n entries")
+    .option("--all-history", "Replay all projected history before following")
+    .option("--max-reconnects <n>", "Stop following after at most n transport retries")
     .option("--filter <type>", "Filter by event type (tools, text, errors, permissions)")
     .option("--since <time>", "Show logs since timestamp")
     .option(
@@ -39,6 +41,8 @@ export function addLogsOptions(cmd: Command): Command {
 export interface AgentLogsOptions extends CommandOptions {
   follow?: boolean;
   tail?: string;
+  allHistory?: boolean;
+  maxReconnects?: string;
   filter?: string;
   since?: string;
   full?: boolean;
@@ -331,6 +335,44 @@ function matchesFilter(item: AgentTimelineItem, filter?: string): boolean {
   }
 }
 
+function validateFollowOptions(
+  options: AgentLogsOptions,
+  maxReconnects: number | undefined,
+  tail: number | undefined,
+) {
+  if ((options.allHistory || maxReconnects !== undefined) && !options.follow) {
+    throw {
+      code: "INVALID_ARGUMENT",
+      message: "--all-history and --max-reconnects require --follow.",
+    };
+  }
+  if (options.allHistory && tail !== undefined) {
+    throw { code: "INVALID_ARGUMENT", message: "--all-history cannot combine with --tail." };
+  }
+}
+
+function validateSearchOptions(options: AgentLogsOptions, hasSearchCursor: boolean) {
+  const searchModifiers = [
+    options.before,
+    options.limit,
+    options.tail,
+    options.since,
+    options.filter,
+  ];
+  if (
+    options.search !== undefined &&
+    (options.follow || options.full || searchModifiers.some((value) => value !== undefined))
+  ) {
+    throw { code: "INVALID_ARGUMENT", message: "--search only combines with --json and --cursor." };
+  }
+  if (options.search !== undefined && !options.search.trim()) {
+    throw { code: "INVALID_ARGUMENT", message: "--search must not be blank." };
+  }
+  if (hasSearchCursor && options.search === undefined) {
+    throw { code: "INVALID_ARGUMENT", message: "--cursor requires --search." };
+  }
+}
+
 export function parseTimelineOptions(options: AgentLogsOptions) {
   const integer = (value: string | undefined, flag: string): number | undefined => {
     if (value === undefined) return undefined;
@@ -343,6 +385,8 @@ export function parseTimelineOptions(options: AgentLogsOptions) {
   const limit = integer(options.limit, "--limit");
   const searchCursor = integer(options.cursor, "--cursor");
   const tail = integer(options.tail, "--tail");
+  const maxReconnects = integer(options.maxReconnects, "--max-reconnects");
+  validateFollowOptions(options, maxReconnects, tail);
   let cursor: { epoch: string; seq: number } | undefined;
   if (options.before !== undefined) {
     const split = options.before.lastIndexOf(":");
@@ -360,26 +404,13 @@ export function parseTimelineOptions(options: AgentLogsOptions) {
       message: "--follow cannot combine with --limit or --before.",
     };
   }
-  const searchModifiers = [
-    options.before,
-    options.limit,
-    options.tail,
-    options.since,
-    options.filter,
-  ];
-  if (
-    options.search !== undefined &&
-    (options.follow || options.full || searchModifiers.some((value) => value !== undefined))
-  ) {
-    throw { code: "INVALID_ARGUMENT", message: "--search only combines with --json and --cursor." };
-  }
-  if (options.search !== undefined && !options.search.trim()) {
-    throw { code: "INVALID_ARGUMENT", message: "--search must not be blank." };
-  }
-  if (searchCursor !== undefined && options.search === undefined) {
-    throw { code: "INVALID_ARGUMENT", message: "--cursor requires --search." };
-  }
+  validateSearchOptions(options, searchCursor !== undefined);
   return { limit: limit ?? (cursor ? 200 : 0), cursor, searchCursor, tail, json };
+}
+
+function publicTimelineEntry<T extends { item: AgentTimelineItem }>(entry: T) {
+  if (entry.item.type !== "user_message") return entry;
+  return { ...entry, item: publicItem(entry.item, true) };
 }
 
 async function printTimelinePage(
@@ -402,8 +433,9 @@ async function printTimelinePage(
   if (pageOptions.tail !== undefined)
     entries = pageOptions.tail === 0 ? [] : entries.slice(-pageOptions.tail);
   await client.close();
-  if (pageOptions.json) console.log(JSON.stringify({ ...page, entries }));
-  else if (options.full) console.log(JSON.stringify({ ...page, entries }, null, 2));
+  const publicPage = { ...page, entries: entries.map(publicTimelineEntry) };
+  if (pageOptions.json) console.log(JSON.stringify(publicPage));
+  else if (options.full) console.log(JSON.stringify(publicPage, null, 2));
   else console.log(formatAgentActivityTranscript(entries.map((entry) => entry.item)));
 }
 
@@ -449,7 +481,9 @@ export async function runLogsCommand(
 
     // For follow mode, we stream events continuously
     if (options.follow) {
-      client.setReconnectEnabled(true);
+      client.setReconnectEnabled(
+        options.maxReconnects === undefined || Number(options.maxReconnects) > 0,
+      );
       await runFollowMode({
         client,
         agentId: resolvedId,
@@ -480,7 +514,10 @@ export async function runLogsCommand(
     const entries = page.entries.filter((entry) => matchesFilter(entry.item, options.filter));
     if (usesJsonOutput(options)) {
       console.log(
-        JSON.stringify({ ...page, entries: tailCount ? entries.slice(-tailCount) : entries }),
+        JSON.stringify({
+          ...page,
+          entries: (tailCount ? entries.slice(-tailCount) : entries).map(publicTimelineEntry),
+        }),
       );
       return;
     }
@@ -510,8 +547,9 @@ export async function runFollowMode({
   signal,
 }: FollowModeInput): Promise<void> {
   const tailCount = parseTailCount(options.tail) ?? 10;
-  const tailLabel =
+  let tailLabel =
     tailCount === 0 ? "no history" : `last ${tailCount} entr${tailCount === 1 ? "y" : "ies"}`;
+  if (options.allHistory) tailLabel = "all history";
   const structured = usesJsonOutput(options) || options.full === true;
   let transcript: FollowTranscriptWriter | undefined;
   const history: AgentTimelineItem[] = [];
@@ -562,7 +600,9 @@ export async function runFollowMode({
       client,
       agentId,
       signal,
-      historyLimit: tailCount,
+      historyLimit: options.allHistory ? undefined : tailCount,
+      maxReconnects:
+        options.maxReconnects === undefined ? undefined : Number(options.maxReconnects),
       acceptHistory: (entry) => matchesFilter(entry.item, options.filter) && since(entry.timestamp),
       emit: (record) => {
         if (record.type !== "timeline" || structured || since(record.timestamp)) emit(record);

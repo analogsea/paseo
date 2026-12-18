@@ -6,8 +6,13 @@ import type {
   UploadedFileAttachment,
   UploadedImage,
 } from "@getpaseo/protocol/messages";
+import { createHash } from "node:crypto";
 import type { Logger } from "pino";
-import { readAdmittedUpload, readUploadedImageFile } from "../file-upload/index.js";
+import {
+  readAdmittedUpload,
+  readUploadedImageFile,
+  describeMessageAttachment,
+} from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
 import { sniffRasterMimeType } from "./image-dimensions.js";
 import { preprocessImages } from "./preprocess-image.js";
@@ -49,14 +54,16 @@ export function assertCursorSkillTarget(
 
 export function buildAgentPrompt(
   text: string,
-  images?: Array<{ data: string; mimeType: string }>,
+  images?: Array<{ data: string; mimeType: string; fileName?: string }>,
   attachments?: AgentAttachment[],
+  preserveText = false,
 ): AgentPromptInput {
   const normalized = text.trim();
+  const visible = preserveText && normalized ? text : normalized;
   const hasImages = (images?.length ?? 0) > 0;
   const hasAttachments = (attachments?.length ?? 0) > 0;
   if (!hasImages && !hasAttachments) {
-    return normalized;
+    return visible;
   }
 
   const chatHistoryAttachments: AgentAttachment[] = [];
@@ -71,13 +78,14 @@ export function buildAgentPrompt(
 
   const blocks: AgentPromptContentBlock[] = [...chatHistoryAttachments];
   if (normalized.length > 0) {
-    blocks.push({ type: "text", text: normalized });
+    blocks.push({ type: "text", text: visible, ...(preserveText ? { verbatim: true } : {}) });
   }
   for (const image of images ?? []) {
     blocks.push({
       type: "image",
       data: image.data,
       mimeType: image.mimeType,
+      ...(image.fileName ? { fileName: image.fileName } : {}),
     });
   }
   blocks.push(...otherAttachments);
@@ -118,36 +126,50 @@ function validateRemoteAttachmentDeclarations(input: {
   }
 }
 
-export async function resolveAgentPrompt(input: {
+interface ResolvePromptInput {
   paseoHome?: string;
   text: string;
-  images?: Array<{ data: string; mimeType: string }>;
+  images?: Array<{ data: string; mimeType: string; fileName?: string }>;
   attachments?: AgentAttachment[];
   logger?: Logger;
   remoteExecution?: boolean;
-}): Promise<ResolvedAgentPrompt> {
-  if (input.remoteExecution) {
-    validateRemoteAttachmentDeclarations(input);
-    const uploadedImages: UploadedImage[] = [];
-    for (const attachment of input.attachments ?? []) {
-      if (attachment.type !== "uploaded_file") continue;
-      if (!input.paseoHome) throw new Error("Paseo home is required for remote uploads.");
-      const bytes = await readAdmittedUpload(input.paseoHome, attachment);
-      if (attachment.role === "image") {
-        uploadedImages.push({
-          id: attachment.id,
-          fileName: attachment.fileName,
-          mimeType: sniffRasterMimeType(bytes) ?? attachment.mimeType,
-          path: attachment.path,
-          size: bytes.byteLength,
-        });
-      }
+  preserveText?: boolean;
+}
+
+async function resolveRemoteAgentPrompt(input: ResolvePromptInput): Promise<ResolvedAgentPrompt> {
+  validateRemoteAttachmentDeclarations(input);
+  const prompt = buildAgentPrompt(input.text, input.images, input.attachments, input.preserveText);
+  if (typeof prompt === "string") return { prompt, uploadedImages: [] };
+  if (!input.paseoHome) throw new Error("Paseo home is required for remote uploads.");
+  const blocks: AgentPromptContentBlock[] = [];
+  for (const block of prompt) {
+    if (block.type !== "uploaded_file" && block.type !== "image") {
+      blocks.push(block);
+      continue;
     }
-    return {
-      prompt: buildAgentPrompt(input.text, input.images, input.attachments),
-      uploadedImages,
-    };
+    const inline = block.type === "image";
+    const bytes = inline
+      ? Buffer.from(block.data, "base64")
+      : await readAdmittedUpload(input.paseoHome, block);
+    const kind = inline || block.role === "image" ? "image" : "file";
+    const mimeType =
+      kind === "image" ? (sniffRasterMimeType(bytes) ?? block.mimeType) : block.mimeType;
+    blocks.push({
+      ...block,
+      historyAttachment: describeMessageAttachment({
+        size: bytes.length,
+        kind,
+        name: block.fileName,
+        mimeType,
+      }),
+      attachmentDigest: createHash("sha256").update(bytes).digest("hex"),
+    });
   }
+  return { prompt: blocks, uploadedImages: [] };
+}
+
+export async function resolveAgentPrompt(input: ResolvePromptInput): Promise<ResolvedAgentPrompt> {
+  if (input.remoteExecution) return resolveRemoteAgentPrompt(input);
   const inlineImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
   const uploadedImages: UploadedImage[] = [];
   const uploadedImageAttachments: Array<UploadedFileAttachment & { role: "image" }> = [];
@@ -198,9 +220,19 @@ export async function resolveAgentPrompt(input: {
       : [];
 
   return {
-    prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments),
+    prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments, input.preserveText),
     uploadedImages,
   };
+}
+
+/** Compare verified remote content, never ephemeral upload identity or filesystem paths. */
+export function promptForReceipt(prompt: AgentPromptInput): unknown {
+  if (typeof prompt === "string") return prompt;
+  return prompt.map((block) => {
+    if (!block.historyAttachment) return block;
+    const { id: _id, ...descriptor } = block.historyAttachment;
+    return { ...descriptor, digest: block.attachmentDigest };
+  });
 }
 
 export function renderPromptAttachmentAsText(attachment: AgentAttachment): string {

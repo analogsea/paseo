@@ -14,7 +14,7 @@ function publicToolDetail(detail: Extract<AgentTimelineItem, { type: "tool_call"
   return detail;
 }
 
-function publicItem(item: AgentTimelineItem, full: boolean) {
+export function publicItem(item: AgentTimelineItem, full: boolean) {
   switch (item.type) {
     case "tool_call": {
       const { type, name, callId, status, detail, agentMessage, mcp } = item;
@@ -29,12 +29,15 @@ function publicItem(item: AgentTimelineItem, full: boolean) {
       };
     }
     case "user_message": {
-      const { type, text, messageId, clientMessageId, images } = item;
+      const { type, text, messageId, clientMessageId, providerMessageId, images, attachments } =
+        item;
       return {
         type,
         text,
-        messageId,
+        messageId: providerMessageId ?? (messageId !== clientMessageId ? messageId : undefined),
         clientMessageId,
+        attachments,
+        cursorSkills: item.cursorSkills,
         images: images?.map(({ id, fileName, mimeType, size }) => ({
           id,
           fileName,

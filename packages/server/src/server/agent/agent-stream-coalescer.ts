@@ -1,3 +1,4 @@
+import type { AssistantSourceFragment } from "@getpaseo/protocol/agent-types";
 import type { AgentProvider, AgentStreamEvent, AgentTimelineItem } from "./agent-sdk-types.js";
 import { mergeToolCallItems } from "./timeline-projection.js";
 
@@ -19,6 +20,7 @@ export interface AgentStreamCoalescerTimers {
 export interface AgentStreamCoalescerFlush {
   agentId: string;
   item: CoalescableTimelineItem;
+  sourceFragments?: AssistantSourceFragment[] | null;
   provider: AgentProvider;
   turnId?: string;
 }
@@ -27,6 +29,7 @@ export interface AgentStreamCoalescerOptions {
   windowMs?: number;
   timers: AgentStreamCoalescerTimers;
   now?: () => number;
+  captureAssistantFragments?: boolean;
   onFlush: (payload: AgentStreamCoalescerFlush) => void;
 }
 
@@ -34,6 +37,7 @@ interface PendingTextEntry {
   kind: "text";
   item: CoalescableTextItem;
   text: string;
+  sourceFragments?: AssistantSourceFragment[] | null;
   provider: AgentProvider;
   turnId?: string;
 }
@@ -81,9 +85,25 @@ function isSameTextStream(previous: PendingTextEntry, next: PendingTextEntry): b
     return false;
   }
   if (previous.item.type === "assistant_message" && next.item.type === "assistant_message") {
-    return previous.item.messageId === next.item.messageId;
+    return (
+      previous.item.messageId === next.item.messageId && previous.item.phase === next.item.phase
+    );
   }
   return true;
+}
+
+function mergeFragmentBoundaries(previous: PendingTextEntry, next: PendingTextEntry) {
+  const first = previous.sourceFragments;
+  const incoming = next.sourceFragments;
+  if (first === undefined && incoming === undefined) return;
+  if (!first || !incoming || first.length + incoming.length > 256) {
+    previous.sourceFragments = null;
+    return;
+  }
+  const offset = previous.text.length;
+  for (const fragment of incoming) {
+    first.push({ ...fragment, endOffset: offset + fragment.endOffset });
+  }
 }
 
 export class AgentStreamCoalescer {
@@ -92,11 +112,13 @@ export class AgentStreamCoalescer {
   private readonly timers: AgentStreamCoalescerTimers;
   private readonly windowMs: number;
   private readonly now: () => number;
+  private readonly captureAssistantFragments: boolean;
 
   constructor(options: AgentStreamCoalescerOptions) {
     this.windowMs = options.windowMs ?? AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS;
     this.timers = options.timers;
     this.now = options.now ?? Date.now;
+    this.captureAssistantFragments = options.captureAssistantFragments ?? false;
     this.onFlush = options.onFlush;
   }
 
@@ -177,6 +199,16 @@ export class AgentStreamCoalescer {
         kind: "text",
         item: event.item,
         text: event.item.text,
+        ...(this.captureAssistantFragments && event.item.type === "assistant_message"
+          ? {
+              sourceFragments: [
+                {
+                  endOffset: event.item.text.length,
+                  timestamp: new Date(this.now()).toISOString(),
+                },
+              ],
+            }
+          : {}),
         provider: event.provider,
         ...(event.turnId !== undefined ? { turnId: event.turnId } : {}),
       });
@@ -257,6 +289,9 @@ export class AgentStreamCoalescer {
                   text: entry.text,
                 }
               : entry.item,
+          ...(entry.kind === "text" && entry.sourceFragments !== undefined
+            ? { sourceFragments: entry.sourceFragments }
+            : {}),
           provider: entry.provider,
           ...(entry.turnId !== undefined ? { turnId: entry.turnId } : {}),
         });
@@ -279,6 +314,7 @@ export class AgentStreamCoalescer {
         previous.provider === entry.provider &&
         previous.turnId === entry.turnId
       ) {
+        mergeFragmentBoundaries(previous, entry);
         previous.text += entry.text;
         continue;
       }

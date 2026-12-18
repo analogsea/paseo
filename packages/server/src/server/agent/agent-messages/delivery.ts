@@ -199,6 +199,7 @@ interface Dependencies {
   onDelivered?: (
     message: Pick<EnqueueStoreInput, "recipientId" | "id" | "fingerprint">,
   ) => Promise<void>;
+  onUncertain?: (message: Pick<Admitted, "recipientId" | "id" | "fingerprint">) => Promise<void>;
   /** Includes admitted starts and provider turns, including compaction. */
   isRunning?: (recipientId: string) => boolean;
   /** The recipient's provider can take a message into a running turn. */
@@ -334,13 +335,23 @@ function combine(prompts: AgentPromptInput[]): AgentPromptInput {
 }
 
 function envelopeEntry({ message, resolved }: Ready): AgentPromptInput {
-  return envelopeMessage(resolved.prompt, message.source, message.id).prompt;
+  return envelopeMessage(
+    resolved.prompt,
+    message.source,
+    message.id,
+    message.expectedWorkspaceId !== undefined,
+  ).prompt;
 }
 
 function formatBatch(batch: Ready[]): AgentPromptInput {
   if (batch.length === 1) {
     const [{ message, resolved }] = batch as [Ready];
-    return prepareAgentMessage(resolved.prompt, message.source ?? undefined, message.id).prompt;
+    return prepareAgentMessage(
+      resolved.prompt,
+      message.source ?? undefined,
+      message.id,
+      message.expectedWorkspaceId !== undefined,
+    ).prompt;
   }
   return combine(batch.map(envelopeEntry));
 }
@@ -589,7 +600,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       recipientId,
       idleOnly,
       admit() {
-        if (messages.some(isWithdrawn) || stopped()) return false;
+        if (closed || messages.some(isWithdrawn) || stopped()) return false;
         for (const message of messages) message.state = "claimed";
         return true;
       },
@@ -722,12 +733,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   async function recordDelivered(messages: Admitted[]): Promise<void> {
-    for (const message of messages)
-      try {
-        await dependencies.onDelivered?.(message);
-      } catch (error) {
-        report(error, message.recipientId, [message.id]);
-      }
+    for (const message of messages) await dependencies.onDelivered?.(message);
   }
 
   /** These can never be delivered. They leave the queue so later messages are not stuck. */
@@ -779,6 +785,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           return resolveAgentPrompt({
             paseoHome: dependencies.paseoHome,
             remoteExecution,
+            preserveText: message.expectedWorkspaceId !== undefined,
             text: message.text,
             attachments: message.attachments,
           });
@@ -1290,7 +1297,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   function prepareDirectPrompt(direct: DirectPrompt): JoinedPrompt {
-    const own = prepareAgentMessage(direct.prompt, direct.source, direct.messageId);
+    const own = prepareAgentMessage(
+      direct.prompt,
+      direct.source,
+      direct.messageId,
+      direct.expectedWorkspaceId !== undefined,
+    );
     return {
       prompt: own.prompt,
       uploadedImages: direct.uploadedImages ?? [],
@@ -1373,16 +1385,35 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         report(error, recipientId, idsOf(messages));
       }
       const queued = messages.filter(isQueued);
-      const submitted = findSubmitted(history, queued);
+      const submitted = findSubmitted(
+        history,
+        queued.map((message) => ({
+          ...message,
+          requiresCorrelation: message.attachments.some(
+            (attachment) => attachment.type === "uploaded_file",
+          ),
+        })),
+      );
       await complete(
         recipientId,
         queued.filter((message) => submitted.has(message.id)),
         "turn_started",
       );
-      await handBack(
-        recipientId,
-        queued.filter((message) => !submitted.has(message.id)),
-      );
+      const unresolved = queued.filter((message) => !submitted.has(message.id));
+      const remote = unresolved.length > 0 && (await dependencies.isRemoteRecipient?.(recipientId));
+      const unresolvedOriginals =
+        remote && dependencies.onUncertain
+          ? unresolved.filter(
+              (message) =>
+                message.fingerprint &&
+                message.attachments.some((attachment) => attachment.type === "uploaded_file"),
+            )
+          : [];
+      for (const message of unresolvedOriginals) {
+        await dependencies.onUncertain?.(message);
+      }
+      await discard(recipientId, unresolvedOriginals, new Error("agent_request_outcome_unknown"));
+      await handBack(recipientId, unresolved.filter(isQueued));
     }
   }
 

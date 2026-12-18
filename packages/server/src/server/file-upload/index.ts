@@ -1,3 +1,4 @@
+import { PROTECTED_MESSAGE_ATTACHMENT_DIR } from "../daemon-state-guard.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
@@ -16,6 +17,7 @@ import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
+import type { UserMessageAttachment } from "@getpaseo/protocol/agent-types";
 import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
@@ -195,7 +197,9 @@ export async function readAdmittedUpload(
   const root = join(paseoHome, "uploads");
   const directory = join(root, id);
   const expected = join(directory, fileName);
-  if (attachment.path !== expected) throw invalidRemoteUpload();
+  // Remote queue rows can be withdrawn and re-sent by receipt ID alone.
+  // A supplied path must still agree with the daemon-owned location.
+  if (attachment.path && attachment.path !== expected) throw invalidRemoteUpload();
 
   try {
     const receiptDir = join(paseoHome, RECEIPT_NAME);
@@ -221,11 +225,12 @@ export async function writeUploadedImage(input: {
   paseoHome: string;
   data: string;
   mimeType: string;
+  fileName?: string;
 }): Promise<UploadedFileAttachment & { role: "image" }> {
   const bytes = Buffer.from(input.data, "base64");
   const id = `upload_${randomUUID()}`;
   const subtype = input.mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "bin";
-  const fileName = `image.${subtype}`;
+  const fileName = input.fileName ? sanitizeFileName(input.fileName) : `image.${subtype}`;
   const directory = join(input.paseoHome, "uploads", id);
   const path = join(directory, fileName);
   await mkdir(directory, { recursive: true });
@@ -249,6 +254,114 @@ export async function writeUploadedImage(input: {
 // Agents read an upload by path in the turn it was sent; a month covers resumed and re-read turns.
 const UPLOAD_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
+const attachmentIdSchema = z.uuid();
+
+export function describeMessageAttachment(input: {
+  size: number;
+  kind: UserMessageAttachment["kind"];
+  name?: string;
+  mimeType: string;
+}): UserMessageAttachment {
+  const mimeType =
+    /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(input.mimeType) &&
+    input.mimeType.length <= 127
+      ? input.mimeType
+      : "application/octet-stream";
+  return {
+    id: randomUUID(),
+    kind: input.kind,
+    ...(input.name
+      ? {
+          name: sanitizeFileName(input.name)
+            .replace(/[\p{Cc}\p{Cf}]/gu, "")
+            .slice(0, 255),
+        }
+      : {}),
+    mimeType,
+    size: input.size,
+  };
+}
+
+const DIGEST_BYTES = 32;
+
+export async function saveMessageAttachment(
+  paseoHome: string,
+  attachment: UserMessageAttachment,
+  bytes: Buffer,
+): Promise<void> {
+  if (bytes.length !== attachment.size || bytes.length > MAX_UPLOADED_IMAGE_BYTES)
+    throw new Error("Attachment changed before dispatch.");
+  const id = attachmentIdSchema.parse(attachment.id);
+  const root = join(paseoHome, PROTECTED_MESSAGE_ATTACHMENT_DIR);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  if (!(await lstat(root)).isDirectory()) throw new Error("Attachment storage unavailable.");
+  const path = join(root, id);
+  const digest = createHash("sha256").update(bytes).digest();
+  const file = await open(path, "wx", 0o600).catch(async (error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const stored = await readMessageAttachment(paseoHome, attachment);
+    if (!stored.equals(bytes)) throw new Error("Attachment changed before dispatch.");
+    return null;
+  });
+  if (!file) return;
+  try {
+    try {
+      const result = await file.writev([digest, bytes]);
+      if (result.bytesWritten !== DIGEST_BYTES + bytes.length)
+        throw new Error("Incomplete attachment write.");
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await rm(path, { force: true });
+    throw error;
+  }
+}
+
+/** Caller must authorize the active timeline row before supplying this descriptor. */
+export async function readMessageAttachment(
+  paseoHome: string,
+  attachment: UserMessageAttachment,
+): Promise<Buffer> {
+  const id = attachmentIdSchema.parse(attachment.id);
+  const root = join(paseoHome, PROTECTED_MESSAGE_ATTACHMENT_DIR);
+  if (!(await lstat(root)).isDirectory()) throw new Error("Attachment storage unavailable.");
+  const file = await open(join(root, id), READ_ADMITTED_FLAGS);
+  try {
+    const stored = await file.stat();
+    if (
+      !stored.isFile() ||
+      stored.size !== DIGEST_BYTES + attachment.size ||
+      attachment.size > MAX_UPLOADED_IMAGE_BYTES ||
+      stored.mtimeMs <= Date.now() - UPLOAD_RETENTION_MS
+    ) {
+      throw new Error("Attachment expired or unavailable.");
+    }
+    const record = await file.readFile();
+    const bytes = record.subarray(DIGEST_BYTES);
+    const digest = createHash("sha256").update(bytes).digest();
+    if (bytes.length !== attachment.size || !digest.equals(record.subarray(0, DIGEST_BYTES)))
+      throw new Error("Attachment unavailable.");
+    return bytes;
+  } finally {
+    await file.close();
+  }
+}
+
+async function removeExpiredMessageAttachments(paseoHome: string, cutoff: number): Promise<void> {
+  const root = join(paseoHome, PROTECTED_MESSAGE_ATTACHMENT_DIR);
+  const directory = await lstat(root).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  });
+  if (!directory?.isDirectory()) return;
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isFile() || !attachmentIdSchema.safeParse(entry.name).success) continue;
+    const path = join(root, entry.name);
+    if ((await lstat(path)).mtimeMs <= cutoff) await rm(path, { force: true });
+  }
+}
+
 /** Deletes upload directories older than the retention window. Run at daemon start. */
 export async function removeExpiredUploads(options: {
   paseoHome: string;
@@ -260,6 +373,7 @@ export async function removeExpiredUploads(options: {
     throw error;
   });
   const cutoff = (options.now ?? Date.now()) - UPLOAD_RETENTION_MS;
+  await removeExpiredMessageAttachments(options.paseoHome, cutoff);
   await Promise.all(
     entries
       .filter((entry) => entry.isDirectory() && entry.name.startsWith("upload_"))

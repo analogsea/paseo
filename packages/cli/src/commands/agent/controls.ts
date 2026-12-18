@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { Command, Option } from "commander";
 import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client";
@@ -13,14 +14,21 @@ function agentArgument(command: Command): Command {
   return command.argument("<agent>", "Agent ID, prefix, or full session ID");
 }
 
+function exactAgentArgument(command: Command): Command {
+  return agentArgument(command).option(
+    "--exact",
+    "Require a full Paseo agent UUID and disable fallbacks",
+  );
+}
+
 async function withAgent<T>(
   target: string,
-  options: CommandOptions,
+  options: CommandOptions & { exact?: boolean },
   run: (client: Client, agentId: string) => Promise<T>,
 ): Promise<SingleResult<T>> {
   const client = await connectToDaemon({ target: options.daemonTarget });
   try {
-    const agentId = await resolveAgentTarget(client, target);
+    const agentId = await resolveAgentTarget(client, target, options.exact);
     return {
       type: "single",
       data: await run(client, agentId),
@@ -45,10 +53,47 @@ function unavailableQueueItem(reason: "not_found" | "already_dispatching"): neve
   };
 }
 
+export function createAgentAttachmentCommand(): Command {
+  const group = new Command("attachment").description("Read original chat attachments");
+  addJsonAndDaemonHostOptions(
+    agentArgument(group.command("download").description("Download an original chat attachment"))
+      .argument("<client-message-id>", "Submitting message ID from the timeline")
+      .argument("<attachment-id>", "Exact attachment ID from the timeline")
+      .requiredOption("--output <path>", "Create a new private local file"),
+  ).action(
+    withOutput(
+      (
+        target: string,
+        messageId: string,
+        attachmentId: string,
+        options: CommandOptions,
+        _command: Command,
+      ) =>
+        withAgent(target, options, async (client, agentId) => {
+          const { bytes, mimeType } = await client.readAgentAttachment(
+            agentId,
+            messageId,
+            attachmentId,
+          );
+          const { output } = options as CommandOptions & { output: string };
+          await writeFile(output, bytes, { flag: "wx", mode: 0o600 });
+          return {
+            agentId,
+            clientMessageId: messageId,
+            attachmentId,
+            mimeType,
+            size: bytes.length,
+          };
+        }),
+    ),
+  );
+  return group;
+}
+
 export function createAgentQueueCommand(): Command {
   const group = new Command("queue").description("Inspect and control pending chat messages");
   addJsonAndDaemonHostOptions(
-    agentArgument(group.command("ls").description("List queued messages")),
+    exactAgentArgument(group.command("ls").description("List queued messages")),
   ).action(
     withOutput((target: string, options: CommandOptions, _command: Command) =>
       withAgent(target, options, async (client, agentId) => ({
@@ -59,7 +104,7 @@ export function createAgentQueueCommand(): Command {
   );
 
   addJsonAndDaemonHostOptions(
-    agentArgument(
+    exactAgentArgument(
       group.command("withdraw").description("Take back a queued message for editing"),
     ).argument("<message-id>", "Exact ID from agent queue ls"),
   ).action(
@@ -73,7 +118,7 @@ export function createAgentQueueCommand(): Command {
   );
 
   addJsonAndDaemonHostOptions(
-    agentArgument(group.command("promote").description("Send a queued message now"))
+    exactAgentArgument(group.command("promote").description("Send a queued message now"))
       .argument("<message-id>", "Exact ID from agent queue ls")
       .addOption(
         new Option("--behavior <behavior>", "How to deliver during a running turn")
@@ -99,7 +144,7 @@ export function createAgentBackgroundCommand(): Command {
     "Inspect and stop individual background tasks",
   );
   addJsonAndDaemonHostOptions(
-    agentArgument(group.command("ls").description("List an agent's background tasks")),
+    exactAgentArgument(group.command("ls").description("List an agent's background tasks")),
   ).action(
     withOutput((target: string, options: CommandOptions, _command: Command) =>
       withAgent(target, options, async (client, agentId) => {
@@ -110,7 +155,7 @@ export function createAgentBackgroundCommand(): Command {
   );
 
   addJsonAndDaemonHostOptions(
-    agentArgument(group.command("stop").description("Stop one background task")).argument(
+    exactAgentArgument(group.command("stop").description("Stop one background task")).argument(
       "<task-id>",
       "Exact ID from agent background ls",
     ),

@@ -1,3 +1,13 @@
+import { z } from "zod";
+
+export function requireExactAgentId(target: string): string {
+  const id = target.trim();
+  if (!z.uuid().safeParse(id).success) {
+    throw { code: "INVALID_AGENT_ID", message: "--exact requires a full Paseo agent UUID." };
+  }
+  return id;
+}
+
 export interface AgentTargetClient {
   fetchAgent(input: { agentId: string }): Promise<{ agent: { id: string } } | null>;
 }
@@ -9,13 +19,14 @@ export interface AgentTargetClient {
 export async function resolveAgentTarget(
   client: AgentTargetClient,
   target: string,
+  exact = false,
 ): Promise<string> {
-  const trimmed = target.trim();
+  const trimmed = exact ? requireExactAgentId(target) : target.trim();
   if (!trimmed) {
     throw { code: "MISSING_AGENT_ID", message: "Agent ID is required." };
   }
   const agent = (await client.fetchAgent({ agentId: trimmed }))?.agent;
-  if (!agent) {
+  if (!agent || (exact && agent.id !== trimmed)) {
     throw {
       code: "AGENT_NOT_FOUND",
       message: `No agent found matching: ${trimmed}`,

@@ -4,6 +4,7 @@ import type { ResolvedCursorSkill } from "./cursor-skill-catalog.js";
 import {
   AGENT_MODE_PERMISSION_TIERS,
   type AgentMetric,
+  type AssistantSourceFragment,
   type AgentModePermissionTier,
   type AgentOptionControl,
   type AgentOptionSelectControl,
@@ -16,6 +17,7 @@ import {
   type ProviderSwitchContextSummary,
   type ProviderSwitchTimelineItem,
   type ToolPolicy,
+  type UserMessageAttachment,
   type AgentUsage,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
@@ -232,17 +234,15 @@ export interface AgentPersistenceHandle {
   metadata?: AgentMetadata;
 }
 
-export type AgentPromptContentBlock =
-  | {
-      type: "text";
-      text: string;
-    }
-  | {
-      type: "image";
-      data: string;
-      mimeType: string;
-    }
-  | AgentAttachment;
+export type AgentPromptContentBlock = (
+  | { type: "text"; text: string; verbatim?: true }
+  | { type: "image"; data: string; mimeType: string; fileName?: string }
+  | AgentAttachment
+) & {
+  /** Daemon-owned metadata populated only after verifying a remote upload. */
+  historyAttachment?: UserMessageAttachment;
+  attachmentDigest?: string;
+};
 
 export type AgentPromptInput = string | AgentPromptContentBlock[];
 
@@ -458,12 +458,15 @@ export type AgentTimelineItem =
       text: string;
       messageId?: string;
       clientMessageId?: string;
+      providerMessageId?: string;
+      attachments?: UserMessageAttachment[];
       cursorSkills?: CursorSkillReference[];
     }
   | {
       type: "assistant_message";
       text: string;
       messageId?: string;
+      phase?: "commentary" | "final_answer";
       providerImages?: ProviderImageReference[];
     }
   | { type: "reasoning"; text: string }
@@ -548,6 +551,7 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       turnId?: string;
       timestamp?: string;
+      sourceFragments?: AssistantSourceFragment[] | null;
       turnMetrics?: AgentMetric[];
     }
   | {

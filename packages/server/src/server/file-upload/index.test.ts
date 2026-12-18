@@ -1,3 +1,4 @@
+import { lstat, mkdtemp, open, rm, utimes } from "node:fs/promises";
 import {
   appendFileSync,
   existsSync,
@@ -25,7 +26,14 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import type { FileUploadResponse } from "../messages.js";
-import { FileUploadStore, readAdmittedUpload, removeExpiredUploads } from "./index.js";
+import {
+  describeMessageAttachment,
+  FileUploadStore,
+  readAdmittedUpload,
+  readMessageAttachment,
+  removeExpiredUploads,
+  saveMessageAttachment,
+} from "./index.js";
 
 const tempDirs: string[] = [];
 
@@ -799,3 +807,38 @@ function collectReceiptViolations(
       prefix + `error receipt left uploads residue: ${receipt.uploadEntries.join(",")}`,
     );
 }
+
+it("protected chat originals verify bytes and expire independently of startup collection", async () => {
+  const home = await mkdtemp(join(tmpdir(), "chat-originals-"));
+  try {
+    const bytes = Buffer.from("fixture content");
+    const reference = describeMessageAttachment({
+      kind: "file",
+      size: bytes.length,
+      mimeType: "text/plain",
+      name: "/synthetic/private/report.txt",
+    });
+    expect(reference).toMatchObject({ name: "report.txt", size: bytes.length });
+    await saveMessageAttachment(home, reference, bytes);
+    await expect(readMessageAttachment(home, reference)).resolves.toEqual(bytes);
+    const path = join(home, "message-attachments", reference.id);
+    const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    await utimes(path, old, old);
+    await expect(readMessageAttachment(home, reference)).rejects.toThrow("expired");
+    await removeExpiredUploads({ paseoHome: home });
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await saveMessageAttachment(home, reference, bytes);
+    await expect(
+      saveMessageAttachment(home, reference, Buffer.alloc(bytes.length)),
+    ).rejects.toThrow("changed");
+    const mutable = await open(path, "r+");
+    try {
+      await mutable.write(Buffer.from([0xff]), 0, 1, 32);
+    } finally {
+      await mutable.close();
+    }
+    await expect(readMessageAttachment(home, reference)).rejects.toThrow("unavailable");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
