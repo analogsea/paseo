@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -55,7 +55,8 @@ export function checkSigning(sign = policy.signPersonalRuntimeBundles) {
     read(".github/scripts/release-sign-macos.sh"),
     /^node "\$policy" sign "\$pin" "\$app" "\$keychain" "\$work"$/m,
   );
-  const work = mkdtempSync(join(tmpdir(), "sign-preview-"));
+  // The signer reports canonical bundle paths, including under macOS's symlinked TMPDIR.
+  const work = mkdtempSync(join(realpathSync(tmpdir()), "sign-preview-"));
   try {
     const appPath = join(work, "Paseo.app");
     const bundles = expectedBundles(appPath, true);
