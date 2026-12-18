@@ -1,6 +1,7 @@
 import { Console } from "node:console";
 import type { AgentOptions, Run, SDKAgent, SDKMessage, SDKUserMessage } from "@cursor/sdk";
 import { withCursorShellEnvironment } from "../providers/cursor-sdk-shell-environment.js";
+import { cursorSummaryPrompt } from "../providers/cursor-sdk-maintenance.js";
 import { loadCursorSdk } from "../providers/cursor-sdk-loader.js";
 import {
   cursorQuestionToolDescriptor,
@@ -89,7 +90,7 @@ async function main() {
       const { input, voice } = value as { input: SDKUserMessage | null; voice: boolean };
       if (input === null) {
         return withCursorShellEnvironment(shellEnvironment, async () =>
-          describe(await native.summarize()),
+          describe(await native.send(cursorSummaryPrompt)),
         );
       }
       return withCursorShellEnvironment(shellEnvironment, async () =>

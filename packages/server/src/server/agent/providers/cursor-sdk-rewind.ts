@@ -8,7 +8,11 @@ import type {
 } from "@cursor/sdk";
 import { readCursorHistory, type HistorySdk } from "./cursor-sdk-history.js";
 import type { CursorForkLinks } from "./cursor-sdk-fork-store.js";
-import type { CursorTurnJournal, CursorHistoryTurn } from "./cursor-sdk-turn-journal.js";
+import {
+  pendingCursorSummary,
+  type CursorTurnJournal,
+  type CursorHistoryTurn,
+} from "./cursor-sdk-turn-journal.js";
 
 const TERMINAL_RUN = new Set(["finished", "error", "cancelled", "expired"]);
 
@@ -150,9 +154,12 @@ async function planCursorFork(params: ForkCursorConversationParams): Promise<Cur
   const target = await resolveTarget({ ...params, runs, records });
   const kept = runs.filter((run) => run.turnNumber < target.run.turnNumber);
   const checkpoint = target.run.startCheckpointRef ?? null;
-  // Only a chat with no earlier saved conversation rewinds to an empty one. Turn
-  // numbers alone don't show that: resume cancels the SDK's reserved first run.
-  if (!checkpoint && kept.some((run) => run.latestCheckpointRef)) {
+  // The first prompt after a manual summary intentionally starts without a
+  // checkpoint. Its fork reuses the durable summary on the next send.
+  const previous = kept.toSorted((a, b) => b.turnNumber - a.turnNumber)[0];
+  const afterSummary =
+    previous && records.some((record) => pendingCursorSummary([record])?.runId === previous.runId);
+  if (!checkpoint && !afterSummary && kept.some((run) => run.latestCheckpointRef)) {
     throw new CursorRewindError(
       "Cursor SDK did not record a checkpoint before this message, so the chat was left unchanged.",
     );
@@ -247,20 +254,17 @@ export async function forkCursorConversation(
   const forkId = params.newAgentId ?? `agent-${randomUUID()}`;
   const forkJournal = journal.forAgent(forkId);
   const discard = async () => {
+    await discardCursorFork(store, forkJournal, forkId, [...runIds.values()]);
     // The SDK rejects a delete that matches no agent row.
     if (await store.agents.get({ agentId: forkId })) {
       await store.agents.delete({ filter: { agentIds: [forkId] } });
     }
-    await discardCursorFork(store, forkJournal, forkId, [...runIds.values()]);
     // Unlink last so a retried discard can still reach the fork's rows.
     await links.unlink(forkId);
   };
   try {
     // The fork reads the conversation's checkpoint blobs through this link.
     await links.link(forkId, agentId);
-    for (const run of kept) {
-      await copyRun(store, run, forkId, remap(run.runId), nativeHistory.has(run.runId));
-    }
     for (const record of keptRecords) {
       await forkJournal.copyTurnFrom(journal, record, {
         ...record,
@@ -270,7 +274,7 @@ export async function forkCursorConversation(
       });
     }
     const now = Date.now();
-    // The agent row commits the fork: listing and resume see it only once complete.
+    // SQLite requires the parent agent before any retained runs can be copied.
     await store.agents.create({
       agent: {
         ...source,
@@ -282,6 +286,9 @@ export async function forkCursorConversation(
         updatedAt: now,
       },
     });
+    for (const run of kept) {
+      await copyRun(store, run, forkId, remap(run.runId), nativeHistory.has(run.runId));
+    }
     // The SDK decrypts the checkpoint chain here; a broken chain fails before the chat moves.
     await params.sdk.Agent.messages.list(forkId, { runtime: "local", cwd: source.cwd, store });
   } catch (error) {

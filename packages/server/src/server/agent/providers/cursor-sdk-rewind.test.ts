@@ -28,9 +28,17 @@ interface Fixture {
   historySdk: (fail?: Error) => HistorySdk;
 }
 
-async function withStore(callback: (fixture: Fixture) => Promise<void>) {
+async function withStore(callback: (fixture: Fixture) => Promise<void>, sqlite = false) {
   const root = await mkdtemp(join(tmpdir(), "cursor-sdk-rewind-"));
-  const raw = new sdk.JsonlLocalAgentStore(root);
+  const database = sqlite
+    ? await (
+        await import("@cursor/sdk/sqlite")
+      ).SqliteLocalAgentStore.open({
+        workspaceRef: "rewind-test",
+        stateRoot: root,
+      })
+    : undefined;
+  const raw = database ?? new sdk.JsonlLocalAgentStore(root);
   const links = new CursorForkLinks(root);
   const store = withCursorForkBlobs(raw, links);
   const listed: string[] = [];
@@ -73,6 +81,7 @@ async function withStore(callback: (fixture: Fixture) => Promise<void>) {
       historySdk,
     });
   } finally {
+    await database?.dispose();
     await rm(root, { recursive: true, force: true });
   }
 }
@@ -425,4 +434,25 @@ test("removes a fork that fails before its agent row is written", async () => {
     expect(await fixture.journal.forAgent("agent-fork").read()).toEqual([]);
     expect((await raw.runs.list({ filter: { agentIds: [agentId] } })).items).toEqual(sourceRuns);
   });
+});
+
+test("rewinds a SQLite chat with retained runs and discards the fork cleanly", async () => {
+  await withStore(async (fixture) => {
+    await threeTurns(fixture);
+    const { store, journal, links } = fixture;
+    const fork = await forkCursorConversation({
+      sdk: fixture.historySdk(),
+      store,
+      journal,
+      links,
+      agentId,
+      messageId: "message-3",
+    });
+    const runs = (id: string) => store.runs.list({ filter: { agentIds: [id] } });
+    expect((await runs(fork.agentId)).items).toHaveLength(2);
+    await fork.discard();
+    expect(await store.agents.get({ agentId: fork.agentId })).toBeNull();
+    expect((await runs(fork.agentId)).items).toEqual([]);
+    expect((await runs(agentId)).items).toHaveLength(3);
+  }, true);
 });

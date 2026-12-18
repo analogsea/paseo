@@ -160,6 +160,7 @@ export async function migrateCursorSdkStore(
   root: string,
   openSqlite: (stateRoot: string) => Promise<SqliteCursorStore> = openSdkSqlite,
 ): Promise<CursorStoreMigration> {
+  await mkdir(root, { recursive: true, mode: 0o700 });
   const release = await lock(join(root, LOCK_FILE));
   try {
     const staging = join(root, STAGING_DIRECTORY);

@@ -37,6 +37,8 @@ const turnSchema = z.object({
   instructionsHash: z.string().optional(),
   // A native summary replaced the conversation during this turn.
   summarized: z.literal(true).optional(),
+  // A tool-free manual summary, distinct from older SDK transcript fallbacks.
+  manualSummary: z.literal(true).optional(),
   user: userMessageSchema,
   steers: z.array(
     z.object({
@@ -87,6 +89,20 @@ export function cursorInstructionsInWindow(
     }
   }
   return undefined;
+}
+
+export function pendingCursorSummary(turns: readonly CursorHistoryTurn[], currentId?: string) {
+  let interruptedRunId: string | undefined;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i];
+    if (turn.id === currentId) continue;
+    if (turn.terminal?.status !== "finished") {
+      if (turn.joined) interruptedRunId ??= turn.nativeRunId;
+      continue;
+    }
+    if (!turn.manualSummary || !turn.nativeRunId || !turn.terminal.fallback) return;
+    return { runId: turn.nativeRunId, text: turn.terminal.fallback, interruptedRunId };
+  }
 }
 
 const PROCESSES = ".processes.ndjson";

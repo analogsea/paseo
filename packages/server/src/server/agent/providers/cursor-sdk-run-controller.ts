@@ -44,6 +44,7 @@ import {
 const OPERATION_DEADLINE_MS = 1_500;
 
 export interface CursorTurnExecution {
+  turnId: string;
   interactionSignal: AbortSignal;
   abortInteractions: () => void;
   prepareOwner: (generation: string) => Promise<void>;
@@ -162,6 +163,7 @@ export class CursorRunController {
     );
     const interactions = new AbortController();
     const execution: CursorTurnExecution = {
+      turnId: id,
       interactionSignal: interactions.signal,
       abortInteractions: () => interactions.abort(),
       prepareOwner: async (generation) => {
@@ -641,6 +643,19 @@ export class CursorRunController {
     return new Promise<never>(() => {});
   }
 
+  private async recordManualSummary(
+    turn: CursorTurn,
+    result: RunResult,
+    emitItem: (item: AgentTimelineItem) => Promise<void>,
+  ) {
+    if (turn.record.compact && result.status === "finished" && !turn.record.summarized) {
+      if (!result.result?.trim()) throw new Error("Cursor returned an empty conversation summary.");
+      turn.record.manualSummary = true;
+      turn.record.summarized = true;
+      await emitItem({ type: "compaction", status: "completed", trigger: "manual" });
+    }
+  }
+
   private async consume(turn: CursorTurn): Promise<AgentRunResult> {
     const { id, user } = turn.record;
     const timeline: AgentTimelineItem[] = [];
@@ -676,7 +691,7 @@ export class CursorRunController {
     const emitItem = async (item: AgentTimelineItem): Promise<void> => {
       // A /compact turn shows only its compaction card; replay drops this text too.
       const answerText = item.type === "assistant_message" && !isProviderImageMessage(item.text);
-      if (turn.record.compact && answerText) return;
+      if (turn.record.compact && (answerText || item.type === "reasoning")) return;
       // Read images before the content limit truncates their data.
       const images = cursorMcpImages(item);
       if (item.type === "tool_call" && item.name === "shell" && item.status === "running") {
@@ -728,6 +743,7 @@ export class CursorRunController {
       if (result.status === "error") {
         throw new Error(result.error?.message ?? "Cursor SDK run failed.");
       }
+      await this.recordManualSummary(turn, result, emitItem);
       if (result.status === "finished" && !streamedText && result.result) {
         await emitItem({ type: "assistant_message", text: result.result });
       }

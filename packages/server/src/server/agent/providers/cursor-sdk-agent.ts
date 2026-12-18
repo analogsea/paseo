@@ -90,7 +90,11 @@ import {
   listCursorLocalSessions,
   readCursorLocalSessionForImport,
 } from "./cursor-sdk-local-sessions.js";
-import { cursorCompactCommand, isCursorCompactPrompt } from "./cursor-sdk-maintenance.js";
+import {
+  cursorSummaryPrompt,
+  cursorCompactCommand,
+  isCursorCompactPrompt,
+} from "./cursor-sdk-maintenance.js";
 import { createCursorRunBinding } from "./cursor-sdk-run-binding.js";
 import { CursorForkLinks, withCursorForkBlobs } from "./cursor-sdk-fork-store.js";
 import { openCursorSdkStore } from "./cursor-sdk-store.js";
@@ -99,7 +103,11 @@ import { CursorRunController, type CursorTurnExecution } from "./cursor-sdk-run-
 import { CursorQuestions, cursorQuestionToolName } from "./cursor-sdk-questions.js";
 import type { BoundVoicePlayback } from "../tools/types.js";
 import { cursorSpeakTool, cursorSpeakToolName } from "./cursor-sdk-voice.js";
-import { CursorTurnJournal, cursorInstructionsHash } from "./cursor-sdk-turn-journal.js";
+import {
+  CursorTurnJournal,
+  cursorInstructionsHash,
+  pendingCursorSummary,
+} from "./cursor-sdk-turn-journal.js";
 import { mapCursorUsage } from "./cursor-sdk-telemetry.js";
 import {
   cursorCatalogOptionKeys,
@@ -588,9 +596,14 @@ export class CursorSdkAgentClient implements AgentClient {
       launchContext?.paseoTools,
       {
         read: () => this.requireApiKey(),
-        resume: (key, selection, id) =>
+        resume: (key, selection, id, compact) =>
           withCursorShellEnvironment(shellEnvironment, () =>
-            sdk.Agent.resume(id, { ...nativeOptions, apiKey: key, model: selection }),
+            sdk.Agent.resume(id, {
+              ...nativeOptions,
+              apiKey: key,
+              model: selection,
+              ...(compact ? { tools: [], mcpServers: {} } : {}),
+            }),
           ),
       },
       this.costFetcher,
@@ -659,7 +672,12 @@ class CursorSdkAgent implements AgentSession {
     private readonly voiceTools: AgentLaunchContext["paseoTools"],
     private readonly credentials: {
       read: () => Promise<string>;
-      resume: (apiKey: string, model: ModelSelection, agentId: string) => Promise<SDKAgent>;
+      resume: (
+        apiKey: string,
+        model: ModelSelection,
+        agentId: string,
+        compact?: boolean,
+      ) => Promise<SDKAgent>;
     },
     costFetcher: CursorDashboardUsageFetcher,
     private readonly resumed: boolean,
@@ -810,6 +828,47 @@ class CursorSdkAgent implements AgentSession {
     );
   }
 
+  private async prepareSummary(
+    turnId: string,
+    compact: boolean,
+    checkDispatch: () => Promise<void>,
+  ) {
+    const { store } = this.binding;
+    // Keep the original checkpoint until the handoff is durable. Clear only
+    // the exact head we summarized, never a newer writer's conversation.
+    const summary = pendingCursorSummary(await this.journal.read(), turnId);
+    if (summary) {
+      if (compact) throw new Error("Already compacted. Send a message before compacting again.");
+      await assertCursorRunReleased(store, this.journal, this.id, this.cwd);
+      const run = await store.runs.get({ agentId: this.id, runId: summary.runId });
+      await checkDispatch();
+      await this.disposeIdleNative();
+      const head = await store.agents.get({ agentId: this.id });
+      if (!head || head.activeRunId || !run) {
+        throw new Error("Cursor conversation changed since compaction. Cannot reset its context.");
+      }
+      const checkpoint = head.latestCheckpoint?.rootBlobId;
+      if (checkpoint && checkpoint === run.latestCheckpointRef?.rootBlobId) {
+        await store.agents.update({ agent: { ...head, latestCheckpoint: null } });
+      } else if (checkpoint) {
+        // A cancelled first turn may have saved work in the new window.
+        // Preserve it and resend the summary in case Cursor dropped the input.
+        const interrupted =
+          summary.interruptedRunId &&
+          (await store.runs.get({
+            agentId: this.id,
+            runId: summary.interruptedRunId,
+          }));
+        if (!interrupted || interrupted.latestCheckpointRef?.rootBlobId !== checkpoint) {
+          throw new Error(
+            "Cursor conversation changed since compaction. Cannot reset its context.",
+          );
+        }
+      }
+    }
+    return summary;
+  }
+
   private async sendNative(
     input: SDKUserMessage,
     requested: { model: ResolvedCursorModel; options: ProviderOptions },
@@ -852,6 +911,7 @@ class CursorSdkAgent implements AgentSession {
       }
       throwIfStopped();
     };
+    const summary = await this.prepareSummary(execution.turnId, compact, checkDispatch);
     const prepareInput = async (): Promise<SDKUserMessage | null> => {
       throwIfStopped();
       if (compact) {
@@ -859,7 +919,13 @@ class CursorSdkAgent implements AgentSession {
         return null;
       }
       const skills = resolveSkills ? await resolveSkills() : undefined;
-      const userAndContext = renderSelectedCursorSkills(input.text, skills);
+      const prompt = renderSelectedCursorSkills(input.text, skills);
+      const userAndContext = summary
+        ? "Summary of the previous conversation (historical context):\n" +
+          summary.text +
+          "\n\nCurrent user request:\n" +
+          prompt
+        : prompt;
       const workspaceInstructions = await resolveInstructions?.();
       const instructions = composeSystemPromptParts(workspaceInstructions, this.instructions);
       // Send instructions once per context window, as Codex does.
@@ -883,7 +949,7 @@ class CursorSdkAgent implements AgentSession {
       owned.attachModelCallHandler(execution.onModelCallCompleted);
     }
     const run = owned
-      ? await this.sendOwned(owned, apiKey, model, prepareInput)
+      ? await this.sendOwned(owned, apiKey, model, prepareInput, compact)
       : await this.sendDirect(
           model,
           apiKey,
@@ -908,6 +974,7 @@ class CursorSdkAgent implements AgentSession {
     apiKey: string,
     model: ModelSelection,
     prepareInput: () => Promise<SDKUserMessage | null>,
+    compact: boolean,
   ): Promise<Run> {
     const env = { ...process.env };
     // The current credential is sent only in the admitted SDK options.
@@ -916,7 +983,12 @@ class CursorSdkAgent implements AgentSession {
     }
     await owned.prepare({
       agentId: this.id,
-      options: { ...this.ownedOptions, apiKey, model },
+      options: {
+        ...this.ownedOptions,
+        apiKey,
+        model,
+        ...(compact ? { tools: [], mcpServers: {} } : {}),
+      },
       env,
       shellEnvironment: this.shellEnvironment,
     });
@@ -976,13 +1048,18 @@ class CursorSdkAgent implements AgentSession {
     compact: boolean,
     execution: CursorTurnExecution,
   ): Promise<Run> {
-    // summarize() uses the handle's model, unlike send({ model }).
+    // A summary uses a dedicated tool-free handle.
     const native =
-      !compact && this.native?.apiKey === apiKey ? this.native : await this.rebind(apiKey, model);
+      !compact && this.native?.apiKey === apiKey
+        ? this.native
+        : await this.rebind(apiKey, model, compact);
     return this.binding.send(this.id, bind, async () => {
       const input = await prepareInput();
       if (input === null) {
-        return withCursorShellEnvironment(this.shellEnvironment, () => native.agent.summarize());
+        native.apiKey = null; // Reopen with normal tools on the next turn, even on failure.
+        return withCursorShellEnvironment(this.shellEnvironment, () =>
+          native.agent.send(cursorSummaryPrompt),
+        );
       }
       const replay = execution.trackReplay();
       return withCursorShellEnvironment(this.shellEnvironment, () =>
@@ -1017,12 +1094,16 @@ class CursorSdkAgent implements AgentSession {
     return model;
   }
 
-  private async rebind(apiKey: string, model: ModelSelection): Promise<CredentialBoundAgent> {
+  private async rebind(
+    apiKey: string,
+    model: ModelSelection,
+    compact: boolean,
+  ): Promise<CredentialBoundAgent> {
     const { store } = this.binding;
     await assertCursorRunReleased(store, this.journal, this.id, this.cwd);
     await clearUnusedCursorReservation(this.sdk.Agent, store, this.id, this.cwd);
     await this.disposeIdleNative();
-    const agent = await this.credentials.resume(apiKey, model, this.chatId);
+    const agent = await this.credentials.resume(apiKey, model, this.chatId, compact);
     return (this.native = { agent, apiKey });
   }
 
