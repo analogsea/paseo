@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.1](https://github.com/analogsea/paseo/compare/paseo-v0.47.0...paseo-v0.47.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **cursor:** restore manual compaction and SQLite rewind on SDK 1.6.1 ([#760](https://github.com/analogsea/paseo/issues/760)) ([8ed1926](https://github.com/analogsea/paseo/commit/8ed1926bb240607ef1f6f426da3ffee1afc0268f))
+
 ## [0.47.0](https://github.com/analogsea/paseo/compare/paseo-v0.46.2...paseo-v0.47.0) (2026-12-18)
 
 
