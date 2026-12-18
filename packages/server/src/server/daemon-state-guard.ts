@@ -22,7 +22,12 @@ const USER_CONTENT_DIRECTORIES = ["uploads", "paseo-attachments", "desktop-attac
  * including owners (e.g. terminal-worker holds per-worker secrets and sockets).
  */
 export const PROTECTED_PROVIDER_IMAGE_DIR = "private-provider-images";
-const SECRET_TOP_LEVEL_DIRECTORIES = new Set(["terminal-worker", PROTECTED_PROVIDER_IMAGE_DIR]);
+export const PROTECTED_MESSAGE_ATTACHMENT_DIR = "message-attachments";
+const SECRET_TOP_LEVEL_DIRECTORIES = new Set([
+  "terminal-worker",
+  PROTECTED_PROVIDER_IMAGE_DIR,
+  PROTECTED_MESSAGE_ATTACHMENT_DIR,
+]);
 
 /**
  * Top-level secret files under `$PASEO_HOME` refused for every client,

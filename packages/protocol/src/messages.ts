@@ -727,6 +727,18 @@ const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown
     ToolCallCanceledPayloadSchema,
   ]);
 
+export const UserMessageAttachmentSchema = z.object({
+  id: z.uuid(),
+  kind: z.enum(["file", "image"]),
+  name: z.string().max(255).optional(),
+  mimeType: z.string().max(127),
+  size: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(50 * 1024 * 1024),
+});
+
 export const UploadedImageSchema = z.object({
   id: z.string(),
   fileName: z.string(),
@@ -743,13 +755,16 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     text: z.string(),
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
+    providerMessageId: z.string().optional(),
     images: z.array(UploadedImageSchema).optional(),
+    attachments: z.array(UserMessageAttachmentSchema).max(100).optional(),
     cursorSkills: z.array(CursorSkillReferenceSchema).optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
     text: z.string(),
     messageId: z.string().optional(),
+    phase: z.enum(["commentary", "final_answer"]).optional(),
     providerImages: z
       .array(
         z.object({
@@ -858,6 +873,17 @@ export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
     provider: AgentProviderSchema,
     item: AgentTimelineItemPayloadSchema,
     turnId: z.string().optional(),
+    // A null list reports unavailable fragment boundaries for this live delta.
+    sourceFragments: z
+      .array(
+        z.object({
+          endOffset: z.number().int().positive(),
+          timestamp: z.iso.datetime(),
+        }),
+      )
+      .max(256)
+      .nullable()
+      .optional(),
     turnMetrics: z.array(AgentMetricSchema).optional(),
   }),
   z.object({
@@ -1478,6 +1504,7 @@ export const ChangeRequestCheckoutSourceSchema = z.object({
 });
 
 const ImageAttachmentSchema = z.object({
+  fileName: z.string().max(255).optional(),
   data: z.string(), // base64 encoded image
   mimeType: z.string(), // e.g., "image/jpeg", "image/png"
 });
@@ -3761,6 +3788,8 @@ const AgentImageReadRequestSchema = z.object({
   type: z.literal("agent.image.read.request"),
   agentId: z.string().min(1),
   imageId: z.string().uuid(),
+  /** With agentAttachmentRead, scope a user attachment to its submitted message. */
+  clientMessageId: z.string().min(1).optional(),
   requestId: z.string(),
 });
 
@@ -5012,6 +5041,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
         fileByteWrites: z.boolean().optional(),
         agentImageRead: z.boolean().optional(),
+        agentAttachmentRead: z.boolean().optional(),
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
@@ -5044,6 +5074,7 @@ export const ServerInfoStatusPayloadSchema = z
         browserDevicePresets: z.boolean().optional(),
         browserRoutingCli: z.boolean().optional(),
         workspaceBoundAgentMessages: z.boolean().optional(),
+        workspaceBoundVerbatimPrompt: z.boolean().optional(),
         // COMPAT(browserCommandHostSelection): added in v0.38.4, remove after 2027-05-27.
         browserCommandHostSelection: z.boolean().optional(),
         // COMPAT(voiceSpeakCli): added in v0.11.2, remove gate after 2027-04-10 once daemon floor >= v0.11.2.
@@ -6607,6 +6638,8 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     agentId: z.string(),
     accepted: z.boolean(),
     deliveryStatus: z.literal("queued").optional(),
+    clientMessageId: z.string().optional(),
+    replayed: z.literal(true).optional(),
     /** The queued message ID when admitted to the daemon queue. */
     messageId: z.string().optional(),
     /** The daemon registered a finish notification for this send. */

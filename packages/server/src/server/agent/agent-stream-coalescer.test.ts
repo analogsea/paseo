@@ -806,3 +806,42 @@ describe("AgentStreamCoalescer", () => {
     ]);
   });
 });
+
+test("positions Unicode fragments by ingestion time without merging visible phases", () => {
+  const flushes: AgentStreamCoalescerFlush[] = [];
+  let now = 1000;
+  const coalescer = new AgentStreamCoalescer({
+    timers: { setTimeout, clearTimeout },
+    now: () => now,
+    windowMs: 60000,
+    captureAssistantFragments: true,
+    onFlush: (flush) => flushes.push(flush),
+  });
+  const event = (phase: "commentary" | "final_answer", text: string) =>
+    timeline({ type: "assistant_message", phase, messageId: "m", text });
+  coalescer.handle("a", event("commentary", "First"));
+  now += 3;
+  coalescer.handle("a", event("commentary", "😀"));
+  now += 2;
+  coalescer.handle("a", event("commentary", "end"));
+  now += 4;
+  coalescer.handle("a", event("final_answer", "Done"));
+  coalescer.flushFor("a");
+  expect(flushes.map(({ item, sourceFragments }) => ({ item, sourceFragments }))).toEqual([
+    {
+      item: { type: "assistant_message", phase: "commentary", messageId: "m", text: "First" },
+      sourceFragments: [{ endOffset: 5, timestamp: new Date(1000).toISOString() }],
+    },
+    {
+      item: { type: "assistant_message", phase: "commentary", messageId: "m", text: "😀end" },
+      sourceFragments: [
+        { endOffset: 2, timestamp: new Date(1003).toISOString() },
+        { endOffset: 5, timestamp: new Date(1005).toISOString() },
+      ],
+    },
+    {
+      item: { type: "assistant_message", phase: "final_answer", messageId: "m", text: "Done" },
+      sourceFragments: [{ endOffset: 4, timestamp: new Date(1009).toISOString() }],
+    },
+  ]);
+});

@@ -1,3 +1,4 @@
+import { requireExactAgentId } from "../../utils/agent-target.js";
 import {
   collectAttachment,
   prepareAttachments,
@@ -22,7 +23,7 @@ import type {
   CommandError,
 } from "../../output/index.js";
 import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { basename, extname } from "node:path";
 import { resolvePromptInput } from "../../utils/prompt-input.js";
 
 /** Result type for agent send command */
@@ -30,6 +31,8 @@ export interface AgentSendResult {
   agentId: string;
   status: "queued" | "sent" | "completed" | "timeout" | "permission" | "error";
   /** What the host applied to an agent's message with a running turn. */
+  clientMessageId?: string;
+  replayed?: true;
   activeTurnBehavior?: AgentActiveTurnBehavior;
   message: string;
   disposition?: "out_of_band" | "steered" | "turn_started" | "queued";
@@ -46,6 +49,8 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 };
 
 export interface AgentSendOptions extends CommandOptions {
+  exact?: boolean;
+  clientMessageId?: string;
   behavior?: AgentActiveTurnBehavior;
   wait?: boolean;
   image?: string[];
@@ -69,6 +74,8 @@ export function addSendOptions(cmd: Command): Command {
       [],
     )
     .option("--prompt <text>", "Provide the message inline as a flag")
+    .option("--exact", "Bind a full Paseo agent UUID to its workspace and preserve prompt text")
+    .option("--client-message-id <uuid>", "Use a caller-generated ID for reconciliation")
     .option("--prompt-file <path>", "Read the message from a UTF-8 text file (- for stdin)")
     .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
     .addOption(
@@ -124,7 +131,7 @@ async function readImageFiles(
             mimeType = "image/jpeg";
         }
 
-        return { data: buffer.toString("base64"), mimeType };
+        return { data: buffer.toString("base64"), mimeType, fileName: basename(path) };
       } catch (err) {
         if (err && typeof err === "object" && "code" in err) throw err;
         const message = err instanceof Error ? err.message : String(err);
@@ -169,6 +176,7 @@ export function buildNoWaitResult(
   return {
     agentId,
     status: receipt.deliveryStatus ?? "sent",
+    ...(receipt.replayed ? { replayed: true } : {}),
     ...(receipt.activeTurnBehavior ? { activeTurnBehavior: receipt.activeTurnBehavior } : {}),
     ...(receipt.disposition ? { disposition: receipt.disposition } : {}),
     message: willNotify ? `${message} ${finishNotificationGuidance}` : message,
@@ -180,6 +188,44 @@ function sendReceiptMessage(receipt: AgentMessageReceipt): string {
   // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after 2027-05-22 once daemon
   // floor >= v0.17.2. Older hosts return no guidance.
   return receipt.guidance ?? "Message queued for delivery after the current turn ends";
+}
+
+async function resolveSubmissionId(options: AgentSendOptions): Promise<string> {
+  if (options.clientMessageId === undefined) return randomUUID();
+  const { z } = await import("zod");
+  if (!z.uuid().safeParse(options.clientMessageId).success) {
+    throw {
+      code: "INVALID_CLIENT_MESSAGE_ID",
+      message: "--client-message-id must be a UUID.",
+    } satisfies CommandError;
+  }
+  return options.clientMessageId;
+}
+
+async function prepareSendTarget(
+  client: Awaited<ReturnType<typeof connectToDaemon>>,
+  agentIdArg: string,
+  preparedAttachments: Awaited<ReturnType<typeof prepareAttachments>>,
+  options: AgentSendOptions,
+) {
+  if (options.exact && !client.getLastServerInfoMessage()?.features?.workspaceBoundVerbatimPrompt) {
+    throw {
+      code: "UNSUPPORTED_DAEMON_FEATURE",
+      message: "--exact requires a host that preserves workspace-bound prompt text.",
+    } satisfies CommandError;
+  }
+  const target = options.exact ? await requireExactAgentId(agentIdArg) : agentIdArg;
+  const exact = options.exact ? (await client.fetchAgent({ agentId: target }))?.agent : undefined;
+  if (options.exact && (exact?.id !== target || !exact.workspaceId)) {
+    throw {
+      code: "AGENT_NOT_FOUND",
+      message: "No exact Paseo agent with a workspace matched the requested ID.",
+    } satisfies CommandError;
+  }
+  const attachments = exact
+    ? await resolveAttachments(client, preparedAttachments, exact.cwd)
+    : await resolveSendAttachments(client, preparedAttachments, target);
+  return { target, exact, attachments };
 }
 
 export async function runSendCommand(
@@ -198,6 +244,7 @@ export async function runSendCommand(
     throw error;
   }
 
+  const messageId = await resolveSubmissionId(options);
   const promptInput = await resolvePromptInput({
     promptArgument: prompt,
     promptOption: options.prompt,
@@ -208,18 +255,22 @@ export async function runSendCommand(
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
-    const attachments = await resolveSendAttachments(client, preparedAttachments, agentIdArg);
+    const { target, exact, attachments } = await prepareSendTarget(
+      client,
+      agentIdArg,
+      preparedAttachments,
+      options,
+    );
     const callerAgentId = await resolveCallerAgentId(client);
     // Read image files if provided
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
-    // A fresh ID per invocation lets the wait follow this message if the daemon holds it.
-    const messageId = randomUUID();
-    const dispatch = await client.sendAgentMessage(agentIdArg, promptInput, {
+    const dispatch = await client.sendAgentMessage(target, promptInput, {
       images,
       attachments,
       sourceAgentId: callerAgentId,
+      ...(exact?.workspaceId ? { expectedWorkspaceId: exact.workspaceId } : {}),
       messageId,
       activeTurnBehavior:
         options.behavior ??
@@ -234,26 +285,20 @@ export async function runSendCommand(
 
     const willNotify = Boolean(callerAgentId && dispatch.notifyOnFinish);
     if (!(options.wait ?? !willNotify)) {
-      await client.close();
-
       return {
         type: "single",
-        data: buildNoWaitResult(agentId, dispatch, willNotify),
+        data: { ...buildNoWaitResult(agentId, dispatch, willNotify), clientMessageId: messageId },
         schema: agentSendSchema,
       };
     }
 
     const state = await client.waitForFinish(agentId, 600000, { messageId }); // 10 minute timeout
-    await client.close();
-
     return {
       type: "single",
-      data: { ...dispatch, ...buildSendResult(agentId, state) },
+      data: { ...dispatch, ...buildSendResult(agentId, state), clientMessageId: messageId },
       schema: agentSendSchema,
     };
   } catch (err) {
-    await client.close().catch(() => {});
-
     // Re-throw CommandError as-is
     if (err && typeof err === "object" && "code" in err) {
       throw err;
@@ -265,6 +310,8 @@ export async function runSendCommand(
       message: `Failed to send message: ${message}`,
     };
     throw error;
+  } finally {
+    await client.close().catch(() => {});
   }
 }
 

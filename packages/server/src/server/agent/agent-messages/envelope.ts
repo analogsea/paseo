@@ -46,6 +46,7 @@ interface AgentMessage {
   /** Null for a person's prompt that needs a marker to keep its own row. */
   source: MarkedSource | null;
   text: string;
+  verbatim?: true;
 }
 
 /** Each notification is its own tool; clients render it from the name and plain-text detail. */
@@ -118,13 +119,20 @@ function markerAttributes(message: AgentMessage): Array<[string, string]> {
   return attributes;
 }
 
-export function formatAgentMessage(message: AgentMessage): string {
+export function formatAgentMessage(message: AgentMessage, attachmentContext = ""): string {
   // Providers trim a user prompt when they replay history, so the body never starts with
   // whitespace; otherwise the replayed body would fall short of `length`.
-  const text = message.text.trimStart();
-  const attributes = markerAttributes({ ...message, text })
-    .map(([name, value]) => ` ${name}="${escapeXml(value)}"`)
-    .join("");
+  const displayText = message.verbatim ? message.text : message.text.trimStart();
+  const text = [displayText, attachmentContext].filter(Boolean).join("\n\n");
+  const visibleBody = message.verbatim ? text.trimStart() : text;
+  const leading = text.slice(0, text.length - visibleBody.length);
+  const fields = markerAttributes({ ...message, text: visibleBody });
+  // Count from the first substantive character for providers that trim the user echo.
+  // The encoded prefix contains whitespace only and is restored in the public row.
+  if (message.verbatim) fields.push(["verbatim-prefix", Buffer.from(leading).toString("base64")]);
+  if (attachmentContext)
+    fields.push(["display-length", String(displayText.length - leading.length)]);
+  const attributes = fields.map(([name, value]) => ` ${name}="${escapeXml(value)}"`).join("");
   return `${text}\n\n<paseo-message${attributes}/>`;
 }
 
@@ -143,7 +151,12 @@ function toMessage(attributes: Map<string, string>, text: string): AgentMessage 
   if (!id) return null;
   if (attributes.get("kind") === "user-message") {
     if (attributes.has("source-agent-id") || attributes.has("event")) return null;
-    return { id, source: null, text };
+    return {
+      id,
+      source: null,
+      text,
+      ...(attributes.has("verbatim-prefix") ? { verbatim: true } : {}),
+    };
   }
   const source = markedSourceSchema.safeParse({
     kind: attributes.get("kind"),
@@ -153,10 +166,32 @@ function toMessage(attributes: Map<string, string>, text: string): AgentMessage 
     title: attributes.get("source-agent-title"),
     url: attributes.get("source-url"),
   });
-  return source.success ? { id, source: source.data, text } : null;
+  return source.success
+    ? {
+        id,
+        source: source.data,
+        text,
+        ...(attributes.has("verbatim-prefix") ? { verbatim: true } : {}),
+      }
+    : null;
 }
 
 /** Reads markers from the end; each one claims the `length` characters before it. */
+function readVerbatimPrefix(attributes: Map<string, string>): string | null {
+  const encoded = attributes.get("verbatim-prefix");
+  if (encoded === undefined) return "";
+  const bytes = Buffer.from(encoded, "base64");
+  const prefix = bytes.toString("utf8");
+  return bytes.toString("base64") === encoded && /^\s*$/u.test(prefix) ? prefix : null;
+}
+
+function readDisplayedBody(attributes: Map<string, string>, body: string): string | null {
+  const length = attributes.get("display-length");
+  if (length === undefined) return body;
+  if (!/^\d+$/.test(length) || Number(length) > body.length) return null;
+  return body.slice(0, Number(length));
+}
+
 function parseMarkedMessages(text: string): AgentMessage[] | null {
   const messages: AgentMessage[] = [];
   let rest = text.replace(/\n+$/, "");
@@ -169,13 +204,20 @@ function parseMarkedMessages(text: string): AgentMessage[] | null {
     if (!attributes || !length || !/^\d+$/.test(length)) return null;
     const bodyStart = markerStart - Number(length);
     if (bodyStart < 0) return null;
-    const message = toMessage(attributes, rest.slice(bodyStart, markerStart));
+    const body = rest.slice(bodyStart, markerStart);
+    const prefix = readVerbatimPrefix(attributes);
+    if (prefix === null) return null;
+    const display = readDisplayedBody(attributes, body);
+    if (display === null) return null;
+    const message = toMessage(attributes, prefix + display);
     if (!message) return null;
     messages.unshift(message);
     rest = rest.slice(0, bodyStart);
+    const hadPrefix = prefix.length > 0 && rest.endsWith(prefix);
+    if (hadPrefix) rest = rest.slice(0, -prefix.length);
     // Providers replay the joined text blocks of a batch with one or two newlines between them.
     const previous = rest.replace(/\n+$/, "");
-    if (previous === rest && rest) return null;
+    if (previous === rest && rest && !hadPrefix) return null;
     rest = previous;
   }
   return messages.length ? messages : null;
@@ -246,7 +288,7 @@ export function parseAgentMessage(text: string): AgentMessage | null {
 }
 
 function renderMessageText(block: AgentPromptContentBlock): string[] {
-  if (block.type === "image" || block.type === "cursor_skill") return [];
+  if (block.type === "image" || block.type === "cursor_skill" || block.historyAttachment) return [];
   if (block.type === "text") return [block.text];
   return [renderPromptAttachmentAsText(block)];
 }
@@ -255,6 +297,7 @@ export function prepareAgentMessage(
   prompt: AgentPromptInput,
   source?: AgentPromptSource,
   id?: string,
+  preserveText = false,
 ): { prompt: AgentPromptInput; messageId?: string } {
   if (!source) {
     const submittedText =
@@ -267,9 +310,19 @@ export function prepareAgentMessage(
             .join("\n");
     // Mark reserved syntax only when it arrived through the human send path. This provenance
     // must survive provider history, not only the accepted local row.
-    if (!RESERVED_SYNTAX.test(submittedText)) return { prompt, messageId: id };
+    if (
+      !RESERVED_SYNTAX.test(submittedText) &&
+      (typeof prompt === "string" ||
+        !prompt.some(
+          (block) =>
+            block.historyAttachment ||
+            (block.type === "text" && "verbatim" in block && block.verbatim),
+        ))
+    ) {
+      return { prompt, messageId: id };
+    }
   }
-  return envelopeMessage(prompt, source ?? null, id);
+  return envelopeMessage(prompt, source ?? null, id, preserveText);
 }
 
 /**
@@ -280,20 +333,33 @@ export function envelopeMessage(
   prompt: AgentPromptInput,
   source: AgentPromptSource | null,
   id?: string,
+  preserveText = false,
 ): { prompt: AgentPromptInput; messageId: string } {
   const messageId = id ?? randomUUID();
+  const verbatim =
+    preserveText ||
+    (typeof prompt !== "string" &&
+      prompt.some((block) => block.type === "text" && "verbatim" in block && block.verbatim));
   const text = typeof prompt === "string" ? prompt : prompt.flatMap(renderMessageText).join("\n\n");
   // Render textual attachments before marking, so provider replay still contains one
   // complete marked message instead of one followed by provider-rendered context.
-  const marked = formatAgentMessage({ id: messageId, source, text });
+  const marked = formatAgentMessage({
+    id: messageId,
+    source,
+    text,
+    ...(verbatim ? { verbatim: true } : {}),
+  });
   return {
     messageId,
     prompt:
       typeof prompt === "string"
         ? marked
         : [
-            { type: "text", text: marked },
-            ...prompt.filter((block) => block.type === "image" || block.type === "cursor_skill"),
+            { type: "text", text: marked, ...(verbatim ? { verbatim: true } : {}) },
+            ...prompt.filter(
+              (block) =>
+                block.type === "image" || block.type === "cursor_skill" || block.historyAttachment,
+            ),
           ],
   };
 }
@@ -304,6 +370,21 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
   const messages = parseAgentMessages(item.text);
   if (!messages) return [item];
   return messages.map((message) => projectAgentMessage(item, message));
+}
+
+/** Associate staged blocks with the message marker that precedes them in a batch. */
+export function submittedAttachments(prompt: AgentPromptInput, fallbackId: string) {
+  const byMessage = new Map<string, NonNullable<AgentPromptContentBlock["historyAttachment"]>[]>();
+  if (typeof prompt === "string") return byMessage;
+  let messageId = fallbackId;
+  for (const block of prompt) {
+    if (block.type === "text") messageId = parseAgentMessage(block.text)?.id ?? messageId;
+    if (!block.historyAttachment) continue;
+    const attachments = byMessage.get(messageId);
+    if (attachments) attachments.push(block.historyAttachment);
+    else byMessage.set(messageId, [block.historyAttachment]);
+  }
+  return byMessage;
 }
 
 const AGENT_MESSAGE_CALL = "paseo-agent-message:";

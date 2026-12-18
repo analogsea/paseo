@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -103,4 +103,87 @@ test("a send that defers to the queue does not write a completed receipt until c
   });
   await new MessageReceipts(directory).send(input);
   expect(attempts).toBe(2);
+});
+
+test("an exact accepted row can reconcile an interrupted receipt without resending", async () => {
+  const { requests, directory } = await fixture();
+  let deliveries = 0;
+  let confirmed = false;
+  let replayed = 0;
+  const input = {
+    agentId: "agent",
+    messageId: "attachment-choice",
+    request: { text: "choice", digest: "an original" },
+    recoverPending: async () => confirmed,
+    onReplay: () => {
+      replayed++;
+    },
+    send: async (beforeDispatch: () => Promise<void>) => {
+      await beforeDispatch();
+      deliveries++;
+      throw new Error("lost response");
+    },
+  };
+  await expect(requests.send(input)).rejects.toThrow("lost response");
+  const fresh = new MessageReceipts(directory);
+  await expect(fresh.send(input)).rejects.toThrow("agent_request_outcome_unknown");
+  confirmed = true;
+  await expect(fresh.send({ ...input, request: { text: "changed" } })).rejects.toThrow(
+    "agent_request_key_conflict",
+  );
+  await fresh.send(input);
+  confirmed = false;
+  await fresh.send(input);
+  expect(deliveries).toBe(1);
+  expect(replayed).toBe(2);
+});
+
+test("fences a withdrawn request if the queue removal outlives its acknowledgement", async () => {
+  const { requests, directory } = await fixture();
+  const request = { text: "queued attachment" };
+  const fingerprint = fingerprintRequest(request);
+  let queued = true;
+  const input = { agentId: "agent", messageId: "pending", request };
+  await expect(
+    requests.withdrawQueued({
+      ...input,
+      findFingerprint: async () => fingerprint,
+      withdraw: async () => {
+        queued = false;
+        throw new Error("interrupted after removing queue record");
+      },
+      onFinalizeError: () => {},
+    }),
+  ).rejects.toThrow("interrupted");
+  expect(queued).toBe(false);
+  let resent = false;
+  await expect(
+    new MessageReceipts(directory).accept({
+      ...input,
+      admit: async () => {
+        resent = true;
+      },
+    }),
+  ).rejects.toThrow("agent_request_outcome_unknown");
+  expect(resent).toBe(false);
+});
+
+test("keeps the queue intact when its newly required withdrawal marker cannot be saved", async () => {
+  const { directory } = await fixture();
+  const blockedPath = path.join(directory, "file");
+  await writeFile(blockedPath, "not a directory");
+  let removed = false;
+  await expect(
+    new MessageReceipts(blockedPath).withdrawQueued({
+      agentId: "agent",
+      messageId: "keep",
+      findFingerprint: async () => fingerprintRequest({ text: "keep" }),
+      withdraw: async () => {
+        removed = true;
+        return { status: "not_found" };
+      },
+      onFinalizeError: () => {},
+    }),
+  ).rejects.toThrow();
+  expect(removed).toBe(false);
 });

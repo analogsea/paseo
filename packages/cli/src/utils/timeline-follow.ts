@@ -1,3 +1,4 @@
+import type { AssistantSourceFragment } from "@getpaseo/protocol/agent-types";
 import type {
   DaemonClient,
   FetchAgentTimelineCursor,
@@ -14,7 +15,8 @@ import { readTimelinePages } from "./timeline.js";
 export type TimelineFollowClient = Pick<
   DaemonClient,
   "subscribeConnectionStatus" | "fetchAgentTimeline" | "subscribeAgentTimeline" | "close"
->;
+> &
+  Partial<Pick<DaemonClient, "setReconnectEnabled">>;
 
 type Cursor = Pick<FetchAgentTimelineCursor, "epoch" | "seq">;
 type SubscriptionMessage = Parameters<Parameters<DaemonClient["subscribeAgentTimeline"]>[1]>[0];
@@ -31,6 +33,7 @@ type PositionedUpdate =
       timestamp: string;
       turnId?: string;
       item: TimelineItem;
+      sourceFragments?: AssistantSourceFragment[] | null;
     };
 
 function updateEpoch(message: SubscriptionMessage): string | undefined {
@@ -61,6 +64,7 @@ function positionedUpdate(message: SubscriptionMessage): PositionedUpdate | unde
     timestamp,
     turnId: event.turnId,
     item: event.item,
+    ...(event.sourceFragments !== undefined ? { sourceFragments: event.sourceFragments } : {}),
   };
 }
 
@@ -105,6 +109,7 @@ export type TimelineFollowRecord =
       timestamp: string;
       turnId?: string;
       item: TimelineItem;
+      sourceFragments?: AssistantSourceFragment[] | null;
       seqStart?: number;
       seqEnd?: number;
       sourceSeqRanges?: Entry["sourceSeqRanges"];
@@ -121,6 +126,7 @@ export async function followTimeline({
   agentId,
   signal,
   historyLimit,
+  maxReconnects,
   acceptHistory,
   emit,
 }: {
@@ -128,6 +134,7 @@ export async function followTimeline({
   agentId: string;
   signal?: AbortSignal;
   historyLimit?: number;
+  maxReconnects?: number;
   acceptHistory?: (entry: Entry) => boolean;
   emit: (record: TimelineFollowRecord) => void;
 }): Promise<void> {
@@ -144,6 +151,11 @@ export async function followTimeline({
   let wake: (() => void) | undefined;
   let overflow = false;
   let observationFailed = false;
+  let reconnects = 0;
+  let endOnReconnectLimit: () => void;
+  const reconnectLimitReached = new Promise<void>((resolve) => {
+    endOnReconnectLimit = resolve;
+  });
   let failure = "Timeline observation ended before continuity could be verified.";
 
   function emitEntry(epoch: string, entry: Entry, source: "history" | "replay") {
@@ -403,6 +415,12 @@ export async function followTimeline({
     unsubscribeConnection = client.subscribeConnectionStatus((state) => {
       transportConnected = state.status === "connected";
       if (state.status === "disconnected" && state.nextRetryAt) {
+        if (maxReconnects !== undefined && reconnects >= maxReconnects) {
+          client.setReconnectEnabled?.(false);
+          endOnReconnectLimit();
+          return;
+        }
+        reconnects++;
         generation++;
         disconnected = true;
         pending = [];
@@ -421,11 +439,15 @@ export async function followTimeline({
       wake = undefined;
     });
     unsubscribe = subscription;
-    if (!(await awaitSubscriptionReadyOrStop(subscription.ready, watcher.stopped))) return;
+    const stopped = Promise.race([
+      watcher.stopped,
+      reconnectLimitReached.then(() => gap("Timeline transport reconnect limit reached.")),
+    ]);
+    if (!(await awaitSubscriptionReadyOrStop(subscription.ready, stopped))) return;
     // The SDK calls the first acknowledged subscription ready even when an earlier
     // transport dropped before acknowledging it. Only subsequent acks are restores.
     if (transportConnected) disconnected = false;
-    await Promise.race([drain(), watcher.stopped]);
+    await Promise.race([drain(), stopped]);
   } catch (error) {
     emit({ type: "gap", cursor, reason: failure });
     throw error;

@@ -380,6 +380,11 @@ async function saveDownloadedBytes({
   return targetFile.uri;
 }
 
+export async function saveChatAttachment(file: DownloadedBytes): Promise<void> {
+  const uri = await saveDownloadedBytes(file);
+  if (uri) await shareSavedFile(uri, file.mimeType, file.fileName);
+}
+
 async function shareSavedFile(
   uri: string,
   mimeType: string | null,

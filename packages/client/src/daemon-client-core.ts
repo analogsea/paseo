@@ -759,6 +759,8 @@ function normalizeConfigResponse<T extends { config: WireDaemonConfig }>(respons
 
 /** A queued agent message carries the applied behavior and what happens next. */
 export interface AgentMessageReceipt {
+  clientMessageId?: string;
+  replayed?: true;
   notifyOnFinish?: boolean;
   deliveryStatus?: "queued";
   activeTurnBehavior?: AgentActiveTurnBehavior;
@@ -5437,6 +5439,8 @@ export class DaemonClientCore {
       agentId: payload.agentId,
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
       ...(payload.notifyOnFinish ? { notifyOnFinish: true } : {}),
+      ...(payload.clientMessageId ? { clientMessageId: payload.clientMessageId } : {}),
+      ...(payload.replayed ? { replayed: true } : {}),
       ...(payload.disposition ? { disposition: payload.disposition } : {}),
       ...(payload.activeTurnBehavior ? { activeTurnBehavior: payload.activeTurnBehavior } : {}),
       ...(payload.guidance ? { guidance: payload.guidance } : {}),
@@ -7135,22 +7139,44 @@ export class DaemonClientCore {
     if (this.getLastServerInfoMessage()?.features?.agentImageRead !== true) {
       throw new Error("Update the Paseo host to download protected provider images.");
     }
+    return this.readProtectedAgentFile(agentId, imageId, MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES);
+  }
+
+  async readAgentAttachment(agentId: string, clientMessageId: string, attachmentId: string) {
+    if (this.getLastServerInfoMessage()?.features?.agentAttachmentRead !== true) {
+      throw new Error("Update the Paseo host to download protected chat attachments.");
+    }
+    return this.readProtectedAgentFile(agentId, attachmentId, 50 * 1024 * 1024, clientMessageId);
+  }
+
+  private async readProtectedAgentFile(
+    agentId: string,
+    imageId: string,
+    maxBytes: number,
+    clientMessageId?: string,
+  ) {
     const requestId = this.createRequestId();
     this.pendingBinaryFileReads.set(requestId, {
       cwd: "",
       path: "",
       agentImage: true,
-      maxBytes: MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES,
+      maxBytes,
     });
     try {
       const response = await this.sendCorrelatedSessionRequest({
         requestId,
-        message: { type: "agent.image.read.request", agentId, imageId, requestId },
+        message: { type: "agent.image.read.request", agentId, imageId, requestId, clientMessageId },
         responseType: "agent.image.read.response",
       });
       if (response.error) throw new Error(response.error);
       const result = this.completedBinaryFileReads.get(requestId);
-      if (!result) throw new Error("Provider image transfer was incomplete.");
+      if (!result) {
+        throw new Error(
+          clientMessageId
+            ? "Attachment transfer was incomplete."
+            : "Provider image transfer was incomplete.",
+        );
+      }
       return { bytes: result.bytes, mimeType: result.mime };
     } finally {
       this.pendingBinaryFileReads.delete(requestId);

@@ -2751,3 +2751,24 @@ it("keeps deterministic item.id for tool-result image assistant_messages across 
     "msg-after",
   ]);
 });
+
+it("retains path-free original attachments on the matching canonical user row", () => {
+  const upload = {
+    id: "9dab2cfc-39a4-4d9f-b341-900b9a183d2a",
+    kind: "file" as const,
+    name: "fixture.txt",
+    mimeType: "text/plain",
+    size: 12,
+  };
+  const event = {
+    type: "timeline",
+    provider: "codex",
+    turnId: "turn",
+    item: { type: "user_message", text: "", clientMessageId: "client", attachments: [upload] },
+  } satisfies AgentStreamEventPayload;
+  const once = reduceStreamUpdate([], event, new Date(10));
+  const replay = reduceStreamUpdate(once, event, new Date(20));
+  expect(replay).toHaveLength(1);
+  expect(replay[0]).toMatchObject({ id: "client", messageAttachments: [upload] });
+  expect(JSON.stringify(replay)).not.toContain('"path"');
+});

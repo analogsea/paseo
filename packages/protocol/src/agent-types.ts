@@ -467,19 +467,36 @@ export interface UploadedImage {
   path: string;
 }
 
+/** Live-only boundaries in the published assistant delta, in UTF-16 code units. */
+export interface AssistantSourceFragment {
+  endOffset: number;
+  timestamp: string;
+}
+
+export interface UserMessageAttachment {
+  id: string;
+  kind: "file" | "image";
+  name?: string;
+  mimeType: string;
+  size: number;
+}
+
 export type AgentTimelineItem =
   | {
       type: "user_message";
       text: string;
       messageId?: string;
       clientMessageId?: string;
+      providerMessageId?: string;
       images?: UploadedImage[];
+      attachments?: UserMessageAttachment[];
       cursorSkills?: CursorSkillReference[];
     }
   | {
       type: "assistant_message";
       text: string;
       messageId?: string;
+      phase?: "commentary" | "final_answer";
       providerImages?: ProviderImageReference[];
     }
   | { type: "reasoning"; text: string }

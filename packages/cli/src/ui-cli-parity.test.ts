@@ -45,7 +45,7 @@ describe("UI and CLI parity inventory", () => {
     const rows = [
       ...audit.matchAll(/^\| *([a-z]+-\d+) *\|([^|\n]+)\|([^|\n]+)\|([^|\n]+)\|([^|\n]+)\|$/gm),
     ];
-    expect(rows).toHaveLength(86);
+    expect(rows).toHaveLength(87);
     expect(new Set(rows.map((row) => row[1])).size).toBe(rows.length);
     expect(new Set(rows.map((row) => row[3].trim()))).toEqual(
       new Set(["Covered", "Partial", "Missing", "Guard", "Local", "Local, sensitive"]),

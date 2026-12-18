@@ -8,6 +8,7 @@ import {
   AgentStatusSchema,
   AgentTimelineItemPayloadSchema,
   CursorSkillReferenceSchema,
+  UserMessageAttachmentSchema,
   ForgeWebSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
@@ -144,6 +145,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     clientMessageId: z.string().optional(),
     messageId: z.string().optional(),
     cursorSkills: z.array(CursorSkillReferenceSchema).optional(),
+    messageAttachments: z.array(UserMessageAttachmentSchema).max(100).optional(),
     text: z.string(),
   }),
   z.strictObject({
@@ -573,6 +575,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
         ...cursorSkillReferences(item),
+        messageAttachments: item.messageAttachments,
       };
     }
     case "assistant_message":
@@ -707,6 +710,7 @@ function deserializeBuiltinTimelineItem(
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
+        messageAttachments: item.messageAttachments,
         ...(item.cursorSkills?.length
           ? {
               attachments: item.cursorSkills.map((reference) => ({

@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { requireExactAgentId } from "../../utils/agent-target.js";
 import {
   findAgentsByProviderSessionId,
   formatAmbiguousProviderSessionIdError,
@@ -28,12 +29,13 @@ const closeSchema: OutputSchema<AgentCloseResult> = {
 export function addCloseOptions(cmd: Command): Command {
   return cmd
     .description("Close an agent session while preserving its history")
-    .argument("<id>", "Agent ID, unambiguous ID prefix, or full session ID");
+    .argument("<id>", "Agent ID, unambiguous ID prefix, or full session ID")
+    .option("--exact", "Require a full Paseo agent UUID and disable fallbacks");
 }
 
 export async function runCloseCommand(
   agentIdArg: string,
-  options: CommandOptions,
+  options: CommandOptions & { exact?: boolean },
   _command?: Command,
 ): Promise<SingleResult<AgentCloseResult>> {
   const idQuery = agentIdArg.trim();
@@ -45,6 +47,7 @@ export async function runCloseCommand(
     } satisfies CommandError;
   }
 
+  if (options.exact) await requireExactAgentId(idQuery);
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
@@ -57,17 +60,19 @@ export async function runCloseCommand(
       } satisfies CommandError;
     }
 
-    const agents: ProviderSessionIdCandidate[] = [];
-    let cursor: string | undefined;
-    do {
-      const payload = await client.fetchAgentHistory({
-        page: { limit: 200, ...(cursor ? { cursor } : {}) },
-      });
-      agents.push(...payload.entries.map((entry) => entry.agent));
-      cursor = payload.pageInfo.nextCursor ?? undefined;
-    } while (cursor);
-
-    const agentId = resolveCloseAgentId(idQuery, agents);
+    let agentId = idQuery;
+    if (!options.exact) {
+      const agents: ProviderSessionIdCandidate[] = [];
+      let cursor: string | undefined;
+      do {
+        const payload = await client.fetchAgentHistory({
+          page: { limit: 200, ...(cursor ? { cursor } : {}) },
+        });
+        agents.push(...payload.entries.map((entry) => entry.agent));
+        cursor = payload.pageInfo.nextCursor ?? undefined;
+      } while (cursor);
+      agentId = resolveCloseAgentId(idQuery, agents);
+    }
     await client.closeAgent(agentId);
 
     return {

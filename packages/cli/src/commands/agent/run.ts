@@ -27,7 +27,7 @@ import type {
   CommandError,
 } from "../../output/index.js";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { lookup } from "mime-types";
 import { parseDuration } from "../../utils/duration.js";
@@ -45,7 +45,19 @@ import { assertModeBeforeWorkspaceCreate } from "./run-mode-check.js";
 
 export { resolveProviderAndModel } from "../../utils/provider-model.js";
 
+class IdleCreationOption extends Option {
+  override attributeName(): string {
+    return "noPrompt";
+  }
+
+  constructor() {
+    super("--no-prompt", "Create an idle agent without starting a turn");
+    this.negate = false;
+  }
+}
+
 export function addRunOptions(cmd: Command, { fork = false }: { fork?: boolean } = {}): Command {
+  if (!fork) cmd.addOption(new IdleCreationOption());
   return (
     cmd
       .description("Create and start an agent with a task")
@@ -185,6 +197,7 @@ export const agentRunSchema: OutputSchema<AgentRunResult> = {
 
 export interface AgentRunOptions extends CommandOptions {
   forkSource?: { agentId: string; boundaryMessageId?: string };
+  noPrompt?: boolean;
   prompt?: string;
   promptFile?: string;
   wait?: boolean;
@@ -634,6 +647,7 @@ function loadRunImages(
       }
       return {
         data: imageData.toString("base64"),
+        fileName: basename(resolvedPath),
         mimeType,
       };
     } catch (err) {
@@ -882,7 +896,7 @@ interface StructuredRunRequest {
   notifyOnFinish: boolean | undefined;
   runtimeCwd: string | undefined;
   waitTimeoutMs: number;
-  runOptions: Pick<AgentRunOptions, "wait" | "background" | "detach" | "forkSource">;
+  runOptions: Pick<AgentRunOptions, "wait" | "background" | "detach" | "forkSource" | "noPrompt">;
 }
 
 function assertAgentSettings(
@@ -928,7 +942,7 @@ function agentCreateOptions(
     ...(request.verifyLaunchSettings ? { verifyLaunchSettings: true } : {}),
     ...(request.visible ? { background: false } : {}),
     ...(request.hasFeatureValues ? { featureValues: request.featureValues } : {}),
-    initialPrompt,
+    ...(request.runOptions.noPrompt ? {} : { initialPrompt }),
     images: request.images,
     attachments: request.attachments,
     env: request.env,
@@ -1049,7 +1063,10 @@ async function runStandardAgent(
     request.notifyOnFinish !== false &&
     (request.prompt?.trim() || request.images?.length || request.attachments?.length),
   );
-  if (waitsForFinish(request.runOptions, !willNotify || request.waitTimeoutMs > 0)) {
+  if (
+    !request.runOptions.noPrompt &&
+    waitsForFinish(request.runOptions, !willNotify || request.waitTimeoutMs > 0)
+  ) {
     const state = await request.client.waitForFinish(agent.id, request.waitTimeoutMs);
     await request.client.close();
 
@@ -1097,6 +1114,36 @@ function shouldVerifyLaunchSettings(
   );
 }
 
+async function resolveRunPrompt(promptArgument: string | undefined, options: AgentRunOptions) {
+  if (
+    options.noPrompt &&
+    ([
+      promptArgument,
+      options.prompt,
+      options.promptFile,
+      options.outputSchema,
+      options.waitTimeout,
+      options.forkSource,
+    ].some((value) => value !== undefined) ||
+      options.attach?.length ||
+      options.image?.length ||
+      options.wait === true)
+  ) {
+    throw {
+      code: "CONFLICTING_PROMPT_INPUT",
+      message:
+        "--no-prompt cannot be used with a prompt, attachments, fork, output schema or waiting.",
+    } satisfies CommandError;
+  }
+  return options.noPrompt
+    ? ""
+    : await resolvePromptInput({
+        promptArgument,
+        promptOption: options.prompt,
+        promptFile: options.promptFile,
+      });
+}
+
 export async function runRunCommand(
   promptArgument: string | undefined,
   options: AgentRunOptions,
@@ -1104,11 +1151,7 @@ export async function runRunCommand(
 ): Promise<SingleResult<AgentRunResult>> {
   validateRunProfileOptions(options);
   validateAgentForkBoundary(options);
-  const prompt = await resolvePromptInput({
-    promptArgument,
-    promptOption: options.prompt,
-    promptFile: options.promptFile,
-  });
+  const prompt = await resolveRunPrompt(promptArgument, options);
   const preparedAttachments = await prepareAttachments(options.attach);
   const outputSchema = options.outputSchema ? loadOutputSchema(options.outputSchema) : undefined;
 

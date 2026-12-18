@@ -452,3 +452,67 @@ describe("buildNoWaitResult", () => {
     });
   });
 });
+
+it("pins an exact submission to the workspace checked before daemon admission", async () => {
+  const id = "2cb8d576-557d-410d-b63c-46af4b90beec";
+  const choice = "d40de9c8-99c5-4f61-ab3d-c8fc7b277427";
+  const { client, sendAgentMessage } = createClient(id);
+
+  const info = { features: { workspaceBoundVerbatimPrompt: true } };
+  vi.spyOn(client, "getLastServerInfoMessage").mockReturnValue(
+    info as ReturnType<typeof client.getLastServerInfoMessage>,
+  );
+  const payload = { agent: { id, cwd: "/synthetic", workspaceId: "workspace-checked" } };
+  vi.spyOn(client, "fetchAgent").mockResolvedValue(
+    payload as Awaited<ReturnType<typeof client.fetchAgent>>,
+  );
+  const sent = await runSendCommand(
+    id,
+    "hello",
+    {
+      exact: true,
+      clientMessageId: choice,
+      wait: false,
+      daemonTarget,
+    },
+    new Command(),
+  );
+  expect(sendAgentMessage).toHaveBeenCalledWith(
+    id,
+    "hello",
+    expect.objectContaining({
+      expectedWorkspaceId: "workspace-checked",
+      messageId: choice,
+    }),
+  );
+  expect(sent.data.clientMessageId).toBe(choice);
+});
+
+it("does not send an exact message to an alias matched during preflight", async () => {
+  const id = "2cb8d576-557d-410d-b63c-46af4b90beec";
+  const { client, sendAgentMessage } = createClient(id);
+
+  const info = { features: { workspaceBoundVerbatimPrompt: true } };
+  vi.spyOn(client, "getLastServerInfoMessage").mockReturnValue(
+    info as ReturnType<typeof client.getLastServerInfoMessage>,
+  );
+  const payload = {
+    agent: { id: "another-agent", cwd: "/synthetic", workspaceId: "workspace-checked" },
+  };
+  vi.spyOn(client, "fetchAgent").mockResolvedValue(
+    payload as Awaited<ReturnType<typeof client.fetchAgent>>,
+  );
+  await expect(
+    runSendCommand(
+      id,
+      "hello",
+      {
+        exact: true,
+        wait: false,
+        daemonTarget,
+      },
+      new Command(),
+    ),
+  ).rejects.toMatchObject({ code: "AGENT_NOT_FOUND" });
+  expect(sendAgentMessage).not.toHaveBeenCalled();
+});

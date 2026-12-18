@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { readAdmittedUpload } from "../../../file-upload/index.js";
+import { readAdmittedUpload, saveMessageAttachment } from "../../../file-upload/index.js";
+import type { UserMessageAttachment } from "@getpaseo/protocol/agent-types";
 import { stageRemoteAttachments, type RemoteAttachment } from "./remote-attachments.js";
 import type { UploadedFileAttachment } from "@getpaseo/protocol/messages";
 
@@ -68,6 +69,11 @@ export class CodexRemoteEnvironment {
   async readUpload(attachment: UploadedFileAttachment): Promise<Buffer> {
     if (!this.binding.paseoHome) throw new Error("Remote upload storage is unavailable.");
     return await readAdmittedUpload(this.binding.paseoHome, attachment);
+  }
+
+  async saveOriginal(attachment: UserMessageAttachment, bytes: Buffer) {
+    if (!this.binding.paseoHome) throw new Error("Remote upload storage is unavailable.");
+    await saveMessageAttachment(this.binding.paseoHome, attachment, bytes);
   }
 
   async stageAttachments(client: AppServer, threadId: string, files: RemoteAttachment[]) {

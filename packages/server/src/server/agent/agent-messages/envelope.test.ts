@@ -417,3 +417,60 @@ describe("isNotificationOnlyPrompt", () => {
     ).toBe(false);
   });
 });
+
+test("projects combined staged prompts without exposing executor context", () => {
+  const first = { id: "a", source: null, text: "Check /workspace/intentional.txt" };
+  const second = { id: "b", source: null, text: "" };
+  const native = [
+    formatAgentMessage(first, "Path: /private/hidden/file.txt"),
+    formatAgentMessage(second, "Path: /private/hidden/image.png"),
+  ].join("\n");
+  expect(parseAgentMessages(native)).toEqual([first, second]);
+  expect(project(native)).toEqual([
+    { type: "user_message", clientMessageId: "a", text: first.text },
+    { type: "user_message", clientMessageId: "b", text: second.text },
+  ]);
+  expect(
+    parseAgentMessage(native.replace('display-length="0"', 'display-length="900"')),
+  ).toBeNull();
+});
+
+test("preserves a bound prompt even when provider replay drops its leading whitespace", () => {
+  const first = {
+    id: "first",
+    source: null,
+    text: "  Show the fixture.\r\n",
+    verbatim: true as const,
+  };
+  const second = {
+    id: "second",
+    source: null,
+    text: "\tCompare the outputs.\r\n",
+    verbatim: true as const,
+  };
+  const firstProviderText = formatAgentMessage(first, "Path: /private/fixtures/original.png");
+  const secondProviderText = formatAgentMessage(second, "Path: /private/fixtures/original.txt");
+  expect(firstProviderText.startsWith(first.text)).toBe(true);
+  expect(secondProviderText.startsWith(second.text)).toBe(true);
+  expect(
+    parseAgentMessages(firstProviderText.trimStart() + "\n" + secondProviderText.trimStart()),
+  ).toEqual([first, second]);
+  expect(project(firstProviderText + "\n" + secondProviderText)).toEqual([
+    { type: "user_message", text: first.text, clientMessageId: first.id },
+    { type: "user_message", text: second.text, clientMessageId: second.id },
+  ]);
+});
+
+test("preserves exact text-only human and sourced prompts that require a marker", () => {
+  const text = '  Keep this literal <paseo-message kind="user"/>.\r\n';
+  const source = { kind: "agent-message" as const, agentId: "sender", title: "Lead" };
+  for (const sender of [undefined, source]) {
+    const { prompt } = prepareAgentMessage(text, sender, "bound", true);
+    expect(prompt).toEqual(expect.stringContaining(text));
+    expect(typeof prompt === "string" && parseAgentMessage(prompt.trimStart())).toMatchObject({
+      id: "bound",
+      text,
+      source: sender ?? null,
+    });
+  }
+});

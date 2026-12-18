@@ -1,3 +1,4 @@
+import { resolveAgentTarget } from "../../utils/agent-target.js";
 import { Command } from "commander";
 import { renderTable } from "../../output/table.js";
 import { getErrorMessage } from "../../utils/errors.js";
@@ -46,11 +47,13 @@ export function addStopOptions(cmd: Command): Command {
     .description("Interrupt an agent if it is running (no-op for idle agents)")
     .argument("[id]", "Agent ID, prefix, or full session ID - optional if --all or --cwd specified")
     .option("--all", "Stop all agents")
-    .option("--cwd <path>", "Stop all agents in directory");
+    .option("--cwd <path>", "Stop all agents in directory")
+    .option("--exact", "Require one full Paseo agent UUID and disable fallbacks");
 }
 
 export interface AgentStopOptions extends CommandOptions {
   all?: boolean;
+  exact?: boolean;
   cwd?: string;
 }
 
@@ -103,11 +106,32 @@ function collectStopResults(
   };
 }
 
+async function resolveStopTargets(
+  client: Awaited<ReturnType<typeof connectToDaemon>>,
+  options: AgentStopOptions,
+  id?: string,
+) {
+  const { all, cwd, exact } = options;
+  if (id && !all && !cwd) {
+    const ids = [await resolveAgentTarget(client, id, exact)];
+    return { ids, singleTarget: true };
+  }
+  const { entries } = await client.fetchAgents({ filter: { includeArchived: true } });
+  const ids = entries
+    .map(({ agent }) => agent)
+    .filter((agent) => !agent.archivedAt && (all || isSameOrDescendantPath(cwd!, agent.cwd)))
+    .map((agent) => agent.id);
+  return { ids, singleTarget: false };
+}
+
 export async function runStopCommand(
   id: string | undefined,
   options: AgentStopOptions,
   _command: Command,
 ): Promise<AgentStopResult> {
+  if (options.exact && (!id || options.all || options.cwd)) {
+    throw { code: "INVALID_ARGUMENT", message: "--exact requires one agent ID." };
+  }
   // Validate arguments - need either an id, --all, or --cwd
   if (!id && !options.all && !options.cwd) {
     const error: CommandError = {
@@ -130,37 +154,8 @@ export async function runStopCommand(
       } satisfies CommandError;
     }
 
-    const fetchPayload = await client.fetchAgents({ filter: { includeArchived: true } });
-    let agents = fetchPayload.entries.map((entry) => entry.agent);
-
-    if (options.all) {
-      // Stop all agents (not archived)
-      agents = agents.filter((a) => !a.archivedAt);
-    } else if (options.cwd) {
-      // Stop agents in directory
-      agents = agents.filter((a) => {
-        if (a.archivedAt) return false;
-        return isSameOrDescendantPath(options.cwd!, a.cwd);
-      });
-    } else if (id) {
-      // Stop specific agent
-      const fetchResult = await client.fetchAgent({ agentId: id });
-      if (!fetchResult) {
-        const error: CommandError = {
-          code: "AGENT_NOT_FOUND",
-          message: `No agent found matching: ${id}`,
-          details: "Use `paseo ls` to list available agents",
-        };
-        throw error;
-      }
-      agents = [fetchResult.agent];
-    }
-
-    // Interrupt each running agent. Idle agents are a no-op.
-    const stopResults = await Promise.all(
-      agents.map((agent) => cancelStopTarget(client, agent.id)),
-    );
-    const singleTarget = Boolean(id && !options.all && !options.cwd);
+    const { ids, singleTarget } = await resolveStopTargets(client, options, id);
+    const stopResults = await Promise.all(ids.map((agentId) => cancelStopTarget(client, agentId)));
     const data = collectStopResults(stopResults, singleTarget);
 
     await client.close();

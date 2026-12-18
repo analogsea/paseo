@@ -949,16 +949,17 @@ export class VoiceAssistantWebSocketServer {
     this.orchestrationSkills = orchestrationSkills;
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
+    const isRemoteRecipient = async (agentId: string) => {
+      const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
+      return Boolean(
+        agent?.workspaceId &&
+        (await this.workspaceRegistry.get(agent.workspaceId))?.remoteExecution,
+      );
+    };
     this.agentMessages = createAgentMessageDelivery({
       store: resolveAgentMessageQueueStore(agentMessageQueueStore),
       paseoHome,
-      isRemoteRecipient: async (agentId) => {
-        const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
-        return Boolean(
-          agent?.workspaceId &&
-          (await this.workspaceRegistry.get(agent.workspaceId))?.remoteExecution,
-        );
-      },
+      isRemoteRecipient,
       withMessageWorkspace: (agentId, workspaceId, work) =>
         agentManager.withMessageWorkspace(agentId, workspaceId, work),
       recipientStatus: async (agentId) => {
@@ -980,6 +981,14 @@ export class VoiceAssistantWebSocketServer {
           purpose: "history",
         });
         return agentManager.getTimeline(agentId);
+      },
+      onUncertain: async ({ recipientId, id, fingerprint }) => {
+        if (fingerprint)
+          await this.messageReceipts.markUnknown({
+            agentId: recipientId,
+            messageId: id,
+            fingerprint,
+          });
       },
       onDelivered: async ({ recipientId, id, fingerprint }) => {
         if (fingerprint)
@@ -1074,6 +1083,7 @@ export class VoiceAssistantWebSocketServer {
     });
     this.agentQueue = createAgentQueueBackend({
       agentMessages: this.agentMessages,
+      isRemoteRecipient,
       onError: (err, { agentId }) =>
         this.logger.error({ err, agentId }, "Failed to emit agent queue update"),
     });
@@ -2668,6 +2678,7 @@ export class VoiceAssistantWebSocketServer {
         browserDevicePresets: true,
         browserRoutingCli: true,
         workspaceBoundAgentMessages: true,
+        workspaceBoundVerbatimPrompt: true,
         browserCommandHostSelection: true,
         // COMPAT(voiceSpeakCli): added in v0.11.2; remove gate after 2027-04-10 once daemon floor >= v0.11.2.
         voiceSpeakCli: true,
@@ -2816,6 +2827,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
         fileByteWrites: true,
         agentImageRead: true,
+        agentAttachmentRead: true,
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: true,
         // COMPAT(usageSpendSummary): added in v0.9.0, remove gate after 2027-04-18.

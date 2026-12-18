@@ -6,6 +6,7 @@ interface Candidate {
   text: string;
   source: AgentPromptSource | null;
   expectedWorkspaceId?: string;
+  requiresCorrelation?: boolean;
 }
 
 /** The ids of the messages a recipient's history shows it already received. */
@@ -26,6 +27,7 @@ export function findSubmitted(
     candidates.length === 1 &&
     only!.source === null &&
     only!.expectedWorkspaceId === undefined &&
+    !only!.requiresCorrelation &&
     last &&
     !last.clientMessageId &&
     last.text.trim() === only!.text.trim()
