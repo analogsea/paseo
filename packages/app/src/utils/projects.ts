@@ -1,6 +1,9 @@
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import type { HostProjectListItem } from "@/projects/host-project-model";
-import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
+import {
+  buildWorkspaceStructureProjects,
+  compareProjectsByName,
+} from "@/projects/workspace-structure";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 
 export interface WorkspaceSummary {
@@ -291,13 +294,7 @@ export function buildProjects(input: BuildProjectsInput): BuildProjectsResult {
   }
 
   const projects = Array.from(groups.values()).map(toProjectSummary);
-  projects.sort((left, right) => {
-    const name = left.projectName.localeCompare(right.projectName);
-    if (name !== 0) {
-      return name;
-    }
-    return left.viewKey.localeCompare(right.viewKey);
-  });
+  projects.sort(compareProjectsByName);
 
   return { projects };
 }

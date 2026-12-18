@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   computeSidebarOrderUpdates,
@@ -6,6 +7,23 @@ import {
 import { migrateSidebarOrderState, useSidebarOrderStore } from "./sidebar-order-store";
 
 describe("migrateSidebarOrderState", () => {
+  it("resets only legacy project positions and keeps subsequent drags", async () => {
+    const state = {
+      projectOrder: ["b", "a"],
+      pinnedWorkspaceOrder: ["host:z"],
+      workspaceOrderByProject: { a: ["host:y", "host:x"] },
+    };
+    const key = "sidebar-project-workspace-order";
+    await AsyncStorage.setItem(key, JSON.stringify({ version: 3, state }));
+    await useSidebarOrderStore.persist.rehydrate();
+    expect(useSidebarOrderStore.getState()).toMatchObject({ ...state, projectOrder: [] });
+    useSidebarOrderStore.getState().setProjectOrder(state.projectOrder);
+    expect(JSON.parse((await AsyncStorage.getItem(key)) ?? "null")).toEqual({ version: 4, state });
+    await useSidebarOrderStore.persist.rehydrate();
+    expect(useSidebarOrderStore.getState()).toMatchObject(state);
+    useSidebarOrderStore.setState(useSidebarOrderStore.getInitialState());
+  });
+
   it("preserves legacy workspace ordering across hosts", () => {
     const migrated = migrateSidebarOrderState({
       projectOrderByServerId: {
@@ -19,7 +37,7 @@ describe("migrateSidebarOrderState", () => {
     });
 
     expect(migrated).toEqual({
-      projectOrder: ["project-a"],
+      projectOrder: [],
       pinnedWorkspaceOrder: [],
       workspaceOrderByProject: { "project-a": ["host-a:main", "host-a:feature", "host-b:main"] },
     });
@@ -70,22 +88,17 @@ describe("sidebar order keys that end in whitespace", () => {
         persistedProjectOrder: useSidebarOrderStore.getState().projectOrder,
       });
 
-    // First pass adds the newly visible project.
-    const first = runPass();
-    expect(first.projectOrder).toEqual([PROJECT_KEY]);
-    useSidebarOrderStore.getState().setProjectOrder(first.projectOrder ?? []);
-
-    // Second pass must find nothing left to do; otherwise the effect that
-    // applies these updates re-runs on every render.
+    expect(runPass().projectOrder).toBeNull();
+    useSidebarOrderStore.getState().setProjectOrder([PROJECT_KEY]);
     expect(runPass().projectOrder).toBeNull();
   });
 
-  it("still trims legacy keys when migrating per-host persisted state", () => {
+  it("drops legacy per-host project positions", () => {
     const migrated = migrateSidebarOrderState({
       projectOrderByServerId: { host: [" host-a:one ", "host-a:one"] },
     });
 
-    expect(migrated.projectOrder).toEqual(["host-a:one"]);
+    expect(migrated.projectOrder).toEqual([]);
   });
 });
 

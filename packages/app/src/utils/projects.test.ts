@@ -42,6 +42,25 @@ function workspace(id: string, projectId: string, root: string): WorkspaceDescri
 }
 
 describe("buildProjects", () => {
+  test("orders numbered names like the sidebar", () => {
+    const { projects } = buildProjects({
+      hosts: [
+        {
+          serverId: "host",
+          serverName: "Host",
+          isOnline: true,
+          workspaces: [],
+          projects: ["repo10", "repo2"].map((name) => {
+            const entry = descriptor(name, name, "/" + name);
+            entry.projectDisplayName = name;
+            return entry;
+          }),
+        },
+      ],
+    });
+    expect(projects.map((entry) => entry.projectName)).toEqual(["repo2", "repo10"]);
+  });
+
   test("uses the grouped project list while retaining each host project id", () => {
     const key = "remote:github.com/acme/app";
     const result = buildProjects({

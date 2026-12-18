@@ -113,11 +113,16 @@ export function buildWorkspaceStructureProjects(input: {
         .sort(input.workspaceSort ? compareWorkspaceTimes : compareWorkspaceStructureItems)
         .map((workspace) => workspace.workspaceKey),
     }))
-    .sort(
-      (left, right) =>
-        compareNames(left.projectName, right.projectName) ||
-        compareText(left.viewKey, right.viewKey),
-    );
+    .sort(compareProjectsByName);
+}
+
+export function compareProjectsByName(
+  left: Pick<WorkspaceStructureProject, "projectName" | "viewKey">,
+  right: Pick<WorkspaceStructureProject, "projectName" | "viewKey">,
+): number {
+  return (
+    compareNames(left.projectName, right.projectName) || compareText(left.viewKey, right.viewKey)
+  );
 }
 
 export function createProjectViewKey(

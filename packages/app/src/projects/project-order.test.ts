@@ -47,15 +47,30 @@ function reload(order: string[], projects: ProjectDescriptor[]) {
 }
 
 describe("sidebar project order across directory identity changes", () => {
-  it("inserts new projects by display name on first render and persists the same order", () => {
+  it("keeps automatic order live through additions, reconnects and renames", () => {
     const middle = project("middle", "zz", "Middle");
     const start = project("start", "start", "0 start");
     const end = project("end", "aa", "ZZ end");
-    const projects = [end, first, middle, other, start];
-    const added = reload([otherKey, "offline", sharedKey], projects);
-    expect(added.displayed).toEqual(["start", otherKey, "zz", sharedKey, "aa"]);
-    expect(added.saved).toEqual(["start", otherKey, "offline", "zz", sharedKey, "aa"]);
-    expect(reload(added.saved, projects).update).toBeNull();
+    const initial = reload([], [first, other]);
+    expect(initial.update).toBeNull();
+    const added = reload(initial.saved, [end, first, middle, start]);
+    expect(added.displayed).toEqual(["start", "zz", sharedKey, "aa"]);
+    expect(added.update).toBeNull();
+    const restored = reload(added.saved, [end, first, middle, other, start]);
+    expect(restored.displayed).toEqual(["start", otherKey, "zz", sharedKey, "aa"]);
+    const renamed = reload(restored.saved, [first, { ...other, projectCustomName: "ZZ last" }]);
+    expect(renamed.displayed).toEqual([sharedKey, otherKey]);
+    expect(renamed.update).toBeNull();
+  });
+
+  it("keeps only dragged keys saved while new projects follow their names", () => {
+    const saved = [sharedKey, "offline", otherKey];
+    const middle = project("middle", "zz", "Middle");
+    const added = reload(saved, [other, first, middle]);
+    expect(added.displayed).toEqual([sharedKey, "zz", otherKey]);
+    expect(added.update).toBeNull();
+    expect(reload(added.saved, [other, first, middle]).displayed).toEqual(added.displayed);
+    expect(reload([], [other, first, middle]).displayed).toEqual([otherKey, "zz", sharedKey]);
   });
 
   it("retains a duplicate checkout's position when it becomes the unique shared project", () => {

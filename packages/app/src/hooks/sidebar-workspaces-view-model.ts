@@ -521,34 +521,6 @@ export function applyStoredOrdering<T>(input: {
   return ordered;
 }
 
-export function insertMissingOrderKeys(input: {
-  currentOrder: string[];
-  visibleKeys: string[];
-}): string[] {
-  if (input.visibleKeys.length === 0) {
-    return input.currentOrder;
-  }
-
-  const existingKeys = new Set(input.currentOrder);
-  if (input.visibleKeys.every((key) => existingKeys.has(key))) return input.currentOrder;
-
-  // The selector leaves new projects in their alphabetical slots. Save those slots
-  // while retaining the relative order of saved keys, including offline projects.
-  const visible = new Set(input.visibleKeys);
-  const order: string[] = [];
-  let index = 0;
-  for (const key of input.currentOrder) {
-    if (visible.has(key)) {
-      while (index < input.visibleKeys.length && !existingKeys.has(input.visibleKeys[index])) {
-        order.push(input.visibleKeys[index++]);
-      }
-      index++;
-    }
-    order.push(key);
-  }
-  return order.concat(input.visibleKeys.slice(index));
-}
-
 export function prependMissingOrderKeys(input: {
   currentOrder: string[];
   visibleKeys: string[];
@@ -580,10 +552,11 @@ export function computeSidebarOrderUpdates(input: {
     return { projectOrder: null, workspaceOrders: [] };
   }
 
-  const nextProjectOrder = insertMissingOrderKeys({
-    currentOrder: resolveProjectOrder(input.projects, input.persistedProjectOrder),
-    visibleKeys: input.projects.map((project) => project.viewKey),
-  });
+  // Only a drag establishes an order. Track identity changes for those keys
+  // without turning newly visible projects into manual positions.
+  const nextProjectOrder = input.persistedProjectOrder.length
+    ? resolveProjectOrder(input.projects, input.persistedProjectOrder)
+    : input.persistedProjectOrder;
   const unchanged =
     nextProjectOrder.length === input.persistedProjectOrder.length &&
     nextProjectOrder.every((key, index) => key === input.persistedProjectOrder[index]);

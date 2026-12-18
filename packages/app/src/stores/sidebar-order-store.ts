@@ -38,24 +38,6 @@ interface SidebarWorkspaceOrderScope {
   projectViewKey: string;
 }
 
-// Trims each key. Only for persisted state read at migration time, where a
-// stray space is an artifact of an older format rather than part of the key.
-function normalizeKeys(keys: string[]): string[] {
-  const seen = new Set<string>();
-  const normalized: string[] = [];
-
-  for (const rawKey of keys) {
-    const key = rawKey.trim();
-    if (!key || seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    normalized.push(key);
-  }
-
-  return normalized;
-}
-
 /**
  * Drops blank keys and duplicates but keeps each key exactly as given. View
  * keys embed a project's path, so a directory whose name ends in a space
@@ -106,7 +88,12 @@ function normalizeLegacyWorkspaceKey(serverId: string, rawWorkspaceKey: string):
   return workspaceKey.startsWith(serverPrefix) ? workspaceKey : `${serverPrefix}${workspaceKey}`;
 }
 
-export function migrateSidebarOrderState(persistedState: unknown): {
+const SIDEBAR_ORDER_VERSION = 4;
+
+export function migrateSidebarOrderState(
+  persistedState: unknown,
+  version = SIDEBAR_ORDER_VERSION,
+): {
   projectOrder: string[];
   pinnedWorkspaceOrder: string[];
   workspaceOrderByProject: Record<string, string[]>;
@@ -117,15 +104,8 @@ export function migrateSidebarOrderState(persistedState: unknown): {
   }
   const state: SidebarOrderPersistedState = result.data;
 
-  const projectOrder = dedupeKeys(state.projectOrder ?? []);
-  const seenProjects = new Set(projectOrder);
-  for (const keys of Object.values(state.projectOrderByServerId ?? {})) {
-    for (const key of normalizeKeys(keys)) {
-      if (seenProjects.has(key)) continue;
-      seenProjects.add(key);
-      projectOrder.push(key);
-    }
-  }
+  // Earlier versions saved automatic positions and drag overrides identically.
+  const projectOrder = version < 4 ? [] : dedupeKeys(state.projectOrder ?? []);
 
   const workspaceOrderByProject = normalizeWorkspaceOrderByProject(state.workspaceOrderByProject);
   for (const [scopeKey, order] of Object.entries(state.workspaceOrderByServerAndProject ?? {})) {
@@ -186,7 +166,7 @@ export const useSidebarOrderStore = create<SidebarOrderStoreState>()(
         pinnedWorkspaceOrder: state.pinnedWorkspaceOrder,
         workspaceOrderByProject: state.workspaceOrderByProject,
       }),
-      version: 3,
+      version: SIDEBAR_ORDER_VERSION,
       migrate: migrateSidebarOrderState,
     },
   ),
