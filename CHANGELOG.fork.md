@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.46.2](https://github.com/analogsea/paseo/compare/paseo-v0.46.1...paseo-v0.46.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **app:** keep new sidebar projects in alphabetical position ([#753](https://github.com/analogsea/paseo/issues/753)) ([b9c6cf3](https://github.com/analogsea/paseo/commit/b9c6cf3f103bc2dd8d8026a1470b0cd98b97189b))
+* **app:** keep project sorting automatic until a drag ([#756](https://github.com/analogsea/paseo/issues/756)) ([e3b3534](https://github.com/analogsea/paseo/commit/e3b353464077808eb96ddb487eed756c55832ba8))
+* preserve remote chat attachment history ([#755](https://github.com/analogsea/paseo/issues/755)) ([32e276a](https://github.com/analogsea/paseo/commit/32e276a8245ef6b11221a424cd50809f19ab77c7))
+
 ## [0.46.1](https://github.com/analogsea/paseo/compare/paseo-v0.46.0...paseo-v0.46.1) (2026-12-17)
 
 
