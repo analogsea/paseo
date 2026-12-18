@@ -2831,6 +2831,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: true,
         // COMPAT(usageSpendSummary): added in v0.9.0, remove gate after 2027-04-18.
+        questionV1: true,
         usageSpendSummary: true,
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: true,

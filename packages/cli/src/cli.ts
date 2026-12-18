@@ -295,6 +295,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/heartbeat/index.js")).createHeartbeatCommand(),
   },
   {
+    name: "question",
+    args: [],
+    description: "Inspect and answer an exact pending question",
+    load: async () => (await import("./commands/question.js")).createQuestionCommand(),
+  },
+  {
     name: "permit",
     args: [],
     description: "Manage permission requests",

@@ -219,6 +219,10 @@ paseo provider ls --full
 paseo provider models <provider> --full --thinking
 paseo provider refresh [provider] --cwd <path>
 paseo provider rm <provider>
+paseo question -v, --version
+paseo question answer <agent> <request> --workspace <id>
+paseo question capabilities
+paseo question show <agent> <request> --workspace <id>
 paseo reload -v, --version
 paseo restart --allowed-hosts <hosts> --expected-worker-pid <pid> --foreground --hostnames <hosts> --kill-terminals --listen <listen> --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --replace-supervisor --timeout <seconds> --web-ui -v, --version
 paseo review -v, --version

@@ -52,6 +52,7 @@ import {
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
+import { QuestionPromptsSchema } from "@getpaseo/protocol/messages";
 import type { CursorSkillReference, SpendSummary } from "@getpaseo/protocol/messages";
 import {
   cursorSkillRoots,
@@ -215,7 +216,11 @@ import {
 } from "./background-work/index.js";
 import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildSessionConfig,
+  extractAttention,
+  toAgentPersistenceHandle,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
@@ -1521,6 +1526,7 @@ export class AgentManager {
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
+  private readonly startingQuestionAnswers = new WeakSet<AgentPermissionRequest>();
   private readonly historySessions = new WeakSet<AgentSession>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
@@ -7020,6 +7026,87 @@ export class AgentManager {
     });
   }
 
+  private pendingQuestion(agent: LiveManagedAgent, workspaceId: string, questionId: string) {
+    const matches = agent.session
+      .getPendingPermissions()
+      .filter((request) => request.id === questionId);
+    if (
+      agent.workspaceId !== workspaceId ||
+      !agent.session.answerQuestion ||
+      agent.pendingPermissions.get(questionId)?.kind !== "question" ||
+      matches.length !== 1 ||
+      matches[0]?.kind !== "question"
+    )
+      throw new Error("Question unavailable");
+    return this.questionPrompts(matches[0]);
+  }
+
+  private questionPrompts(request: AgentPermissionRequest) {
+    const questions = QuestionPromptsSchema.parse(request.input?.questions);
+    if (!questions.length || new Set(questions.map((q) => q.header)).size !== questions.length)
+      throw new Error("Invalid question headers");
+    return questions;
+  }
+
+  async accessQuestion(
+    agentId: string,
+    workspaceId: string,
+    questionId: string,
+    answers?: Record<string, string>,
+  ) {
+    // Restoring a saved question takes lifecycle admission itself. Check ownership
+    // before restoring, then reserve the binding again through dispatch.
+    if (!this.agents.has(agentId) || this.collectingRuntimes.has(agentId)) {
+      const saved = await this.withMessageWorkspace(agentId, workspaceId, async () => {
+        const record = await this.requireRegistry().get(agentId);
+        const handle = toAgentPersistenceHandle(
+          this.getRegisteredProviderIds(),
+          record?.persistence,
+        );
+        const pending = persistedAsyncQuestions(handle).find((q) => q.id === questionId);
+        if (!pending) throw new Error("Question unavailable");
+        return this.questionPrompts(pending);
+      });
+      if (!answers) return saved;
+      await ensureUnarchivedAgentLoaded(agentId, {
+        agentManager: this,
+        agentStorage: this.requireRegistry(),
+        logger: this.logger,
+      });
+    }
+    return this.withMessageWorkspace(agentId, workspaceId, async () => {
+      this.assertAdmittingTurns();
+      const agent = this.agents.get(agentId);
+      if (
+        !agent ||
+        agent.id !== agentId ||
+        this.collectingRuntimes.has(agentId) ||
+        agent.inFlightPermissionResponses.has(questionId)
+      )
+        throw new Error("Question unavailable");
+      const questions = this.pendingQuestion(agent, workspaceId, questionId);
+      if (answers) {
+        if (
+          Object.keys(answers).length !== questions.length ||
+          questions.some(
+            (q) =>
+              !Object.hasOwn(answers, q.header) ||
+              typeof answers[q.header] !== "string" ||
+              (!q.allowEmpty && !answers[q.header]?.trim()),
+          )
+        )
+          throw new Error("Invalid question answers");
+        await this.submitPermission(
+          agent,
+          questionId,
+          () => agent.session.answerQuestion!(questionId, answers),
+          { requireStartedTurn: true },
+        );
+      }
+      return questions;
+    });
+  }
+
   async respondToPermission(
     agentId: string,
     requestId: string,
@@ -7035,13 +7122,25 @@ export class AgentManager {
     }
     this.assertAdmittingTurns();
     const agent = this.requireAgent(agentId);
+    return this.submitPermission(agent, requestId, () =>
+      agent.session.respondToPermission(requestId, response),
+    );
+  }
+
+  private async submitPermission(
+    agent: LiveManagedAgent,
+    requestId: string,
+    dispatch: () => Promise<AgentPermissionResult | void>,
+    options?: { requireStartedTurn: boolean },
+  ) {
+    const agentId = agent.id;
     if (agent.inFlightPermissionResponses.has(requestId)) {
       throw new Error("A response to this permission request is already being submitted");
     }
     agent.inFlightPermissionResponses.add(requestId);
 
     try {
-      const result = await agent.session.respondToPermission(requestId, response);
+      const result = await dispatch();
       if (result?.complete && result.followUpPrompt) {
         const durableIds = new Set(persistedAsyncQuestions(agent.persistence).map((q) => q.id));
         if ([...agent.pendingPermissions.keys()].some((id) => !durableIds.has(id))) {
@@ -7050,8 +7149,21 @@ export class AgentManager {
           );
         }
         const stream = this.streamAgent(agentId, result.followUpPrompt);
-        // The first yield follows the provider's successful start, not merely dispatch.
-        await stream.next();
+        // A canceled start also yields an event. The question RPC confirms delivery
+        // only when the provider accepted the follow-up turn.
+        const question = options?.requireStartedTurn
+          ? agent.pendingPermissions.get(requestId)
+          : undefined;
+        if (question) this.startingQuestionAnswers.add(question);
+        try {
+          const first = await stream.next();
+          if (options?.requireStartedTurn && (first.done || first.value.type !== "turn_started")) {
+            await stream.return(undefined);
+            throw new AgentTurnStartCanceledError();
+          }
+        } finally {
+          if (question) this.startingQuestionAnswers.delete(question);
+        }
         void (async () => {
           for await (const _ of stream) {
             /* Events are published by the manager. */
@@ -9703,8 +9815,17 @@ export class AgentManager {
         ? persistedAsyncQuestions(agent.session.describePersistence()).map((q) => q.id)
         : [],
     );
-    for (const [requestId] of agent.pendingPermissions) {
-      if (retained.has(requestId)) continue;
+    for (const [requestId, request] of agent.pendingPermissions) {
+      // A canceled follow-up start leaves its saved question open at the provider.
+      // Do not publish an interruption as a resolution while dispatch is pending.
+      if (
+        retained.has(requestId) ||
+        (this.startingQuestionAnswers.has(request) &&
+          persistedAsyncQuestions(agent.session.describePersistence()).some(
+            (q) => q.id === requestId,
+          ))
+      )
+        continue;
       agent.pendingPermissions.delete(requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(agent.id, {

@@ -8657,6 +8657,44 @@ export class DaemonClientCore {
       throw new Error("Update the host to use plugin subscriptions and binary plugin RPC");
   }
 
+  supportsQuestions(): boolean {
+    return this.getLastServerInfoMessage()?.features?.questionV1 === true;
+  }
+
+  async showQuestion(target: { agentId: string; workspaceId: string; questionId: string }) {
+    if (!this.supportsQuestions()) throw new Error("Update the daemon to use question commands");
+    const result = await this.sendCorrelatedSessionRequest({
+      message: { ...target, type: "agent.question.show.request" },
+      responseType: "agent.question.show.response",
+    });
+    if (
+      !result.questions ||
+      result.agentId !== target.agentId ||
+      result.workspaceId !== target.workspaceId ||
+      result.questionId !== target.questionId
+    )
+      throw new Error("Question unavailable");
+    return result.questions;
+  }
+
+  async answerQuestion(
+    target: { agentId: string; workspaceId: string; questionId: string },
+    answers: Record<string, string>,
+  ) {
+    if (!this.supportsQuestions()) throw new Error("Update the daemon to use question commands");
+    const result = await this.sendCorrelatedSessionRequest({
+      message: { ...target, type: "agent.question.answer.request", answers },
+      responseType: "agent.question.answer.response",
+    });
+    if (
+      !result.answered ||
+      result.agentId !== target.agentId ||
+      result.workspaceId !== target.workspaceId ||
+      result.questionId !== target.questionId
+    )
+      throw new Error("Question answer not confirmed");
+  }
+
   async respondToPermissionAndWait(
     agentId: string,
     requestId: string,

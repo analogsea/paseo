@@ -3543,6 +3543,25 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  async answerQuestion(requestId: string, answers: Record<string, string>) {
+    const request = this.pendingPermissions.get(requestId)?.request;
+    if (request?.kind !== "question" || !Array.isArray(request.input?.questions))
+      throw new Error("Question unavailable");
+    const byText = new Map<string, string>();
+    for (const item of request.input.questions) {
+      if (!isMetadata(item) || typeof item.header !== "string") throw new Error("Invalid question");
+      const text = readNonEmptyString(item.question);
+      const answer = answers[item.header];
+      if (!text || text === "__proto__" || byText.has(text) || !answer?.trim())
+        throw new Error("Invalid question answer");
+      byText.set(text, answer);
+    }
+    return this.respondToPermission(requestId, {
+      behavior: "allow",
+      updatedInput: { answers: Object.fromEntries(byText) },
+    });
+  }
+
   async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {

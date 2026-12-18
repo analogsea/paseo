@@ -3095,6 +3095,47 @@ export const SetVoiceModeResponseMessageSchema = z.object({
   }),
 });
 
+export const QuestionPromptsSchema = z.array(
+  z.object({
+    header: z.string().min(1),
+    id: z.string().optional(),
+    question: z.string().min(1),
+    options: z
+      .array(z.object({ label: z.string(), description: z.string().optional() }))
+      .optional(),
+    multiSelect: z.boolean().optional(),
+    isOther: z.boolean().optional(),
+    allowOther: z.boolean().optional(),
+    isSecret: z.boolean().optional(),
+    allowEmpty: z.boolean().optional(),
+  }),
+);
+
+const questionTarget = {
+  requestId: z.string(),
+  agentId: z.string().min(1),
+  workspaceId: z.string().min(1),
+  questionId: z.string().min(1),
+};
+
+const ShowQuestionRequest = z.object({
+  type: z.literal("agent.question.show.request"),
+  ...questionTarget,
+});
+const AnswerQuestionRequest = z.object({
+  type: z.literal("agent.question.answer.request"),
+  ...questionTarget,
+  answers: z.record(z.string(), z.string()),
+});
+const ShowQuestionResponse = z.object({
+  type: z.literal("agent.question.show.response"),
+  payload: z.object({ ...questionTarget, questions: QuestionPromptsSchema.nullable() }),
+});
+const AnswerQuestionResponse = z.object({
+  type: z.literal("agent.question.answer.response"),
+  payload: z.object({ ...questionTarget, answered: z.boolean() }),
+});
+
 export const AgentPermissionResponseMessageSchema = z.object({
   type: z.literal("agent_permission_response"),
   agentId: z.string(),
@@ -4533,6 +4574,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentDetachRequestMessageSchema,
   AgentCloseRequestMessageSchema,
   AgentRewindRequestMessageSchema,
+  ShowQuestionRequest,
+  AnswerQuestionRequest,
   AgentPermissionResponseMessageSchema,
   DiffSubscribeRequestSchema,
   DiffUnsubscribeRequestSchema,
@@ -4862,6 +4905,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(providerInstallation): added in v0.17.0, remove gate after 2027-05-13.
         providerInstallation: z.boolean().optional(),
         // COMPAT(usageSpendSummary): added in v0.9.0, remove gate after 2027-04-18.
+        questionV1: z.boolean().optional(),
         usageSpendSummary: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
@@ -9302,6 +9346,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceArchiveUndoResponseSchema,
   WaitForFinishResponseMessageSchema,
   AgentPermissionRequestMessageSchema,
+  ShowQuestionResponse,
+  AnswerQuestionResponse,
   AgentPermissionResolvedMessageSchema,
   AgentDeletedMessageSchema,
   AgentArchivedMessageSchema,

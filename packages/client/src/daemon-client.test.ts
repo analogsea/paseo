@@ -202,6 +202,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+test("question actions never dispatch without an advertised daemon capability", async () => {
+  const transportFactory = vi.fn(() => createMockTransport().transport);
+  const client = new DaemonClient({ url: "ws://test", clientId: "question", transportFactory });
+  clients.push(client);
+  const target = { agentId: "a", workspaceId: "w", questionId: "q" };
+  expect(client.supportsQuestions()).toBe(false);
+  await expect(client.showQuestion(target)).rejects.toThrow("Update the daemon");
+  await expect(client.answerQuestion(target, { Color: "Blue" })).rejects.toThrow(
+    "Update the daemon",
+  );
+  expect(transportFactory).not.toHaveBeenCalled();
+});
+
 test("atomic workspace settings require host capability before sending any request", async () => {
   let created = 0;
   const client = new DaemonClient({
