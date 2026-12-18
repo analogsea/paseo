@@ -5822,6 +5822,21 @@ export class CodexAppServerAgentSession implements AgentSession {
     return [...this.pendingPermissions.values(), ...this.asyncQuestions.pending()];
   }
 
+  async answerQuestion(requestId: string, answers: Record<string, string>) {
+    const pending = this.pendingPermissionHandlers.get(requestId);
+    const response = { behavior: "allow" as const, updatedInput: { answers } };
+    if (this.asyncQuestions.hasPending(requestId)) {
+      if (pending) throw new Error("Ambiguous question");
+    } else {
+      if (pending?.kind !== "question" || !pending.questions?.length)
+        throw new Error("Question unavailable");
+      const mapped = mapCodexQuestionResponseByHeader({ questions: pending.questions, response });
+      if (!mapped || Object.keys(mapped).length !== pending.questions.length)
+        throw new Error("Invalid question answers");
+    }
+    return this.respondToPermission(requestId, response);
+  }
+
   async respondToPermission(
     requestId: string,
     response: AgentPermissionResponse,

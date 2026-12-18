@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
 import {
   createFakeCodexAppServer,
@@ -9,7 +9,11 @@ import {
   waitForTimelineToolCall,
 } from "./codex/test-utils/fake-app-server.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import { RewindNotAppliedError, type AgentStreamEvent } from "../agent-sdk-types.js";
+import {
+  AgentTurnStartCanceledError,
+  RewindNotAppliedError,
+  type AgentStreamEvent,
+} from "../agent-sdk-types.js";
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import { startAgentRun } from "../agent-prompt.js";
@@ -242,6 +246,55 @@ test("manager publishes and saves the provider state after rewind", async () => 
     expect(snapshot.persistence?.sessionId).toBe("forked-thread");
   } finally {
     await manager.closeAgent(agent.id);
+  }
+});
+
+test("the bound question path restores a saved request and only starts one racing answer", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bound-question-"));
+  const storage = new AgentStorage(join(root, "agents"), createTestLogger());
+  const first = await setup();
+  await first.ask();
+  await first.finish();
+  const manager = managerFor(first.session, storage);
+  const workspaceId = "school";
+  const agent = await manager.createAgent(
+    { provider: "codex", cwd: tmpdir(), model: "gpt-5.4" },
+    undefined,
+    { workspaceId },
+  );
+  const server = createFakeCodexAppServer({
+    "thread/read": () => ({ thread: { id: "thread-1", turns: [] } }),
+    "turn/start": () => ({}),
+  });
+  const restored = new CodexAppServerAgentSession(
+    { provider: "codex", cwd: tmpdir(), model: "gpt-5.4" },
+    first.session.describePersistence(),
+    createTestLogger(),
+    async () => server.child,
+  );
+  const replacement = managerFor(restored, storage);
+  try {
+    await manager.closeAgent(agent.id);
+    await storage.flush();
+    const id = "permission-async-question-1";
+    const submit = () =>
+      replacement.accessQuestion(agent.id, workspaceId, id, answer.updatedInput.answers);
+    expect(await replacement.accessQuestion(agent.id, workspaceId, id)).toMatchObject([
+      { header: "Question 1", options: [{ label: "Blue" }, { label: "Green" }] },
+    ]);
+    expect(replacement.listAgents()).toEqual([]);
+    vi.spyOn(restored, "startTurn").mockRejectedValueOnce(new AgentTurnStartCanceledError());
+    await expect(submit()).rejects.toThrow("canceled before starting");
+    expect(restored.getPendingPermissions().map((p) => p.id)).toEqual([id]);
+    expect(server.requests().filter((r) => r.method === "turn/start")).toHaveLength(0);
+    const results = await Promise.allSettled([submit(), submit()]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(server.requests().filter((r) => r.method === "turn/start")).toHaveLength(1);
+    await expect(submit()).rejects.toThrow();
+  } finally {
+    await replacement.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

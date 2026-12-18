@@ -1,3 +1,9 @@
+import { CodexAppServerAgentSession } from "./providers/codex-app-server-agent.js";
+import {
+  createFakeCodexAppServer,
+  waitForNextEvent,
+} from "./providers/codex/test-utils/fake-app-server.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,9 +25,11 @@ function runCli(
   executable: string,
   args: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv },
+  stdin?: string,
 ): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, options);
+    if (stdin !== undefined) child.stdin.end(stdin);
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
@@ -139,3 +147,122 @@ test("managed agent context exposes a callable CLI scoped to its daemon and call
     ]);
   }
 });
+
+test("question CLI binds answers to a live question without approving a colliding tool", async () => {
+  const cli = resolvePaseoCliExecutablePath({});
+  if (!cli) throw new Error("Missing CLI");
+  const cwd = await mkdtemp(path.join(tmpdir(), "question-cli-"));
+  const server = createFakeCodexAppServer();
+  const clients = createTestAgentClients();
+  const session = new CodexAppServerAgentSession(
+    { provider: "codex", cwd, model: "gpt-5.4" },
+    null,
+    createTestLogger(),
+    async () => server.child,
+  );
+  clients.codex!.createSession = async () => session;
+  const ctx = await createDaemonTestContext({ agentClients: clients });
+  try {
+    const workspaceId = (
+      await ctx.client.createWorkspace({
+        source: { kind: "directory", path: cwd },
+        title: "Question",
+      })
+    ).workspace!.id;
+    const agentId = (await ctx.client.createAgent({ provider: "codex", cwd, workspaceId })).id;
+    const options = { cwd, env: { ...process.env, PASEO_HOME: ctx.daemon.paseoHome } };
+    const flags = ["--json", "--host", "127.0.0.1:" + ctx.daemon.port];
+    const caps = await runCli(cli, ["question", "capabilities", ...flags], options);
+    expect(caps.code, caps.stderr).toBe(0);
+    expect(JSON.parse(caps.stdout)).toEqual({ questionV1: true });
+    await session.startTurn("Choose");
+    const turn = { threadId: "thread-1", turnId: "native-turn" };
+    const started = waitForNextEvent(session, "turn_started");
+    server.startsTurn(turn);
+    await started;
+    const itemId = "one:two/three";
+    const requestId = "permission-" + itemId;
+    const toolId = requestId + "-tool";
+    const tool = waitForNextEvent(session, "permission_requested");
+    server.requestCommandApproval({
+      ...turn,
+      itemId: itemId + "-tool",
+      command: "echo private",
+      cwd,
+      reason: "private",
+    });
+    await tool;
+    const question = waitForNextEvent(session, "permission_requested");
+    server.requestUserInput({
+      ...turn,
+      itemId,
+      questions: [
+        {
+          id: "choice",
+          header: "Color",
+          question: "Which color?",
+          options: [{ label: "Blue", description: "Sea" }],
+        },
+        { id: "other", header: "Note", question: "Why?", options: [] },
+      ],
+    });
+    await question;
+    const binding = { agentId, workspaceId, requestId };
+    const invoke = (action: string, id = requestId) =>
+      runCli(
+        cli,
+        ["question", action, agentId, id, "--workspace", workspaceId, ...flags],
+        options,
+        JSON.stringify({ answers: { Color: "Blue", Note: "Free text" } }),
+      );
+    const show = await invoke("show");
+    expect(show.code, show.stderr).toBe(0);
+    expect(JSON.parse(show.stdout)).toMatchObject({
+      ...binding,
+      status: "pending",
+      questions: [{ header: "Color", options: [{ label: "Blue" }] }, { header: "Note" }],
+    });
+    expect(show.stdout).not.toContain("private");
+    const target = { agentId, workspaceId, questionId: requestId };
+    for (const changed of [
+      { agentId: agentId.slice(0, -1) },
+      { workspaceId: workspaceId + "x" },
+      { questionId: toolId },
+    ]) {
+      await expect(
+        ctx.client.answerQuestion({ ...target, ...changed }, { Color: "Blue", Note: "Why" }),
+      ).rejects.toThrow();
+    }
+    await expect(ctx.client.answerQuestion(target, { Color: "Blue" })).rejects.toThrow();
+    const answer = await invoke("answer");
+    expect(answer.code, answer.stderr).toBe(0);
+    expect(JSON.parse(answer.stdout)).toEqual({ ...binding, status: "answered" });
+    expect(await server.waitForApprovalDecision(itemId)).toEqual({
+      answers: { choice: { answers: ["Blue"] }, other: { answers: ["Free text"] } },
+    });
+    expect((await invoke("answer")).code).toBe(1);
+    const next = waitForNextEvent(session, "permission_requested");
+    server.requestUserInput({
+      ...turn,
+      itemId: "race",
+      questions: [{ id: "race", question: "Pick", header: "Pick", options: [] }],
+    });
+    await next;
+    const raceId = "permission-race";
+    const raced = await Promise.allSettled([
+      ctx.client.answerQuestion({ ...target, questionId: raceId }, { Pick: "student" }),
+      ctx.client.respondToPermissionAndWait(agentId, raceId, {
+        behavior: "allow",
+        updatedInput: { answers: { Pick: "operator" } },
+      }),
+    ]);
+    const decision = await server.waitForApprovalDecision("race");
+    expect(decision).toEqual({
+      answers: { race: { answers: [raced[0].status === "fulfilled" ? "student" : "operator"] } },
+    });
+    expect(session.getPendingPermissions().map((p) => p.id)).toEqual([toolId]);
+  } finally {
+    await ctx.cleanup();
+    await rm(cwd, { recursive: true, force: true });
+  }
+}, 30000);

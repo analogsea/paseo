@@ -4202,6 +4202,9 @@ export class Session {
         return this.handleAgentTimelineListPromptsRequest(msg, source);
       case "agent.provider_subagents.list.request":
         return this.handleProviderSubagentListRequest(msg);
+      case "agent.question.show.request":
+      case "agent.question.answer.request":
+        return this.handleQuestion(msg);
       case "agent.background_work.list.request":
         return this.handleAgentBackgroundWorkListRequest(msg);
       case "agent.background_work.stop.request":
@@ -7548,6 +7551,32 @@ export class Session {
           error: getErrorMessage(error),
           requestId,
         },
+      });
+    }
+  }
+
+  private async handleQuestion(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "agent.question.show.request" | "agent.question.answer.request" }
+    >,
+  ) {
+    const { requestId, agentId, workspaceId, questionId } = msg;
+    const target = { requestId, agentId, workspaceId, questionId };
+    const questions = await this.agentManager
+      .accessQuestion(
+        agentId,
+        workspaceId,
+        questionId,
+        msg.type === "agent.question.answer.request" ? msg.answers : undefined,
+      )
+      .catch(() => null);
+    if (msg.type === "agent.question.show.request") {
+      this.emit({ type: "agent.question.show.response", payload: { ...target, questions } });
+    } else {
+      this.emit({
+        type: "agent.question.answer.response",
+        payload: { ...target, answered: questions !== null },
       });
     }
   }

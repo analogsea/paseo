@@ -935,6 +935,11 @@ export interface AgentSession {
   getCurrentMode(): Promise<string | null>;
   setMode(modeId: string): Promise<void | AgentProviderNotice>;
   getPendingPermissions(): AgentPermissionRequest[];
+  /** Opt in only when the provider can bind the question kind at dispatch. */
+  answerQuestion?(
+    requestId: string,
+    answers: Record<string, string>,
+  ): Promise<AgentPermissionResult | void>;
   respondToPermission(
     requestId: string,
     response: AgentPermissionResponse,

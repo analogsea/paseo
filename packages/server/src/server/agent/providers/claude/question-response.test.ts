@@ -60,6 +60,30 @@ const invalidResponses: Array<[string, AgentPermissionResponse]> = [
 ];
 
 describe("Claude question permission responses", () => {
+  test("question-only answers bind headers even when they overlap another prompt", async () => {
+    const sdk = createSdkFake();
+    const session = await new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: sdk.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd(), modeId: "default" });
+    try {
+      await session.startTurn("Ask");
+      const answer = sdk.ask({
+        questions: [
+          ...questionInput.questions,
+          { header: "Which colour?", question: "Why?", options: [], multiSelect: false },
+        ],
+      });
+      const request = session.getPendingPermissions()[0]!;
+      await session.answerQuestion!(request.id, { Colour: "Green", "Which colour?": "Trees" });
+      await expect(answer).resolves.toMatchObject({
+        updatedInput: { answers: { "Which colour?": "Green", "Why?": "Trees" } },
+      });
+    } finally {
+      await session.close();
+    }
+  });
   test.each(invalidResponses)(
     "rejects %s and delivers a corrected retry",
     async (_label, response) => {
