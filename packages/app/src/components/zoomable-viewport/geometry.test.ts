@@ -1,3 +1,6 @@
+import { transformFileSync } from "@babel/core";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   FIT_TRANSFORM,
@@ -14,7 +17,29 @@ import {
 const viewport = { width: 800, height: 600 };
 const fittedContent = { width: 800, height: 400 };
 
+// Plain JS gesture mocks can call helpers that the native UI runtime cannot.
+function expectWorklet(fn: Function & { __closure?: unknown[]; __workletHash?: number }) {
+  expect(fn.__workletHash, fn.name).toBeTypeOf("number");
+  for (const captured of Object.values(fn.__closure ?? {})) {
+    if (typeof captured === "function") expectWorklet(captured);
+  }
+}
+
 describe("zoomable viewport geometry", () => {
+  it("compiles the entire pan call chain for the native UI thread", () => {
+    const filename = fileURLToPath(new URL("./geometry.ts", import.meta.url));
+    const caller = { name: "metro", platform: "android", isDev: false, supportsStaticESM: false };
+    const result = transformFileSync(filename, {
+      cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+      envName: "production",
+      caller,
+    });
+    if (!result?.code) throw new Error("Expo produced no geometry code");
+    const geometry = {} as typeof import("./geometry");
+    new Function("require", "exports", result.code)(createRequire(import.meta.url), geometry);
+    expectWorklet(geometry.panContent);
+  });
+
   it("rejects Android's terminal pinch update after a touch has lifted", () => {
     expect(isActivePinchUpdate(1, 2)).toBe(false);
     expect(isActivePinchUpdate(2, 2)).toBe(true);
