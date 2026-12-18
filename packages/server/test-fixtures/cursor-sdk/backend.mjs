@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { selectP5Turn } from "./interactions.mjs";
 
-export const sdkVersion = "1.5.5";
+export const sdkVersion = "1.6.1";
 export const model = "paseo-loopback";
 export const apiKey = "cursor-fixture-key";
 export const assistantText = "PASEO_FIXTURE_DONE";
@@ -100,13 +100,14 @@ function fields(body) {
 }
 
 const emptyRoutes = new Set([
+  "POST /aiserver.v1.AiService/AvailableModels",
   "POST /aiserver.v1.ServerConfigService/GetServerConfig",
   "POST /aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam",
   "POST /aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam",
   "POST /aiserver.v1.AnalyticsService/TrackEvents",
 ]);
 
-// SDK 1.5.5 waits for a checkpoint naming the tool before running its executor.
+// SDK 1.6.1 waits for a checkpoint naming the tool before running its executor.
 function toolCheckpoint(toolCallId) {
   const message = JSON.stringify({
     role: "assistant",

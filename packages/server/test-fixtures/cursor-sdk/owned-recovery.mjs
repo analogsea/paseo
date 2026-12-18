@@ -292,7 +292,8 @@ export async function checkOwnedRecovery({
       activeTurnBehavior: "queue",
       messageId: queuedId,
     });
-    assert.equal(queued.disposition, "queued");
+    assert.equal(queued.deliveryStatus, "queued");
+    assert.equal(queued.activeTurnBehavior, "queue");
     const start = performance.now();
     assert.equal(await client.cancelAgent(id), true);
     const runtimeMs = Math.round(performance.now() - start);
@@ -307,6 +308,15 @@ export async function checkOwnedRecovery({
       "Canceling the new domain must preserve the old background task.",
     );
     assert.ok(await processIdentity(unrelated.pid));
+    const held = await client.listAgentQueue(id);
+    assert.equal(held.held, true);
+    assert.deepEqual(
+      held.items.map((item) => item.id),
+      [queuedId],
+    );
+    assert.equal(backend.runs, beforeQueue);
+    const promoted = await client.promoteAgentQueueItem(id, queuedId, "interrupt");
+    assert.equal(promoted.promoted, true);
     await eventually("queued turn completed exactly once", async () => {
       const page = await history(id);
       const rows = page.entries.filter(
@@ -316,7 +326,7 @@ export async function checkOwnedRecovery({
     });
     await rm(hold, { force: true });
     console.log(
-      `PASS Stop joined only its own execution generation in ${runtimeMs}ms, then Queue dispatched once`,
+      `PASS Stop joined only its own execution generation in ${runtimeMs}ms, then Send now dispatched the held prompt once`,
     );
   }
 

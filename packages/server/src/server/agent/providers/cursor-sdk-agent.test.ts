@@ -100,13 +100,32 @@ function fixture(initialReservation?: string, options: CursorSdkClientOptions = 
   stores.push(storePath);
   const cwd = realpathSync(process.cwd());
   let reservation = initialReservation;
+  let latestCheckpoint: { rootBlobId: string } | null = null;
   const sdk = {
     JsonlLocalAgentStore: class {
-      readonly agents = { get: async () => ({ agentId, cwd, activeRunId: reservation }) };
+      readonly agents = {
+        get: async () => ({ agentId, cwd, activeRunId: reservation, latestCheckpoint }),
+        update: async ({ agent }: { agent: { latestCheckpoint: typeof latestCheckpoint } }) => {
+          latestCheckpoint = agent.latestCheckpoint;
+        },
+      };
       readonly runs = {
-        get: vi.fn(async () =>
-          reservation ? { runId: reservation, turnNumber: 1, status: "queued" } : undefined,
-        ),
+        get: vi.fn(async ({ runId: requestedId }: { runId: string }) => {
+          if (reservation) return { runId: reservation, turnNumber: 1, status: "queued" };
+          if (requestedId === "summary-run")
+            return {
+              runId: requestedId,
+              status: "finished",
+              latestCheckpointRef: { rootBlobId: "original" },
+            };
+          if (requestedId === "interrupted")
+            return {
+              runId: requestedId,
+              status: "cancelled",
+              latestCheckpointRef: latestCheckpoint,
+            };
+          return undefined;
+        }),
         list: async () => ({ items: [] }),
       };
     },
@@ -136,8 +155,83 @@ function fixture(initialReservation?: string, options: CursorSdkClientOptions = 
     { ...jsonlStore, ...options },
   );
   const config: AgentSessionConfig = { provider, cwd: process.cwd(), model: "model" };
-  return { client, config, sdk, load, send, modelList, storePath, agent };
+  return {
+    client,
+    config,
+    sdk,
+    load,
+    send,
+    modelList,
+    storePath,
+    agent,
+    setHead: (rootBlobId: string) => {
+      latestCheckpoint = { rootBlobId };
+    },
+    head: () => latestCheckpoint,
+  };
 }
+
+it("compacts without tools and restores the saved summary once after a restart", async () => {
+  const { client, config, sdk, send, setHead, head } = fixture();
+  const chat = await client.createSession(config);
+  setHead("original");
+  send.mockResolvedValueOnce(
+    makeRun([], { id: "summary-run", status: "finished", result: "Keep cobalt." }, 1000),
+  );
+  await chat.run("/compact");
+  expect(sdk.Agent.resume).toHaveBeenLastCalledWith(
+    agentId,
+    expect.objectContaining({ tools: [], mcpServers: {} }),
+  );
+  expect(head()).toEqual({ rootBlobId: "original" });
+  const handle = chat.describePersistence()!;
+  await chat.close();
+  const resumed = await client.resumeSession(handle, config);
+  send.mockResolvedValueOnce(
+    makeRun([], { id: "first", status: "finished", result: "cobalt" }, 2000),
+  );
+  await resumed.run("Which color?");
+  expect(head()).toBeNull();
+  expect(send.mock.calls[1][0].text).toContain("Keep cobalt.");
+  expect(send.mock.calls[1][0].text).toContain("Which color?");
+  expect(sdk.Agent.resume.mock.calls.at(-1)?.[1].tools).toBeUndefined();
+  send.mockResolvedValueOnce(makeRun([], { id: "second", status: "finished", result: "ok" }, 3000));
+  await resumed.run("Continue");
+  expect(send.mock.calls[2][0].text).not.toContain("Keep cobalt.");
+  await resumed.close();
+});
+
+it("keeps a cancelled post-compact checkpoint and retries the handoff", async () => {
+  const { client, config, send, setHead, head } = fixture();
+  const chat = await client.createSession(config);
+  setHead("original");
+  send.mockResolvedValueOnce(
+    makeRun([], { id: "summary-run", status: "finished", result: "Keep cobalt." }, 1000),
+  );
+  await chat.run("/compact");
+  send.mockResolvedValueOnce(makeRun([], { id: "interrupted", status: "cancelled" }, 2000));
+  await chat.run("Stop here");
+  setHead("partial");
+  send.mockResolvedValueOnce(
+    makeRun([], { id: "retry", status: "finished", result: "cobalt" }, 3000),
+  );
+  await chat.run("Which color?");
+  expect(head()).toEqual({ rootBlobId: "partial" });
+  expect(send.mock.calls[2][0].text).toContain("Keep cobalt.");
+  await chat.close();
+});
+
+it("keeps the current checkpoint when a manual summary has no text", async () => {
+  const { client, config, send, setHead, head } = fixture();
+  const chat = await client.createSession(config);
+  setHead("original");
+  send.mockResolvedValueOnce(
+    makeRun([], { id: "summary-run", status: "finished", result: "  " }, 1000),
+  );
+  await expect(chat.run("/compact")).rejects.toThrow("empty conversation summary");
+  expect(head()).toEqual({ rootBlobId: "original" });
+  await chat.close();
+});
 
 it("checks explicit launch models against the account catalog", async () => {
   const { client, modelList } = fixture();

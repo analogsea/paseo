@@ -118,6 +118,13 @@ async function snapshot() {
   return Promise.all(legacyTables.map((name) => readFile(join(root, name), "utf8")));
 }
 
+test("opens SQLite on first use before the store directory exists", async () => {
+  await rm(root, { recursive: true });
+  await open();
+  expect(errors).toEqual([]);
+  expect(await readdir(join(root, "sqlite"))).toContain("paseo-migration.json");
+});
+
 test("migrates every JSONL row into SQLite and leaves the JSONL tables untouched", async () => {
   await seedLegacy();
   const before = await snapshot();
