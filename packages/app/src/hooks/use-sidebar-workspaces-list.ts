@@ -22,7 +22,6 @@ import {
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 
 export {
-  insertMissingOrderKeys,
   applyStoredOrdering,
   buildSidebarProjectsFromHostProjects,
   buildSidebarProjectsFromStructure,
