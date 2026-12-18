@@ -47,7 +47,7 @@ export async function runCloseCommand(
     } satisfies CommandError;
   }
 
-  if (options.exact) requireExactAgentId(idQuery);
+  if (options.exact) await requireExactAgentId(idQuery);
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {

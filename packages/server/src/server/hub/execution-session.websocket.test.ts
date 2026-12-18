@@ -224,6 +224,7 @@ test("ordinary Hub create and message retries do not duplicate agents or prompts
       requestId: "message-first",
       agentId,
       accepted: true,
+      clientMessageId: message.messageId,
       disposition: "turn_started",
       error: null,
     },
@@ -234,6 +235,8 @@ test("ordinary Hub create and message retries do not duplicate agents or prompts
       requestId: "message-duplicate",
       agentId,
       accepted: true,
+      clientMessageId: message.messageId,
+      replayed: true,
       error: null,
     },
   });

@@ -998,6 +998,7 @@ describe("target coalesced behavior", () => {
     try {
       const { agentId, session } = await createManagedSession(harness);
 
+      const receivedAt = new Date().toISOString();
       for (let i = 0; i < 1000; i++) {
         session.pushEvent(assistant("x"));
       }
@@ -1024,11 +1025,13 @@ describe("target coalesced behavior", () => {
           type: "timeline",
           provider: "codex",
           item: { type: "assistant_message", text: "x" },
+          sourceFragments: [{ endOffset: 1, timestamp: receivedAt }],
         },
         {
           type: "timeline",
           provider: "codex",
           item: { type: "assistant_message", text: "x".repeat(999) },
+          sourceFragments: null,
         },
       ]);
       expectContiguousRowSeqs(rows, [1, 2]);
@@ -1382,6 +1385,7 @@ describe("target coalesced behavior", () => {
     try {
       const { agentId, session } = await createManagedSession(harness);
 
+      const receivedAt = new Date().toISOString();
       session.pushEvent(assistant("codex", "codex"));
       session.pushEvent(assistant("claude", "claude"));
       await waitForSessionEventQueue();
@@ -1392,11 +1396,17 @@ describe("target coalesced behavior", () => {
 
       expect(getTimelineItems(rows)).toEqual([{ type: "assistant_message", text: "codexclaude" }]);
       expect(events.map((event) => (event.type === "agent_stream" ? event.event : null))).toEqual([
-        { type: "timeline", provider: "codex", item: { type: "assistant_message", text: "codex" } },
+        {
+          type: "timeline",
+          provider: "codex",
+          item: { type: "assistant_message", text: "codex" },
+          sourceFragments: [{ endOffset: 5, timestamp: receivedAt }],
+        },
         {
           type: "timeline",
           provider: "claude",
           item: { type: "assistant_message", text: "claude" },
+          sourceFragments: [{ endOffset: 6, timestamp: receivedAt }],
         },
       ]);
       expectContiguousRowSeqs(rows, [1, 2]);
@@ -1412,6 +1422,7 @@ describe("target coalesced behavior", () => {
     try {
       const { agentId, session } = await createManagedSession(harness);
 
+      const receivedAt = new Date().toISOString();
       session.pushEvent(assistant("one", "codex", "turn-1"));
       session.pushEvent(assistant("two", "codex", "turn-2"));
       await waitForSessionEventQueue();
@@ -1430,12 +1441,14 @@ describe("target coalesced behavior", () => {
           provider: "codex",
           turnId: "turn-1",
           item: { type: "assistant_message", text: "one" },
+          sourceFragments: [{ endOffset: 3, timestamp: receivedAt }],
         },
         {
           type: "timeline",
           provider: "codex",
           turnId: "turn-2",
           item: { type: "assistant_message", text: "two" },
+          sourceFragments: [{ endOffset: 3, timestamp: receivedAt }],
         },
       ]);
       expectContiguousRowSeqs(rows, [1, 2]);
@@ -1864,6 +1877,7 @@ describe("target coalesced behavior", () => {
       const firstEvent = stream.next();
       await harness.manager.waitForAgentRunStart(agentId);
 
+      const receivedAt = new Date().toISOString();
       session.pushEvent(assistant("hello ", "codex", "turn-1"));
       session.pushEvent(assistant("world", "codex", "turn-1"));
       session.pushEvent(terminalEvent("turn_completed", "turn-1"));
@@ -1880,6 +1894,7 @@ describe("target coalesced behavior", () => {
           provider: "codex",
           turnId: "turn-1",
           item: { type: "assistant_message", text: "hello " },
+          sourceFragments: [{ endOffset: 6, timestamp: receivedAt }],
         },
       });
       await expect(stream.next()).resolves.toEqual({
@@ -1889,6 +1904,7 @@ describe("target coalesced behavior", () => {
           provider: "codex",
           turnId: "turn-1",
           item: { type: "assistant_message", text: "world" },
+          sourceFragments: [{ endOffset: 5, timestamp: receivedAt }],
         },
       });
       await expect(stream.next()).resolves.toEqual({

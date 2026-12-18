@@ -5,7 +5,6 @@ import {
   resolveAttachments,
 } from "../../utils/agent-attachments.js";
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import { type Command, Option } from "commander";
 import {
   DEFAULT_AGENT_SEND_BEHAVIOR,
@@ -191,17 +190,16 @@ function sendReceiptMessage(receipt: AgentMessageReceipt): string {
   return receipt.guidance ?? "Message queued for delivery after the current turn ends";
 }
 
-function resolveSubmissionId(options: AgentSendOptions): string {
-  if (
-    options.clientMessageId !== undefined &&
-    !z.uuid().safeParse(options.clientMessageId).success
-  ) {
+async function resolveSubmissionId(options: AgentSendOptions): Promise<string> {
+  if (options.clientMessageId === undefined) return randomUUID();
+  const { z } = await import("zod");
+  if (!z.uuid().safeParse(options.clientMessageId).success) {
     throw {
       code: "INVALID_CLIENT_MESSAGE_ID",
       message: "--client-message-id must be a UUID.",
     } satisfies CommandError;
   }
-  return options.clientMessageId ?? randomUUID();
+  return options.clientMessageId;
 }
 
 async function prepareSendTarget(
@@ -216,7 +214,7 @@ async function prepareSendTarget(
       message: "--exact requires a host that preserves workspace-bound prompt text.",
     } satisfies CommandError;
   }
-  const target = options.exact ? requireExactAgentId(agentIdArg) : agentIdArg;
+  const target = options.exact ? await requireExactAgentId(agentIdArg) : agentIdArg;
   const exact = options.exact ? (await client.fetchAgent({ agentId: target }))?.agent : undefined;
   if (options.exact && (exact?.id !== target || !exact.workspaceId)) {
     throw {
@@ -246,7 +244,7 @@ export async function runSendCommand(
     throw error;
   }
 
-  const messageId = resolveSubmissionId(options);
+  const messageId = await resolveSubmissionId(options);
   const promptInput = await resolvePromptInput({
     promptArgument: prompt,
     promptOption: options.prompt,

@@ -1,6 +1,5 @@
-import { z } from "zod";
-
-export function requireExactAgentId(target: string): string {
+export async function requireExactAgentId(target: string): Promise<string> {
+  const { z } = await import("zod");
   const id = target.trim();
   if (!z.uuid().safeParse(id).success) {
     throw { code: "INVALID_AGENT_ID", message: "--exact requires a full Paseo agent UUID." };
@@ -21,7 +20,7 @@ export async function resolveAgentTarget(
   target: string,
   exact = false,
 ): Promise<string> {
-  const trimmed = exact ? requireExactAgentId(target) : target.trim();
+  const trimmed = exact ? await requireExactAgentId(target) : target.trim();
   if (!trimmed) {
     throw { code: "MISSING_AGENT_ID", message: "Agent ID is required." };
   }

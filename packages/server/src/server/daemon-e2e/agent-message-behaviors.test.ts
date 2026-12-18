@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { createPaseoApi } from "@getpaseo/client";
@@ -302,11 +303,17 @@ test("a direct broader-mode send while a plan-mode message is queued runs as two
     });
     expect(queuedReceipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
 
+    const messageId = randomUUID();
     const directReceipt = await client.sendAgentMessage(agent.id, "Edit production files", {
+      messageId,
       activeTurnBehavior: "interrupt",
       sessionMode: "bypassPermissions",
     });
-    expect(directReceipt).toEqual({ agentId: agent.id, disposition: "turn_started" });
+    expect(directReceipt).toEqual({
+      agentId: agent.id,
+      clientMessageId: messageId,
+      disposition: "turn_started",
+    });
 
     expect(await waitForTurn(1)).toEqual({
       prompt: "Edit production files",
@@ -340,11 +347,17 @@ test("a direct bypassPermissions send while an implicit-mode message is queued o
     });
     expect(queuedReceipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
 
+    const messageId = randomUUID();
     const directReceipt = await client.sendAgentMessage(agent.id, "Apply edits in bypass mode", {
+      messageId,
       activeTurnBehavior: "interrupt",
       sessionMode: "bypassPermissions",
     });
-    expect(directReceipt).toEqual({ agentId: agent.id, disposition: "turn_started" });
+    expect(directReceipt).toEqual({
+      agentId: agent.id,
+      clientMessageId: messageId,
+      disposition: "turn_started",
+    });
 
     expect(await waitForTurn(1)).toEqual({
       prompt: "Apply edits in bypass mode",
@@ -378,11 +391,14 @@ test.each(["steer", "interrupt"] as const)(
         activeTurnBehavior: "queue",
       });
 
+      const messageId = randomUUID();
       const directReceipt = await client.sendAgentMessage(recipient.id, "Human direct prompt", {
+        messageId,
         activeTurnBehavior: behavior,
       });
       expect(directReceipt).toEqual({
         agentId: recipient.id,
+        clientMessageId: messageId,
         disposition: behavior === "steer" ? "steered" : "turn_started",
       });
 
