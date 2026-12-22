@@ -12,9 +12,11 @@ Load `release-stable` and `update-nix-paseo` at the steps that call them.
 
 When the user invokes this skill by name or asks to release and update Paseo,
 that request approves merging the current pending release-please PR from
-`analogsea/paseo`'s `dev` branch, publishing whatever version it prepares, and
-installing it on this Mac. If the user names a version, the approval applies
-only to that version.
+`analogsea/paseo`'s `dev` branch, publishing whatever version it prepares,
+installing it on this Mac, and retrying confirmed transient GitHub/runner
+allocation losses on that release run (keeping successful jobs intact; default
+bound `maxReplacements: 5` unless the user sets another limit). If the user
+names a version, the approval applies only to that version.
 
 Record the operator's authorization in the existing private evidence record.
 For a combined rebase-and-release request, seek one grant up front naming
@@ -66,9 +68,10 @@ current observations. The example pauses until the inputs are verified.
 
 Use the frozen upstream SHA for a combined target. For a release alone, set both
 scopes to `release-only`, omit target, set `version` to the user-named version or
-the pending release-please PR version once observed, and include `install-desktop`
-in `actions`. Map any additional explicit permissions to `continue-rebase`,
-`repair-pr`, `replace-job` and `dry-run`.
+the pending release-please PR version once observed, include `install-desktop`
+and `replace-job` in `actions`, and set `maxReplacements` to `5` unless the user
+sets another limit. Map any additional explicit permissions to `continue-rebase`,
+`repair-pr` and `dry-run`.
 A result recommends the next step within those permissions. It cannot approve a
 dispatch or merge. Record `failure` as `executed` and set `reproduced` only after
 reproducing a failure. Keep the gate closed through repair and verification.
