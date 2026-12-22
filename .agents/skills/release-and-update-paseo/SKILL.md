@@ -10,14 +10,21 @@ Load `release-stable` and `update-nix-paseo` at the steps that call them.
 
 ## Scope and recovery
 
-Record the operator's exact authorization in the existing private evidence record.
-For a combined request, seek one grant up front naming analogsea/paseo, the upstream
-target, production rebase and writer coordination, the exact release version,
-release PR merge, tag, publication and Mac installation. List permitted repair PRs,
-resolution changes, guarded production attempts, dry runs, allocation replacements,
-time and spend limits, holds and expiry. Count active work and hosted waiting
-separately. A skill invocation supplies no missing authority. Honor a narrower
-request. Never infer release approval from a plan or a version observed in CI.
+When the user invokes this skill by name or asks to release and update Paseo,
+that request approves merging the current pending release-please PR from
+`analogsea/paseo`'s `dev` branch, publishing whatever version it prepares, and
+installing it on this Mac. If the user names a version, the approval applies
+only to that version.
+
+Record the operator's authorization in the existing private evidence record.
+For a combined rebase-and-release request, seek one grant up front naming
+analogsea/paseo, the upstream target, production rebase and writer coordination,
+release PR merge, tag, publication and Mac installation (naming the version if
+the user pins one, or the pending release-please version otherwise). List
+permitted repair PRs, resolution changes, guarded production attempts, dry runs,
+allocation replacements, time and spend limits, holds and expiry. Count active
+work and hosted waiting separately. Honor a narrower request. Never infer
+release approval from a plan or a version observed in CI.
 
 Own ordinary diagnosis and repairs through verification and installation. Preserve
 failed inputs and logs. For jobs that ran, require a reproducer, a failing regression
@@ -58,8 +65,10 @@ current observations. The example pauses until the inputs are verified.
 ```
 
 Use the frozen upstream SHA for a combined target. For a release alone, set both
-scopes to `release-only` and omit target. Map only explicit permissions to
-`continue-rebase`, `repair-pr`, `replace-job`, `dry-run` and `install-desktop`.
+scopes to `release-only`, omit target, set `version` to the user-named version or
+the pending release-please PR version once observed, and include `install-desktop`
+in `actions`. Map any additional explicit permissions to `continue-rebase`,
+`repair-pr`, `replace-job` and `dry-run`.
 A result recommends the next step within those permissions. It cannot approve a
 dispatch or merge. Record `failure` as `executed` and set `reproduced` only after
 reproducing a failure. Keep the gate closed through repair and verification.
