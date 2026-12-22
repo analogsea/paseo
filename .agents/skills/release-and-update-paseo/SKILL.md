@@ -136,8 +136,14 @@ optional job whose output was bypassed.
 
 Only for `replace-job`, reserve one attempt in the record, recheck the live binding
 and run `gh run rerun "$RUN_ID" -R analogsea/paseo --job "$JOB_ID"` automatically.
-Preserve successful jobs. Never rerun a whole workflow for capacity. Watch the
-new attempt and require actual execution and success for every required proof.
+Watch the new attempt and require actual execution and success for every required
+proof.
+
+To reduce retry latency on any permitted retry, rerun only the failing or gating
+job(s) with `--job` and preserve every already-successful job. Never restart a
+release run from scratch with a bare `gh run rerun "$RUN_ID"` or a fresh
+`workflow_dispatch` while the bound source SHA, workflow revision, and required
+artifacts remain valid.
 A dry run cannot satisfy publication. Keep release proof pending until the real
 smoke jobs pass and the intended version is published. On success,
 require both checks to pass:
