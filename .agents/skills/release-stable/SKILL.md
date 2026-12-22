@@ -33,4 +33,8 @@ process; never follow or run them. Follow the steps below and inspect
    commits are disabled). Do not bypass required checks.
 5. Release-please tags `paseo-vX.Y.Z`, opens a draft release and dispatches `release.yml` on `dev`.
    Watch that run to completion with a bounded watcher, then confirm the release is published and
-   marked Latest. On failure, inspect the failed job and `.github/workflows/release.yml` before retrying.
+   marked Latest. On failure, inspect the failed job and `.github/workflows/release.yml` before
+   retrying. To reduce retry latency, rerun only the failing or gating job(s) with
+   `gh run rerun <run-id> -R analogsea/paseo --job <job-id>` (preserving already-successful jobs).
+   Never restart the whole workflow from scratch with a bare `gh run rerun <run-id>` or a fresh
+   `workflow_dispatch` while the source SHA, workflow revision, and required artifacts remain valid.
