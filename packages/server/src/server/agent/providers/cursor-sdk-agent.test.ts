@@ -1685,6 +1685,126 @@ it("coalesces SDK question callback replay and fences a stopped turn", async () 
   expect(await tool.execute(input, context)).toMatchObject({ isError: true });
 });
 
+it("accepts dual header and question-text keys from the app form and normalizes to headers", async () => {
+  const emit = vi.fn();
+  const questions = new CursorQuestions(emit);
+  const controller = new AbortController();
+  const tool = questions.tool(controller.signal);
+  const q1 = "What should SPIRIT.md frame?";
+  const q2 = "How should the fork relate to upstream?";
+  const q3 = "Which arenas sit at the center?";
+  const input = {
+    questions: [
+      { question: q1, options: ["Both", "Fork charter"] },
+      { question: q2, options: ["Upstream-first", "Workloads-first"] },
+      { question: q3, options: ["Compiler", "Kernel", "Loop"], is_multi_select: true },
+    ],
+  };
+
+  const result = tool.execute(input, { sessionId: "app-form", toolCallId: "multi-1" });
+  const [request] = questions.requests();
+
+  expect(() =>
+    questions.respond(request.id, {
+      behavior: "allow",
+      updatedInput: {
+        answers: {
+          "Question 1": "Both",
+          [q1]: "Both",
+          "Question 2": "Upstream-first",
+          [q2]: "Upstream-first",
+          "Question 3": "Compiler, Kernel",
+          [q3]: "Compiler, Kernel",
+          Extra: "Unexpected",
+        },
+      },
+    }),
+  ).toThrow("valid answer");
+  expect(() =>
+    questions.respond(request.id, {
+      behavior: "allow",
+      updatedInput: {
+        answers: {
+          "Question 1": "Both",
+          [q1]: "Fork charter",
+          "Question 2": "Upstream-first",
+          [q2]: "Upstream-first",
+          "Question 3": "Compiler, Kernel",
+          [q3]: "Compiler, Kernel",
+        },
+      },
+    }),
+  ).toThrow("valid answer");
+  expect(questions.requests()).toEqual([request]);
+
+  questions.respond(request.id, {
+    behavior: "allow",
+    updatedInput: {
+      answers: {
+        "Question 1": "Both",
+        [q1]: "Both",
+        "Question 2": "Upstream-first",
+        [q2]: "Upstream-first",
+        "Question 3": "Compiler, Kernel",
+        [q3]: "Compiler, Kernel",
+      },
+    },
+  });
+  expect(await result).toEqual({
+    answers: {
+      "Question 1": "Both",
+      "Question 2": "Upstream-first",
+      "Question 3": "Compiler, Kernel",
+    },
+  });
+  expect(emit).toHaveBeenLastCalledWith({
+    type: "permission_resolved",
+    provider,
+    requestId: request.id,
+    resolution: {
+      behavior: "allow",
+      updatedInput: {
+        answers: {
+          "Question 1": "Both",
+          "Question 2": "Upstream-first",
+          "Question 3": "Compiler, Kernel",
+        },
+      },
+    },
+  });
+  expect(questions.requests()).toEqual([]);
+
+  const overlapResult = tool.execute(
+    {
+      questions: [
+        { question: "Question 2", options: ["Alpha", "Beta"] },
+        { question: "Same?", options: ["One", "Two"] },
+        { question: "Same?", options: ["Three", "Four"] },
+      ],
+    },
+    { sessionId: "app-form", toolCallId: "overlap-1" },
+  );
+  const [overlapRequest] = questions.requests();
+  questions.respond(overlapRequest.id, {
+    behavior: "allow",
+    updatedInput: {
+      answers: {
+        "Question 1": "Alpha",
+        "Question 2": "One",
+        "Question 3": "Four",
+        "Same?": "Four",
+      },
+    },
+  });
+  expect(await overlapResult).toEqual({
+    answers: {
+      "Question 1": "Alpha",
+      "Question 2": "One",
+      "Question 3": "Four",
+    },
+  });
+});
+
 test("rewind moves the session to a fork and sends the next prompt there", async () => {
   const storePath = await mkdtemp(join(tmpdir(), "paseo-cursor-rewind-"));
   stores.push(storePath);
