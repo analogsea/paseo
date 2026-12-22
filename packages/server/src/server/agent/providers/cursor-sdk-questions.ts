@@ -30,7 +30,7 @@ const answersSchema = z.record(z.string(), z.string().trim().min(1).max(8000));
 type QuestionInput = z.infer<typeof inputSchema>;
 interface PendingQuestion {
   request: AgentPermissionRequest;
-  headers: string[];
+  questions: Array<{ header: string; question: string }>;
   finish: (result: SDKCustomToolResult) => void;
 }
 
@@ -113,7 +113,11 @@ export class CursorQuestions {
         signal.removeEventListener("abort", cancel);
         resolve(result);
       };
-      this.pending.set(id, { request, headers: questions.map(({ header }) => header), finish });
+      this.pending.set(id, {
+        request,
+        questions: questions.map(({ header, question }) => ({ header, question })),
+        finish,
+      });
       signal.addEventListener("abort", cancel, { once: true });
       this.emit({ type: "permission_requested", provider, request });
     });
@@ -130,14 +134,35 @@ export class CursorQuestions {
       return;
     }
     const parsed = answersSchema.safeParse(response.updatedInput?.answers);
+    if (!parsed.success) {
+      throw new Error("Provide a valid answer for every Cursor SDK question.");
+    }
+    const rawAnswers = parsed.data;
+    const headerSet = new Set(pending.questions.map(({ header }) => header));
+    const allowedKeys = new Set(
+      pending.questions.flatMap(({ header, question }) => [header, question]),
+    );
+    const questionCounts = new Map<string, number>();
+    for (const { question } of pending.questions) {
+      questionCounts.set(question, (questionCounts.get(question) ?? 0) + 1);
+    }
     if (
-      !parsed.success ||
-      Object.keys(parsed.data).length !== pending.headers.length ||
-      pending.headers.some((header) => !Object.hasOwn(parsed.data, header))
+      Object.keys(rawAnswers).some((key) => !allowedKeys.has(key)) ||
+      pending.questions.some(({ header }) => !Object.hasOwn(rawAnswers, header)) ||
+      pending.questions.some(
+        ({ header, question }) =>
+          questionCounts.get(question) === 1 &&
+          !headerSet.has(question) &&
+          Object.hasOwn(rawAnswers, question) &&
+          rawAnswers[question] !== rawAnswers[header],
+      )
     ) {
       throw new Error("Provide a valid answer for every Cursor SDK question.");
     }
-    const updatedInput = { answers: parsed.data };
+    const answers = Object.fromEntries(
+      pending.questions.map(({ header }) => [header, rawAnswers[header]]),
+    );
+    const updatedInput = { answers };
     this.settle(id, { ...response, updatedInput }, updatedInput);
   }
 
