@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.2](https://github.com/analogsea/paseo/compare/paseo-v0.47.1...paseo-v0.47.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **cursor:** accept dual header and question keys in answers ([#763](https://github.com/analogsea/paseo/issues/763)) ([f471edb](https://github.com/analogsea/paseo/commit/f471edbaf9a7bb88ffe158080f2c07db96d24cef))
+
 ## [0.47.1](https://github.com/analogsea/paseo/compare/paseo-v0.47.0...paseo-v0.47.1) (2026-12-18)
 
 
