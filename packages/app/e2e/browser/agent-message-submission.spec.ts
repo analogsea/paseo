@@ -1367,10 +1367,12 @@ test.describe("Agent message submission", () => {
         contentType: "image/png",
       });
       const original = await row.elementHandle();
+      const pendingBounds = await row.boundingBox();
       gate.releaseHeldClientRequest();
       await expect(row.getByRole("button", { name: "Edit queued message" })).toBeEnabled();
       await expect(row).toHaveCount(1);
       expect(await original.evaluate((node) => node.isConnected)).toBe(true);
+      expect(await row.boundingBox()).toEqual(pendingBounds);
       await expect(bubble).toHaveCount(0);
       await testInfo.attach("queued-phone", {
         body: await page.screenshot(),

@@ -14,7 +14,10 @@ import X from "lucide-react-native/icons/x";
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";
-import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
+import {
+  iconButtonChromeFrameStyle,
+  mutedIconColorMapping,
+} from "@/components/ui/icon-button-chrome";
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -206,6 +209,7 @@ function QueueRow({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const iconSize = paneContentToolbarIconSize(isCompact);
+  const actionFrame = iconButtonChromeFrameStyle("small", isCompact);
   const handleEdit = useCallback(() => onEdit(row.id), [onEdit, row.id]);
   const handleCancel = useCallback(() => onCancel(row.id), [onCancel, row.id]);
   const handleSendNow = useCallback(() => onSendNow(row.id), [onSendNow, row.id]);
@@ -253,10 +257,17 @@ function QueueRow({
       </View>
       <View style={styles.actions}>
         {row.sending ? (
-          <ActivityIndicator
-            accessibilityRole="progressbar"
-            accessibilityLabel={t("settings.general.sending")}
-          />
+          <>
+            {/* Reserve all three buttons so the preview keeps the same line breaks on queueing. */}
+            <View style={actionFrame} />
+            <View style={actionFrame} />
+            <View style={actionFrame}>
+              <ActivityIndicator
+                accessibilityRole="progressbar"
+                accessibilityLabel={t("settings.general.sending")}
+              />
+            </View>
+          </>
         ) : (
           <>
             {row.canEdit ? (
