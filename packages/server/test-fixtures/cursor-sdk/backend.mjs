@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { selectP5Turn } from "./interactions.mjs";
@@ -326,6 +327,18 @@ export async function startBackend(
       stream.write(contextFinishedUsage);
       stream.end(frame(Buffer.from("{}"), 2));
       return;
+    }
+    if (checkCommitAttribution) {
+      // Auto-compaction stores the summary in a checkpoint archive. The
+      // completed SDK message carries only status, even on success.
+      const archive = bytes(2, "Keep the shell canary.");
+      const id = createHash("sha256").update(archive).digest();
+      stream.write(interaction(10, ""));
+      stream.write(
+        frame(bytes(4, join(number(1, 25), bytes(3, join(bytes(1, id), bytes(2, archive)))))),
+      );
+      stream.write(frame(bytes(3, bytes(13, id))));
+      stream.write(interaction(11, ""));
     }
     finish(stream);
   }

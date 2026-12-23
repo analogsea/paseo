@@ -1,7 +1,8 @@
 import { cursorSkillReferences } from "../prompt-attachments.js";
 import { randomUUID } from "node:crypto";
 import { PendingSteerError } from "../agent-sdk-types.js";
-import type { Run, RunResult, SDKUserMessage, TokenUsage } from "@cursor/sdk";
+import { liveCursorAutoSummary } from "./cursor-sdk-auto-summary.js";
+import type { LocalAgentStore, Run, RunResult, SDKUserMessage, TokenUsage } from "@cursor/sdk";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
 import type {
   AgentPromptInput,
@@ -171,6 +172,7 @@ export class CursorRunController {
       turn: CursorHistoryTurn,
       proof: OwnerTerminalProof,
     ) => Promise<void>,
+    private readonly store?: LocalAgentStore,
   ) {}
 
   get busy(): boolean {
@@ -528,7 +530,9 @@ export class CursorRunController {
         });
     }
     try {
+      let completedSummaries = 0;
       for await (const message of run.stream()) {
+        let summary: string | undefined;
         if (message.type === "usage") streamUsage = addCursorUsage(streamUsage, message.usage);
         if (message.type === "summary" && message.status === "completed") {
           turn.latestModelCallUsedTokens = undefined;
@@ -548,15 +552,30 @@ export class CursorRunController {
                 : {},
             clearContextWindowUsed: true,
           });
+          const ordinal = completedSummaries++;
+          if (trigger === "auto" && !message.fallback && this.store) {
+            // Summary display is optional. A missing or unreadable checkpoint
+            // must never interrupt the running turn.
+            summary = await liveCursorAutoSummary(
+              this.store,
+              this.sessionId,
+              run.id,
+              ordinal,
+            ).catch(() => undefined);
+          }
         }
         if (replay) {
           await write(() =>
             emitItems(
-              replay.observe(message, streamItems(message, tools, trigger), hasRunningTools),
+              replay.observe(
+                message,
+                streamItems(message, tools, trigger, summary),
+                hasRunningTools,
+              ),
             ),
           );
         } else {
-          await emitItems(streamItems(message, tools, trigger));
+          await emitItems(streamItems(message, tools, trigger, summary));
         }
       }
     } catch (error) {

@@ -6,9 +6,11 @@ import type {
   TokenUsage,
 } from "@cursor/sdk";
 import { isDeepStrictEqual } from "node:util";
+import { cursorAutoSummary } from "./cursor-sdk-auto-summary.js";
 import { z } from "zod";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type {
+  CompactionTimelineItem,
   AgentCapabilityFlags,
   AgentMode,
   AgentPersistenceHandle,
@@ -67,6 +69,7 @@ export function streamItems(
   message: SDKMessage,
   tools: Map<string, ToolCallTimelineItem>,
   summaryTrigger?: "manual" | "auto",
+  summary?: string,
 ): AgentTimelineItem[] {
   switch (message.type) {
     case "assistant":
@@ -95,6 +98,7 @@ export function streamItems(
           type: "compaction",
           status: "completed",
           ...(summaryTrigger ? { trigger: summaryTrigger } : {}),
+          ...(summary ? { summary } : {}),
         },
         ...(message.fallback
           ? [
@@ -318,6 +322,8 @@ function recoveryComparable(events: AgentTimelineItem[]): unknown[] {
   return events.flatMap<unknown>((item) => {
     // Live MCP images have no native counterpart; generated images exist on both sides.
     if (item.type === "assistant_message" && !isAnswerText(item)) return [];
+    // The native completion records status only. The journal can also hold the archive text.
+    if (item.type === "compaction") return [{ ...item, summary: undefined }];
     // The journal holds the limited copy of each item.
     if (item.type !== "tool_call") return [limitAgentTimelineItemContent(item)];
     const { callId, name, status } = item;
@@ -360,6 +366,49 @@ function restoreManualSummary(
   return event;
 }
 
+// A completion can beat checkpoint persistence. Old journal rows also lack
+// text. Require the native fallback flags and an exact one-run match before
+// attaching any archived text to these rows.
+async function restoreAutoSummaries(
+  sdk: HistorySdk,
+  store: LocalAgentStore,
+  record: CursorHistoryTurn,
+  run: LocalAgentRunDocument | undefined,
+  events: AgentTimelineItem[],
+) {
+  if (
+    !run ||
+    record.compact ||
+    record.followUpIds?.length ||
+    (record.executionRunIds?.length ?? 0) > 1
+  )
+    return;
+  const markers = events.filter(
+    (item): item is CompactionTimelineItem =>
+      item.type === "compaction" && item.trigger === "auto" && item.status === "completed",
+  );
+  if (!markers.some((marker) => !marker.summary)) return;
+  const page = await store.runEvents.list({ runId: run.runId, limit: Number.MAX_SAFE_INTEGER });
+  const completions = page.items.flatMap((event) => {
+    if (event.eventType !== sdk.LOCAL_RUN_STREAM_EVENT_TYPE) return [];
+    const message = sdk.localRunStreamEventToSdkMessage(
+      sdk.decodeLocalRunStreamEvent(event.payload),
+    );
+    return message?.type === "summary" &&
+      message.status === "completed" &&
+      message.run_id === run.runId &&
+      message.agent_id === run.agentId
+      ? [message]
+      : [];
+  });
+  if (markers.length !== completions.length) return;
+  for (const [ordinal, marker] of markers.entries()) {
+    if (marker.summary || completions[ordinal].fallback) continue;
+    const summary = await cursorAutoSummary(store, run, ordinal, markers.length);
+    if (summary) Object.assign(marker, limitAgentTimelineItemContent({ ...marker, summary }));
+  }
+}
+
 async function readJournalTurn(
   sdk: HistorySdk,
   store: LocalAgentStore,
@@ -368,6 +417,8 @@ async function readJournalTurn(
   run?: LocalAgentRunDocument,
 ): Promise<TurnProjection> {
   const { events, steerAt, incomplete } = await readJournalItems(sdk, store, journal, record, run);
+  // Optional display metadata must not break a readable journal.
+  await restoreAutoSummaries(sdk, store, record, run, events).catch(() => undefined);
   const items: AgentTimelineItem[] = [record.user];
   let steerIndex = 0;
   for (const [index, event] of events.entries()) {
