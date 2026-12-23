@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.48.1](https://github.com/analogsea/paseo/compare/paseo-v0.48.0...paseo-v0.48.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **providers:** surface newly advertised Claude models and page Codex catalogs ([#776](https://github.com/analogsea/paseo/issues/776)) ([6848ea6](https://github.com/analogsea/paseo/commit/6848ea6e4748c25ea8ea8149d0a613978395f363))
+
 ## [0.48.0](https://github.com/analogsea/paseo/compare/paseo-v0.47.3...paseo-v0.48.0) (2026-12-23)
 
 
