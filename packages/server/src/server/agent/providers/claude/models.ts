@@ -76,7 +76,21 @@ export function indexClaudeModels(advertised: readonly ModelInfo[]): Map<string,
     const id = normalizeClaudeManifestModelId(launchId) ?? launchId;
     const current = rows.get(id);
     // Direct selections own their capabilities. "default" is the weakest evidence.
-    if (!current || value === id || current.value === "default") rows.set(id, info);
+    if (!current) {
+      rows.set(id, info);
+      continue;
+    }
+    const [preferred, fallback] =
+      value === id || current.value === "default" ? [info, current] : [current, info];
+    // A direct row may only carry a label. Keep explicit false and empty lists.
+    rows.set(id, {
+      ...preferred,
+      supportsFastMode: preferred.supportsFastMode ?? fallback.supportsFastMode,
+      supportsEffort:
+        preferred.supportsEffort ??
+        (preferred.supportedEffortLevels === undefined ? fallback.supportsEffort : undefined),
+      supportedEffortLevels: preferred.supportedEffortLevels ?? fallback.supportedEffortLevels,
+    });
   }
   return rows;
 }
