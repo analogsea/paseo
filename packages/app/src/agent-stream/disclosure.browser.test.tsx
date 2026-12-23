@@ -96,7 +96,13 @@ describe("timeline disclosures hold their row", () => {
         "compact",
         () => container.textContent!.includes(summary),
         <UserMessageExpansionContext.Provider value={expansion}>
-          <CompactionMarker key={key} itemId="compact" status="completed" summary={summary} />
+          <CompactionMarker
+            key={key}
+            itemId="compact"
+            status="completed"
+            trigger="auto"
+            summary={summary}
+          />
           <CompactionMarker itemId="empty" status="completed" summary=" " />
           <CompactionMarker itemId="pending" status="loading" summary="unfinished" />
         </UserMessageExpansionContext.Provider>,

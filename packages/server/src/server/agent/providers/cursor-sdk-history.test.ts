@@ -2,8 +2,10 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as sdk from "@cursor/sdk";
+import { BinaryWriter, WireType } from "@bufbuild/protobuf/wire";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { liveCursorAutoSummary } from "./cursor-sdk-auto-summary.js";
 import type { AgentStreamEvent, ToolCallTimelineItem } from "../agent-sdk-types.js";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
 import { cursorTimelineItems, mapCursorTool, replayCursorTool } from "./cursor-sdk-telemetry.js";
@@ -1148,4 +1150,102 @@ test("instructions stay in the window until a compaction or summary", () => {
   expect(window(sent("a", "h1"), turn("b", { compact: true }), turn("c"))).toBeUndefined();
   expect(window(sent("a", "h1", { summarized: true }))).toBeUndefined();
   expect(window(turn("a", { compact: true }), sent("b", "h1"))).toBe("h1");
+});
+
+test("recovers an older auto marker only from its run's new archive and confirmed SDK status", async () => {
+  await withStore(async (_root, store, journal) => {
+    const runId = "native-auto";
+    const turn: CursorHistoryTurn = {
+      id: "paseo-auto",
+      nativeRunId: runId,
+      createdAt: new Date(time).toISOString(),
+      user: { type: "user_message", text: "work", messageId: "request" },
+      steers: [],
+      joined: true,
+      terminal: { status: "finished", fallback: "the answer" },
+    };
+    await journal.admit(turn, "work");
+    const marker = { type: "compaction", status: "completed", trigger: "auto" } as const;
+    await journal.append(turn.id, marker);
+    await journal.append(turn.id, marker);
+    const archive = (text: string) =>
+      new BinaryWriter()
+        .tag(1, WireType.LengthDelimited)
+        .string("private transcript")
+        .tag(2, WireType.LengthDelimited)
+        .string(text)
+        .finish();
+    const root = (...ids: number[]) => {
+      const writer = new BinaryWriter();
+      for (const id of ids) writer.tag(13, WireType.LengthDelimited).bytes(Buffer.from([id]));
+      return writer.finish();
+    };
+    for (const [blobId, data] of Object.entries({
+      start: root(1),
+      end: root(1, 2, 3),
+      "01": archive("old"),
+      "02": archive("current"),
+      "03": archive("trimmed transcript"),
+    })) {
+      await store.checkpoints.create({ agentId, blobId, data });
+    }
+    await store.runs.create({
+      run: {
+        ...localRun(runId, "finished"),
+        startCheckpointRef: { schemaVersion: 1, rootBlobId: "start" },
+        latestCheckpointRef: { schemaVersion: 1, rootBlobId: "end" },
+      },
+    });
+    const read = async () =>
+      messages(await Array.fromAsync(readCursorHistory(sdk, store, journal, agentId)))
+        .map(({ item }) => item)
+        .filter((item) => item.type === "compaction");
+    expect(await read()).toEqual([marker, marker]);
+    for (const fallback of [false, true]) {
+      await store.runEvents.append({
+        runId,
+        eventType: sdk.LOCAL_RUN_STREAM_EVENT_TYPE,
+        payload: sdk.createSdkMessageRunStreamEvent({
+          type: "summary",
+          run_id: runId,
+          agent_id: agentId,
+          status: "completed",
+          fallback,
+        }),
+      });
+    }
+    expect(await read()).toEqual([{ ...marker, summary: "current" }, marker]);
+    await store.checkpoints.update({ agentId, blobId: "end", data: root(1, 2) });
+    expect(await read()).toEqual([marker, marker]);
+    await store.checkpoints.update({ agentId, blobId: "end", data: root(9, 2, 3) });
+    expect(await read()).toEqual([marker, marker]);
+    await store.checkpoints.update({ agentId, blobId: "end", data: Buffer.from([255]) });
+    expect(await read()).toEqual([marker, marker]);
+  });
+});
+
+test("waits for the matching live archive and stops if the checkpoint never advances", async () => {
+  await withStore(async (_root, store) => {
+    const run = localRun("live", "running");
+    const saved = { ...run, latestCheckpointRef: { schemaVersion: 1 as const, rootBlobId: "end" } };
+    const get = vi.spyOn(store.runs, "get").mockResolvedValue(run);
+    vi.spyOn(store.checkpoints, "get").mockImplementation(async ({ blobId }) => {
+      if (blobId === "end") return Uint8Array.of(106, 1, 42);
+      if (blobId === "2a") return Uint8Array.of(18, 2, 111, 107);
+      return null;
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = liveCursorAutoSummary(store, agentId, run.runId, 0);
+      await vi.advanceTimersByTimeAsync(0);
+      get.mockResolvedValue(saved);
+      await vi.runAllTimersAsync();
+      expect(await pending).toBe("ok");
+      const missing = liveCursorAutoSummary(store, agentId, run.runId, 1);
+      await vi.runAllTimersAsync();
+      expect(await missing).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

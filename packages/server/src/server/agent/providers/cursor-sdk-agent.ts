@@ -735,6 +735,7 @@ class CursorSdkAgent implements AgentSession {
       (event) => this.handleRunEvent(event),
       mapCursorUsage,
       (turn, proof) => reconcileReleasedTurn(this.binding.store, journal, id, turn, proof),
+      this.binding.store,
     );
   }
 

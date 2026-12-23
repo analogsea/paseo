@@ -2,7 +2,7 @@ import { checkCallerEnvironment, prepareCallerFixture } from "./caller.mjs";
 import assert from "node:assert/strict";
 import { execFile, fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -254,6 +254,20 @@ async function checkCompleted(run) {
     assert.equal(result.value.exitCode, 0);
     assert.equal(result.value.stdout, canary);
   } else {
+    // Check the row written live, before history can recover a late checkpoint.
+    const turns = join(paseoHome, "cursor-sdk", "paseo-turns");
+    const journals = (await readdir(turns, { recursive: true })).filter((file) =>
+      file.endsWith(".items.ndjson"),
+    );
+    assert.equal(journals.length, 1);
+    const journal = await readFile(join(turns, journals[0]), "utf8");
+    checkAutoSummary(
+      journal
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    );
+    checkAutoSummary(items);
     const shell = shells[0];
     assert.equal(shell.detail.type, "shell");
     assert.equal(shell.detail.command, "sh cursor-canary.sh");
@@ -286,6 +300,20 @@ async function checkCompleted(run) {
   assert.equal(backend.runs, 1);
   assert.equal(backend.shellReplies, 1);
   console.log("PASS Cursor SDK shell canary, client tool result, assistant text, and usage");
+}
+
+function checkAutoSummary(items) {
+  assert.deepEqual(
+    items.filter((item) => item.type === "compaction"),
+    [
+      {
+        type: "compaction",
+        status: "completed",
+        trigger: "auto",
+        summary: "Keep the shell canary.",
+      },
+    ],
+  );
 }
 
 const windowsOwnerReplay = mode === "owner" && process.platform === "win32";
@@ -366,6 +394,7 @@ try {
       items.filter((item) => item.type === "tool_call" && item.name === "shell").length,
       1,
     );
+    checkAutoSummary(items);
     console.log("PASS Cursor SDK cold replay across compiled daemon restart");
   }
 } catch (error) {
