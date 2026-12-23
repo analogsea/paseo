@@ -109,11 +109,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Release $version ($tag) from $sha; Android versionCode $version_code."
 
+  # Temporary until macOS runner capacity recovers. We accept the small risk
+  # that a build process could survive into signing on this shared Mac.
+  # Restore separate build, signing and smoke runners when the shortage ends.
   macos-build:
-    name: Build and sign macOS Nix closure
+    name: Build, sign and smoke-test macOS
+    environment: macos-release-signing
     needs: [resolve]
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 130
     permissions:
       contents: read
     outputs:
@@ -148,6 +152,8 @@ jobs:
         with:
           node-version: "26.13.1"
           package-manager-cache: false
+      - name: Record the clean Nix store before seeding or building
+        run: nix path-info --all > "$RUNNER_TEMP/pre-build-store"
       - name: Reuse the signed baseline decoder when its store path matches
         timeout-minutes: 7
         env:
@@ -174,66 +180,15 @@ jobs:
         run: |
           zstd_bin="$(nix build --no-link --print-out-paths .#desktop.updaterZstd)/bin"
           PATH="$zstd_bin:$PATH" node .github/scripts/release-mac-index.mjs "$RUNNER_TEMP/paseo-release-macos"
-      - name: Package signing inputs
-        env:
-          OUTPUT_PATH: ${{ steps.build.outputs.output_path }}
-        run: |
-          mkdir "$RUNNER_TEMP/sign-input"
-          ditto -c -k --keepParent --norsrc "$OUTPUT_PATH/Applications/Paseo.app" "$RUNNER_TEMP/sign-input/app.zip"
-          mv "$RUNNER_TEMP/paseo-release-macos/paseo-$VERSION-macos-arm64-nix-desktop.json" "$RUNNER_TEMP/sign-input/"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-sign-input
-          path: ${{ runner.temp }}/sign-input/
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-macos-cache
-          path: ${{ runner.temp }}/paseo-release-macos/
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-
-  macos-sign:
-    name: Sign the macOS app
-    needs: [resolve, macos-build]
-    runs-on: macos-26
-    environment: macos-release-signing
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.resolve.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.github/scripts/
-            /nix/paseo-macos-codesign.pem
-            /packages/desktop/build/entitlements.mac*.plist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos-sign-input
-          path: ${{ runner.temp }}/sign-input
-      - name: Prepare signing inputs
-        run: |
-          mkdir "$RUNNER_TEMP/paseo-release-macos"
-          ditto -x -k "$RUNNER_TEMP/sign-input/app.zip" "$RUNNER_TEMP/sign-input"
-          mv "$RUNNER_TEMP/sign-input/paseo-$VERSION-macos-arm64-nix-desktop.json" "$RUNNER_TEMP/paseo-release-macos/"
+      # Sign a copy with the workflow revision's policy, including on redispatch.
       - name: Sign and verify the distributable app
+        working-directory: release-tools
         timeout-minutes: 10
         env:
-          OUTPUT_PATH: ${{ needs.macos-build.outputs.output_path }}
+          OUTPUT_PATH: ${{ steps.build.outputs.output_path }}
           PASEO_MACOS_SIGNING_P12: ${{ secrets.PASEO_MACOS_SIGNING_P12 }}
           PASEO_MACOS_SIGNING_PASSWORD: ${{ secrets.PASEO_MACOS_SIGNING_PASSWORD }}
           PASEO_MACOS_CERT_SHA1: ${{ vars.PASEO_MACOS_CERT_SHA1 }}
-          INPUT_APP: ${{ runner.temp }}/sign-input/Paseo.app
         run: bash .github/scripts/release-sign-macos.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -243,54 +198,33 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  macos-smoke:
-    name: Install and launch macOS closure on a fresh runner
-    needs: [resolve, macos-build, macos-sign]
-    runs-on: macos-26
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      CI: "true"
-      LEFTHOOK: "0"
-    steps:
-      # Test with the signer's policy. SOURCE_SHA below still binds the
-      # downloaded closure to the resolved release source on a redispatch.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26.13.1"
-          package-manager-cache: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        with:
-          install_url: https://releases.nixos.org/nix/nix-2.36.0/install
-          install_sha256: 8388dfd4d3c3a0c2dc79f764d453eafcc244255f47c93c1958f4775af22f0353
-          extra_nix_config: |
-            experimental-features = nix-command flakes
+      # The build uses --no-link. Drop its paths before testing the downloaded
+      # artifact so the updater cannot silently reuse the local build.
+      - name: Collect unrooted build paths
+        timeout-minutes: 10
+        run: nix store gc
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-{macos,macos-cache}
-          merge-multiple: true
-          path: ${{ runner.temp }}/paseo-release-macos
+          name: release-macos
+          path: ${{ runner.temp }}/paseo-smoke-input
       - name: Install smoke harness dependencies
+        working-directory: release-tools
         run: node .github/scripts/release-mac-smoke-deps.mjs "$RUNNER_TEMP/paseo-smoke-deps"
       # Installs the previous release, then stages this one from its delta.
       # Takes about 2 min; a hang fails here instead of at the job limit.
       - name: Import with the release key alone, then check signature, CLI and launch
         timeout-minutes: 5
         env:
-          VERSION: ${{ needs.resolve.outputs.version }}
-          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
-          OUTPUT_PATH: ${{ needs.macos-build.outputs.output_path }}
+          CI: "true"
+          LEFTHOOK: "0"
+          OUTPUT_PATH: ${{ steps.build.outputs.output_path }}
           PUBLISH: ${{ needs.resolve.outputs.publish }}
           GH_TOKEN: ${{ github.token }}
           PASEO_DESKTOP_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/paseo-desktop-smoke
         # The smoke decodes with the installed baseline updater. Building the
         # candidate decoder here can shadow the signed paths being imported.
-        run: node .github/scripts/release-mac-smoke.mjs "$RUNNER_TEMP/paseo-release-macos"
+        working-directory: release-tools
+        run: node .github/scripts/release-mac-smoke.mjs "$RUNNER_TEMP/paseo-smoke-input"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -902,7 +836,6 @@ jobs:
       [
         resolve,
         macos-build,
-        macos-smoke,
         linux-build,
         linux-smoke,
         windows-build,
@@ -913,7 +846,7 @@ jobs:
     # Waits for android-delta but does not need it to succeed.
     if: >-
       !cancelled() && needs.resolve.result == 'success' && needs.macos-build.result == 'success' &&
-      needs.macos-smoke.result == 'success' && needs.linux-build.result == 'success' &&
+      needs.linux-build.result == 'success' &&
       needs.linux-smoke.result == 'success' && needs.windows-build.result == 'success' &&
       needs.android-build.result == 'success' && needs.android-sign.result == 'success'
     runs-on: ubuntu-26.04
@@ -937,7 +870,7 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-{macos,macos-cache,android,android-delta,linux-x64,linux-arm64,windows-x64}
+          pattern: release-{macos,android,android-delta,linux-x64,linux-arm64,windows-x64}
           path: ${{ runner.temp }}/release-assets
           merge-multiple: true
       - name: Pin the Android caches this run saved

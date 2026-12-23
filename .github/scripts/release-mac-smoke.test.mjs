@@ -6,6 +6,7 @@ import test from "node:test";
 import { macDeltaProfile } from "./release-mac-index.mjs";
 import { assertBaselineDecoderClosure } from "./release-mac-seed-decoder.mjs";
 import {
+  assertCleanImport,
   checkDeltaPlan,
   localReleaseFetch,
   smokeBaselineTag,
@@ -148,4 +149,10 @@ exec "/nix/store/${"n".repeat(32)}-nodejs-26.11.1/bin/node" "$@"
 `;
   assert.equal(wrapperZstdDir(wrapper), zstd);
   assert.throws(() => wrapperZstdDir("exec node"), /no zstd/);
+});
+
+test("a retained build dependency fails the import check even when the desktop was collected", () => {
+  const closure = [{ path: "system" }, { path: "decoder" }, { path: "desktop" }];
+  assertCleanImport(closure, ["system"], ["system"]);
+  assert.throws(() => assertCleanImport(closure, ["system"], ["system", "decoder"]), /decoder/);
 });
