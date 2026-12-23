@@ -313,6 +313,8 @@ function manualCompactEvents({
       properties: {
         info: {
           id: "msg_compact_summary",
+          summary: true,
+          parentID: "msg_compact_user",
           sessionID: sessionId,
           role: "assistant",
           providerID: "test-provider",
@@ -657,7 +659,7 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     rmSync(cwd, { recursive: true, force: true });
   });
 
-  test("manual compact hides the generated summary text", async () => {
+  test("manual compact attaches the summary without an assistant reply", async () => {
     const cwd = tmpCwd();
     const runtime = new TestOpenCodeHarness();
     const openCodeClient = new TestOpenCodeClient();
@@ -680,7 +682,11 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     expect(turn.allTimelineItems).toEqual([
       { type: "user_message", text: "/compact", messageId: "msg_compact_user" },
       { type: "compaction", status: "loading", trigger: "manual" },
-      { type: "compaction", status: "completed" },
+      {
+        type: "compaction",
+        status: "completed",
+        summary: "## Goal\n- Preserve context while continuing the task.",
+      },
     ]);
     expect(openCodeClient.calls.sessionSummarize).toEqual([
       expect.objectContaining({
@@ -4444,8 +4450,23 @@ describe("OpenCodeAgentClient env", () => {
 });
 
 describe("OpenCode persisted sessions", () => {
-  test("replay hides summaries produced by manual compact", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  async function replayCompaction(
+    data: NonNullable<TestOpenCodeClient["sessionMessagesResponse"]>["data"],
+  ) {
+    const { parent, openCode } = await createParentSession("ses_1");
+    openCode.sessionGetResponse = {
+      data: { id: "ses_1", directory: "/workspace/repo", title: null },
+    };
+    openCode.sessionMessagesResponse = { data };
+    try {
+      const history = await Array.fromAsync(parent.streamHistory());
+      return history.flatMap((event) => (event.type === "timeline" ? [event.item] : []));
+    } finally {
+      await parent.close();
+    }
+  }
+  test("replay hides summaries produced by manual compact", async () => {
+    const timeline = await replayCompaction([
       {
         info: {
           id: "msg_compact_user",
@@ -4511,7 +4532,6 @@ describe("OpenCode persisted sessions", () => {
         ],
       },
     ]);
-
     expect(timeline).toEqual([
       { type: "user_message", text: "/compact", messageId: "msg_compact_user" },
       { type: "compaction", status: "completed", trigger: "manual" },
@@ -4519,8 +4539,8 @@ describe("OpenCode persisted sessions", () => {
     ]);
   });
 
-  test("replay suppresses OpenCode compaction summary messages", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("replay attaches the OpenCode summary to its parent compaction", async () => {
+    const timeline = await replayCompaction([
       {
         info: {
           id: "msg_compaction_user",
@@ -4586,9 +4606,13 @@ describe("OpenCode persisted sessions", () => {
         ],
       },
     ]);
-
     expect(timeline).toEqual([
-      { type: "compaction", status: "completed", trigger: "auto" },
+      {
+        type: "compaction",
+        status: "completed",
+        trigger: "auto",
+        summary: "## Goal\n- Preserve context while continuing the task.",
+      },
       { type: "user_message", text: "/create-pr", messageId: "msg_user_after_compaction" },
     ]);
   });

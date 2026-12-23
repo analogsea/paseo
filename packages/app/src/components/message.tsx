@@ -8,6 +8,7 @@ import {
 import { ProviderImages } from "@/assistant-image/provider-image";
 import { AppearanceText } from "@/appearance/text";
 import { MessagePreview, MessageSender, useMessageSender } from "@/components/user-message";
+import { useUserMessageExpanded } from "@/components/user-message/expansion-context";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { useLiveElapsedMs } from "@/components/live-elapsed";
 import { useStableEvent } from "@/hooks/use-stable-event";
@@ -1696,12 +1697,22 @@ export const Notification = memo(function Notification({
 });
 
 interface CompactionMarkerProps {
+  itemId: string;
   status: "loading" | "completed";
   trigger?: "auto" | "manual";
   preTokens?: number;
+  summary?: string;
 }
 
 const compactionStylesheet = StyleSheet.create((theme) => ({
+  summary: {
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[3],
+    fontFamily: theme.fontFamily.ui,
+    fontSize: 14,
+    lineHeight: 21,
+    color: theme.colors.foreground,
+  },
   container: {
     flexDirection: "row",
     alignItems: "center",
@@ -1727,13 +1738,16 @@ const compactionStylesheet = StyleSheet.create((theme) => ({
 }));
 
 export const CompactionMarker = memo(function CompactionMarker({
+  itemId,
+  summary,
   status,
   trigger,
   preTokens,
 }: CompactionMarkerProps) {
   const label = getCompactionMarkerLabel({ status, trigger, preTokens });
 
-  return (
+  const inspectable = status === "completed" && !!summary?.trim();
+  const marker = (
     <View style={compactionStylesheet.container}>
       <View style={compactionStylesheet.line} />
       <View style={compactionStylesheet.label}>
@@ -1747,7 +1761,45 @@ export const CompactionMarker = memo(function CompactionMarker({
       <View style={compactionStylesheet.line} />
     </View>
   );
+  if (!inspectable || !summary) return marker;
+  return <CompactionDisclosure itemId={itemId} label={label} summary={summary} />;
 });
+
+function CompactionDisclosure({
+  itemId,
+  label,
+  summary,
+}: {
+  itemId: string;
+  label: string;
+  summary: string;
+}) {
+  const { expanded, toggle } = useUserMessageExpanded(itemId);
+  const hold = useDisclosureHold();
+  const onPress = useCallback(() => hold(toggle), [hold, toggle]);
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        aria-expanded={expanded}
+        onPress={onPress}
+        style={compactionStylesheet.container}
+      >
+        <View style={compactionStylesheet.line} />
+        <Scissors size={12} color="#a1a1aa" />
+        <Text style={compactionStylesheet.text}>{label}</Text>
+        {expanded ? <StyledChevronDownIcon size={14} /> : <StyledChevronRightIcon size={14} />}
+        <View style={compactionStylesheet.line} />
+      </Pressable>
+      {expanded ? (
+        <Text selectable style={compactionStylesheet.summary}>
+          {summary}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
 
 const StyledSwitchIcon = withUnistyles(ArrowRightLeft, (theme) => ({
   color: theme.colors.foregroundMuted,

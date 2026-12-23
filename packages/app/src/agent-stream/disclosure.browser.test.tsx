@@ -5,9 +5,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
-import { ExpandableBadge } from "@/components/message";
+import { CompactionMarker, ExpandableBadge } from "@/components/message";
 import { page, userEvent } from "vitest/browser";
 import { PlanCard } from "@/components/plan-card";
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { MessagePreview } from "@/components/user-message";
 import { createUserMessageExpansion } from "@/components/user-message/expansion";
 import { UserMessageExpansionContext } from "@/components/user-message/expansion-context";
@@ -24,6 +25,14 @@ let root: Root;
 let container: HTMLDivElement;
 // The plan body renders through the app's Markdown renderer, which reads through React Query.
 let queryClient: QueryClient;
+function planCard(outcome: "approved" | "pending") {
+  const scopes = createActionScopeStore();
+  return (
+    <ActionRegistryProvider scopes={scopes} actions={createActionRegistry({ scopes })}>
+      <PlanCard title="Plan" text="Step one" outcome={outcome} />
+    </ActionRegistryProvider>
+  );
+}
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -78,6 +87,33 @@ const view = () => within(container);
 const preLine = { whiteSpace: "pre-line" } as const;
 
 describe("timeline disclosures hold their row", () => {
+  it.each([390, 1024])("opens only retained text and holds its row at %i px", async (width) => {
+    await page.viewport(width, 640);
+    const expansion = createUserMessageExpansion();
+    const summary = "## Goal\nCheck the red build.\n\n" + "a".repeat(200);
+    const render = (key: string) =>
+      mountRow(
+        "compact",
+        () => container.textContent!.includes(summary),
+        <UserMessageExpansionContext.Provider value={expansion}>
+          <CompactionMarker key={key} itemId="compact" status="completed" summary={summary} />
+          <CompactionMarker itemId="empty" status="completed" summary=" " />
+          <CompactionMarker itemId="pending" status="loading" summary="unfinished" />
+        </UserMessageExpansionContext.Provider>,
+      );
+    const holds = render("first");
+    expect(container.textContent).not.toContain(summary);
+    const button = view().getByRole("button", { expanded: false });
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(container.textContent).toContain(summary);
+    expect(container.textContent).not.toContain("unfinished");
+    expect(container.scrollWidth).toBeLessThanOrEqual(width);
+    expect(holds).toEqual([{ rowId: "compact", triggerEdge: "top", appliedBefore: false }]);
+    render("again");
+    act(() => view().getByRole("button", { expanded: true }).click());
+    expect(container.textContent).not.toContain(summary);
+  });
   it("routes user message show more and show less through the row's hold", () => {
     const longText = Array.from({ length: 60 }, (_, line) => `Line ${line + 1}`).join("\n");
     const expansion = createUserMessageExpansion();
@@ -107,11 +143,7 @@ describe("timeline disclosures hold their row", () => {
   it("routes plan card collapse and expand through the row's hold", () => {
     const header = () => view().getByRole("button", { name: "Approved plan" });
     const isExpanded = () => header().getAttribute("aria-expanded") === "true";
-    const holds = mountRow(
-      "plan-1",
-      isExpanded,
-      <PlanCard title="Plan" text="Step one" outcome="approved" />,
-    );
+    const holds = mountRow("plan-1", isExpanded, planCard("approved"));
 
     act(() => header().click());
     expect(isExpanded()).toBe(false);
@@ -128,9 +160,7 @@ describe("timeline disclosures hold their row", () => {
   it("toggles a plan card outside a timeline row, as the pending permission card renders", () => {
     act(() =>
       root.render(
-        <QueryClientProvider client={queryClient}>
-          <PlanCard title="Plan" text="Step one" outcome="pending" />
-        </QueryClientProvider>,
+        <QueryClientProvider client={queryClient}>{planCard("pending")}</QueryClientProvider>,
       ),
     );
     const header = () => view().getByRole("button", { name: "Plan" });

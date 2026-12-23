@@ -174,11 +174,23 @@ class PiCliRuntimeSession implements PiRuntimeSession {
     await this.requestStopWork({ type: "clear_queue" }, canRetire);
   }
 
-  async compact(customInstructions?: string): Promise<void> {
-    await this.waitForCompletion({
-      type: "compact",
-      ...(customInstructions ? { customInstructions } : {}),
-    });
+  async compact(customInstructions?: string): Promise<string | void> {
+    // The response is durable. Child exit and session close reject pending requests.
+    const data = await this.request(
+      {
+        type: "compact",
+        ...(customInstructions ? { customInstructions } : {}),
+      },
+      JSONL_RPC_NO_TIMEOUT,
+    );
+    if (
+      data &&
+      typeof data === "object" &&
+      "summary" in data &&
+      typeof data.summary === "string" &&
+      data.summary.trim()
+    )
+      return data.summary;
   }
 
   async setAutoCompaction(enabled: boolean): Promise<void> {
@@ -291,13 +303,6 @@ class PiCliRuntimeSession implements PiRuntimeSession {
 
   private requestStopWork(command: PiRpcCommand, canRetire?: () => boolean): Promise<void> {
     return this.options.process.requestStopWork(command, { canRetire });
-  }
-
-  private async waitForCompletion(command: PiRpcCommand): Promise<void> {
-    // Pi only replies after its compaction work is durable. Its child process and
-    // session close paths already reject pending RPCs, so no elapsed-time failure
-    // is useful here.
-    await this.options.process.request(command, JSONL_RPC_NO_TIMEOUT);
   }
 
   private emit(event: PiRuntimeEvent): void {

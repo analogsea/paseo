@@ -585,6 +585,9 @@ function mapCompactionEntry(entry: OmpSessionEntry): AgentTimelineItem {
   return {
     type: "compaction",
     status: "completed",
+    ...(typeof entry.summary === "string" && entry.summary.trim()
+      ? { summary: entry.summary }
+      : {}),
     ...(typeof entry.tokensBefore === "number" ? { preTokens: entry.tokensBefore } : {}),
   };
 }

@@ -360,8 +360,15 @@ test("replays both sides of compaction with native IDs and isolates rewound bran
     readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
   const history = decode(records);
   expect(history.userEntries.map((entry) => entry.id)).toEqual(["u1", "u2"]);
-  expect(history.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
-  expect(await collectHistory(history.messages, history.userEntries)).toHaveLength(3);
+  expect(history.messages.map((message) => message.role)).toEqual([
+    "user",
+    "assistant",
+    "compactionSummary",
+    "user",
+  ]);
+  const replay = await collectHistory(history.messages, history.userEntries);
+  expect(replay).toHaveLength(4);
+  expect(replay[2].item).toEqual({ type: "compaction", status: "completed", summary: "summary" });
   const rewound = [
     ...records,
     { type: "custom", id: "r1", parentId: null, customType: "paseo_rewind" },
@@ -563,11 +570,16 @@ test("keeps reasoning, image content and tool results across structural entries"
     { type: "compaction", id: "compact", parentId: "3", summary: "summary" },
   ];
   const history = readPiTranscript(records.map((record) => JSON.stringify(record)).join("\n"));
-  expect(history.messages).toEqual(messages);
+  expect(history.messages).toEqual([
+    ...messages,
+    { role: "compactionSummary", summary: "summary" },
+  ]);
   expect(history.userEntries).toEqual([{ id: "0", text: "inspect" }]);
-  expect(await collectHistory(history.messages, history.userEntries)).toEqual(
-    await collectHistory(messages, [{ id: "0", text: "inspect" }]),
-  );
+  expect(
+    (await collectHistory(history.messages, history.userEntries)).filter(
+      (event) => event.type !== "timeline" || event.item.type !== "compaction",
+    ),
+  ).toEqual(await collectHistory(messages, [{ id: "0", text: "inspect" }]));
 });
 
 test("traverses native system and summary messages without displaying private context", () => {

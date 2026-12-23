@@ -90,6 +90,13 @@ export class PiHistoryMapper {
 
     for (const message of messages) {
       switch (message.role) {
+        case "compactionSummary":
+          events.push({
+            type: "timeline",
+            provider: this.provider,
+            item: { type: "compaction", status: "completed", summary: message.summary },
+          });
+          break;
         case "user":
           events.push(...this.mapUserMessage(message));
           break;

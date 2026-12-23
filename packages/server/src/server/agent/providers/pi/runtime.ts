@@ -55,7 +55,7 @@ export interface PiRuntimeSession {
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
   ): Promise<void>;
   clearQueue(canRetire?: () => boolean): Promise<void>;
-  compact(customInstructions?: string): Promise<void>;
+  compact(customInstructions?: string): Promise<string | void>;
   setAutoCompaction(enabled: boolean): Promise<void>;
   abort(canRetire?: () => boolean): Promise<void>;
   getState(): Promise<PiSessionState>;

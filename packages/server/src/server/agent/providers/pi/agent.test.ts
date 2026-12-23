@@ -3974,6 +3974,32 @@ describe("PiRpcAgentClient", () => {
     ]);
   });
 
+  test.each([true, false])(
+    "uses the manual RPC summary once with end event %s",
+    async (withEnd) => {
+      const { pi, session } = await createSession();
+      const fake = pi.latestSession();
+      Object.assign(fake, {
+        compact: async () => {
+          if (withEnd) {
+            fake.emit({ type: "compaction_start", reason: "manual" });
+            fake.emit({
+              type: "compaction_end",
+              reason: "manual",
+              result: { summary: "from event" },
+            });
+          }
+          return "saved summary";
+        },
+      });
+      const events: AgentStreamEvent[] = [];
+      await session.tryHandleOutOfBand?.("/compact")?.run({ emit: (event) => events.push(event) });
+      expect(events).toMatchObject([
+        { item: { type: "compaction", status: "loading" } },
+        { item: { type: "compaction", status: "completed", summary: "saved summary" } },
+      ]);
+    },
+  );
   test("executes Pi compact through RPC instead of prompt text", async () => {
     const { pi, session } = await createSession();
     const fakeSession = pi.latestSession();

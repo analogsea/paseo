@@ -557,6 +557,7 @@ function todoTimeline(
 function compactionTimeline(
   status: "loading" | "completed",
   trigger?: "auto" | "manual",
+  summary?: string,
 ): AgentStreamEventPayload {
   return {
     type: "timeline",
@@ -564,6 +565,7 @@ function compactionTimeline(
     item: {
       type: "compaction",
       status,
+      ...(summary ? { summary } : {}),
       ...(trigger ? { trigger } : {}),
     },
   };
@@ -1650,7 +1652,7 @@ describe("stream reducer canonical tool calls", () => {
         timestamp: new Date("2025-01-01T10:50:00Z"),
       },
       {
-        event: compactionTimeline("completed"),
+        event: compactionTimeline("completed", undefined, "Keep cobalt."),
         timestamp: new Date("2025-01-01T10:50:01Z"),
       },
       {
@@ -1666,6 +1668,7 @@ describe("stream reducer canonical tool calls", () => {
     assert.strictEqual(compactions.length, 1);
     assert.strictEqual(compactions[0].status, "completed");
     assert.strictEqual(compactions[0].trigger, "auto");
+    assert.strictEqual(compactions[0].summary, "Keep cobalt.");
     assert.strictEqual(
       state.some((item) => item.kind === "compaction" && item.status === "loading"),
       false,

@@ -10,6 +10,25 @@ import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.
 
 isolatePaseoHome();
 
+test("carries a completed summary once and keeps running content hidden", async () => {
+  const timeline = new V2Timeline();
+  const completed = {
+    type: "compaction",
+    status: "completed",
+    id: "compact",
+    time: { created: 2 },
+    reason: "auto",
+    summary: "Keep cobalt",
+  } as const;
+  expect(
+    await collectTimelineSnapshot(timeline, [{ ...completed, status: "running" }]),
+  ).toMatchObject([{ item: { type: "compaction", status: "loading" } }]);
+  expect(await collectTimelineSnapshot(timeline, [completed])).toMatchObject([
+    { item: { type: "compaction", status: "completed", summary: "Keep cobalt" } },
+  ]);
+  expect(await collectTimelineSnapshot(timeline, [completed])).toEqual([]);
+});
+
 function assistant(content: SessionMessageAssistant["content"]): SessionMessageAssistant {
   return {
     id: "answer",

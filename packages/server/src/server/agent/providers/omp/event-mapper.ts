@@ -231,7 +231,10 @@ function mapAutoCompactionEndEvent(event: unknown): OmpRuntimeEventMapping {
   if (!parsed.success) {
     return { handled: true, item: null, logReason: "malformed_omp_auto_compaction_end" };
   }
-  const preTokens = readCompactionPreTokens(parsed.data.result);
+  const { aborted, errorMessage, skipped, result } = parsed.data;
+  const summary =
+    !aborted && !errorMessage && !skipped && isRecord(result) ? result.summary : undefined;
+  const preTokens = readCompactionPreTokens(result);
   // Wire compaction items only support loading/completed, so every end event clears loading.
   return {
     handled: true,
@@ -239,6 +242,7 @@ function mapAutoCompactionEndEvent(event: unknown): OmpRuntimeEventMapping {
       type: "compaction",
       status: "completed",
       trigger: "auto",
+      ...(typeof summary === "string" && summary.trim() ? { summary } : {}),
       ...(preTokens !== undefined ? { preTokens } : {}),
     },
   };

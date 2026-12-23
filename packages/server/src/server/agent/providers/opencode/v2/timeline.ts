@@ -381,7 +381,14 @@ export class V2Timeline {
     const status = message.status === "running" ? "loading" : "completed";
     if (this.content.get(message.id) === status) return;
     this.content.set(message.id, status);
-    push({ type: "compaction", status });
+    push({
+      type: "compaction",
+      status,
+      trigger: message.reason,
+      ...(message.status === "completed" && message.summary.trim()
+        ? { summary: message.summary }
+        : {}),
+    });
   }
 }
 

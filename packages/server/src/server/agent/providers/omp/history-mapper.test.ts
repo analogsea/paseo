@@ -1086,7 +1086,7 @@ describe("OMP history mapper", () => {
     }
     expect(events.map((event) => event.item)).toEqual([
       { type: "assistant_message", text: "Before.", messageId: "resp-1" },
-      { type: "compaction", status: "completed", preTokens: 77611 },
+      { type: "compaction", status: "completed", preTokens: 77611, summary: "## Goal\nSummary" },
       { type: "assistant_message", text: "After.", messageId: "resp-2" },
     ]);
     expect(events[1]).toMatchObject({ type: "timeline", timestamp: "2026-10-05T04:31:19.537Z" });

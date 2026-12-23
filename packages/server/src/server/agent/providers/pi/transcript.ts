@@ -89,6 +89,10 @@ export function readPiTranscript(contents: string): PiTranscript {
   const branch = legacy ? records : activeBranch(records);
   const result: PiTranscript = { messages: [], userEntries: [] };
   for (const entry of branch) {
+    if (entry.type === "compaction" && typeof entry.summary === "string" && entry.summary.trim()) {
+      result.messages.push({ role: "compactionSummary", summary: entry.summary });
+      continue;
+    }
     if (entry.type !== "message" && entry.type !== "custom_message") continue;
     const parsed = message.parse(
       entry.type === "custom_message" ? { ...entry, role: "custom" } : entry.message,

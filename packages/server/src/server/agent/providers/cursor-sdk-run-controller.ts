@@ -708,7 +708,12 @@ export class CursorRunController {
       if (!result.result?.trim()) throw new Error("Cursor returned an empty conversation summary.");
       turn.record.manualSummary = true;
       turn.record.summarized = true;
-      await emitItem({ type: "compaction", status: "completed", trigger: "manual" });
+      await emitItem({
+        type: "compaction",
+        status: "completed",
+        trigger: "manual",
+        summary: result.result,
+      });
     }
   }
 

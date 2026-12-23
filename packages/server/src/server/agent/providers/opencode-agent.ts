@@ -1253,33 +1253,51 @@ async function readOpenCodeSessionMessagesFromSdk(
   return filterOpenCodeRevertedMessages(response.data, session.revert);
 }
 
-function buildOpenCodeSessionTimeline(
+function createOpenCodeReplay(
   messages: ReadonlyArray<OpenCodeSessionMessage>,
-): AgentTimelineItem[] {
-  const timeline: AgentTimelineItem[] = [];
-  let hideNextAssistantAfterCompaction = false;
-
-  for (const message of messages) {
-    const compactionPart = findOpenCodeCompactionPart(message);
-    if (message.info.role === "assistant" && hideNextAssistantAfterCompaction) {
-      hideNextAssistantAfterCompaction = false;
+  mcpServerNames: readonly string[],
+) {
+  const summaries = new Map<string, string>();
+  for (const { info, parts } of messages) {
+    if (
+      info.role !== "assistant" ||
+      !isOpenCodeCompactionSummaryMessage(info) ||
+      info.error ||
+      info.time.completed === undefined
+    )
       continue;
-    }
-    if (message.info.role === "user" && !compactionPart) {
-      hideNextAssistantAfterCompaction = false;
-    }
-
-    timeline.push(...buildOpenCodeReplayTimelineEvents(message).map((event) => event.item));
-
-    if (message.info.role === "user" && compactionPart) {
-      timeline.push(
-        createCompactionTimelineItem("completed", compactionPart.auto ? "auto" : "manual"),
-      );
-      hideNextAssistantAfterCompaction = true;
-    }
+    const summary = parts
+      .flatMap((part) =>
+        part.type === "text" && !part.ignored && !part.synthetic ? [part.text] : [],
+      )
+      .join("\n");
+    if (summary.trim()) summaries.set(info.parentID, summary);
   }
-
-  return timeline;
+  let previousCompaction: string | undefined;
+  return (message: OpenCodeSessionMessage) => {
+    const { info } = message;
+    const parent = previousCompaction;
+    previousCompaction = undefined;
+    // Older manual summaries omit the summary flag and parent ID.
+    if (parent && info.role === "assistant" && !info.parentID) return [];
+    const events = buildOpenCodeReplayTimelineEvents(message, mcpServerNames);
+    const part = findOpenCodeCompactionPart(message);
+    if (info.role === "user" && part) {
+      previousCompaction = info.id;
+      events.push(
+        buildOpenCodeReplayTimelineEvent({
+          item: createCompactionTimelineItem(
+            "completed",
+            part.auto ? "auto" : "manual",
+            summaries.get(info.id),
+          ),
+          message: info,
+          part,
+        }),
+      );
+    }
+    return events;
+  };
 }
 
 function filterOpenCodeRevertedMessages(
@@ -1394,7 +1412,6 @@ function buildOpenCodeReplayTimelineEvents(
 
 export const __openCodeInternals = {
   buildOpenCodePromptParts,
-  buildOpenCodeSessionTimeline,
   buildOpenCodeModelContextWindowLookup,
   buildOpenCodeModelDefinition,
   buildOpenCodeModelLookupKey,
@@ -2031,6 +2048,9 @@ export interface OpenCodeEventTranslationState {
   materializedParts: Map<string, { messageId: string; emittedText: string; closed: boolean }>;
   emittedStructuredMessageIds: Set<string>;
   compactionSummaryMessageIds: Set<string>;
+  // Only explicitly marked, parent-linked summaries may reach the card.
+  // /compact also suppresses unrelated assistant messages until idle.
+  compaction?: { parent?: string; message?: string; parts: Map<string, string> };
   emittedCompactionPartIds: Set<string>;
   hydratedMessageFingerprints?: Map<string, string>;
   hydratedPartFingerprints?: Map<string, string>;
@@ -2238,13 +2258,60 @@ function normalizeOpenCodeTodoStatus(status?: string | null) {
   return "pending" as const;
 }
 
+function trackCompactionMessage(
+  state: OpenCodeEventTranslationState,
+  info: Extract<OpenCodeMessage, { role: "assistant" }>,
+) {
+  const pending = state.compaction;
+  if (pending?.parent && info.parentID === pending.parent) {
+    if (pending.message !== info.id || info.error) pending.parts.clear();
+    pending.message = info.error ? undefined : info.id;
+  }
+}
+
+function trackCompactionPart(state: OpenCodeEventTranslationState, part: OpenCodePart) {
+  if (
+    state.compaction?.message === part.messageID &&
+    part.type === "text" &&
+    !part.ignored &&
+    !part.synthetic
+  )
+    state.compaction.parts.set(part.id, part.text);
+}
+
+function trackCompactionDelta(
+  state: OpenCodeEventTranslationState,
+  {
+    messageID,
+    partID,
+    field,
+    delta,
+  }: Extract<OpenCodeEvent, { type: "message.part.delta" }>["properties"],
+) {
+  if (
+    state.compaction?.message === messageID &&
+    partID &&
+    field === "text" &&
+    state.compaction.parts.has(partID)
+  )
+    state.compaction.parts.set(partID, state.compaction.parts.get(partID) + delta);
+}
+
+function clearCompaction(state: OpenCodeEventTranslationState) {
+  if (!state.compaction) return;
+  state.compaction.parent = undefined;
+  state.compaction.message = undefined;
+  state.compaction.parts.clear();
+}
 function createCompactionTimelineItem(
   status: Extract<AgentTimelineItem, { type: "compaction" }>["status"],
   trigger?: Extract<AgentTimelineItem, { type: "compaction" }>["trigger"],
+  summary?: string,
 ): Extract<AgentTimelineItem, { type: "compaction" }> {
   return {
     type: "compaction",
     status,
+    ...(summary?.trim() ? { summary } : {}),
     ...(trigger ? { trigger } : {}),
   };
 }
@@ -2404,8 +2471,13 @@ export function translateOpenCodeEvent(
         events.push({
           type: "timeline",
           provider: "opencode",
-          item: createCompactionTimelineItem("completed"),
+          item: createCompactionTimelineItem(
+            "completed",
+            undefined,
+            state.compaction && [...state.compaction.parts.values()].join("\n"),
+          ),
         });
+        clearCompaction(state);
       }
       break;
     case "session.idle":
@@ -2428,6 +2500,7 @@ export function translateOpenCodeEvent(
 function resetOpenCodeTurnTrackingState(state: OpenCodeEventTranslationState): void {
   state.partTypes.clear();
   state.compactionSummaryMessageIds.clear();
+  clearCompaction(state);
   state.emittedCompactionPartIds.clear();
   if (state.suppressAssistantMessagesUntilIdle) {
     state.suppressAssistantMessagesUntilIdle.active = false;
@@ -2794,11 +2867,12 @@ function appendOpenCodeMessageUpdated(
   if (info.role !== "assistant") {
     return;
   }
-  if (state.suppressAssistantMessagesUntilIdle?.active) {
+  if (isOpenCodeCompactionSummaryMessage(info)) {
+    trackCompactionMessage(state, info);
     state.compactionSummaryMessageIds.add(info.id);
     return;
   }
-  if (isOpenCodeCompactionSummaryMessage(info)) {
+  if (state.suppressAssistantMessagesUntilIdle?.active) {
     state.compactionSummaryMessageIds.add(info.id);
     return;
   }
@@ -2873,6 +2947,7 @@ function appendOpenCodeMessagePartUpdated(
   state.partTypes.set(part.id, part.type);
 
   if (state.compactionSummaryMessageIds.has(part.messageID)) {
+    trackCompactionPart(state, part);
     return;
   }
 
@@ -2901,6 +2976,8 @@ function appendOpenCodeMessagePartUpdated(
       return;
     }
     state.emittedCompactionPartIds.add(part.id);
+    clearCompaction(state);
+    if (state.compaction) state.compaction.parent = part.messageID;
     events.push({
       type: "timeline",
       provider: "opencode",
@@ -3063,6 +3140,7 @@ function appendOpenCodeMessagePartDelta(
   const isReasoning = knownPartType === "reasoning" || field === "reasoning";
 
   if (messageID && state.compactionSummaryMessageIds.has(messageID)) {
+    trackCompactionDelta(state, event.properties);
     return;
   }
 
@@ -3491,6 +3569,7 @@ class OpenCodeAgentSession implements AgentSession {
   private activeDispatchMessageId: string | null = null;
   private emittedStructuredMessageIds = new Set<string>();
   private compactionSummaryMessageIds = new Set<string>();
+  private readonly compaction = { parts: new Map<string, string>() };
   private emittedCompactionPartIds = new Set<string>();
   private suppressAssistantMessagesUntilIdle = { active: false };
   private partTypes = new Map<string, string>();
@@ -4389,16 +4468,14 @@ class OpenCodeAgentSession implements AgentSession {
       return messages;
     }
     const translationState = this.getChildTranslationState(child.id);
+    const replay = createOpenCodeReplay(messages, this.mcpServerNames());
     let latestReplayedMessage: OpenCodeSessionMessage | null = null;
     for (const message of messages) {
       if (message.info.role === "assistant" && message.info.time?.completed === undefined) {
         continue;
       }
       latestReplayedMessage = message;
-      for (const timelineEvent of buildOpenCodeReplayTimelineEvents(
-        message,
-        this.mcpServerNames(),
-      )) {
+      for (const timelineEvent of replay(message)) {
         const event: AgentStreamEvent = {
           type: "provider_subagent",
           provider: "opencode",
@@ -5028,11 +5105,8 @@ class OpenCodeAgentSession implements AgentSession {
     }
 
     const messages = filterOpenCodeRevertedMessages(response.data, sessionResponse.data.revert);
-    for (const message of messages) {
-      for (const event of buildOpenCodeReplayTimelineEvents(message, this.mcpServerNames())) {
-        yield event;
-      }
-    }
+    const replay = createOpenCodeReplay(messages, this.mcpServerNames());
+    for (const message of messages) yield* replay(message);
   }
 
   async getAvailableModes(): Promise<AgentMode[]> {
@@ -5387,6 +5461,7 @@ class OpenCodeAgentSession implements AgentSession {
       materializedParts: this.materializedParts,
       emittedStructuredMessageIds: this.emittedStructuredMessageIds,
       compactionSummaryMessageIds: this.compactionSummaryMessageIds,
+      compaction: this.compaction,
       emittedCompactionPartIds: this.emittedCompactionPartIds,
       suppressAssistantMessagesUntilIdle: this.suppressAssistantMessagesUntilIdle,
       partTypes: this.partTypes,
@@ -5425,6 +5500,7 @@ class OpenCodeAgentSession implements AgentSession {
       materializedParts: new Map(),
       emittedStructuredMessageIds: new Set(),
       compactionSummaryMessageIds: new Set(),
+      compaction: { parts: new Map() },
       emittedCompactionPartIds: new Set(),
       hydratedMessageFingerprints: new Map(),
       hydratedPartFingerprints: new Map(),

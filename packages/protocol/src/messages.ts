@@ -806,6 +806,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     type: z.literal("compaction"),
     status: z.enum(["loading", "completed"]),
     trigger: z.enum(["auto", "manual"]).optional(),
+    summary: z.string().optional(),
     preTokens: z.number().optional(),
   }),
   z.object({
