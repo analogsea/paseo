@@ -325,6 +325,12 @@ async function expectRejectedPromptBeforeError(page: Page, prompt: string, error
   await expect(messages.nth(1)).toContainText(`[System Error] ${errorMessage}`);
 }
 
+async function startWithSteerEnabled(page: Page): Promise<void> {
+  await page.addInitScript(() =>
+    localStorage.setItem("@paseo:app-settings", JSON.stringify({ sendBehavior: "steer" })),
+  );
+}
+
 async function configureSteerInSettings(page: Page): Promise<void> {
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
   await page.keyboard.press(`${modifier}+Comma`);
@@ -1289,7 +1295,7 @@ test.describe("Agent message submission", () => {
     }
   });
 
-  test("keeps an optimistic Steer prompt inside the active turn before acknowledgement", async ({
+  test("shows a pending Steer only in the tray until the active turn accepts it", async ({
     page,
   }, testInfo) => {
     test.setTimeout(120_000);
@@ -1304,14 +1310,74 @@ test.describe("Agent message submission", () => {
       await page.goBack();
       await expectComposerVisible(page);
       await expectAgentReadyToInterrupt(page);
+      gate.holdNextClientRequest("send_agent_message_request");
       gate.holdNextServerMessage("send_agent_message_response");
-      await submitMessage(page, "hello");
+      await fillComposerDraft(page, "hello");
+      await page.getByRole("button", { name: "Send and steer", exact: true }).click();
+      await gate.waitForHeldClientRequest();
+      const tray = page.getByRole("list", { name: "Queued messages" });
+      const bubble = page.getByTestId("user-message").filter({ hasText: "hello" });
+      await expect(tray.getByText("hello", { exact: true })).toBeVisible();
+      await expect(tray.getByRole("progressbar")).toBeVisible();
+      await expect(tray.getByRole("button")).toHaveCount(0);
+      await expect(bubble).toHaveCount(0);
+      await testInfo.attach("pending-steer", {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      gate.releaseHeldClientRequest();
       await gate.waitForHeldServerMessage("send_agent_message_response");
+      await expect(bubble).toHaveCount(1);
+      await expect(tray).toHaveCount(0);
       await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
       await expect(page.getByText(/^Worked for/)).toHaveCount(0);
       await expectAgentReadyToInterrupt(page);
       gate.releaseHeldServerMessage("send_agent_message_response");
       await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("keeps a pending Steer in place when the provider declines it", async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await startWithSteerEnabled(page);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await startRunningMockAgent(page, {
+      prefix: `steer-declined-${testInfo.workerIndex}-`,
+      model: "one-minute-stream",
+      prompt: "Keep this turn active while queuing the follow-up.",
+      featureValues: { mockDeclineSteering: true },
+    });
+    try {
+      const text = "Check the failing test first.";
+      const row = page.getByRole("listitem").filter({ hasText: text });
+      const bubble = page.getByTestId("user-message").filter({ hasText: text });
+      gate.holdNextClientRequest("send_agent_message_request");
+      await fillComposerDraft(page, text);
+      await page.getByRole("button", { name: "Send and steer", exact: true }).click();
+      await gate.waitForHeldClientRequest();
+      await expect(row.getByRole("progressbar")).toBeVisible();
+      await expect(bubble).toHaveCount(0);
+      await testInfo.attach("pending-phone", {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      const original = await row.elementHandle();
+      const pendingBounds = await row.boundingBox();
+      gate.releaseHeldClientRequest();
+      await expect(row.getByRole("button", { name: "Edit queued message" })).toBeEnabled();
+      await expect(row).toHaveCount(1);
+      expect(await original.evaluate((node) => node.isConnected)).toBe(true);
+      expect(await row.boundingBox()).toEqual(pendingBounds);
+      await expect(bubble).toHaveCount(0);
+      await testInfo.attach("queued-phone", {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
     } finally {
       gate.restore();
       await agent.cleanup();
@@ -1352,6 +1418,7 @@ test.describe("Agent message submission", () => {
 
   test("queues a draft by holding Send while a tap still steers", async ({ page }, testInfo) => {
     test.setTimeout(120_000);
+    await startWithSteerEnabled(page);
     const gate = await gateNextAgentMessage(page);
     const agent = await startRunningMockAgent(page, {
       prefix: `hold-send-queue-${testInfo.workerIndex}-`,

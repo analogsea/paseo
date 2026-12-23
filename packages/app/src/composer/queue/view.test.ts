@@ -1,6 +1,16 @@
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
+import {
+  beginMessageSubmission,
+  acceptMessageSubmission,
+  observeMessageSubmissionCanonical,
+  rejectMessageSubmission,
+  getActiveMessageSubmissions,
+  visibleTranscript,
+  type MessageSubmissionRecord,
+} from "@/composer/submission/model";
+import { createUserMessage } from "@/types/stream";
 import { presentQueue } from "./view";
 
 function item(id: string, patch: Partial<PaseoAgentQueueItem> = {}): PaseoAgentQueueItem {
@@ -18,7 +28,12 @@ function item(id: string, patch: Partial<PaseoAgentQueueItem> = {}): PaseoAgentQ
 
 function present(
   items: PaseoAgentQueueItem[],
-  options: { held?: boolean; busy?: string[]; titles?: Record<string, string> } = {},
+  options: {
+    submissions?: readonly MessageSubmissionRecord[];
+    held?: boolean;
+    busy?: string[];
+    titles?: Record<string, string>;
+  } = {},
 ) {
   return presentQueue(
     {
@@ -28,6 +43,7 @@ function present(
       busy: new Set(options.busy),
     },
     {
+      submissions: options.submissions,
       t: i18n.t,
       agentTitle: (agentId) => options.titles?.[agentId] ?? null,
       providerLabel: (provider) => provider.toUpperCase(),
@@ -36,6 +52,53 @@ function present(
 }
 
 describe("presentQueue", () => {
+  it("hands a pending steer to the matching queue row without flashing a bubble or duplicating the row", () => {
+    const message = createUserMessage({
+      clientMessageId: "a",
+      text: "hello",
+      timestamp: new Date(),
+    });
+    const submissions = beginMessageSubmission([], {
+      clientMessageId: "a",
+      pendingSteer: { text: "hello", attachmentCount: 1 },
+    });
+    expect(visibleTranscript([message], getActiveMessageSubmissions(submissions))).toEqual([]);
+    expect(present([], { submissions }).rows).toEqual([
+      expect.objectContaining({
+        id: "a",
+        preview: "hello",
+        sending: true,
+        disabled: true,
+        attachmentLabel: "1 attachment",
+      }),
+    ]);
+    const queued = [item("a", { text: "hello" })];
+    expect(present(queued, { submissions })).toEqual(present(queued));
+    const settled = rejectMessageSubmission(submissions, "a").submissions;
+    expect(present(queued, { submissions: settled })).toEqual(present(queued));
+    expect(present([], { submissions: settled }).rows).toEqual([]);
+  });
+
+  it("reveals only the accepted steer on either acknowledgement and leaves idle sends visible", () => {
+    const messages = ["idle", "a", "b"].map((clientMessageId) =>
+      createUserMessage({ clientMessageId, text: "same", timestamp: new Date() }),
+    );
+    const pendingSteer = { text: "same", attachmentCount: 0 };
+    const both = beginMessageSubmission(
+      beginMessageSubmission([], { clientMessageId: "a", pendingSteer }),
+      { clientMessageId: "b", pendingSteer },
+    );
+    const accepted = acceptMessageSubmission(both, "b");
+    expect(visibleTranscript(messages, getActiveMessageSubmissions(accepted))).toEqual([
+      messages[0],
+      messages[2],
+    ]);
+    expect(present([], { submissions: accepted }).rows.map((row) => row.id)).toEqual(["a"]);
+    const echoed = observeMessageSubmissionCanonical(accepted, ["a"]);
+    expect(visibleTranscript(messages, getActiveMessageSubmissions(echoed))).toEqual(messages);
+    expect(present([], { submissions: echoed }).rows).toEqual([]);
+  });
+
   it("lists a user message with its attachments and lets it be edited", () => {
     const queue = present([
       item("a", {

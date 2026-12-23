@@ -1,8 +1,10 @@
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import type { TFunction } from "i18next";
 import type { AgentQueueSnapshot } from "@/agent-queue";
+import type { MessageSubmissionRecord } from "@/composer/submission/model";
 
 export interface QueueRowView {
+  sending?: boolean;
   id: string;
   icon: "agent" | "change_request" | null;
   /** Who or what queued the message. Null for the user's own messages. */
@@ -22,6 +24,7 @@ export interface QueueView {
 }
 
 interface PresentQueueContext {
+  submissions?: readonly MessageSubmissionRecord[];
   t: TFunction;
   /** The current title of an agent this app knows about. */
   agentTitle: (agentId: string, serverId?: string) => string | null;
@@ -41,21 +44,44 @@ export function presentQueue(queue: AgentQueueSnapshot, context: PresentQueueCon
         return true;
       })
     : queue.items;
+  const rows: QueueRowView[] = visibleItems.map((item) => ({
+    id: item.id,
+    ...presentSender(item, context),
+    attachmentLabel: item.attachments?.length
+      ? context.t("composer.queue.attachmentCount", { count: item.attachments.length })
+      : null,
+    switchLabel: item.providerSwitch
+      ? context.t("composer.queue.switchesTo", {
+          provider: context.providerLabel(item.providerSwitch.provider),
+        })
+      : null,
+    canEdit: item.sender.kind === "user",
+    disabled: item.state === "dispatching" || queue.busy.has(item.id),
+  }));
+  // The daemon flushes the queue before replying. Give that row ownership as soon as it arrives.
+  for (const { clientMessageId, pendingSteer, providerAcknowledged } of context.submissions ?? []) {
+    if (
+      !pendingSteer ||
+      providerAcknowledged ||
+      queue.items.some((item) => item.id === clientMessageId)
+    )
+      continue;
+    rows.push({
+      id: clientMessageId,
+      preview: pendingSteer.text,
+      icon: null,
+      label: null,
+      switchLabel: null,
+      attachmentLabel: pendingSteer.attachmentCount
+        ? context.t("composer.queue.attachmentCount", { count: pendingSteer.attachmentCount })
+        : null,
+      canEdit: false,
+      disabled: true,
+      sending: true,
+    });
+  }
   return {
-    rows: visibleItems.map((item) => ({
-      id: item.id,
-      ...presentSender(item, context),
-      attachmentLabel: item.attachments?.length
-        ? context.t("composer.queue.attachmentCount", { count: item.attachments.length })
-        : null,
-      switchLabel: item.providerSwitch
-        ? context.t("composer.queue.switchesTo", {
-            provider: context.providerLabel(item.providerSwitch.provider),
-          })
-        : null,
-      canEdit: item.sender.kind === "user",
-      disabled: item.state === "dispatching" || queue.busy.has(item.id),
-    })),
+    rows,
     notice:
       queue.held && visibleItems.length > 0 && !anyDelivered
         ? context.t("composer.queue.paused")

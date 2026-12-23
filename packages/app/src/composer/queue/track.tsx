@@ -1,5 +1,5 @@
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { ActivityIndicator, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
@@ -14,7 +14,10 @@ import X from "lucide-react-native/icons/x";
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";
-import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
+import {
+  iconButtonChromeFrameStyle,
+  mutedIconColorMapping,
+} from "@/components/ui/icon-button-chrome";
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -76,6 +79,9 @@ export function ComposerQueueTrack({
       ? state.sessions[serverId]?.observedDeliveredQueueIds.get(agentId)
       : undefined,
   );
+  const submissions = useSessionStore((state) =>
+    state.sessions[serverId]?.messageSubmissions.get(agentId),
+  );
   const view = useMemo(
     () =>
       presentQueue(queue, {
@@ -83,8 +89,9 @@ export function ComposerQueueTrack({
         agentTitle: (senderId) => titles[senderId] ?? null,
         providerLabel,
         deliveredIds,
+        submissions,
       }),
-    [deliveredIds, providerLabel, queue, t, titles],
+    [submissions, deliveredIds, providerLabel, queue, t, titles],
   );
 
   const handleEdit = useCallback(
@@ -202,6 +209,7 @@ function QueueRow({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const iconSize = paneContentToolbarIconSize(isCompact);
+  const actionFrame = iconButtonChromeFrameStyle("small", isCompact);
   const handleEdit = useCallback(() => onEdit(row.id), [onEdit, row.id]);
   const handleCancel = useCallback(() => onCancel(row.id), [onCancel, row.id]);
   const handleSendNow = useCallback(() => onSendNow(row.id), [onSendNow, row.id]);
@@ -248,35 +256,51 @@ function QueueRow({
         ) : null}
       </View>
       <View style={styles.actions}>
-        {row.canEdit ? (
-          <ToolbarButton
-            label={t("composer.queue.edit")}
-            tooltipSide="top"
-            compact={isCompact}
-            disabled={row.disabled}
-            onPress={handleEdit}
-          >
-            <ThemedPencil size={iconSize} uniProps={mutedIconColorMapping} />
-          </ToolbarButton>
-        ) : null}
-        <ToolbarButton
-          label={t("composer.queue.sendNow")}
-          tooltipSide="top"
-          compact={isCompact}
-          disabled={row.disabled}
-          onPress={handleSendNow}
-        >
-          <ThemedArrowUp size={iconSize} uniProps={mutedIconColorMapping} />
-        </ToolbarButton>
-        <ToolbarButton
-          label={t("composer.queue.cancel")}
-          tooltipSide="top"
-          compact={isCompact}
-          disabled={row.disabled}
-          onPress={handleCancel}
-        >
-          <ThemedX size={iconSize} uniProps={mutedIconColorMapping} />
-        </ToolbarButton>
+        {row.sending ? (
+          <>
+            {/* Reserve all three buttons so the preview keeps the same line breaks on queueing. */}
+            <View style={actionFrame} />
+            <View style={actionFrame} />
+            <View style={actionFrame}>
+              <ActivityIndicator
+                accessibilityRole="progressbar"
+                accessibilityLabel={t("settings.general.sending")}
+              />
+            </View>
+          </>
+        ) : (
+          <>
+            {row.canEdit ? (
+              <ToolbarButton
+                label={t("composer.queue.edit")}
+                tooltipSide="top"
+                compact={isCompact}
+                disabled={row.disabled}
+                onPress={handleEdit}
+              >
+                <ThemedPencil size={iconSize} uniProps={mutedIconColorMapping} />
+              </ToolbarButton>
+            ) : null}
+            <ToolbarButton
+              label={t("composer.queue.sendNow")}
+              tooltipSide="top"
+              compact={isCompact}
+              disabled={row.disabled}
+              onPress={handleSendNow}
+            >
+              <ThemedArrowUp size={iconSize} uniProps={mutedIconColorMapping} />
+            </ToolbarButton>
+            <ToolbarButton
+              label={t("composer.queue.cancel")}
+              tooltipSide="top"
+              compact={isCompact}
+              disabled={row.disabled}
+              onPress={handleCancel}
+            >
+              <ThemedX size={iconSize} uniProps={mutedIconColorMapping} />
+            </ToolbarButton>
+          </>
+        )}
       </View>
     </View>
   );

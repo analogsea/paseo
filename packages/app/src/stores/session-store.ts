@@ -562,11 +562,15 @@ export function selectAgentOptimisticSteerContext(
   session: SessionState | undefined,
   agentId: string,
   activeTurnBehavior: ActiveTurnBehavior | undefined,
-): { activeTurnId?: string; supportsActiveTurnSteering?: boolean } {
+): { activeTurnId?: string; supportsActiveTurnSteering?: boolean; pendingSteer?: boolean } {
   if (activeTurnBehavior !== "steer") return {};
   const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  const turn = selectAgentTurnPresentation(session, agentId);
   return {
-    activeTurnId: selectAgentTurnPresentation(session, agentId).turnId ?? undefined,
+    activeTurnId: turn.turnId ?? undefined,
+    ...(turn.isActive && session?.serverInfo?.features?.agentMessageQueue
+      ? { pendingSteer: true }
+      : {}),
     supportsActiveTurnSteering: agent?.capabilities.supportsActiveTurnSteering,
   };
 }
@@ -817,7 +821,7 @@ interface SessionStoreActions {
     serverId: string,
     agentId: string,
     message: UserMessageItem,
-    options?: { providerSwitch?: ProviderSwitchItem },
+    options?: { providerSwitch?: ProviderSwitchItem; pendingSteer?: boolean },
   ) => void;
   acceptAgentMessageSubmission: (
     serverId: string,
@@ -1493,7 +1497,18 @@ export const useSessionStore = create<SessionStore>()(
           });
           const submissions = beginMessageSubmission(
             session.messageSubmissions.get(agentId) ?? [],
-            { clientMessageId: message.clientMessageId },
+            {
+              clientMessageId: message.clientMessageId,
+              ...(options?.pendingSteer
+                ? {
+                    pendingSteer: {
+                      text: message.text,
+                      attachmentCount:
+                        (message.images?.length ?? 0) + (message.attachments?.length ?? 0),
+                    },
+                  }
+                : {}),
+            },
           );
           const messageSubmissions = new Map(session.messageSubmissions);
           messageSubmissions.set(agentId, submissions);

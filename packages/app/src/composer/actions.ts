@@ -100,7 +100,7 @@ export interface MessageSubmissionWriter {
   begin: (
     agentId: string,
     message: UserMessageItem,
-    options?: { providerSwitch?: ProviderSwitchItem },
+    options?: { providerSwitch?: ProviderSwitchItem; pendingSteer?: boolean },
   ) => void;
   accept: (agentId: string, clientMessageId: string) => void;
   reject: (agentId: string, clientMessageId: string) => MessageSubmissionRejectionOutcome;
@@ -213,6 +213,7 @@ export interface DispatchComposerAgentMessageInput {
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
   activeTurnId?: string;
+  pendingSteer?: boolean;
   supportsActiveTurnSteering?: boolean;
   currentProvider?: AgentProvider | null;
   currentModel?: string | null;
@@ -294,11 +295,10 @@ export async function dispatchComposerAgentMessage(
     ...(optimisticTurnId ? { turnId: optimisticTurnId } : {}),
   });
   const pendingProviderSwitch = buildPendingProviderSwitch(input, clientMessageId, timestamp);
-  input.submission.begin(
-    input.agentId,
-    userMessage,
-    pendingProviderSwitch ? { providerSwitch: pendingProviderSwitch } : undefined,
-  );
+  input.submission.begin(input.agentId, userMessage, {
+    providerSwitch: pendingProviderSwitch,
+    pendingSteer: !pendingProviderSwitch && input.pendingSteer,
+  });
   try {
     const imagePayload = await prepareImagePayload(input, wirePayload.images);
     if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
