@@ -451,6 +451,7 @@ export interface CompactionTimelineItem {
   status: "loading" | "completed";
   trigger?: "auto" | "manual";
   preTokens?: number;
+  summary?: string;
 }
 
 export interface PluginTimelineItem {

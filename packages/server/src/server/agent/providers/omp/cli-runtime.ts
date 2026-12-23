@@ -190,14 +190,16 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     return { requestId, ...ack };
   }
 
-  async compact(customInstructions?: string): Promise<void> {
-    await this.request(
+  async compact(customInstructions?: string): Promise<string | void> {
+    const result = await this.request(
       {
         type: "compact",
         ...(customInstructions ? { customInstructions } : {}),
       },
       JSONL_RPC_NO_TIMEOUT,
     );
+    const parsed = z.object({ summary: z.string() }).safeParse(result);
+    if (parsed.success && parsed.data.summary.trim()) return parsed.data.summary;
   }
 
   async setAutoCompaction(enabled: boolean): Promise<void> {

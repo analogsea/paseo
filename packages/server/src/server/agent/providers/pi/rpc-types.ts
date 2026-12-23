@@ -31,6 +31,7 @@ export interface PiToolCallContent {
 export type PiAssistantContent = PiTextContent | PiThinkingContent | PiToolCallContent;
 
 export type PiAgentMessage =
+  | { role: "compactionSummary"; summary: string }
   | {
       role: "user";
       content: string | Array<PiTextContent | PiImageContent>;
@@ -209,7 +210,13 @@ export type PiAgentSessionEvent =
       isError?: boolean;
     }
   | { type: "compaction_start"; reason?: "manual" | "threshold" | "overflow" | string }
-  | { type: "compaction_end"; reason?: string; errorMessage?: string; aborted?: boolean }
+  | {
+      type: "compaction_end";
+      result?: { summary?: unknown };
+      reason?: string;
+      errorMessage?: string;
+      aborted?: boolean;
+    }
   | { type: "agent_end"; messages?: PiAgentMessage[]; willRetry?: boolean }
   | { type: "agent_settled" }
   | {

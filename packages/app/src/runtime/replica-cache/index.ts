@@ -191,6 +191,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     kind: z.literal("compaction"),
     status: z.enum(["loading", "completed"]),
     trigger: z.enum(["auto", "manual"]).optional(),
+    summary: z.string().optional(),
     preTokens: z.number().nonnegative().optional(),
   }),
   z.strictObject({
@@ -611,6 +612,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         kind: item.kind,
         status: item.status,
         ...(item.trigger ? { trigger: item.trigger } : {}),
+        ...(item.summary !== undefined ? { summary: item.summary } : {}),
         ...(item.preTokens !== undefined ? { preTokens: item.preTokens } : {}),
       };
     case "provider_switch":
@@ -753,6 +755,7 @@ function deserializeBuiltinTimelineItem(
         kind: item.kind,
         status: item.status,
         ...(item.trigger ? { trigger: item.trigger } : {}),
+        ...(item.summary !== undefined ? { summary: item.summary } : {}),
         ...(item.preTokens !== undefined ? { preTokens: item.preTokens } : {}),
       };
     case "provider_switch":

@@ -438,7 +438,7 @@ describe("PiCliRuntime", () => {
         estimatedTokensAfter: 20_000,
       });
 
-      await expect(compactPromise).resolves.toBeUndefined();
+      await expect(compactPromise).resolves.toBe("done");
     } finally {
       vi.useRealTimers();
       await session.close();
@@ -791,7 +791,12 @@ test("reads complete persisted history instead of compacted RPC context", async 
   try {
     const history = await runtime.getHistory();
     expect(history.userEntries.map((entry) => entry.id)).toEqual(["old-user", "new-user"]);
-    expect(history.messages).toEqual([records[2].message, records[3].message, records[5].message]);
+    expect(history.messages).toEqual([
+      records[2].message,
+      records[3].message,
+      { role: "compactionSummary", summary: "summary" },
+      records[5].message,
+    ]);
     expect(await readFile(file, "utf8")).toBe(contents);
     await writeFile(
       file,

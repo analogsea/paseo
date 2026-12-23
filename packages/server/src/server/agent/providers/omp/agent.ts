@@ -1714,15 +1714,16 @@ export class OmpAgentSession implements AgentSession {
     // OMP answers a manual compact with its RPC response alone, without
     // compaction_start or compaction_end, so the request owns both rows.
     this.manualCompactionRunning = true;
+    let summary: string | void = undefined;
     const emitCompaction = (status: "loading" | "completed") =>
       emit({
         type: "timeline",
         provider: this.provider,
-        item: { type: "compaction", status, trigger: "manual" },
+        item: { type: "compaction", status, trigger: "manual", ...(summary ? { summary } : {}) },
       });
     emitCompaction("loading");
     try {
-      await this.runtimeSession.compact(customInstructions);
+      summary = await this.runtimeSession.compact(customInstructions);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       emitCompaction("completed");

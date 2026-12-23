@@ -213,6 +213,7 @@ describe("OMP runtime event mapper", () => {
         status: "completed",
         trigger: "auto",
         preTokens: 123,
+        summary: "trimmed",
       },
     });
 

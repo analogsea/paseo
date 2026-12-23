@@ -6830,8 +6830,16 @@ class ClaudeAgentSession implements AgentSession {
     providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[],
   ): Promise<PersistedTimelineEntry[]> {
     const timeline: PersistedTimelineEntry[] = [];
+    let boundary: ClaudeHistoryEntry | undefined;
     for await (const entry of entries) {
+      if (entry.isSidechain) continue;
+      if (entry.type === "user" && entry.isCompactSummary === true) {
+        if (boundary) attachCompactionSummary(entry, boundary, timeline);
+        continue;
+      }
       await this.ingestPersistedHistoryEntry(entry, timeline, replay, providerSubagentEvents);
+      if (entry.type === "system" && entry.subtype === "compact_boundary") boundary = entry;
+      else if (entry.type === "user" || entry.type === "assistant") boundary = undefined;
     }
     return timeline;
   }
@@ -6905,9 +6913,6 @@ class ClaudeAgentSession implements AgentSession {
     replay: ClaudeReplayOwnership,
     providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[],
   ): Promise<void> {
-    if (entry.isSidechain) {
-      return;
-    }
     const notificationToolUseId = readTaskNotificationToolUseIdFromHistoryRecord(entry);
     if (notificationToolUseId && replay.restoredIds.has(notificationToolUseId)) {
       return;
@@ -8072,6 +8077,30 @@ function readStructuredOutputHistoryItem(entry: ClaudeHistoryEntry): AgentTimeli
     text: JSON.stringify(attachment.data),
     ...(messageId ? { messageId } : {}),
   };
+}
+
+function attachCompactionSummary(
+  entry: ClaudeHistoryEntry,
+  boundary: ClaudeHistoryEntry,
+  timeline: PersistedTimelineEntry[],
+) {
+  if (entry.parentUuid && boundary.uuid && entry.parentUuid !== boundary.uuid) return;
+  const marker = timeline.at(-1)?.item;
+  if (marker?.type === "compaction" && !marker.summary) {
+    const content = entry.message?.content;
+    if (typeof content === "string") {
+      if (content.trim()) marker.summary = content;
+      return;
+    }
+    if (!isUnknownArray(content)) return;
+    const summary = content
+      .flatMap((block) => {
+        const part = toObjectRecord(block);
+        return part?.type === "text" && typeof part.text === "string" ? [part.text] : [];
+      })
+      .join("\n");
+    if (summary.trim()) marker.summary = summary;
+  }
 }
 
 function convertClaudeHistoryEntryPreamble(

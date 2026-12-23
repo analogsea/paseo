@@ -1220,10 +1220,8 @@ export class PiRpcAgentSession implements AgentSession {
   currentLeafOverrideId: string | null | undefined;
   private readonly treeUserEntriesById = new Map<string, PiCapturedEntry>();
   private readonly pendingExtensionResults = new Map<string, PendingExtensionResult>();
-  private compactionPromise: Promise<void> | null = null;
-  private outOfBandCompactionEmit: ((event: AgentStreamEvent) => void) | null = null;
-  private outOfBandCompactionStarted = false;
-  private outOfBandCompactionCompleted = false;
+  private compactionPromise: Promise<string | void> | null = null;
+  private manualCompaction: { summary?: string; failed?: boolean } | null = null;
   private commandCache: AgentSlashCommand[] | null = null;
   private extensionCommandNames = new Set<string>();
   private state: PiSessionState;
@@ -2002,31 +2000,25 @@ export class PiRpcAgentSession implements AgentSession {
     customInstructions: string | undefined,
     emit: (event: AgentStreamEvent) => void,
   ): Promise<void> {
-    if (this.outOfBandCompactionEmit) {
-      throw new Error("A Pi compact command is already running");
-    }
-    this.outOfBandCompactionEmit = emit;
-    this.outOfBandCompactionStarted = false;
-    this.outOfBandCompactionCompleted = false;
+    if (this.manualCompaction) throw new Error("A Pi compact command is already running");
+    // Some versions only return the summary in the RPC response. Complete
+    // the row once, after both the events and the durable response.
+    const pending: { summary?: string; failed?: boolean } = {};
+    this.manualCompaction = pending;
+    const marker = (status: "loading" | "completed", summary?: string) =>
+      emit({
+        type: "timeline",
+        provider: this.provider,
+        item: { type: "compaction", trigger: "manual", status, ...(summary ? { summary } : {}) },
+      });
+    marker("loading");
     try {
       this.compactionPromise = this.runtimeSession.compact(customInstructions);
-      await this.compactionPromise;
+      const summary = await this.compactionPromise;
+      marker("completed", pending.failed ? undefined : summary || pending.summary);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (
-        this.outOfBandCompactionEmit === emit &&
-        this.outOfBandCompactionStarted &&
-        !this.outOfBandCompactionCompleted
-      ) {
-        this.emitCompactionTimeline({
-          turnId: undefined,
-          item: {
-            type: "compaction",
-            status: "completed",
-            trigger: "manual",
-          },
-        });
-      }
+      marker("completed");
       emit({
         type: "timeline",
         provider: this.provider,
@@ -2037,11 +2029,7 @@ export class PiRpcAgentSession implements AgentSession {
       });
     } finally {
       this.compactionPromise = null;
-      if (this.outOfBandCompactionEmit === emit && !this.outOfBandCompactionStarted) {
-        this.outOfBandCompactionEmit = null;
-        this.outOfBandCompactionStarted = false;
-        this.outOfBandCompactionCompleted = false;
-      }
+      this.manualCompaction = null;
     }
   }
 
@@ -2446,24 +2434,8 @@ export class PiRpcAgentSession implements AgentSession {
         return;
       }
       case "compaction_start":
-        this.emitCompactionTimeline({
-          turnId,
-          item: {
-            type: "compaction",
-            status: "loading",
-            trigger: event.reason === "manual" ? "manual" : "auto",
-          },
-        });
-        return;
       case "compaction_end":
-        this.emitCompactionTimeline({
-          turnId,
-          item: {
-            type: "compaction",
-            status: "completed",
-            trigger: event.reason === "manual" ? "manual" : "auto",
-          },
-        });
+        this.handleCompactionEvent(event, turnId);
         return;
       case "auto_retry_start":
         this.emit({
@@ -2555,35 +2527,29 @@ export class PiRpcAgentSession implements AgentSession {
     return events;
   }
 
-  private emitCompactionTimeline(input: {
-    turnId: string | undefined;
-    item: Extract<AgentStreamEvent, { type: "timeline" }>["item"];
-  }): void {
-    const emitOutOfBand = this.outOfBandCompactionEmit;
-    if (emitOutOfBand && input.item.type === "compaction") {
-      if (input.item.status === "loading") {
-        this.outOfBandCompactionStarted = true;
-      }
-      if (input.item.status === "completed") {
-        this.outOfBandCompactionCompleted = true;
-      }
-    }
-    const event: AgentStreamEvent = {
-      type: "timeline",
-      provider: this.provider,
-      ...(emitOutOfBand ? {} : { turnId: input.turnId }),
-      item: input.item,
-    };
-    if (emitOutOfBand) {
-      emitOutOfBand(event);
-      if (input.item.type === "compaction" && input.item.status === "completed") {
-        this.outOfBandCompactionEmit = null;
-        this.outOfBandCompactionStarted = false;
-        this.outOfBandCompactionCompleted = false;
+  private handleCompactionEvent(
+    event: Extract<PiAgentSessionEvent, { type: "compaction_start" | "compaction_end" }>,
+    turnId: string | undefined,
+  ) {
+    const end = event.type === "compaction_end" ? event : undefined;
+    if (this.manualCompaction && (!event.reason || event.reason === "manual")) {
+      if (end) {
+        this.manualCompaction.failed = !!(end.aborted || end.errorMessage);
+        this.manualCompaction.summary = completedSummary(end).summary;
       }
       return;
     }
-    this.emit(event);
+    this.emit({
+      type: "timeline",
+      provider: this.provider,
+      turnId,
+      item: {
+        type: "compaction",
+        status: end ? "completed" : "loading",
+        trigger: event.reason === "manual" ? "manual" : "auto",
+        ...(end ? completedSummary(end) : {}),
+      },
+    });
   }
 
   private handleMessageUpdate(
@@ -3152,4 +3118,13 @@ export class PiRpcAgentClient implements AgentClient {
       defaultBinary: PI_BINARY_COMMAND,
     });
   }
+}
+
+function completedSummary(event: {
+  aborted?: boolean;
+  errorMessage?: string;
+  result?: { summary?: unknown };
+}) {
+  const summary = event.aborted || event.errorMessage ? undefined : event.result?.summary;
+  return typeof summary === "string" && summary.trim() ? { summary } : {};
 }

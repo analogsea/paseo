@@ -169,6 +169,45 @@ describe("ClaudeAgentSession persisted history load", () => {
     }
   });
 
+  test("attaches only a main transcript summary to its boundary", async () => {
+    const entries = [
+      { type: "system", subtype: "compact_boundary", uuid: "boundary" },
+      { type: "user", isCompactSummary: true, isSidechain: true, message: { content: "private" } },
+      {
+        type: "user",
+        isCompactSummary: true,
+        parentUuid: "other",
+        message: { content: "Wrong branch." },
+      },
+      {
+        type: "user",
+        isCompactSummary: true,
+        parentUuid: "boundary",
+        message: {
+          content: [
+            { type: "thinking", text: "private" },
+            { type: "tool_use", input: "private" },
+            { type: "text", text: "Keep cobalt." },
+          ],
+        },
+      },
+      { type: "user", message: { content: "Continue" } },
+    ];
+    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+    writeFileSync(transcriptPath(), entries.map((x) => JSON.stringify(x)).join("\n"));
+    const session = await resume();
+    try {
+      const items = [];
+      for await (const event of session.streamHistory())
+        if (event.type === "timeline") items.push(event.item);
+      expect(items).toMatchObject([
+        { type: "compaction", summary: "Keep cobalt." },
+        { type: "user_message", text: "Continue" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
   test("resumes many records within a chunk-sized event-loop turn budget", async () => {
     const count = 3_072;
     const text = "🙂".repeat(128);

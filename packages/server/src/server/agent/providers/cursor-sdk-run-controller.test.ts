@@ -892,6 +892,18 @@ test("uses single-step fallback only without tool calls, and clears context on a
       },
     )
   ).completion;
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "timeline",
+      item: { type: "compaction", status: "completed", trigger: "manual", summary: "summary" },
+    }),
+  );
+  expect(await journal.readItems((await journal.read()).at(-1)!.id)).toContainEqual({
+    type: "compaction",
+    status: "completed",
+    trigger: "manual",
+    summary: "summary",
+  });
   expect(manualCompact.usage?.contextWindowUsedTokens).toBeUndefined();
   expect(
     events.some((event) => event.type === "usage_updated" && event.clearContextWindowUsed === true),

@@ -341,6 +341,25 @@ function isPartialAnswer(record: CursorHistoryTurn, events: AgentTimelineItem[])
   return Boolean(assistant && assistant !== record.terminal.fallback);
 }
 
+function restoreManualSummary(
+  event: AgentTimelineItem,
+  record: CursorHistoryTurn,
+): AgentTimelineItem {
+  // Older manual runs journaled only the marker. Never display a native
+  // fallback, which can contain the original transcript.
+  if (
+    event.type === "compaction" &&
+    event.trigger === "manual" &&
+    !event.summary &&
+    record.manualSummary &&
+    record.terminal?.status === "finished" &&
+    record.terminal.fallback?.trim()
+  ) {
+    return { ...event, summary: record.terminal.fallback };
+  }
+  return event;
+}
+
 async function readJournalTurn(
   sdk: HistorySdk,
   store: LocalAgentStore,
@@ -355,7 +374,7 @@ async function readJournalTurn(
     while (steerIndex < record.steers.length && steerAt(record.steers[steerIndex].after) <= index) {
       items.push(record.steers[steerIndex++].user);
     }
-    items.push(event);
+    items.push(restoreManualSummary(event, record));
   }
   for (const steer of record.steers.slice(steerIndex)) items.push(steer.user);
   // A partial journal cannot be aligned to a native suffix when Cursor omitted
