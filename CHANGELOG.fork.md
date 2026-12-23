@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.48.2](https://github.com/analogsea/paseo/compare/paseo-v0.48.1...paseo-v0.48.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **cursor:** show saved summaries on automatic compaction markers ([#780](https://github.com/analogsea/paseo/issues/780)) ([20b024c](https://github.com/analogsea/paseo/commit/20b024c8063bc4f80ac8edaa7a6a3fde58cfbb98))
+
 ## [0.48.1](https://github.com/analogsea/paseo/compare/paseo-v0.48.0...paseo-v0.48.1) (2026-12-23)
 
 
