@@ -58,6 +58,7 @@ export class AgentTurnChangedError extends Error {}
 export class AgentTurnStartRejectedError extends Error {}
 
 export interface StartAgentRunOptions {
+  beforeCursorSteer?: () => Promise<void>;
   workspaceBinding?: MessageWorkspaceBinding;
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
@@ -144,9 +145,13 @@ async function steerActiveRun(
     options.workspaceBinding,
   );
   const steerOptions =
-    submissionOptions || options.clearPendingPermissions || options.replaceRunning === false
+    submissionOptions ||
+    options.beforeCursorSteer ||
+    options.clearPendingPermissions ||
+    options.replaceRunning === false
       ? {
           ...submissionOptions,
+          ...(options.beforeCursorSteer ? { beforeCursorSteer: options.beforeCursorSteer } : {}),
           ...(options.clearPendingPermissions ? { clearPendingPermissions: true } : {}),
           ...(options.replaceRunning === false ? { allowReplace: false } : {}),
         }
@@ -574,6 +579,7 @@ export async function unarchiveAgentState(
 }
 
 export interface SendPromptToAgentParams {
+  beforeCursorSteer?: () => Promise<void>;
   expectedWorkspaceId?: string;
   idleOnly?: boolean;
   admit?: StartAgentRunOptions["admit"];
@@ -862,6 +868,7 @@ export async function sendPreparedPromptToAgent(
       replaceRunning: params.replaceRunning ?? !params.idleOnly,
       idleOnly: params.idleOnly,
       admit: params.admit,
+      beforeCursorSteer: params.beforeCursorSteer,
       onDispatch: (disposition) => {
         if (disposition !== "queued" && disposition !== "deferred")
           params.onDispatch?.(disposition);

@@ -773,6 +773,7 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
+  beforeCursorSteer?: () => Promise<void>;
   workspaceBinding?: MessageWorkspaceBinding;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
@@ -820,6 +821,7 @@ function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOp
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     publishPromptBeforeTurnStart: _publishBefore,
+    beforeCursorSteer: _beforeCursorSteer,
     allowReplace: _allowReplace,
     ...providerOptions
   } = options;
@@ -1143,6 +1145,7 @@ interface SubscriptionRecord {
 }
 
 interface SteerEventBarrier {
+  stop: AbortController;
   events: AgentStreamEvent[];
 }
 
@@ -6621,10 +6624,13 @@ export class AgentManager {
     if (!expectedTurnId || !agent.session.steerActiveTurn || references.length) {
       return { status: "unavailable" };
     }
-    const result = await this.runSteerAdmission(agent, expectedTurnId, () =>
+    const result = await this.runSteerAdmission(agent, expectedTurnId, (stopSignal) =>
       this.withPendingSteerPrompt(agentId, options?.clientMessageId, prompt, async () => {
         const admission = await agent.session.steerActiveTurn!(prompt, {
           ...toProviderSteerOptions(options),
+          ...(agent.provider === "cursor-sdk"
+            ? { stopSignal, beforeCursorSteer: options?.beforeCursorSteer }
+            : {}),
           expectedTurnId,
         });
         if (admission.status === "accepted") {
@@ -6690,11 +6696,14 @@ export class AgentManager {
     const references = Array.isArray(selected) ? selected : await selected;
     const result =
       agent.session.steerActiveTurn && !references.length
-        ? await this.runSteerAdmission(agent, expectedTurnId, () =>
+        ? await this.runSteerAdmission(agent, expectedTurnId, (stopSignal) =>
             this.withPendingSteerPrompt(agentId, options?.clientMessageId, prompt, async () => {
               if (options?.workspaceBinding) await options.workspaceBinding.beforeDispatch?.();
               const admission = await agent.session.steerActiveTurn!(prompt, {
                 ...toProviderSteerOptions(options),
+                ...(agent.provider === "cursor-sdk"
+                  ? { stopSignal, beforeCursorSteer: options?.beforeCursorSteer }
+                  : {}),
                 expectedTurnId,
               });
               if (admission.status === "accepted") {
@@ -6743,17 +6752,18 @@ export class AgentManager {
   private async runSteerAdmission<T>(
     agent: ActiveManagedAgent,
     expectedTurnId: string,
-    operation: () => Promise<T>,
+    operation: (stop: AbortSignal) => Promise<T>,
   ): Promise<T> {
     return this.runForegroundMutation(agent.id, async () => {
       await this.drainSessionEvents(agent.id);
       this.agentStreamCoalescer.flushFor(agent.id);
       await this.timeline.settled({ agentId: agent.id });
       this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
-      const barrier: SteerEventBarrier = { events: [] };
+      const barrier: SteerEventBarrier = { events: [], stop: new AbortController() };
+      if (this.pendingCancellations.has(agent.id)) barrier.stop.abort();
       this.steerEventBarriers.set(agent.id, barrier);
       try {
-        return await operation();
+        return await operation(barrier.stop.signal);
       } finally {
         if (this.steerEventBarriers.get(agent.id) === barrier) {
           this.steerEventBarriers.delete(agent.id);
@@ -7245,6 +7255,7 @@ export class AgentManager {
           }
         : undefined;
 
+    this.steerEventBarriers.get(agentId)?.stop.abort();
     const cancellation = this.runForegroundMutation(agentId, () => {
       const target = this.requireSessionAgent(agentId);
       if (target.pendingTurnClaim === "replacement") {

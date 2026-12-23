@@ -24,6 +24,8 @@ export interface PersistedQueuedMessage {
   held: boolean;
   state: QueuedMessageState;
   dispatchAttemptedAt?: string;
+  /** Cursor may have received this attempt. Only exact evidence or explicit user action clears it. */
+  uncertainSteer?: boolean;
   fingerprint?: string;
   /** If present, the recipient must still be active in this workspace at delivery. */
   expectedWorkspaceId?: string;
@@ -31,7 +33,7 @@ export interface PersistedQueuedMessage {
 
 export type EnqueueStoreInput = Omit<
   PersistedQueuedMessage,
-  "seq" | "state" | "dispatchAttemptedAt"
+  "seq" | "state" | "dispatchAttemptedAt" | "uncertainSteer"
 > & {
   /** Insert immediately before this queued item when present, preserving its position. */
   insertBeforeId?: string;
@@ -73,7 +75,13 @@ export interface AgentMessageQueueStore {
     ids: readonly string[],
     attemptedAt: string,
   ): Promise<PersistedQueuedMessage[]>;
-  revertDispatching(recipientId: string, ids: readonly string[]): Promise<void>;
+  /** Mark the exact dispatch before handing it to Cursor. Throw if any ID is missing. */
+  markSteering(recipientId: string, ids: readonly string[]): Promise<void>;
+  revertDispatching(
+    recipientId: string,
+    ids: readonly string[],
+    uncertainSteer?: boolean,
+  ): Promise<void>;
   markHeld(recipientId: string): Promise<PersistedQueuedMessage[]>;
   clearHeld(recipientId: string): Promise<void>;
   clearUrgency(recipientId: string, ids: readonly string[]): Promise<void>;

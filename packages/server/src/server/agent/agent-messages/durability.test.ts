@@ -6,7 +6,12 @@ import { expect, onTestFinished, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
-import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
+import {
+  PendingSteerError,
+  type SteerResult,
+  type AgentPromptInput,
+  type AgentTimelineItem,
+} from "../agent-sdk-types.js";
 import {
   agentMessageQueueSchema,
   createAgentMessageDelivery,
@@ -44,6 +49,8 @@ function openQueueDatabase(paseoHome: string): DaemonDatabase {
 
 interface DaemonOptions {
   running?: boolean;
+  cursor?: boolean;
+  pending?: Promise<SteerResult>;
   /** The provider takes the prompt and the daemon dies before hearing back. */
   neverAnswers?: boolean;
   refuseStart?: () => boolean;
@@ -110,12 +117,15 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
+      if (options.cursor && running && request.activeTurnBehavior === "steer")
+        await request.beforeCursorSteer();
       if (options.refuseStart?.()) throw new AgentTurnStartRejectedError("no turn");
       sent.push({
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
         prompt: request.prompt,
       });
+      if (options.pending && sent.length === 1) throw new PendingSteerError(options.pending);
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
       return "turn_started";
@@ -610,4 +620,143 @@ test("restored agent-notification source in SQLite still excludes finish notices
 
   resolveResume();
   await third.delivery.close();
+});
+
+function notice(delivery: AgentMessageDelivery, id: string) {
+  return queue(delivery, id, {
+    activeTurnBehavior: "steer",
+    source: { kind: "agent-notification", agentId: "child", title: "Child", event: "finished" },
+  });
+}
+
+test("a pending Cursor batch clears only its own IDs when delivery is confirmed late", async () => {
+  const pending = Promise.withResolvers<SteerResult>();
+  const daemon = openDaemon(await createHome(), {
+    running: true,
+    cursor: true,
+    pending: pending.promise,
+  });
+  const a = await notice(daemon.delivery, "a");
+  const b = await notice(daemon.delivery, "b");
+  await daemon.tick();
+  expect(daemon.ids()).toEqual([["a", "b"]]);
+  const c = await notice(daemon.delivery, "c");
+  await daemon.tick();
+  expect(daemon.ids()).toEqual([["a", "b"], ["c"]]);
+  await expect(c.dispatched).resolves.toBe("turn_started");
+  pending.resolve({ status: "accepted" });
+  await expect(a.dispatched).resolves.toBe("steered");
+  await expect(b.dispatched).resolves.toBe("steered");
+  await daemon.endTurn();
+  expect(await daemon.saved("parent")).toEqual([]);
+  expect(daemon.ids()).toEqual([["a", "b"], ["c"]]);
+  await daemon.delivery.close();
+});
+
+test("Cursor requesting a follow-up after the deadline releases it once on idle", async () => {
+  const pending = Promise.withResolvers<SteerResult>();
+  const daemon = openDaemon(await createHome(), {
+    running: true,
+    cursor: true,
+    pending: pending.promise,
+  });
+  const a = await notice(daemon.delivery, "a");
+  await daemon.tick();
+  pending.resolve({ status: "unavailable" });
+  await daemon.settle();
+  await daemon.tick();
+  expect(daemon.ids()).toEqual([["a"]]);
+  await daemon.endTurn();
+  await expect(a.dispatched).resolves.toBe("turn_started");
+  expect(daemon.ids()).toEqual([["a"], ["a"]]);
+  expect(await daemon.saved("parent")).toEqual([]);
+  await daemon.delivery.close();
+});
+
+test.each([true, false])(
+  "restart correlates interrupted Cursor steers by ID only, history present %s",
+  async (seen) => {
+    const home = await createHome();
+    const first = openDaemon(home, { running: true, cursor: true, neverAnswers: true });
+    await notice(first.delivery, "a");
+    await notice(first.delivery, "b");
+    await first.tick();
+    const history = seen
+      ? projectAgentMessages({ type: "user_message", text: String(first.sent[0]!.prompt) })
+      : [];
+    const second = openDaemon(home, { cursor: true, history: { parent: history } });
+    await second.delivery.start();
+    await second.settle();
+    await second.tick();
+    expect(second.ids()).toEqual([]);
+    expect((await second.saved("parent")).map((item) => item.id)).toEqual(seen ? [] : ["a", "b"]);
+    await second.delivery.close();
+    const third = openDaemon(home, { cursor: true });
+    await third.delivery.start();
+    await third.settle();
+    await notice(third.delivery, "fresh");
+    await third.tick();
+    expect(third.ids()).toEqual([["fresh"]]);
+    if (!seen) {
+      await queue(third.delivery, "later", { activeTurnBehavior: "queue" });
+      await third.delivery.promote("parent", "later", "steer");
+      await third.settle();
+      expect(third.ids()).toEqual([["fresh"], ["later"]]);
+      await third.delivery.withdraw("parent", "a");
+      await third.delivery.promote("parent", "b", "steer");
+      await third.settle();
+      expect(third.ids()).toEqual([["fresh"], ["later"], ["b"]]);
+    }
+    expect(await third.saved("parent")).toEqual([]);
+    await third.delivery.close();
+  },
+);
+
+test("an SDK error parks the notice across later arrivals and restart until explicit recovery", async () => {
+  const pending = Promise.withResolvers<SteerResult>();
+  const home = await createHome();
+  const first = openDaemon(home, { running: true, cursor: true, pending: pending.promise });
+  await notice(first.delivery, "a");
+  await first.tick();
+  pending.reject(new Error("transport failure"));
+  await first.settle();
+  expect(await first.delivery.list("parent")).toMatchObject({
+    held: true,
+    items: [{ id: "a", state: "queued" }],
+  });
+  await notice(first.delivery, "b");
+  await first.tick();
+  await first.endTurn();
+  expect(first.ids()).toEqual([["a"], ["b"]]);
+  await first.delivery.close();
+  const second = openDaemon(home);
+  await second.delivery.start();
+  await second.settle();
+  await second.tick();
+  expect(second.ids()).toEqual([]);
+  expect(await second.saved("parent")).toMatchObject([{ id: "a" }]);
+  await second.delivery.close();
+});
+
+test("a Cursor follow-up requested after Stop remains under the normal Stop hold", async () => {
+  const pending = Promise.withResolvers<SteerResult>();
+  const daemon = openDaemon(await createHome(), {
+    running: true,
+    cursor: true,
+    pending: pending.promise,
+  });
+  await notice(daemon.delivery, "first");
+  await daemon.tick();
+  await daemon.stop();
+  pending.resolve({ status: "unavailable" });
+  await daemon.settle();
+  await daemon.tick();
+  expect(daemon.ids()).toEqual([["first"]]);
+  const [saved] = await daemon.store.listByRecipient("parent");
+  expect(saved).toMatchObject({ state: "queued", held: true });
+  expect(saved?.uncertainSteer).toBeUndefined();
+  await notice(daemon.delivery, "next");
+  await daemon.tick();
+  expect(daemon.ids()).toEqual([["first"], ["first", "next"]]);
+  await daemon.delivery.close();
 });
