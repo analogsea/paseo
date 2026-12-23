@@ -4668,6 +4668,29 @@ test("listProviderAvailability uses registered client keys, including custom pro
   ]);
 });
 
+test.each([true, false])(
+  "Cursor history guidance follows CLI availability (enabled: %s)",
+  async (enabled) => {
+    const client = new TestAgentClient("cursor-sdk");
+    const manager = new AgentManager({
+      clients: { "cursor-sdk": client },
+      logger,
+      agentToolsEnabled: enabled,
+    });
+    await manager.createAgent({ provider: "cursor-sdk", cwd: process.cwd() }, undefined, {
+      workspaceId: undefined,
+    });
+    const prompt = client.createdConfigs[0].daemonAppendSystemPrompt ?? "";
+    if (enabled) {
+      expect(prompt).toContain('"$PASEO_CLI" agent logs "$PASEO_AGENT_ID" --search');
+      expect(prompt).toContain("--before");
+      expect(prompt).toContain("--full");
+    } else {
+      expect(prompt).not.toContain("agent logs");
+    }
+  },
+);
+
 test("createAgent passes daemon launch env through the provider launch context", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");

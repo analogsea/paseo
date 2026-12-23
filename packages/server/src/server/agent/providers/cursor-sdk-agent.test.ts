@@ -186,18 +186,22 @@ it("compacts without tools and restores the saved summary once after a restart",
   expect(head()).toEqual({ rootBlobId: "original" });
   const handle = chat.describePersistence()!;
   await chat.close();
-  const resumed = await client.resumeSession(handle, config);
+  const resumed = await client.resumeSession(handle, config, { agentId: "paseo-test" });
   send.mockResolvedValueOnce(
     makeRun([], { id: "first", status: "finished", result: "cobalt" }, 2000),
   );
   await resumed.run("Which color?");
   expect(head()).toBeNull();
-  expect(send.mock.calls[1][0].text).toContain("Keep cobalt.");
+  const handoff = send.mock.calls[1][0].text;
+  expect(handoff).toContain("Paseo agent paseo-test");
+  expect(handoff).toContain("Cursor SDK session agent-test");
+  expect(handoff).toContain("Compaction preserves both IDs");
+  expect(handoff).toContain("Keep cobalt.");
   expect(send.mock.calls[1][0].text).toContain("Which color?");
   expect(sdk.Agent.resume.mock.calls.at(-1)?.[1].tools).toBeUndefined();
   send.mockResolvedValueOnce(makeRun([], { id: "second", status: "finished", result: "ok" }, 3000));
   await resumed.run("Continue");
-  expect(send.mock.calls[2][0].text).not.toContain("Keep cobalt.");
+  expect(send.mock.calls[2][0].text).toBe("Continue");
   await resumed.close();
 });
 
@@ -1890,6 +1894,7 @@ test("rewind moves the session to a fork and sends the next prompt there", async
   const session = await client.resumeSession(
     { provider, sessionId: agentId, nativeHandle: agentId, metadata: { cwd } },
     { model: "model" },
+    { agentId: "paseo-test" },
   );
   try {
     await session.revertConversation!({ messageId: "message-2" });
@@ -1908,6 +1913,10 @@ test("rewind moves the session to a fork and sends the next prompt there", async
 
     await session.run("next");
     expect(agents.get(forkId)?.send).toHaveBeenCalledOnce();
+    const prompt = agents.get(forkId)?.send.mock.calls[0][0].text;
+    expect(prompt).toContain("Paseo agent paseo-test");
+    expect(prompt).toContain(`Cursor SDK session ${forkId}`);
+    expect(prompt).not.toContain(agentId);
     expect(agents.get(agentId)?.send).not.toHaveBeenCalled();
     expect((await store.agents.get({ agentId }))?.latestCheckpoint).toEqual(ref("b2"));
   } finally {
