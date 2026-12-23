@@ -587,6 +587,7 @@ export class CursorSdkAgentClient implements AgentClient {
       cursorOptionsPatch(config.providerOptions ?? {}, providerOptions),
       (id, key) => this.resolveModel(id, key),
       composeAgentSystemPrompt(config),
+      launchContext?.agentId,
       sdk,
       binding,
       new CursorTurnJournal(this.storePath, agent.agentId),
@@ -663,6 +664,7 @@ class CursorSdkAgent implements AgentSession {
       key?: string,
     ) => Promise<ResolvedCursorModel>,
     private readonly instructions: string | undefined,
+    private readonly paseoAgentId: string | undefined,
     private readonly sdk: CursorSdk,
     private readonly binding: CursorBinding,
     private journal: CursorTurnJournal,
@@ -927,7 +929,16 @@ class CursorSdkAgent implements AgentSession {
           prompt
         : prompt;
       const workspaceInstructions = await resolveInstructions?.();
-      const instructions = composeSystemPromptParts(workspaceInstructions, this.instructions);
+      // Rewind changes the SDK session in place. Include its current ID in the
+      // instruction hash so a fork refreshes the identity copied from its parent.
+      const identity = this.paseoAgentId
+        ? `You are Paseo agent ${this.paseoAgentId} in Cursor SDK session ${this.id}. Compaction preserves both IDs. Continue this same chat after compaction. A rewind can change the Cursor session ID while keeping the Paseo agent ID.`
+        : undefined;
+      const instructions = composeSystemPromptParts(
+        workspaceInstructions,
+        this.instructions,
+        identity,
+      );
       // Send instructions once per context window, as Codex does.
       const hash = instructions ? cursorInstructionsHash(instructions) : undefined;
       const deliver = hash !== undefined && hash !== (await execution.instructionsInWindow());
