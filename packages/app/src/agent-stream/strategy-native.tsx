@@ -198,8 +198,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const listRef = useRef<LegendListRef>(null);
   // LegendList places the rows once, behind a hidden reveal, when the list mounts.
   const [isListPlaced, setIsListPlaced] = useState(false);
-  const isListPlacedRef = useRef(isListPlaced);
-  isListPlacedRef.current = isListPlaced;
+  const isListPlacedRef = useRef(false);
   const streamViewportMetricsRef = useRef({
     containerKey: "native-virtualized",
     contentHeight: 0,
@@ -678,12 +677,16 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       containerKey: "native-virtualized",
       offsetY: contentOffset.y,
       viewportMeasuredForKey: "native-virtualized",
-      contentMeasuredForKey: "native-virtualized",
+      contentMeasuredForKey: isListPlacedRef.current ? "native-virtualized" : null,
     };
+
+    // LegendList reports provisional offsets while placing the rows. Only a drag
+    // (handled separately) can take ownership from the pending route request.
+    if (!isListPlacedRef.current) return;
 
     const nearBottom = isScrollEventNearBottom(event);
     publishNearBottom();
-    if (!isEndPinnedRef.current && isListPlacedRef.current) {
+    if (!isEndPinnedRef.current) {
       lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
     }
 
@@ -813,8 +816,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   });
 
   const handleListPlaced = useStableEvent(() => {
-    isListPlacedRef.current = true;
     setIsListPlaced(true);
+  });
+
+  // Commit the end pin before releasing the route scroll. A pin mounted after
+  // the content grows preserves the gap left by an early scroll to the old end.
+  const finishPlacement = useStableEvent(() => {
+    isListPlacedRef.current = true;
     streamViewportMetricsRef.current = {
       ...streamViewportMetricsRef.current,
       contentMeasuredForKey: "native-virtualized",
@@ -822,6 +830,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     bottomAnchorController.handleContentSizeChange();
     evaluateHistoryStart();
   });
+  useLayoutEffect(() => {
+    if (isListPlaced) finishPlacement();
+  }, [isListPlaced, finishPlacement]);
 
   useEffect(() => {
     evaluateHistoryStart();
