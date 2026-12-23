@@ -1709,37 +1709,99 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
-  test("passes an unlisted version through launch, switch and resume", async () => {
-    const { queryFactory, queryMock, launches } = createQueryMock();
+  test("an offline cold resume keeps an unknown model's saved Fast preference without sending it", async () => {
+    const { queryFactory, launches } = createQueryMock();
     const client = new ClaudeAgentClient({
       logger,
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
       resolveVersion: async () => "2.1.357",
+      discoverModels: async () => {
+        throw new Error("offline");
+      },
     });
-    const model = "claude-opus-9-7";
-    const config = { provider: "claude", cwd: process.cwd(), model };
-    const session = await client.createSession(config);
+    const session = await client.resumeSession(
+      {
+        provider: "claude",
+        sessionId: "saved-session",
+        metadata: { cwd: process.cwd(), model: "claude-opus-9-7" },
+      },
+      { providerOptions: { fast_mode: true } },
+    );
     try {
-      await session.startTurn("first");
-      expect(launches[0].options.model).toBe(model);
-      await session.setModel?.("claude-sonnet-9-7");
-      expect(queryMock.setModel).toHaveBeenCalledWith("claude-sonnet-9-7");
+      expect(session.openOptionsPatch).not.toHaveProperty("fast_mode");
+      await session.startTurn("resume");
+      expect(launches[0].options.settings).not.toMatchObject({ fastMode: true });
     } finally {
       await session.close();
     }
-    const resumed = await client.resumeSession({
-      provider: "claude",
-      sessionId: "saved-session",
-      metadata: config,
+  });
+
+  test("restores advertised Fast on a cold resume before the first catalog refresh", async () => {
+    const { queryFactory, launches } = createQueryMock();
+    const model = "claude-opus-9-7";
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+      resolveVersion: async () => "2.1.357",
+      discoverModels: async () => [
+        { value: model, displayName: "Future", description: "", supportsFastMode: true },
+        {
+          value: "default",
+          resolvedModel: model,
+          displayName: "Default",
+          description: "",
+          supportsFastMode: false,
+        },
+      ],
     });
+    const session = await client.resumeSession(
+      { provider: "claude", sessionId: "saved-session", metadata: { cwd: process.cwd(), model } },
+      { providerOptions: { fast_mode: true } },
+    );
     try {
-      await resumed.startTurn("second");
-      expect(launches[1].options.model).toBe(model);
+      expect(session.openOptionsPatch).not.toHaveProperty("fast_mode");
+      await session.startTurn("resume");
+      expect(launches[0].options.settings).toMatchObject({ fastMode: true });
     } finally {
-      await resumed.close();
+      await session.close();
     }
   });
+
+  test.each(["claude-opus-9-7", "gateway/claude-sonnet-5-5"])(
+    "passes %s through launch, switch and resume",
+    async (model) => {
+      const { queryFactory, queryMock, launches } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        resolveVersion: async () => "2.1.357",
+      });
+      const config = { provider: "claude", cwd: process.cwd(), model };
+      const session = await client.createSession(config);
+      try {
+        await session.startTurn("first");
+        expect(launches[0].options.model).toBe(model);
+        await session.setModel?.("claude-sonnet-9-7");
+        expect(queryMock.setModel).toHaveBeenCalledWith("claude-sonnet-9-7");
+      } finally {
+        await session.close();
+      }
+      const resumed = await client.resumeSession({
+        provider: "claude",
+        sessionId: "saved-session",
+        metadata: config,
+      });
+      try {
+        await resumed.startTurn("second");
+        expect(launches[1].options.model).toBe(model);
+      } finally {
+        await resumed.close();
+      }
+    },
+  );
 
   test("keeps turn identities distinct across resumed session objects", async () => {
     const { queryFactory } = createQueryMock();

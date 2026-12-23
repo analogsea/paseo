@@ -285,6 +285,43 @@ describe("getClaudeModels", () => {
 });
 
 describe("ClaudeAgentClient.fetchCatalog", () => {
+  it.each([true, false])(
+    "prefers concrete capabilities regardless of alias order (alias first: %s)",
+    async (first) => {
+      const id = "claude-opus-9-7";
+      const rows: ModelInfo[] = [
+        {
+          value: "default",
+          resolvedModel: id,
+          displayName: "Default",
+          description: "",
+          supportsFastMode: true,
+          supportedEffortLevels: ["max"],
+        },
+        {
+          value: id,
+          displayName: "Opus 9.7",
+          description: "",
+          supportsFastMode: false,
+          supportedEffortLevels: ["low"],
+        },
+      ];
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        resolveVersion: async () => "2.1.357",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: await createClaudeConfigDir({}) } },
+        discoverModels: async () => (first ? rows : rows.toReversed()),
+      });
+      const { models } = await client.fetchCatalog({ scope: "global", force: true });
+      expect(models.filter((m) => m.id === id)).toMatchObject([
+        { label: "Opus 9.7", thinkingOptions: [{ id: "low" }] },
+      ]);
+      expect(
+        (await client.listControls({ provider: "claude", model: id, cwd: process.cwd() })).controls,
+      ).toEqual([]);
+    },
+  );
+
   it("offers new Claude versions without confusing them with their major version", async () => {
     const configDir = await createClaudeConfigDir({ model: "opus" });
     const id = "claude-opus-5-97";
@@ -301,7 +338,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
           supportedEffortLevels: ["low", "xhigh"],
           supportsFastMode: true,
         },
-        { value: id, displayName: "Duplicate", description: "" },
+
         {
           value: "claude-opus-5-5",
           displayName: "Opus 5.5",
@@ -309,7 +346,12 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
           supportsEffort: false,
           supportsFastMode: false,
         },
-        { value: "gateway/claude-sonnet-5-5", displayName: "Gateway", description: "" },
+        {
+          value: "gateway/claude-sonnet-5-5",
+          resolvedModel: "claude-sonnet-5-5",
+          displayName: "Gateway",
+          description: "",
+        },
       ],
     });
     const { models } = await client.fetchCatalog({ scope: "global", force: true });

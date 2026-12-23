@@ -64,11 +64,21 @@ export function getClaudeContextWindowMaxTokens(
   return findClaudeModel(modelId)?.contextWindowMaxTokens;
 }
 
-// Keep opaque gateway identifiers intact. Only normalize first-party spellings here.
-export function advertisedClaudeModelId(info: ModelInfo): string | undefined {
-  const id = info.resolvedModel?.trim() || info.value.trim();
-  if (!id || id === "<synthetic>") return;
-  return normalizeClaudeManifestModelId(id) ?? id;
+// Claude Code resolves moving family aliases to concrete versions. Other values
+// can be gateway routes and must be passed back verbatim even when they resolve.
+export function indexClaudeModels(advertised: readonly ModelInfo[]): Map<string, ModelInfo> {
+  const rows = new Map<string, ModelInfo>();
+  for (const info of advertised) {
+    const value = info.value.trim();
+    if (!value || value === "<synthetic>") continue;
+    const alias = isKnownClaudeLaunchModel(value) || value === "mythos";
+    const launchId = (alias && info.resolvedModel?.trim()) || value;
+    const id = normalizeClaudeManifestModelId(launchId) ?? launchId;
+    const current = rows.get(id);
+    // Direct selections own their capabilities. "default" is the weakest evidence.
+    if (!current || value === id || current.value === "default") rows.set(id, info);
+  }
+  return rows;
 }
 
 function applyAdvertisedEffort(model: AgentModelDefinition, info: ModelInfo): void {
@@ -95,6 +105,7 @@ export async function getClaudeModelsWithSettings(
   configDir: string,
   claudeCodeVersion: string | undefined,
   advertised: readonly ModelInfo[],
+  indexed: ReadonlyMap<string, ModelInfo>,
 ): Promise<AgentModelDefinition[]> {
   const discoveredIds = new Set<string>();
   for (const info of advertised) {
@@ -103,12 +114,7 @@ export async function getClaudeModelsWithSettings(
   }
   const models = getClaudeManifestModels(claudeCodeVersion, discoveredIds);
   const byId = new Map(models.map((model) => [model.id, model]));
-  // A moving "default" alias can precede the concrete model with a generic label.
-  for (const info of [...advertised].sort(
-    (a, b) => Number(a.value === "default") - Number(b.value === "default"),
-  )) {
-    const id = advertisedClaudeModelId(info);
-    if (!id) continue;
+  for (const [id, info] of indexed) {
     let model = byId.get(id);
     if (!model) {
       // Known models omitted by the manifest still need a newer Claude Code.
@@ -120,7 +126,6 @@ export async function getClaudeModelsWithSettings(
         description: info.description,
       };
       models.push(model);
-      byId.set(id, model);
     }
     applyAdvertisedEffort(model, info);
   }

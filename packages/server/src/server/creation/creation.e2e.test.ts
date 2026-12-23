@@ -62,6 +62,7 @@ test("model preflight rejects both run commands without provisioning, and fails 
 
   const claudeConfigDir = await mkdtemp(join(tmpdir(), "creation-claude-config-"));
   const discoverModels = vi.fn(async () => [
+    { value: "opus", resolvedModel: "claude-opus-9-7", displayName: "Opus 9.7", description: "" },
     { value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet", description: "" },
   ]);
   const claude = new ClaudeAgentClient({
@@ -196,7 +197,12 @@ test("model preflight rejects both run commands without provisioning, and fails 
     expect(JSON.parse(custom.stdout)).toMatchObject({ model: "my/custom-model" });
     expect(custom.stderr).not.toContain("Could not verify model");
 
+    const catalog = await client.listProviderModels("claude");
+    expect(catalog.models).toContainEqual(
+      expect.objectContaining({ id: "claude-opus-9-7", label: "Opus 9.7" }),
+    );
     for (const model of [
+      "claude-opus-9-7",
       "claude-opus-5-5",
       "claude-opus-4-8[1m]",
       "claude-fable-5[1m]",
