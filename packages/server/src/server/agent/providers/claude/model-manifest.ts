@@ -24,7 +24,7 @@ const CLAUDE_EFFORT_LEVELS = {
   xhigh: ["low", "medium", "high", "xhigh", "max"],
 } as const satisfies Record<string, readonly ClaudeEffortLevel[]>;
 
-const CLAUDE_EFFORT_LABELS = {
+export const CLAUDE_EFFORT_LABELS = {
   low: "Low",
   medium: "Medium",
   high: "High",
@@ -41,7 +41,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   {
     id: "claude-opus-5-5",
     label: "Opus 5.5",
-    description: "Opus 5.5 · Latest release",
+    description: "Opus 5.5",
     defaultPriority: 3,
     minimumClaudeCodeVersion: "2.1.280",
     defaultThinkingOptionId: "medium",
@@ -496,16 +496,15 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
   const runtimeMatch = trimmed.match(
     /claude[-_ ](mythos|fable|opus|sonnet|haiku)[-_ ]+(\d+)[-.](\d+)(\[1m\])?/i,
   );
-  if (runtimeMatch) {
-    const normalizedModelId = normalizeMajorMinorClaudeModelId(
+  // Eight digits after the major version are a release date.
+  if (runtimeMatch && runtimeMatch[3].length !== 8) {
+    // Never reinterpret an unfamiliar minor release as its older major-only model.
+    return normalizeMajorMinorClaudeModelId(
       runtimeMatch[1],
       runtimeMatch[2],
       runtimeMatch[3],
       trimmed.toLowerCase().includes("[1m]"),
     );
-    if (normalizedModelId) {
-      return normalizedModelId;
-    }
   }
 
   const singleSegmentMatch = trimmed.match(

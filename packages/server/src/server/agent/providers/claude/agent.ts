@@ -17,6 +17,7 @@ import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.j
 import { bypassApprovesAsk } from "./bypass-approval.js";
 import {
   type AgentDefinition,
+  type ModelInfo,
   type CanUseTool,
   type HookCallback,
   type McpServerConfig as ClaudeSdkMcpServerConfig,
@@ -48,6 +49,7 @@ import { isClaudeInterruptPlaceholderText } from "./interrupt-placeholder.js";
 import {
   getClaudeContextWindowMaxTokens,
   getClaudeModelsWithSettings,
+  indexClaudeModels,
   hasClaudeCustomModelConfig,
   isKnownClaudeLaunchModel,
   matchesClaudeLaunchModel,
@@ -567,6 +569,8 @@ interface ClaudeAgentSessionOptions {
   queryFactory?: ClaudeQueryFactory;
   resolveBinary: () => Promise<string>;
   independentUltracode: boolean;
+  advertisedFastMode: ReadonlyMap<string, boolean>;
+  fastModeDiscoveryFailed: boolean;
   checkMcpServersLaunchVersion: (launch: ClaudeLaunchVersionProbe) => Promise<void>;
   rewindSdk?: ClaudeRewindSdk;
 }
@@ -1839,6 +1843,8 @@ export function readEventIdentifiers(message: SDKMessage): EventIdentifiers {
 }
 
 export class ClaudeAgentClient implements AgentClient {
+  private readonly advertisedFastMode = new Map<string, boolean>();
+  private catalogLoaded = false;
   private readonly discoverModels: typeof discoverClaudeModels;
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
@@ -1945,6 +1951,7 @@ export class ClaudeAgentClient implements AgentClient {
       logger: this.logger,
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
+      ...(await this.fastModeForLaunch(claudeConfig)),
       independentUltracode: await this.supportsIndependentUltracode(),
       checkMcpServersLaunchVersion: (launch) => this.checkMcpServersLaunchVersion(launch),
       rewindSdk: this.rewindSdk,
@@ -1977,6 +1984,7 @@ export class ClaudeAgentClient implements AgentClient {
       logger: this.logger,
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
+      ...(await this.fastModeForLaunch(claudeConfig)),
       independentUltracode: await this.supportsIndependentUltracode(),
       checkMcpServersLaunchVersion: (launch) => this.checkMcpServersLaunchVersion(launch),
       rewindSdk: this.rewindSdk,
@@ -2048,11 +2056,11 @@ export class ClaudeAgentClient implements AgentClient {
     }
     this.version = Promise.resolve(claudeCodeVersion);
     const env = this.buildProviderEnv();
-    let discoveredModelIds = new Set<string>();
+    let advertisedModels: ModelInfo[] = [];
     let advertisedIds: string[] = [];
     let incomplete = false;
     try {
-      const advertisedModels = await runProviderRefreshActivity(context, "models", () =>
+      advertisedModels = await runProviderRefreshActivity(context, "models", () =>
         this.discoverModels({
           resolveBinary: this.resolveBinary,
           runtimeSettings: this.runtimeSettings,
@@ -2063,11 +2071,6 @@ export class ClaudeAgentClient implements AgentClient {
       advertisedIds = advertisedModels.flatMap(({ value, resolvedModel }) =>
         resolvedModel ? [value, resolvedModel] : [value],
       );
-      discoveredModelIds = new Set(
-        advertisedModels
-          .map((model) => normalizeClaudeRuntimeModelId(model.resolvedModel ?? model.value))
-          .filter((id): id is string => id !== null),
-      );
     } catch (error) {
       context?.signal.throwIfAborted();
       incomplete = true;
@@ -2076,14 +2079,28 @@ export class ClaudeAgentClient implements AgentClient {
         "Claude model discovery failed; omitting discovery-required models",
       );
     }
+    const indexed = indexClaudeModels(advertisedModels);
     const models = await runProviderRefreshActivity(context, "settings", () =>
       getClaudeModelsWithSettings(
         this.logger,
         claudeConfigDir(env),
         claudeCodeVersion,
-        discoveredModelIds,
+        advertisedModels,
+        indexed,
       ),
     );
+    if (!incomplete) {
+      this.catalogLoaded = true;
+      this.advertisedFastMode.clear();
+      for (const info of advertisedModels) {
+        if (info.supportsFastMode !== undefined)
+          this.advertisedFastMode.set(info.value, info.supportsFastMode);
+      }
+      for (const [id, info] of indexed) {
+        if (info.supportsFastMode !== undefined)
+          this.advertisedFastMode.set(id, info.supportsFastMode);
+      }
+    }
     return {
       catalog: {
         models,
@@ -2123,8 +2140,20 @@ export class ClaudeAgentClient implements AgentClient {
       controls: buildClaudeControls(
         this.assertConfig(config).model,
         await this.supportsIndependentUltracode(),
+        this.advertisedFastMode,
       ),
       options: config.providerOptions ?? {},
+    };
+  }
+
+  // A queued session can resume before the daemon has refreshed its first snapshot.
+  private async fastModeForLaunch(config: ClaudeAgentConfig) {
+    if (config.providerOptions.fast_mode === true && !this.catalogLoaded) {
+      await this.loadModelCatalog();
+    }
+    return {
+      advertisedFastMode: this.advertisedFastMode,
+      fastModeDiscoveryFailed: !this.catalogLoaded,
     };
   }
 
@@ -2745,6 +2774,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly queryFactory?: ClaudeQueryFactory;
   private readonly resolveBinary: () => Promise<string>;
   private readonly independentUltracode: boolean;
+  private readonly advertisedFastMode: ReadonlyMap<string, boolean>;
   private readonly checkMcpServersLaunchVersion: ClaudeAgentSessionOptions["checkMcpServersLaunchVersion"];
   private query: Query | null = null;
   private readonly runtimeSafety = new ClaudeRuntimeSafety();
@@ -2895,6 +2925,7 @@ class ClaudeAgentSession implements AgentSession {
     this.queryFactory = options.queryFactory;
     this.resolveBinary = options.resolveBinary;
     this.independentUltracode = options.independentUltracode;
+    this.advertisedFastMode = options.advertisedFastMode;
     this.checkMcpServersLaunchVersion = options.checkMcpServersLaunchVersion;
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.contextUsage = new ClaudeContextUsageState(
@@ -2934,9 +2965,15 @@ class ClaudeAgentSession implements AgentSession {
 
     // Fast cannot run on this model, so the session opens with it off. Off rather than removed
     // keeps a `config.json` default of `fast_mode: true` from filling it back in.
-    if (config.providerOptions.fast_mode === true && !claudeModelSupportsFastMode(config.model)) {
+    if (
+      config.providerOptions.fast_mode === true &&
+      !claudeModelSupportsFastMode(config.model, this.advertisedFastMode)
+    ) {
       this.config.providerOptions = { ...config.providerOptions, fast_mode: false };
-      this.openOptionsPatch = { fast_mode: false };
+      // A failed cold refresh is not evidence for erasing a saved preference.
+      if (!options.fastModeDiscoveryFailed || normalizeClaudeRuntimeModelId(config.model)) {
+        this.openOptionsPatch = { fast_mode: false };
+      }
     }
     // COMPAT(claudeUltracodeThinkingOption): added in v0.17.0, remove after 2027-05-18.
     // Direct adapter callers can still pass the combined choice.
@@ -2955,7 +2992,11 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   get controls(): AgentOptionControl[] {
-    return buildClaudeControls(this.config.model, this.independentUltracode);
+    return buildClaudeControls(
+      this.config.model,
+      this.independentUltracode,
+      this.advertisedFastMode,
+    );
   }
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
@@ -3301,7 +3342,7 @@ class ClaudeAgentSession implements AgentSession {
       await activeQuery.applyFlagSettings({ ultracode: ultracode ?? false });
     }
     if (this.config.providerOptions.fast_mode) {
-      const supported = claudeModelSupportsFastMode(this.config.model);
+      const supported = claudeModelSupportsFastMode(this.config.model, this.advertisedFastMode);
       await activeQuery.applyFlagSettings({ fastMode: supported });
       if (!supported) {
         // Fast cannot run on this model. Reporting it off rather than removed keeps a
@@ -3431,7 +3472,10 @@ class ClaudeAgentSession implements AgentSession {
         ClaudeProviderOptionsSchema,
         applyProviderOptionsPatch({ options: this.config.providerOptions, patch: options }),
       ) ?? {};
-    if (providerOptions.fast_mode === true && !claudeModelSupportsFastMode(this.config.model)) {
+    if (
+      providerOptions.fast_mode === true &&
+      !claudeModelSupportsFastMode(this.config.model, this.advertisedFastMode)
+    ) {
       throw new Error(
         `Claude fast mode is not available for model '${this.config.model ?? "default"}'`,
       );
@@ -4858,7 +4902,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private resolveFastModeSetting(): boolean | null {
-    if (!claudeModelSupportsFastMode(this.config.model)) {
+    if (!claudeModelSupportsFastMode(this.config.model, this.advertisedFastMode)) {
       return null;
     }
     return this.config.providerOptions.fast_mode === true;

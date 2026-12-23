@@ -1132,6 +1132,38 @@ const CodexModelListResponseSchema = z.object({
     .optional(),
 });
 
+async function* codexModelPages(
+  client: Pick<CodexAppServerClientLike, "request">,
+  context?: ProviderRefreshContext,
+  includeHidden = false,
+): AsyncGenerator<CodexModel[]> {
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const response = await runProviderRefreshActivity(context, "model/list", () =>
+      client.request("model/list", {
+        ...(includeHidden ? { includeHidden } : {}),
+        ...(cursor ? { cursor } : {}),
+      }),
+    );
+    const page = CodexModelListResponseSchema.parse(response);
+    if (!page.data) throw new Error("Codex model/list returned no catalog");
+    yield page.data;
+    cursor = page.nextCursor ?? undefined;
+    if (cursor && cursors.has(cursor)) throw new Error("Codex model/list repeated a cursor");
+    if (cursor) cursors.add(cursor);
+  } while (cursor);
+}
+
+async function listCodexModels(
+  client: Pick<CodexAppServerClientLike, "request">,
+  context?: ProviderRefreshContext,
+): Promise<CodexModel[]> {
+  const models: CodexModel[] = [];
+  for await (const page of codexModelPages(client, context)) models.push(...page);
+  return models;
+}
+
 /**
  * Read the newest `window.limit` threads Codex knows about.
  *
@@ -4328,8 +4360,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
       const revision = ++this.accessRevision;
       try {
-        this.speedModels =
-          CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
+        this.speedModels = await listCodexModels(client);
       } catch (error) {
         this.logger.debug({ err: error }, "Codex model catalog unavailable for speed discovery");
         this.speedModels = [];
@@ -4680,8 +4711,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!client || this.closed) return false;
     let models: CodexModel[] = [];
     try {
-      models =
-        CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
+      models = await listCodexModels(client);
     } catch (error) {
       this.logger.debug({ err: error }, "Codex access programs unavailable");
     }
@@ -6832,21 +6862,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
 
     if (!model || !thinkingOptionId) {
-      const modelResponse = toObjectRecord(await this.client.request("model/list", {}));
-      const modelData = Array.isArray(modelResponse?.data) ? modelResponse.data : [];
-      const models = modelData
-        .map((m) => {
-          const record = toObjectRecord(m);
-          return {
-            id: typeof record?.id === "string" ? record.id : "",
-            isDefault: !!record?.isDefault,
-            defaultReasoningEffort:
-              typeof record?.defaultReasoningEffort === "string"
-                ? record.defaultReasoningEffort
-                : undefined,
-          };
-        })
-        .filter((m) => m.id);
+      const models = await listCodexModels(this.client);
       const defaultModel = models.find((m) => m.isDefault) ?? models[0];
       if (!defaultModel) {
         throw new Error("No models available from Codex app-server");
@@ -9850,22 +9866,12 @@ export class CodexAppServerAgentClient implements AgentClient {
     context: ProviderRefreshContext,
   ): Promise<{ available: true } | { available: false; models: string[] }> {
     const modelIds = new Map<string, string>();
-    const cursors = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const response = await runProviderRefreshActivity(context, "model/list", () =>
-        client.request("model/list", { includeHidden: true, cursor }),
-      );
-      const page = CodexModelListResponseSchema.parse(response);
-      if (!page.data) throw new Error("Codex model/list returned no catalog");
-      for (const model of page.data) {
+    for await (const page of codexModelPages(client, context, true)) {
+      for (const model of page) {
         if (model.id === modelId || model.model === modelId) return { available: true };
         modelIds.set(model.id, model.model ?? model.id);
       }
-      cursor = page.nextCursor ?? undefined;
-      if (cursor && cursors.has(cursor)) throw new Error("Codex model/list repeated a cursor");
-      if (cursor) cursors.add(cursor);
-    } while (cursor);
+    }
     if (!modelIds.size) throw new Error("Codex model/list returned an empty catalog");
 
     // model/list can return bundled or stale rows after a discovery failure. Codex's
@@ -9932,11 +9938,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       });
       if (!client) throw new Error("Codex app-server did not start");
 
-      const rawResponse = await runProviderRefreshActivity(context, "model/list", () =>
-        client!.request("model/list", {}),
-      );
-      const parsedResponse = CodexModelListResponseSchema.safeParse(rawResponse);
-      const models = parsedResponse.success ? (parsedResponse.data.data ?? []) : [];
+      const models = await listCodexModels(client, context);
       const configuredDefaults = await runProviderRefreshActivity(context, "config/read", () =>
         readCodexConfiguredDefaults(client!, this.logger),
       );

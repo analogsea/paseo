@@ -8,6 +8,28 @@ function optionId(option: { id: string }): string {
 }
 
 describe("Codex model catalog reasoning efforts", () => {
+  test.each([false, true])(
+    "reads paginated model lists and rejects cursor loops (loop=%s)",
+    async (loop) => {
+      const appServer = createFakeCodexAppServer({
+        "model/list": (params) =>
+          (params as { cursor?: string }).cursor === "next"
+            ? { data: [{ id: "future-model", isDefault: true }], nextCursor: loop ? "next" : null }
+            : { data: [{ id: "first" }], nextCursor: "next" },
+      });
+      const client = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+        appServerProcess: {
+          resolvePrefix: async () => ({ command: "codex", args: [] }),
+          spawn: () => appServer.child,
+        },
+      });
+      Object.assign(client, { autoReviewEnabledPromise: Promise.resolve(false) });
+      const catalog = client.fetchCatalog({ scope: "global", force: true });
+      if (loop) await expect(catalog).rejects.toThrow("repeated a cursor");
+      else expect((await catalog).models.map((m) => m.id)).toEqual(["first", "future-model"]);
+    },
+  );
+
   test("does not advertise the configured default on a model that does not support it", async () => {
     const appServer = createFakeCodexAppServer({
       getUserSavedConfig: () => ({

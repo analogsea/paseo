@@ -285,6 +285,113 @@ describe("getClaudeModels", () => {
 });
 
 describe("ClaudeAgentClient.fetchCatalog", () => {
+  it.each([true, false])(
+    "prefers concrete capabilities regardless of alias order (alias first: %s)",
+    async (first) => {
+      const id = "claude-opus-9-7";
+      const rows: ModelInfo[] = [
+        {
+          value: "default",
+          resolvedModel: id,
+          displayName: "Default",
+          description: "",
+          supportsFastMode: true,
+          supportedEffortLevels: ["max"],
+        },
+        {
+          value: id,
+          displayName: "Opus 9.7",
+          description: "",
+          supportsFastMode: false,
+          supportedEffortLevels: ["low"],
+        },
+      ];
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        resolveVersion: async () => "2.1.357",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: await createClaudeConfigDir({}) } },
+        discoverModels: async () => (first ? rows : rows.toReversed()),
+      });
+      const { models } = await client.fetchCatalog({ scope: "global", force: true });
+      expect(models.filter((m) => m.id === id)).toMatchObject([
+        { label: "Opus 9.7", thinkingOptions: [{ id: "low" }] },
+      ]);
+      expect(
+        (await client.listControls({ provider: "claude", model: id, cwd: process.cwd() })).controls,
+      ).toEqual([]);
+    },
+  );
+
+  it.each([true, false])(
+    "offers new Claude versions with alias capabilities (alias first: %s)",
+    async (first) => {
+      const configDir = await createClaudeConfigDir({ model: "opus" });
+      const id = "claude-opus-5-97";
+      const rows: ModelInfo[] = [
+        {
+          value: "opus",
+          resolvedModel: id,
+          displayName: "Opus 5.97",
+          description: "New",
+          supportedEffortLevels: ["low", "xhigh"],
+          supportsFastMode: true,
+        },
+
+        // A direct entry may provide only presentation, leaving capabilities on the alias.
+        { value: id, displayName: "Opus 5.97", description: "New" },
+        {
+          value: "claude-opus-5-5",
+          displayName: "Opus 5.5",
+          description: "",
+          supportsEffort: false,
+          supportsFastMode: false,
+        },
+        {
+          value: "gateway/claude-sonnet-5-5",
+          resolvedModel: "claude-sonnet-5-5",
+          displayName: "Gateway",
+          description: "",
+        },
+      ];
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        resolveVersion: async () => "2.1.357",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+        discoverModels: async () => (first ? rows : rows.toReversed()),
+      });
+      const { models } = await client.fetchCatalog({ scope: "global", force: true });
+      expect(models.filter((m) => m.id === id)).toEqual([
+        expect.objectContaining({ label: "Opus 5.97", description: "New" }),
+      ]);
+      expect(models.find((m) => m.id === id)?.thinkingOptions?.map((o) => o.id)).toEqual([
+        "low",
+        "xhigh",
+      ]);
+      expect(models.find((m) => m.id === "gateway/claude-sonnet-5-5")).toMatchObject({
+        label: "Gateway",
+      });
+      expect(models.find((m) => m.id === "opus")?.thinkingOptions?.map((o) => o.id)).toEqual([
+        "low",
+        "xhigh",
+      ]);
+      expect(models.find((m) => m.id === "claude-opus-5-5")?.thinkingOptions).toEqual([]);
+      expect(normalizeClaudeRuntimeModelId(id)).toBeNull();
+      const config = { provider: "claude", cwd: configDir, model: id };
+      expect((await client.listControls(config)).controls.map((c) => c.key)).toEqual(["fast_mode"]);
+      expect(
+        (await client.listControls({ ...config, model: "claude-opus-5-5" })).controls.map(
+          (c) => c.key,
+        ),
+      ).not.toContain("fast_mode");
+      const session = await client.createSession({
+        ...config,
+        providerOptions: { fast_mode: true },
+      });
+      expect(session.controls?.map((c) => c.key)).toEqual(["fast_mode"]);
+      await session.close();
+    },
+  );
+
   it.each([
     { value: "mythos", resolvedModel: "claude-mythos-5-1", expected: true },
     { value: "claude-mythos-5-1", expected: true },

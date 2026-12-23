@@ -1,9 +1,14 @@
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { Logger } from "pino";
 
 import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 import {
+  CLAUDE_DISABLED_THINKING_OPTION_ID,
+  CLAUDE_EFFORT_LABELS,
+  CLAUDE_ULTRACODE_THINKING_OPTION_ID,
+  isClaudeManifestModelId,
   getClaudeCustomModelThinkingOptions,
   getClaudeManifestModels,
   normalizeClaudeManifestModelId,
@@ -59,20 +64,87 @@ export function getClaudeContextWindowMaxTokens(
   return findClaudeModel(modelId)?.contextWindowMaxTokens;
 }
 
+// Claude Code resolves moving family aliases to concrete versions. Other values
+// can be gateway routes and must be passed back verbatim even when they resolve.
+export function indexClaudeModels(advertised: readonly ModelInfo[]): Map<string, ModelInfo> {
+  const rows = new Map<string, ModelInfo>();
+  for (const info of advertised) {
+    const value = info.value.trim();
+    if (!value || value === "<synthetic>") continue;
+    const alias = isKnownClaudeLaunchModel(value) || value === "mythos";
+    const launchId = (alias && info.resolvedModel?.trim()) || value;
+    const id = normalizeClaudeManifestModelId(launchId) ?? launchId;
+    const current = rows.get(id);
+    // Direct selections own their capabilities. "default" is the weakest evidence.
+    if (!current) {
+      rows.set(id, info);
+      continue;
+    }
+    const [preferred, fallback] =
+      value === id || current.value === "default" ? [info, current] : [current, info];
+    // A direct row may only carry a label. Keep explicit false and empty lists.
+    rows.set(id, {
+      ...preferred,
+      supportsFastMode: preferred.supportsFastMode ?? fallback.supportsFastMode,
+      supportsEffort:
+        preferred.supportsEffort ??
+        (preferred.supportedEffortLevels === undefined ? fallback.supportsEffort : undefined),
+      supportedEffortLevels: preferred.supportedEffortLevels ?? fallback.supportedEffortLevels,
+    });
+  }
+  return rows;
+}
+
+function applyAdvertisedEffort(model: AgentModelDefinition, info: ModelInfo): void {
+  const levels = info.supportsEffort === false ? [] : info.supportedEffortLevels;
+  if (!levels) return;
+  const options = model.thinkingOptions ?? [];
+  const defaultId = levels.find((id) => id === model.defaultThinkingOptionId);
+  model.defaultThinkingOptionId = defaultId;
+  model.thinkingOptions = [
+    ...options.filter((option) => option.id === CLAUDE_DISABLED_THINKING_OPTION_ID),
+    ...levels.map((id) => ({
+      id,
+      label: CLAUDE_EFFORT_LABELS[id] ?? id,
+      ...(id === defaultId ? { isDefault: true } : {}),
+    })),
+    ...options.filter(
+      (option) => option.id === CLAUDE_ULTRACODE_THINKING_OPTION_ID && levels.includes("xhigh"),
+    ),
+  ];
+}
+
 export async function getClaudeModelsWithSettings(
   logger: Logger,
   configDir: string,
-  claudeCodeVersion?: string,
-  discoveredModelIds: ReadonlySet<string> = new Set(),
+  claudeCodeVersion: string | undefined,
+  advertised: readonly ModelInfo[],
+  indexed: ReadonlyMap<string, ModelInfo>,
 ): Promise<AgentModelDefinition[]> {
-  const hardcodedModels = getClaudeManifestModels(claudeCodeVersion, discoveredModelIds);
-  const settingsModels = await readClaudeSettingsModels(logger, configDir);
-  if (settingsModels.length === 0) {
-    return hardcodedModels;
+  const discoveredIds = new Set<string>();
+  for (const info of advertised) {
+    const id = normalizeClaudeRuntimeModelId(info.resolvedModel ?? info.value);
+    if (id) discoveredIds.add(id);
+  }
+  const models = getClaudeManifestModels(claudeCodeVersion, discoveredIds);
+  const byId = new Map(models.map((model) => [model.id, model]));
+  for (const [id, info] of indexed) {
+    let model = byId.get(id);
+    if (!model) {
+      // Known models omitted by the manifest still need a newer Claude Code.
+      if (isClaudeManifestModelId(id)) continue;
+      model = {
+        provider: "claude",
+        id,
+        label: info.value === "default" && info.resolvedModel ? id : info.displayName.trim() || id,
+        description: info.description,
+      };
+      models.push(model);
+    }
+    applyAdvertisedEffort(model, info);
   }
 
-  const models = [...hardcodedModels];
-
+  const settingsModels = await readClaudeSettingsModels(logger, configDir);
   for (const model of settingsModels) {
     const existingIndex = models.findIndex((candidate) => candidate.id === model.id);
     if (existingIndex !== -1) {
@@ -85,7 +157,11 @@ export async function getClaudeModelsWithSettings(
     const manifestModel = getClaudeModels(claudeCodeVersion).find(
       (candidate) => candidate.id === model.id,
     );
-    models.push(resolveConfiguredClaudeModel({ ...manifestModel, ...model }));
+    const configured = resolveConfiguredClaudeModel({ ...manifestModel, ...model });
+    // An explicitly configured alias follows Claude Code even when its concrete version changes.
+    const alias = advertised.find((info) => info.value === model.id);
+    if (alias) applyAdvertisedEffort(configured, alias);
+    models.push(configured);
   }
 
   return models;
