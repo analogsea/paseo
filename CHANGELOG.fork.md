@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.47.3](https://github.com/analogsea/paseo/compare/paseo-v0.47.2...paseo-v0.47.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **app:** keep pending steers in the composer until accepted ([#770](https://github.com/analogsea/paseo/issues/770)) ([51fd643](https://github.com/analogsea/paseo/commit/51fd643320041ca6e4ddd5197f94324bd9dc9eed))
+* **server:** reconcile late Cursor steers without replaying queued messages ([#768](https://github.com/analogsea/paseo/issues/768)) ([75c1ad8](https://github.com/analogsea/paseo/commit/75c1ad87548bd3606bd86b0a09fdd423fa109560))
+
 ## [0.47.2](https://github.com/analogsea/paseo/compare/paseo-v0.47.1...paseo-v0.47.2) (2026-12-22)
 
 
