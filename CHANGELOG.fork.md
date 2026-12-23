@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.48.0](https://github.com/analogsea/paseo/compare/paseo-v0.47.3...paseo-v0.48.0) (2026-12-23)
+
+
+### Features
+
+* **chat:** show provider summaries on compaction markers ([#773](https://github.com/analogsea/paseo/issues/773)) ([f4c1564](https://github.com/analogsea/paseo/commit/f4c1564ba2be06a177be4691e1a5e47769e07d5d))
+* **cursor:** retain evidence and recent exchanges across manual compaction ([#774](https://github.com/analogsea/paseo/issues/774)) ([792c3cc](https://github.com/analogsea/paseo/commit/792c3cc9333737aeb6eeb585b51199d21416247f))
+
+
+### Bug Fixes
+
+* **app:** wait for the native end pin before scrolling a reopened chat ([#775](https://github.com/analogsea/paseo/issues/775)) ([0a5ccf1](https://github.com/analogsea/paseo/commit/0a5ccf1ef8212ff7963f5676f5d8e91a507d0011))
+* **cursor:** keep agent identity and history discoverable after compaction ([#771](https://github.com/analogsea/paseo/issues/771)) ([04d3303](https://github.com/analogsea/paseo/commit/04d3303e76dfc8b6958dd66c0153e2e909b10210))
+
 ## [0.47.3](https://github.com/analogsea/paseo/compare/paseo-v0.47.2...paseo-v0.47.3) (2026-12-23)
 
 
