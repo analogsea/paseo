@@ -1842,6 +1842,41 @@ test("stopping the turn discards a steer deferred behind it", async () => {
   }
 });
 
+test("Stop releases a pending Cursor steering admission before waiting on the foreground mutation", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "cursor-steer-stop-"));
+  const entered = deferred<void>();
+  const session = new SteeringTestSession({ provider: "cursor-sdk", cwd });
+  session.steerActiveTurn = async (_prompt, { stopSignal }) => {
+    entered.resolve();
+    if (!stopSignal) throw new Error("missing signal");
+    return new Promise((_, reject) =>
+      stopSignal.addEventListener("abort", () => reject(new Error("stop requested")), {
+        once: true,
+      }),
+    );
+  };
+  const client = new TestAgentClient("cursor-sdk");
+  client.createSession = async () => session;
+  const manager = new AgentManager({ clients: { "cursor-sdk": client }, logger });
+  const agent = await manager.createAgent({ provider: "cursor-sdk", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await startAgentRun(manager, agent.id, "first", logger);
+    await manager.waitForAgentRunStart(agent.id);
+    const pending = expect(
+      manager.steerOrDeferBehindActiveTurn(agent.id, "second", { allowReplace: false }),
+    ).rejects.toThrow("stop requested");
+    await entered.promise;
+    await manager.cancelAgentRun(agent.id);
+    await pending;
+    expect(session.interruptCount).toBe(1);
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("orders an accepted steer before output emitted while acknowledgement is pending", async () => {
   const entered = deferred<void>();
   const release = deferred<void>();

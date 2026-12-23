@@ -275,7 +275,17 @@ export type SteerResult =
   | { status: "accepted"; providerMessageId?: string }
   | { status: "unavailable" };
 
+/** A provider submission may already have taken effect. Never retry it on timeout. */
+export class PendingSteerError extends Error {
+  constructor(readonly settlement: Promise<SteerResult>) {
+    super("Cursor SDK could not confirm steering. Check the active turn before resending.");
+  }
+}
+
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
+  /** Stop may release the admission barrier without abandoning the provider's receipt. */
+  stopSignal?: AbortSignal;
+  beforeCursorSteer?: () => Promise<void>;
   expectedTurnId: string;
 }
 

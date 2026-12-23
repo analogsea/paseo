@@ -198,7 +198,13 @@ Bootstrap restores queues before restart recovery resumes agents, and before fin
 change-request watches, and ingress start. A held queue stays held. Other queues are sent, after the
 resume prompt for an agent that restart recovery resumes. A crash can leave a message marked
 `dispatching`, so the daemon looks for it in the recipient's history: a message found there is
-removed, and one not found, or whose history cannot be read, is sent again.
+removed. Normally the daemon sends the message again if it cannot find it or read the history.
+
+Cursor can confirm a steer after its initial 15-second acknowledgement window. Paseo keeps that
+batch in flight until Cursor confirms delivery or requests a follow-up. Cursor also requests a
+follow-up when its own acknowledgement times out, so a lost acknowledgement can cause a duplicate.
+If the daemon restarts without evidence of delivery or the SDK fails without an answer, later
+messages skip the uncertain batch. Check the conversation before using Send now or withdrawing it.
 
 A client that retries a queued message with the same `messageId` is acknowledged again at once. The
 completed send receipt is written after dispatch, and a different request under that `messageId`

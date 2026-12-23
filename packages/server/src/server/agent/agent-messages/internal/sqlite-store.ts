@@ -99,10 +99,25 @@ BEGIN
 END;
 `;
 
+// Persist uncertainty in the same transaction as dispatch, before the SDK sees any text.
+const SCHEMA_V3 = `
+ALTER TABLE ${LEGACY_ITEMS} ADD COLUMN uncertain_steer INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE ${GUARDED_ITEMS} ADD COLUMN uncertain_steer INTEGER NOT NULL DEFAULT 0;
+DROP VIEW ${ALL_ITEMS};
+CREATE VIEW ${ALL_ITEMS} AS
+  SELECT ${LEGACY_COLUMNS}, NULL AS ${BINDING_COLUMN}, uncertain_steer FROM ${LEGACY_ITEMS}
+  UNION ALL
+  SELECT ${LEGACY_COLUMNS}, ${BINDING_COLUMN}, uncertain_steer FROM ${GUARDED_ITEMS};
+`;
+
 /** The agent message queue store's schema in the daemon database. */
 export const agentMessageQueueSchema: SchemaModule = {
   name: "agent_message_queues",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }, { up: (sql) => sql.exec(SCHEMA_V2) }],
+  migrations: [
+    { up: (sql) => sql.exec(SCHEMA_V1) },
+    { up: (sql) => sql.exec(SCHEMA_V2) },
+    { up: (sql) => sql.exec(SCHEMA_V3) },
+  ],
 };
 
 interface QueueItemRow {
@@ -121,6 +136,7 @@ interface QueueItemRow {
   held: number;
   state: QueuedMessageState;
   dispatch_attempted_at: string | null;
+  uncertain_steer: number;
   fingerprint_json: string | null;
   expected_workspace_id_json: string | null;
 }
@@ -173,6 +189,7 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
   if (row.provider_switch_json !== null) {
     record.providerSwitch = JSON.parse(row.provider_switch_json) as QueuedProviderSwitch;
   }
+  if (row.uncertain_steer) record.uncertainSteer = true;
   if (row.dispatch_attempted_at !== null) {
     record.dispatchAttemptedAt = row.dispatch_attempted_at;
   }
@@ -405,7 +422,29 @@ export function createSqliteAgentMessageQueueStore(
       });
     },
 
-    async revertDispatching(recipientId: string, ids: readonly string[]): Promise<void> {
+    async markSteering(recipientId, ids) {
+      assertValidRecipientId(recipientId);
+      database.write((sql) => {
+        const rows = new Map(recipientRows(sql, recipientId).map((row) => [row.id_json, row]));
+        for (const id of ids) {
+          const key = encodeText(id);
+          const row = rows.get(key);
+          if (row?.state !== "dispatching") throw new Error("Cursor steer no longer dispatching");
+          const table = itemTable(row.expected_workspace_id_json !== null);
+          sql.run(
+            `UPDATE ${table} SET uncertain_steer = 1 WHERE recipient_id = ? AND id_json = ?`,
+            recipientId,
+            key,
+          );
+        }
+      });
+    },
+
+    async revertDispatching(
+      recipientId: string,
+      ids: readonly string[],
+      uncertainSteer = false,
+    ): Promise<void> {
       assertValidRecipientId(recipientId);
       if (ids.length === 0) {
         return;
@@ -415,7 +454,10 @@ export function createSqliteAgentMessageQueueStore(
           for (const id of new Set(ids)) {
             sql.run(
               `UPDATE ${table} ` +
-                "SET state = 'queued', dispatch_attempted_at = NULL " +
+                "SET state = 'queued', dispatch_attempted_at = NULL, " +
+                (uncertainSteer
+                  ? "uncertain_steer = 1, held = 1, urgency = NULL "
+                  : "uncertain_steer = 0 ") +
                 "WHERE recipient_id = ? AND id_json = ? AND state = 'dispatching'",
               recipientId,
               encodeText(id),
@@ -483,17 +525,20 @@ export function createSqliteAgentMessageQueueStore(
         if (target.state === "dispatching") return { status: "already_dispatching" };
 
         // Release the ordered prefix across both tables. A dispatch in flight remains untouched.
-        const promoted = rows.slice(0, targetIndex + 1).filter((row) => row.state === "queued");
+        const promoted = rows
+          .slice(0, targetIndex + 1)
+          .filter((row) => row.state === "queued" && (!row.uncertain_steer || row === target));
         for (const row of promoted) {
           const table = itemTable(row.expected_workspace_id_json !== null);
           sql.run(
-            `UPDATE ${table} SET held = 0, urgency = ? WHERE recipient_id = ? AND id_json = ?`,
+            `UPDATE ${table} SET held = 0, uncertain_steer = 0, urgency = ? WHERE recipient_id = ? AND id_json = ?`,
             urgency,
             recipientId,
             row.id_json,
           );
           row.held = 0;
           row.urgency = urgency;
+          row.uncertain_steer = 0;
         }
         return {
           status: "promoted",

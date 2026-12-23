@@ -52,6 +52,7 @@ export function cloneQueuedMessage(record: PersistedQueuedMessage): PersistedQue
   if (record.providerSwitch !== undefined) {
     cloned.providerSwitch = structuredClone(record.providerSwitch);
   }
+  if (record.uncertainSteer) cloned.uncertainSteer = true;
   if (record.dispatchAttemptedAt !== undefined) {
     cloned.dispatchAttemptedAt = record.dispatchAttemptedAt;
   }
@@ -239,6 +240,7 @@ export function markDispatchingInQueue(
 export function revertDispatchingInQueue(
   current: RecipientQueueState,
   ids: readonly string[],
+  uncertainSteer = false,
 ): TransitionOutcome<void> {
   if (ids.length === 0 || current.items.length === 0) {
     return { nextState: current, changed: false, result: undefined };
@@ -252,6 +254,11 @@ export function revertDispatchingInQueue(
     if (targetIds.has(copy.id) && copy.state === "dispatching") {
       copy.state = "queued";
       delete copy.dispatchAttemptedAt;
+      if (uncertainSteer) {
+        copy.uncertainSteer = true;
+        copy.urgency = null;
+        copy.held = true;
+      } else delete copy.uncertainSteer;
       changed = true;
     }
     return copy;
@@ -377,7 +384,15 @@ export function promoteInQueue(
     const copy = cloneQueuedMessage(item);
     // Prefix 0..targetIndex advances in FIFO admission order; items already
     // dispatching stay in flight untouched while queued items are released.
-    if (index <= targetIndex && copy.state === "queued") {
+    if (
+      index <= targetIndex &&
+      copy.state === "queued" &&
+      (!copy.uncertainSteer || index === targetIndex)
+    ) {
+      if (copy.uncertainSteer) {
+        delete copy.uncertainSteer;
+        changed = true;
+      }
       if (copy.held || copy.urgency !== urgency) {
         copy.held = false;
         copy.urgency = urgency;

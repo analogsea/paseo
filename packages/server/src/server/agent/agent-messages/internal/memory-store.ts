@@ -60,8 +60,18 @@ export function createMemoryAgentMessageQueueStore(): AgentMessageQueueStore {
     enqueue: (input) => mutate(input.recipientId, (current) => enqueueIntoQueue(current, input)),
     markDispatching: (recipientId, ids, attemptedAt) =>
       mutate(recipientId, (current) => markDispatchingInQueue(current, ids, attemptedAt)),
-    revertDispatching: (recipientId, ids) =>
-      mutate(recipientId, (current) => revertDispatchingInQueue(current, ids)),
+    markSteering: (recipientId, ids) =>
+      mutate(recipientId, (current) => {
+        const items = current.items.map(cloneQueuedMessage);
+        for (const id of ids) {
+          const row = items.find((item) => item.id === id);
+          if (row?.state !== "dispatching") throw new Error("Cursor steer no longer dispatching");
+          row.uncertainSteer = true;
+        }
+        return { nextState: { ...current, items }, changed: true, result: undefined };
+      }),
+    revertDispatching: (recipientId, ids, uncertainSteer) =>
+      mutate(recipientId, (current) => revertDispatchingInQueue(current, ids, uncertainSteer)),
     markHeld: (recipientId) => mutate(recipientId, (current) => markHeldInQueue(current)),
     clearHeld: (recipientId) => mutate(recipientId, (current) => clearHeldInQueue(current)),
     clearUrgency: (recipientId, ids) =>

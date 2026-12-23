@@ -4,6 +4,7 @@ import {
   type PromptDispatchDisposition,
   type PromptDispatchResult,
 } from "../agent-prompt.js";
+import { PendingSteerError } from "../agent-sdk-types.js";
 import { MessageWorkspaceMismatchError } from "../message-workspace-binding.js";
 import { cursorSkillPromptText } from "../cursor-skill-tokens.js";
 import { randomUUID } from "node:crypto";
@@ -78,6 +79,8 @@ interface Admitted extends QueuedContent {
   held: boolean;
   /** True when explicitly released by Send now (`promote`) and allowed to replace a non-steering turn. */
   promoted: boolean;
+  /** No automatic release, even when another message reopens the inbox. */
+  uncertainSteer?: boolean;
   outOfBandDeclined: boolean;
   /** Settles once the store holds it. Nothing dispatches it before that. */
   saved: Promise<void>;
@@ -119,6 +122,7 @@ interface Inbox {
   stops: number;
 }
 interface DispatchRequest {
+  beforeCursorSteer(): Promise<void>;
   expectedWorkspaceId?: string;
   /** Each human row separately, before envelope formatting and without pasted attachments. */
   humanTexts: readonly string[];
@@ -299,7 +303,8 @@ export interface AgentMessageDelivery {
   waitForDispatch(recipientId: string, signal: AbortSignal): Promise<void>;
 }
 
-const isQueued = (message: Admitted): boolean => message.state === "queued";
+const isQueued = (message: Admitted): boolean =>
+  message.state === "queued" && !message.uncertainSteer;
 const isWithdrawn = (message: Admitted): boolean => message.state === "withdrawn";
 const isUrgent = (message: Admitted): boolean => isQueued(message) && message.urgency !== null;
 const isHumanQueued = (message: Admitted): boolean =>
@@ -528,7 +533,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     Boolean(dependencies.isRunning?.(recipientId));
   const canSteer = (recipientId: string): boolean =>
     dependencies.canSteer ? dependencies.canSteer(recipientId) : true;
-  const isHeld = (recipientId: string): boolean => inboxes.get(recipientId)?.phase === "held";
+  const isHeld = (recipientId: string): boolean => {
+    const inbox = inboxes.get(recipientId);
+    return (
+      inbox?.phase === "held" ||
+      Boolean(inbox?.messages.length && inbox.messages.every((message) => message.uncertainSteer))
+    );
+  };
 
   function report(error: unknown, recipientId: string, messageIds: readonly string[] = []): void {
     dependencies.onError(error, { recipientId, messageIds });
@@ -599,6 +610,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return {
       recipientId,
       idleOnly,
+      beforeCursorSteer: () => store.markSteering(recipientId, idsOf(messages)),
       admit() {
         if (closed || messages.some(isWithdrawn) || stopped()) return false;
         for (const message of messages) message.state = "claimed";
@@ -690,6 +702,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const reverted = write(store.revertDispatching(recipientId, ids), recipientId, ids);
     for (const message of messages) if (message.state === "claimed") message.state = "queued";
     await reverted;
+  }
+
+  async function parkUnconfirmed(recipientId: string, messages: Admitted[]): Promise<void> {
+    if (!messages.length) return;
+    for (const message of messages) {
+      message.state = "queued";
+      message.uncertainSteer = true;
+      message.urgency = null;
+      message.held = true;
+    }
+    const ids = idsOf(messages);
+    await write(store.revertDispatching(recipientId, ids, true), recipientId, ids);
   }
 
   function receiptKey(recipientId: string, messageId: string): string {
@@ -856,6 +880,31 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     stopped: () => boolean;
   }): Promise<"retry" | "done"> {
     const { error, recipientId, messages, request, stopped } = input;
+    if (error instanceof PendingSteerError) {
+      // The admission barrier has been released. Keep just this batch in flight
+      // until the SDK settles, without blocking Stop or subsequent queue work.
+      for (const message of messages) message.state = "claimed";
+      void error.settlement.then(
+        (result) =>
+          run(recipientId, async () => {
+            if (closed) return;
+            if (result.status === "accepted") {
+              await complete(recipientId, messages, "steered");
+            } else {
+              await handBack(recipientId, messages);
+              await clearUrgency(recipientId, messages);
+              if (!stopped()) attempt(recipientId);
+            }
+          }),
+        (cause: unknown) =>
+          run(recipientId, async () => {
+            if (closed) return;
+            report(cause, recipientId, idsOf(messages));
+            await parkUnconfirmed(recipientId, messages);
+          }),
+      );
+      return "done";
+    }
     let mismatch = error instanceof MessageWorkspaceMismatchError ? error : undefined;
     if (!mismatch && request.expectedWorkspaceId !== undefined) {
       try {
@@ -1128,7 +1177,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /** The quiet window closed, a retry came due, or the recipient settled. */
   function attempt(recipientId: string): void {
     const inbox = inboxes.get(recipientId);
-    if (closed || !inbox || inbox.phase === "held" || inbox.restoring) return;
+    if (closed || !inbox || isHeld(recipientId) || inbox.restoring) return;
     inbox.cancelTimer();
     clearCap(inbox);
     inbox.phase = "waiting";
@@ -1354,7 +1403,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /** Settle the dispatches a crash or shutdown interrupted, from what the history shows. */
-  async function reconcile(recipientId: string, interrupted: Admitted[]): Promise<void> {
+  async function reconcile(
+    recipientId: string,
+    interrupted: Admitted[],
+    uncertain: Set<string>,
+  ): Promise<void> {
     const groups = new Map<string | undefined, Admitted[]>();
     for (const message of interrupted.filter(isQueued)) {
       const workspaceId = message.expectedWorkspaceId;
@@ -1381,7 +1434,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           await discard(recipientId, messages.filter(isQueued), error);
           continue;
         }
-        // Without a history, send again: a repeat is recoverable and a lost message is not.
+        // Ordinary dispatches retry without history. Unconfirmed steers need explicit recovery.
         report(error, recipientId, idsOf(messages));
       }
       const queued = messages.filter(isQueued);
@@ -1389,9 +1442,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         history,
         queued.map((message) => ({
           ...message,
-          requiresCorrelation: message.attachments.some(
-            (attachment) => attachment.type === "uploaded_file",
-          ),
+          requiresCorrelation:
+            uncertain.has(message.id) ||
+            message.attachments.some((attachment) => attachment.type === "uploaded_file"),
         })),
       );
       await complete(
@@ -1399,7 +1452,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         queued.filter((message) => submitted.has(message.id)),
         "turn_started",
       );
-      const unresolved = queued.filter((message) => !submitted.has(message.id));
+      const missing = queued.filter((message) => !submitted.has(message.id));
+      await parkUnconfirmed(
+        recipientId,
+        missing.filter((message) => uncertain.has(message.id)),
+      );
+      const unresolved = missing.filter(isQueued);
       const remote = unresolved.length > 0 && (await dependencies.isRemoteRecipient?.(recipientId));
       const unresolvedOriginals =
         remote && dependencies.onUncertain
@@ -1435,7 +1493,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const saved = records.filter((record) => !admitted.has(record.id));
     if (!saved.length) return;
     const restored = saved.map(
-      ({ seq: _seq, state: _state, dispatchAttemptedAt: _at, ...record }) => {
+      ({
+        seq: _seq,
+        state: _state,
+        dispatchAttemptedAt: _at,
+        uncertainSteer: _uncertain,
+        ...record
+      }) => {
         const item = createAdmitted(
           record,
           { urgency: record.urgency, held: record.held },
@@ -1450,8 +1514,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inbox.messages.unshift(...restored);
     inbox.restoring = true;
     inboxes.set(recipientId, inbox);
-    const interrupted = restored.filter((_, index) => saved[index]!.state === "dispatching");
-    if (interrupted.length) run(recipientId, () => reconcile(recipientId, interrupted));
+    const uncertain = new Set(
+      saved.filter((record) => record.uncertainSteer).map((record) => record.id),
+    );
+    const interrupted = restored.filter(
+      (item, index) => saved[index]!.state === "dispatching" || uncertain.has(item.id),
+    );
+    if (interrupted.length) run(recipientId, () => reconcile(recipientId, interrupted, uncertain));
     void Promise.resolve(waitForResume?.(recipientId))
       .catch((error) => report(error, recipientId))
       .then(() => releaseRestored(recipientId, inbox));
@@ -1724,6 +1793,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const promoted = new Set(result.promoted.map((record) => record.id));
       for (const message of inbox.messages) {
         if (!promoted.has(message.id)) continue;
+        delete message.uncertainSteer;
         message.urgency = urgency;
         message.held = false;
         message.promoted = true;
@@ -1784,9 +1854,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     hasPending(recipientId, options) {
       const inbox = inboxes.get(recipientId);
-      if (!inbox || inbox.phase === "held") return false;
+      if (!inbox || isHeld(recipientId)) return false;
       if (options?.includeNotifications === false) {
-        return inbox.messages.some((message) => message.source?.kind !== "agent-notification");
+        return inbox.messages.some(
+          (message) => !message.uncertainSteer && message.source?.kind !== "agent-notification",
+        );
       }
       return true;
     },
@@ -1798,11 +1870,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     async waitForDispatch(recipientId, signal) {
       signal.throwIfAborted();
-      const waiting = Array.from(inboxes.get(recipientId)?.messages ?? [], (message) =>
-        message.receipt.dispatched.catch((error) => {
-          if (message.state !== "withdrawn") throw error;
-          return undefined;
-        }),
+      const waiting = Array.from(
+        (inboxes.get(recipientId)?.messages ?? []).filter((message) => !message.uncertainSteer),
+        (message) =>
+          message.receipt.dispatched.catch((error) => {
+            if (message.state !== "withdrawn") throw error;
+            return undefined;
+          }),
       );
       let unsubscribeCheckpoint: (() => void) | undefined;
       let onChange: ((agentId: string) => void) | undefined;

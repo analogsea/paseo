@@ -1,5 +1,6 @@
 import { cursorSkillReferences } from "../prompt-attachments.js";
 import { randomUUID } from "node:crypto";
+import { PendingSteerError } from "../agent-sdk-types.js";
 import type { Run, RunResult, SDKUserMessage, TokenUsage } from "@cursor/sdk";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
 import type {
@@ -42,6 +43,9 @@ import {
 } from "./cursor-sdk-turn-journal.js";
 
 const OPERATION_DEADLINE_MS = 1_500;
+// Cursor 1.6.1 gives injection 15s for its first acknowledgement. A queued
+// acknowledgement clears that timer, so the final receipt may arrive later.
+const STEER_ACK_MS = 15_000;
 
 export interface CursorTurnExecution {
   turnId: string;
@@ -83,6 +87,7 @@ interface CursorTurn {
   nativeStopRejected?: boolean;
   stop?: Promise<void>;
   steer?: Promise<SteerResult>;
+  steerAbandoned?: boolean;
   followUp?: Run;
   cancellations: Map<Run, Promise<void>>;
   current?: Run;
@@ -96,13 +101,50 @@ interface CursorTurn {
   contextClearedBySummary: boolean;
 }
 
-function withDeadline<T>(operation: Promise<T>, message: string): Promise<T> {
+function withDeadline<T>(
+  operation: Promise<T>,
+  message: string,
+  ms = OPERATION_DEADLINE_MS,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), OPERATION_DEADLINE_MS);
+    timer = setTimeout(() => reject(new Error(message)), ms);
     timer.unref();
   });
   return Promise.race([operation, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function drainSteer(turn: CursorTurn): Promise<void> {
+  if (turn.steer) {
+    const receipt = turn.steer.catch(() => undefined);
+    if (turn.record.executionOwner) {
+      // A worker can still return a named follow-up over IPC after run.wait().
+      await receipt;
+    } else {
+      // The pinned in-process executor clears injections on join. A stuck
+      // submit call can outlive it, but cannot create a new native run.
+      await withDeadline(receipt, "Cursor SDK steering did not settle.", STEER_ACK_MS).catch(() => {
+        turn.steerAbandoned = true;
+      });
+    }
+  }
+}
+
+async function awaitSteerReceipt(
+  operation: Promise<SteerResult>,
+  signal?: AbortSignal,
+): Promise<SteerResult> {
+  let onStop!: () => void;
+  const stop = new Promise<never>((_, reject) => {
+    onStop = () => reject(new Error("Steering interrupted by Stop"));
+  });
+  signal?.addEventListener("abort", onStop, { once: true });
+  try {
+    signal?.throwIfAborted();
+    return await withDeadline(Promise.race([operation, stop]), "Steering pending", STEER_ACK_MS);
+  } finally {
+    signal?.removeEventListener("abort", onStop);
+  }
 }
 
 function messageOf(error: unknown): string {
@@ -295,14 +337,26 @@ export class CursorRunController {
       ...(options.clientMessageId ? { clientMessageId: id } : {}),
     };
     let locallyReported = false;
+    let submitted = false;
     const operation = (async (): Promise<SteerResult> => {
       const after = turn.prepareReplaySteer ? await turn.prepareReplaySteer() : turn.emitted;
       await this.journal.saveInput(turn.record.id, id, prompt);
+      await options.beforeCursorSteer?.();
       if (turn.stopRequested || run.status !== "running") return { status: "unavailable" };
       // A steer can start a follow-up run whose shells belong to this turn.
+      if (locallyReported) return { status: "unavailable" };
+      options.stopSignal?.throwIfAborted();
+      submitted = true;
       const outcome = await turn.toolProcesses.scope(() => steer(text));
+      if (turn.steerAbandoned) throw new Error("Cursor steering outlived the joined run");
+      // Trust the SDK's follow-up instruction, even though it also uses this
+      // outcome when its own acknowledgement timer expires.
       if (outcome === "revert_to_followup") {
-        if (turn.stopRequested || (run.status as Run["status"]) === "cancelled") {
+        submitted = false;
+        if (
+          !options.beforeCursorSteer &&
+          (turn.stopRequested || (run.status as Run["status"]) === "cancelled")
+        ) {
           throw new Error("Cursor SDK canceled the turn before steering could be delivered.");
         }
         return { status: "unavailable" };
@@ -328,14 +382,22 @@ export class CursorRunController {
       })
       .catch(() => {});
     try {
-      return await withDeadline(
-        operation,
-        "Cursor SDK could not confirm steering. Check the active turn before resending.",
-      );
+      return await awaitSteerReceipt(operation, options.stopSignal);
     } catch (error) {
       locallyReported = true;
-      // An unacknowledged attempt may already belong to Cursor. Throwing prevents
-      // AgentManager from automatically submitting a second copy.
+      if (submitted) {
+        // Once the joined run has exhausted its final receipt window there
+        // may never be an answer. Return control of the saved item to the user.
+        const settlement = Promise.race([
+          operation,
+          turn.completion.then(() => {
+            throw new Error("Cursor run ended without a steering receipt", { cause: error });
+          }),
+        ]);
+        // Direct prompts have no queue to subscribe to this receipt.
+        void settlement.catch(() => {});
+        throw new PendingSteerError(settlement);
+      }
       throw error;
     }
   }
@@ -552,13 +614,7 @@ export class CursorRunController {
       );
       // A cancel still writing SDK state can race a replacement, even after run.wait.
       await turn.cancellations.get(run)?.catch(() => undefined);
-      // The pinned local executor cannot start a new unnamed run from an
-      // unacknowledged injection after its controller has joined.
-      if (turn.steer) {
-        await withDeadline(turn.steer, "Cursor SDK steering did not settle.").catch(
-          () => undefined,
-        );
-      }
+      await drainSteer(turn);
       const followUp = turn.followUp;
       if (!followUp) {
         if (turn.record.unresolvedNativeFollowUp) {

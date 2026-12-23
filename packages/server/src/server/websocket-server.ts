@@ -1045,6 +1045,7 @@ export class VoiceAssistantWebSocketServer {
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
+          beforeCursorSteer: batch.beforeCursorSteer,
           clearPendingPermissions: batch.clearPendingPermissions,
           unarchive: batch.unarchive,
           logger: this.logger,

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Run, RunResult, SDKMessage } from "@cursor/sdk";
 import { afterEach, expect, test, vi } from "vitest";
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import { PendingSteerError, type AgentStreamEvent } from "../agent-sdk-types.js";
 import { CursorRunController } from "./cursor-sdk-run-controller.js";
 import { mapCursorUsage } from "./cursor-sdk-telemetry.js";
 import { CursorToolProcesses } from "./cursor-sdk-tool-processes.js";
@@ -326,6 +326,30 @@ test("does not transfer a canceled or unconfirmed steer to the Paseo queue", asy
   await turn.completion;
 });
 
+test("Cursor can acknowledge after the old 1.5s limit even when the run has joined", async () => {
+  const { controller, journal, start } = await fixture();
+  const first = nativeRun("active");
+  const started = Promise.withResolvers<void>();
+  const delivery = Promise.withResolvers<"complete_delivered">();
+  vi.mocked(first.run.steer!).mockImplementation(() => {
+    started.resolve();
+    return delivery.promise;
+  });
+  const turn = await start(first.run);
+  vi.useFakeTimers();
+  const pending = controller.steer("slow", {
+    expectedTurnId: turn.turnId,
+    clientMessageId: "slow",
+  });
+  await started.promise;
+  first.finish();
+  await vi.advanceTimersByTimeAsync(14999);
+  delivery.resolve("complete_delivered");
+  await expect(pending).resolves.toMatchObject({ status: "accepted" });
+  await turn.completion;
+  expect((await journal.read())[0].steers).toHaveLength(1);
+});
+
 test("an ambiguous timeout never requests fallback even if the SDK acknowledges late", async () => {
   const { controller, events, journal, start } = await fixture();
   const first = nativeRun("active");
@@ -342,10 +366,15 @@ test("an ambiguous timeout never requests fallback even if the SDK acknowledges 
     clientMessageId: "late-message",
   });
   const rejected = expect(pending).rejects.toThrow("could not confirm steering");
+  const receipt = pending.catch((error: unknown) => {
+    if (!(error instanceof PendingSteerError)) throw error;
+    return error.settlement;
+  });
   await started.promise;
-  await vi.advanceTimersByTimeAsync(1500);
+  await vi.advanceTimersByTimeAsync(15000);
   await rejected;
   delivery.resolve("complete_delivered");
+  await expect(receipt).resolves.toEqual({ status: "accepted", providerMessageId: "late-message" });
   first.finish();
   await turn.completion;
   expect(first.run.steer).toHaveBeenCalledExactlyOnceWith("late");
@@ -394,7 +423,7 @@ test("joined local run still settles after an unacknowledged steering attempt", 
   ).rejects.toThrow("could not confirm steering");
   await invoked.promise;
   first.finish();
-  await vi.advanceTimersByTimeAsync(3000);
+  await vi.advanceTimersByTimeAsync(15000);
   await steering;
   await expect(turn.completion).resolves.toMatchObject({ sessionId });
   expect((await journal.read())[0]).toMatchObject({ joined: true, steers: [] });
@@ -1003,4 +1032,115 @@ test("leaves lastUsage undefined on failed/cancelled turns without usage and cle
       clearContextWindowUsed: true,
     }),
   );
+});
+
+test("an owned Cursor follow-up can arrive after the original run joins and the ACK window expires", async () => {
+  const { controller, journal } = await fixture(async (record) => {
+    record.joined = true;
+    await journal.save(record);
+  });
+  const first = nativeRun("owned");
+  const child = nativeRun("late-child");
+  const entered = Promise.withResolvers<void>();
+  const delivery = Promise.withResolvers<{ outcome: "queued"; run: Run }>();
+  const joined = Promise.withResolvers<void>();
+  const wait = first.run.wait.bind(first.run);
+  first.run.wait = async () => {
+    const result = await wait();
+    joined.resolve();
+    return result;
+  };
+  child.run.cancel = vi.fn(async () => child.finish("cancelled"));
+  vi.mocked(first.run.steer!).mockImplementation(() => {
+    entered.resolve();
+    return delivery.promise;
+  });
+  const finish = vi.fn(async () => {});
+  const turn = await controller.start(
+    "start",
+    { text: "start" },
+    async (_input, _bind, _guard, execution) => {
+      const generation = "bf918087-0dcb-429c-ac63-7ed805540f21";
+      await execution.prepareOwner(generation);
+      await execution.enroll({
+        backend: "windows-job",
+        generation,
+        receipt: "test",
+        hostId: "a".repeat(64),
+      });
+      await execution.bindRun(first.run.id);
+      execution.attachFinish(finish);
+      return first.run;
+    },
+  );
+  vi.useFakeTimers();
+  const pending = controller
+    .steer("batch", { expectedTurnId: turn.turnId, clientMessageId: "batch" })
+    .catch((error: unknown) => {
+      if (!(error instanceof PendingSteerError)) throw error;
+      return error.settlement;
+    });
+  await entered.promise;
+  first.finish();
+  await joined.promise;
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(finish).not.toHaveBeenCalled();
+  delivery.resolve({ outcome: "queued", run: child.run });
+  await expect(pending).resolves.toMatchObject({ status: "accepted" });
+  await controller.interrupt();
+  await expect(turn.completion).resolves.toMatchObject({ canceled: true });
+  expect(child.run.cancel).toHaveBeenCalledTimes(1);
+  expect((await journal.read())[0].steers).toHaveLength(1);
+});
+
+test("Stop releases the queue barrier and preserves Cursor's subsequent request for follow-up", async () => {
+  const { controller, start } = await fixture();
+  const first = nativeRun("active");
+  const entered = Promise.withResolvers<void>();
+  const delivery = Promise.withResolvers<"revert_to_followup">();
+  const signal = new AbortController();
+  const mark = vi.fn(async () => {});
+  vi.mocked(first.run.steer!).mockImplementation(() => {
+    expect(mark).toHaveBeenCalledOnce();
+    entered.resolve();
+    return delivery.promise;
+  });
+  first.run.cancel = vi.fn(async () => {
+    first.finish("cancelled");
+    delivery.resolve("revert_to_followup");
+  });
+  const turn = await start(first.run);
+  const pending = controller
+    .steer("queue", {
+      expectedTurnId: turn.turnId,
+      stopSignal: signal.signal,
+      beforeCursorSteer: mark,
+    })
+    .catch((error: unknown) => {
+      if (!(error instanceof PendingSteerError)) throw error;
+      return error;
+    });
+  await entered.promise;
+  signal.abort();
+  const result = await pending;
+  if (!(result instanceof PendingSteerError)) throw Error("expected pending receipt");
+  await controller.interrupt();
+  await expect(result.settlement).resolves.toEqual({ status: "unavailable" });
+});
+
+test("marker persistence failure prevents Cursor admission", async () => {
+  const { controller, start } = await fixture();
+  const first = nativeRun("active");
+  const turn = await start(first.run);
+  await expect(
+    controller.steer("queue", {
+      expectedTurnId: turn.turnId,
+      beforeCursorSteer: async () => {
+        throw Error("store unavailable");
+      },
+    }),
+  ).rejects.toThrow("store unavailable");
+  expect(first.run.steer).not.toHaveBeenCalled();
+  first.finish();
+  await turn.completion;
 });
