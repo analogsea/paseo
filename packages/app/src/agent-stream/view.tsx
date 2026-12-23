@@ -46,7 +46,7 @@ import {
 } from "@/components/message";
 import { PlanCard } from "@/components/plan-card";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
-import type { PendingMessageSubmission } from "@/composer/submission/model";
+import { visibleTranscript, type PendingMessageSubmission } from "@/composer/submission/model";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import type { PendingPermission } from "@/types/shared";
 import type {
@@ -450,7 +450,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       agentId,
       serverId,
       context,
-      streamItems,
+      streamItems: rawItems,
       streamHead: providedStreamHead,
       pendingPermissions,
       pendingMessageSubmissions = EMPTY_PENDING_MESSAGE_SUBMISSIONS,
@@ -504,7 +504,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       `${resolvedServerId}\u0000${agentId}`,
       (state) => state.sessions[resolvedServerId]?.agentStreamHead?.get(agentId),
     );
-    const streamHead = providedStreamHead ?? sessionStreamHead;
+    const rawHead = providedStreamHead ?? sessionStreamHead;
+    const streamItems = useMemo(
+      () => visibleTranscript(rawItems, pendingMessageSubmissions),
+      [rawItems, pendingMessageSubmissions],
+    );
+    const streamHead = useMemo(
+      () => rawHead && visibleTranscript(rawHead, pendingMessageSubmissions),
+      [rawHead, pendingMessageSubmissions],
+    );
     const previewPresentation = useNotificationPresentation({
       serverId: resolvedServerId,
       agentId,

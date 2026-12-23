@@ -1,4 +1,7 @@
+import { isUnreconciledLocalUserMessage, type StreamItem } from "@/types/stream";
+
 export interface PendingMessageSubmission {
+  pendingSteer?: { text: string; attachmentCount: number };
   clientMessageId: string;
 }
 
@@ -64,7 +67,7 @@ export function acceptMessageSubmission(
   }
   if (submission.rpcSettled) return submissions as MessageSubmissionRecord[];
   return submissions.map((item, submissionIndex) =>
-    submissionIndex === index ? { ...item, rpcSettled: true } : item,
+    submissionIndex === index ? { ...item, pendingSteer: undefined, rpcSettled: true } : item,
   );
 }
 
@@ -97,4 +100,21 @@ export function rejectMessageSubmission(
     outcome: submission.providerAcknowledged ? "accepted" : "rejected",
     submissions: submissions.filter((item) => item.clientMessageId !== clientMessageId),
   };
+}
+
+/** Keep the local row for canonical reconciliation, but present it only in the tray until admission. */
+export function visibleTranscript(
+  items: StreamItem[],
+  pending: readonly PendingMessageSubmission[],
+): StreamItem[] {
+  if (!pending.some((item) => item.pendingSteer)) return items;
+  return items.filter(
+    (item) =>
+      item.kind !== "user_message" ||
+      !isUnreconciledLocalUserMessage(item) ||
+      !pending.some(
+        (submission) =>
+          submission.pendingSteer && submission.clientMessageId === item.clientMessageId,
+      ),
+  );
 }

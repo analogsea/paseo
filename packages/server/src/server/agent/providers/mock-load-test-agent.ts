@@ -906,6 +906,7 @@ export class MockLoadTestAgentSession implements AgentSession {
   private readonly streamingAssistantIntervalMs: number;
   private readonly rewindError: string | null;
   private remainingPromptRejections: number;
+  private readonly declineSteering: boolean;
   private remainingSteerFailures: number;
 
   constructor(options: {
@@ -942,13 +943,10 @@ export class MockLoadTestAgentSession implements AgentSession {
       typeof options.config.providerOptions?.mockRewindError === "string"
         ? options.config.providerOptions.mockRewindError
         : null;
-    const requestedPromptRejections = options.config.providerOptions?.mockPromptRejections;
-    this.remainingPromptRejections =
-      typeof requestedPromptRejections === "number" &&
-      Number.isSafeInteger(requestedPromptRejections) &&
-      requestedPromptRejections > 0
-        ? requestedPromptRejections
-        : 0;
+    this.remainingPromptRejections = getPositiveFeatureInteger(
+      options.config.providerOptions?.mockPromptRejections,
+    );
+    this.declineSteering = options.config.providerOptions?.mockDeclineSteering === true;
     this.remainingSteerFailures = getPositiveFeatureInteger(
       options.config.providerOptions?.mockSteerAmbiguousFailures,
     );
@@ -1281,7 +1279,7 @@ export class MockLoadTestAgentSession implements AgentSession {
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
     const turn = this.activeTurn;
-    if (!turn || turn.turnId !== options.expectedTurnId) {
+    if (this.declineSteering || !turn || turn.turnId !== options.expectedTurnId) {
       return { status: "unavailable" };
     }
     if (this.remainingSteerFailures > 0) {
