@@ -1,9 +1,14 @@
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { Logger } from "pino";
 
 import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 import {
+  CLAUDE_DISABLED_THINKING_OPTION_ID,
+  CLAUDE_EFFORT_LABELS,
+  CLAUDE_ULTRACODE_THINKING_OPTION_ID,
+  isClaudeManifestModelId,
   getClaudeCustomModelThinkingOptions,
   getClaudeManifestModels,
   normalizeClaudeManifestModelId,
@@ -59,20 +64,68 @@ export function getClaudeContextWindowMaxTokens(
   return findClaudeModel(modelId)?.contextWindowMaxTokens;
 }
 
+// Keep opaque gateway identifiers intact. Only normalize first-party spellings here.
+export function advertisedClaudeModelId(info: ModelInfo): string | undefined {
+  const id = info.resolvedModel?.trim() || info.value.trim();
+  if (!id || id === "<synthetic>") return;
+  return normalizeClaudeManifestModelId(id) ?? id;
+}
+
+function applyAdvertisedEffort(model: AgentModelDefinition, info: ModelInfo): void {
+  const levels = info.supportsEffort === false ? [] : info.supportedEffortLevels;
+  if (!levels) return;
+  const options = model.thinkingOptions ?? [];
+  const defaultId = levels.find((id) => id === model.defaultThinkingOptionId);
+  model.defaultThinkingOptionId = defaultId;
+  model.thinkingOptions = [
+    ...options.filter((option) => option.id === CLAUDE_DISABLED_THINKING_OPTION_ID),
+    ...levels.map((id) => ({
+      id,
+      label: CLAUDE_EFFORT_LABELS[id] ?? id,
+      ...(id === defaultId ? { isDefault: true } : {}),
+    })),
+    ...options.filter(
+      (option) => option.id === CLAUDE_ULTRACODE_THINKING_OPTION_ID && levels.includes("xhigh"),
+    ),
+  ];
+}
+
 export async function getClaudeModelsWithSettings(
   logger: Logger,
   configDir: string,
-  claudeCodeVersion?: string,
-  discoveredModelIds: ReadonlySet<string> = new Set(),
+  claudeCodeVersion: string | undefined,
+  advertised: readonly ModelInfo[],
 ): Promise<AgentModelDefinition[]> {
-  const hardcodedModels = getClaudeManifestModels(claudeCodeVersion, discoveredModelIds);
-  const settingsModels = await readClaudeSettingsModels(logger, configDir);
-  if (settingsModels.length === 0) {
-    return hardcodedModels;
+  const discoveredIds = new Set<string>();
+  for (const info of advertised) {
+    const id = normalizeClaudeRuntimeModelId(info.resolvedModel ?? info.value);
+    if (id) discoveredIds.add(id);
+  }
+  const models = getClaudeManifestModels(claudeCodeVersion, discoveredIds);
+  const byId = new Map(models.map((model) => [model.id, model]));
+  // A moving "default" alias can precede the concrete model with a generic label.
+  for (const info of [...advertised].sort(
+    (a, b) => Number(a.value === "default") - Number(b.value === "default"),
+  )) {
+    const id = advertisedClaudeModelId(info);
+    if (!id) continue;
+    let model = byId.get(id);
+    if (!model) {
+      // Known models omitted by the manifest still need a newer Claude Code.
+      if (isClaudeManifestModelId(id)) continue;
+      model = {
+        provider: "claude",
+        id,
+        label: info.value === "default" && info.resolvedModel ? id : info.displayName.trim() || id,
+        description: info.description,
+      };
+      models.push(model);
+      byId.set(id, model);
+    }
+    applyAdvertisedEffort(model, info);
   }
 
-  const models = [...hardcodedModels];
-
+  const settingsModels = await readClaudeSettingsModels(logger, configDir);
   for (const model of settingsModels) {
     const existingIndex = models.findIndex((candidate) => candidate.id === model.id);
     if (existingIndex !== -1) {
@@ -85,7 +138,11 @@ export async function getClaudeModelsWithSettings(
     const manifestModel = getClaudeModels(claudeCodeVersion).find(
       (candidate) => candidate.id === model.id,
     );
-    models.push(resolveConfiguredClaudeModel({ ...manifestModel, ...model }));
+    const configured = resolveConfiguredClaudeModel({ ...manifestModel, ...model });
+    // An explicitly configured alias follows Claude Code even when its concrete version changes.
+    const alias = advertised.find((info) => info.value === model.id);
+    if (alias) applyAdvertisedEffort(configured, alias);
+    models.push(configured);
   }
 
   return models;

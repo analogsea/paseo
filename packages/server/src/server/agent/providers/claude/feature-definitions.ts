@@ -21,16 +21,20 @@ const CLAUDE_ULTRACODE_CONTROL: AgentOptionToggleControl = {
   icon: "Workflow",
 };
 
-export function claudeModelSupportsFastMode(modelId: string | null | undefined): boolean {
-  return claudeManifestModelSupportsFastMode(modelId);
+export function claudeModelSupportsFastMode(
+  modelId: string | null | undefined,
+  advertised: ReadonlyMap<string, boolean>,
+): boolean {
+  return advertised.get(modelId ?? "") ?? claudeManifestModelSupportsFastMode(modelId);
 }
 
 export function buildClaudeControls(
   modelId: string | null | undefined,
   independentUltracode: boolean,
+  advertised: ReadonlyMap<string, boolean>,
 ): AgentOptionControl[] {
   return [
-    ...(claudeModelSupportsFastMode(modelId) ? [{ ...CLAUDE_FAST_MODE_CONTROL }] : []),
+    ...(claudeModelSupportsFastMode(modelId, advertised) ? [{ ...CLAUDE_FAST_MODE_CONTROL }] : []),
     ...(independentUltracode && claudeManifestModelSupportsUltracode(modelId)
       ? [{ ...CLAUDE_ULTRACODE_CONTROL }]
       : []),

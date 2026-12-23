@@ -296,6 +296,28 @@ describe("ProviderSnapshotManager background refresh", () => {
     }
   });
 
+  test.each(BUILTIN_PROVIDER_IDS)(
+    "publishes new %s models and retains them on incomplete refresh",
+    async (provider) => {
+      const harness = createHarness({ enabled: [provider] });
+      try {
+        await harness.manager.listProviders({ providers: [provider], wait: true });
+        const future = model(provider, "vendor/future-9.7");
+        const state = harness.provider(provider);
+        state.models = [...state.models, future];
+        await harness.manager.refreshSettingsSnapshot({ providers: [provider] });
+        const ready = harness.globalEntry(provider);
+        expect(ready.models?.filter((row) => row.isSelectable !== false)).toContainEqual(future);
+        state.incomplete = true;
+        state.models = [];
+        await harness.manager.refreshSettingsSnapshot({ providers: [provider] });
+        expect(harness.globalEntry(provider)).toBe(ready);
+      } finally {
+        harness.manager.destroy();
+      }
+    },
+  );
+
   test("publishes a change only when the refreshed catalogue differs", async () => {
     const harness = createHarness({ enabled: ["codex"] });
     try {

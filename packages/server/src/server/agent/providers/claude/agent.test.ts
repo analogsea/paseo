@@ -1709,6 +1709,38 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test("passes an unlisted version through launch, switch and resume", async () => {
+    const { queryFactory, queryMock, launches } = createQueryMock();
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+      resolveVersion: async () => "2.1.357",
+    });
+    const model = "claude-opus-9-7";
+    const config = { provider: "claude", cwd: process.cwd(), model };
+    const session = await client.createSession(config);
+    try {
+      await session.startTurn("first");
+      expect(launches[0].options.model).toBe(model);
+      await session.setModel?.("claude-sonnet-9-7");
+      expect(queryMock.setModel).toHaveBeenCalledWith("claude-sonnet-9-7");
+    } finally {
+      await session.close();
+    }
+    const resumed = await client.resumeSession({
+      provider: "claude",
+      sessionId: "saved-session",
+      metadata: config,
+    });
+    try {
+      await resumed.startTurn("second");
+      expect(launches[1].options.model).toBe(model);
+    } finally {
+      await resumed.close();
+    }
+  });
+
   test("keeps turn identities distinct across resumed session objects", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({

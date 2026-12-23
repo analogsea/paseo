@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
-import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
+import {
+  BUILTIN_PROVIDER_IDS,
+  type AgentProviderDefinition,
+} from "@getpaseo/protocol/provider-manifest";
 import { i18n } from "@/i18n/i18next";
 import {
   buildProviderQualifiedDescription,
@@ -54,6 +57,39 @@ describe("combined model selector data", () => {
       models: overrides.models ?? [codexModel],
     };
   }
+
+  it.each([
+    ...BUILTIN_PROVIDER_IDS,
+    "antigravity",
+    "muse",
+    "goose",
+    "fx",
+    "hermes",
+    "hoplite",
+    "custom-acp",
+  ])("selects a newly advertised %s model by its exact identifier", (provider) => {
+    const id = "vendor/future-9.7";
+    const newModel = { provider, id, label: "Future 9.7" };
+    const providers = buildSelectableProviderSelectorProviders(
+      [
+        snapshotEntry({
+          provider,
+          models: [{ ...codexModel, provider, isDefault: true }, newModel],
+        }),
+      ],
+      { isConnected: true, selectedProvider: provider },
+    );
+    const row = getAllProviderModelRows(providers).find((candidate) => candidate.modelId === id);
+    expect(row).toMatchObject({ provider, modelId: id, modelLabel: newModel.label });
+    expect(
+      resolveSelectedModelLabel({
+        providers,
+        selectedProvider: provider,
+        selectedModel: id,
+        isLoading: false,
+      }),
+    ).toBe(newModel.label);
+  });
 
   it("builds selector providers from ready enabled snapshot entries", () => {
     expect(
