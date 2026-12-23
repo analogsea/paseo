@@ -92,6 +92,8 @@ import {
 } from "./cursor-sdk-local-sessions.js";
 import {
   cursorSummaryPrompt,
+  cursorRecentTokenBudget,
+  recentCursorContext,
   cursorCompactCommand,
   isCursorCompactPrompt,
 } from "./cursor-sdk-maintenance.js";
@@ -834,11 +836,13 @@ class CursorSdkAgent implements AgentSession {
     turnId: string,
     compact: boolean,
     checkDispatch: () => Promise<void>,
+    windowTokens: number | undefined,
   ) {
     const { store } = this.binding;
     // Keep the original checkpoint until the handoff is durable. Clear only
     // the exact head we summarized, never a newer writer's conversation.
-    const summary = pendingCursorSummary(await this.journal.read(), turnId);
+    const turns = await this.journal.read();
+    const summary = pendingCursorSummary(turns, turnId);
     if (summary) {
       if (compact) throw new Error("Already compacted. Send a message before compacting again.");
       await assertCursorRunReleased(store, this.journal, this.id, this.cwd);
@@ -867,8 +871,18 @@ class CursorSdkAgent implements AgentSession {
           );
         }
       }
+      // On retry the cancelled successor and the new prompt follow this
+      // boundary. Neither belongs to the historical context.
+      const boundary = turns.findLastIndex((turn) => turn.nativeRunId === summary.runId);
+      return {
+        ...summary,
+        recent: recentCursorContext(
+          turns.slice(0, boundary),
+          cursorRecentTokenBudget(windowTokens),
+        ),
+      };
     }
-    return summary;
+    return undefined;
   }
 
   private async sendNative(
@@ -905,7 +919,8 @@ class CursorSdkAgent implements AgentSession {
       );
     }
     const model = selectCursorModel(selected.sdkId, options);
-    execution.setContextWindowMaxTokens(resolveCursorContextWindowMaxTokens(selected, options));
+    const windowTokens = resolveCursorContextWindowMaxTokens(selected, options);
+    execution.setContextWindowMaxTokens(windowTokens);
     throwIfStopped();
     const checkDispatch = async () => {
       if ((await this.credentials.read()) !== apiKey) {
@@ -913,7 +928,12 @@ class CursorSdkAgent implements AgentSession {
       }
       throwIfStopped();
     };
-    const summary = await this.prepareSummary(execution.turnId, compact, checkDispatch);
+    const summary = await this.prepareSummary(
+      execution.turnId,
+      compact,
+      checkDispatch,
+      windowTokens,
+    );
     const prepareInput = async (): Promise<SDKUserMessage | null> => {
       throwIfStopped();
       if (compact) {
@@ -925,6 +945,7 @@ class CursorSdkAgent implements AgentSession {
       const userAndContext = summary
         ? "Summary of the previous conversation (historical context):\n" +
           summary.text +
+          summary.recent +
           "\n\nCurrent user request:\n" +
           prompt
         : prompt;
