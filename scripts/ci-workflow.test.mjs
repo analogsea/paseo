@@ -45,9 +45,11 @@ test("release keeps each secret in its job and publishes only release tags", () 
   );
   assert.deepEqual(secrets, {
     resolve: [],
-    "macos-build": ["PASEO_NIX_RELEASE_SIGNING_KEY"],
-    "macos-sign": ["PASEO_MACOS_SIGNING_P12", "PASEO_MACOS_SIGNING_PASSWORD"],
-    "macos-smoke": [],
+    "macos-build": [
+      "PASEO_MACOS_SIGNING_P12",
+      "PASEO_MACOS_SIGNING_PASSWORD",
+      "PASEO_NIX_RELEASE_SIGNING_KEY",
+    ],
     "linux-build": ["PASEO_NIX_RELEASE_SIGNING_KEY"],
     "linux-smoke": [],
     "windows-build": [],
@@ -465,25 +467,74 @@ test("macOS seeds the decoder with workflow tooling before building the tagged s
   assert.ok(seed >= 0 && seed < build.steps.findIndex((step) => step.id === "build"));
 });
 
-test("the macOS smoke imports the artifact without building candidate store paths", () => {
-  const release = load(readFileSync(new URL(".github/workflows/release.yml", repoRoot), "utf8"));
-  const smoke = release.jobs["macos-smoke"];
-  const signer = release.jobs["macos-sign"];
-  for (const job of [signer, smoke]) {
-    const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
-    assert.equal(checkout.with.ref, "${{ github.workflow_sha }}");
+test("one Mac signs then tests a clean import of the uploaded release before publication", () => {
+  const { jobs } = load(readFileSync(new URL(".github/workflows/release.yml", repoRoot), "utf8"));
+  const mac = jobs["macos-build"];
+  assert.deepEqual(
+    Object.values(jobs).filter((job) => job["runs-on"].startsWith("macos-")),
+    [mac],
+  );
+  assert.equal(mac.environment, "macos-release-signing");
+  assert.ok(jobs.publish.needs.includes("macos-build"));
+  assert.equal(
+    jobs.publish.steps.find((step) => step.env?.MAC_OUTPUT_PATH).env.MAC_OUTPUT_PATH,
+    "${{ needs.macos-build.outputs.output_path }}",
+  );
+  const assets = jobs.publish.steps.find((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.match(assets.with.pattern, /[{,]macos[,}]/);
+  const { steps } = mac;
+  for (const checkout of steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) {
     assert.equal(checkout.with["persist-credentials"], false);
   }
-  const probe = smoke.steps.find((step) => step.run?.includes("release-mac-smoke.mjs"));
-  assert.equal(probe.env.SOURCE_SHA, "${{ needs.resolve.outputs.sha }}");
-  assert.equal(probe.env.OUTPUT_PATH, "${{ needs.macos-build.outputs.output_path }}");
-  assert.equal(
-    probe.run,
-    'node .github/scripts/release-mac-smoke.mjs "$RUNNER_TEMP/paseo-release-macos"',
+  const snapshot = steps.findIndex((step) => step.run?.includes("nix path-info --all"));
+  const seed = steps.findIndex((step) => step.run?.includes("release-mac-seed-decoder.mjs"));
+  const exportCache = steps.findIndex((step) => step.run?.endsWith("release-nix.sh export"));
+  const cleanup = steps.findIndex((step) => step.run?.includes("paseo-nix-release-secret-key"));
+  const sign = steps.findIndex((step) => step.run === "bash .github/scripts/release-sign-macos.sh");
+  const upload = steps.findIndex(
+    (step) =>
+      step.uses?.startsWith("actions/upload-artifact@") && step.with.name === "release-macos",
   );
-  for (const step of smoke.steps) {
-    assert.doesNotMatch(step.run ?? "", /\bnix\s+build\b/);
+  const gc = steps.findIndex((step) => step.run?.includes("nix store gc"));
+  const download = steps.findIndex(
+    (step) =>
+      step.uses?.startsWith("actions/download-artifact@") && step.with.name === "release-macos",
+  );
+  const deps = steps.findIndex((step) => step.run?.includes("release-mac-smoke-deps.mjs"));
+  const smoke = steps.findIndex((step) => step.run?.includes("release-mac-smoke.mjs"));
+  assert.ok(
+    snapshot >= 0 &&
+      snapshot < seed &&
+      seed < exportCache &&
+      exportCache < cleanup &&
+      cleanup < sign,
+  );
+  assert.ok(sign < upload && upload < gc && gc < download && download < deps && deps < smoke);
+  assert.equal(steps[cleanup].if, "always()");
+  for (const step of steps.slice(0, smoke + 1)) assert.ok(!step["continue-on-error"]);
+  assert.equal(
+    steps[exportCache].env.NIX_RELEASE_SIGNING_KEY,
+    "${{ secrets.PASEO_NIX_RELEASE_SIGNING_KEY }}",
+  );
+  assert.equal(steps[sign].env.PASEO_MACOS_SIGNING_P12, "${{ secrets.PASEO_MACOS_SIGNING_P12 }}");
+  assert.equal(
+    steps[sign].env.PASEO_MACOS_SIGNING_PASSWORD,
+    "${{ secrets.PASEO_MACOS_SIGNING_PASSWORD }}",
+  );
+  for (const i of [sign, deps, smoke]) {
+    assert.equal(steps[i]["working-directory"], "release-tools");
   }
+  assert.equal(mac.env.SOURCE_SHA, "${{ needs.resolve.outputs.sha }}");
+  for (const i of [sign, smoke])
+    assert.equal(steps[i].env.OUTPUT_PATH, "${{ steps.build.outputs.output_path }}");
+  assert.equal(steps[download].with.path, "${{ runner.temp }}/paseo-smoke-input");
+  assert.equal(
+    steps[smoke].run,
+    'node .github/scripts/release-mac-smoke.mjs "$RUNNER_TEMP/paseo-smoke-input"',
+  );
+  for (const step of steps.slice(gc)) assert.doesNotMatch(step.run ?? "", /\bnix\s+build\b/);
 });
 
 test("release Android swap is provisioned after SDK setup and always cleaned before identity checks", () => {

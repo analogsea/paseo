@@ -1,4 +1,4 @@
-// Fresh-runner smoke for the macOS release closure, run by release.yml before
+// Clean-import smoke for the macOS release closure, run by release.yml before
 // publishing. It stages the release the way the in-app updater does, with only
 // the release key trusted and substituters disabled:
 //   1. installs the newest earlier release through the full-tar path
@@ -9,7 +9,7 @@
 // then checks the bundle signature, the bundled CLI and updater, and launches
 // the packaged app once. The launch's builtin-plugin check
 // imports the client and server builds; they come from the closure's own app.asar,
-// so the job installs only release-mac-smoke-deps.mjs and builds nothing.
+// so the smoke steps install only harness dependencies and build nothing.
 // Usage: node release-mac-smoke.mjs <directory with tar, closure json, index and deltas>
 // Env: VERSION, SOURCE_SHA, OUTPUT_PATH, PUBLISH, GITHUB_REPOSITORY, GH_TOKEN,
 // PASEO_DESKTOP_SMOKE_ARTIFACT_DIR, RUNNER_TEMP.
@@ -407,6 +407,19 @@ export function assertReleaseKeyOnly(outputPaths, closure) {
   console.log(`Imported ${imported.length} signed store paths with only the release key`);
 }
 
+// Nix can collect the output but leave a dependency rooted. The updater would
+// reuse that path instead of exercising the downloaded release.
+export function assertCleanImport(closure, initialPaths, currentPaths) {
+  const initial = new Set(initialPaths);
+  const current = new Set(currentPaths);
+  for (const { path } of closure) {
+    assert.ok(
+      initial.has(path) || !current.has(path),
+      `Build path survived garbage collection: ${path}`,
+    );
+  }
+}
+
 async function main() {
   const [directory] = process.argv.slice(2);
   const {
@@ -432,7 +445,13 @@ async function main() {
     },
     { sourceSha, version },
   );
-  assert.ok(!existsSync(outputPath), "A fresh runner must not already hold the release output");
+  assert.ok(!existsSync(outputPath), "Release output already present before import");
+  const initial = await readFile(join(process.env.RUNNER_TEMP, "pre-build-store"), "utf8");
+  assertCleanImport(
+    closure.closure,
+    initial.split("\n"),
+    run("nix", ["path-info", "--all"]).split("\n"),
+  );
 
   const scratch = await mkdtemp(join(process.env.RUNNER_TEMP, "paseo-release-"));
   await stageThroughIndex({

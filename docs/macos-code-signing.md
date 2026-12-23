@@ -63,8 +63,11 @@ signed installations. Its historical private Git copies preclude treating it
 as exclusive to CI. The analogsea OpenTofu stack manages the GitHub environment
 `macos-release-signing` and limits deployments to `dev`. Seal the PKCS#12 and
 import password to that environment's GitHub Actions public key. Its public
-certificate fingerprint is `PASEO_MACOS_CERT_SHA1`. The signing job imports the
-identity into a temporary keychain on a fresh hosted Mac.
+certificate fingerprint is `PASEO_MACOS_CERT_SHA1`. The signing step imports
+the identity into a temporary keychain and removes it before the smoke test.
+Build, signing and smoke share one hosted Mac during the runner shortage.
+A surviving build process could observe signing. The clean import check
+detects leftover build paths in the release closure but cannot isolate processes.
 
 Keep the same release identity for routine upgrades. Treat future rotations
 as another privacy-grant cutover. Provisioning secrets, retiring tracked
