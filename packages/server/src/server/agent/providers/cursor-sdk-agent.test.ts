@@ -29,6 +29,7 @@ import type {
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
 import { CursorQuestions } from "./cursor-sdk-questions.js";
+import * as maintenance from "./cursor-sdk-maintenance.js";
 import { CursorTurnJournal, type CursorHistoryTurn } from "./cursor-sdk-turn-journal.js";
 import {
   clearUnusedCursorReservation,
@@ -171,9 +172,84 @@ function fixture(initialReservation?: string, options: CursorSdkClientOptions = 
   };
 }
 
+function exchange(id: string, text: string, answer: string): CursorHistoryTurn {
+  return {
+    id,
+    nativeRunId: id,
+    createdAt: "2024-04-01T00:00:00.000Z",
+    user: { type: "user_message", messageId: id, text },
+    steers: [],
+    joined: true,
+    terminal: { status: "finished", fallback: answer },
+  };
+}
+it("asks for an incremental handoff with traceable evidence", () => {
+  const prompt = maintenance.cursorSummaryPrompt;
+  for (const part of [
+    "previous summary",
+    "## Goal",
+    "## Constraints",
+    "## Decisions",
+    "## Progress",
+    "## Evidence",
+    "## Next steps",
+    "secrets",
+  ])
+    expect(prompt).toContain(part);
+});
+
+it("caps the recent budget and supports summary-only handoffs", () => {
+  try {
+    vi.stubEnv("PASEO_CURSOR_RECENT_TOKENS", undefined);
+    expect(maintenance.cursorRecentTokenBudget()).toBe(15000);
+    vi.stubEnv("PASEO_CURSOR_RECENT_TOKENS", "5000");
+    expect(maintenance.cursorRecentTokenBudget(12000)).toBe(3000);
+    expect(maintenance.cursorRecentTokenBudget(200000)).toBe(5000);
+    vi.stubEnv("PASEO_CURSOR_RECENT_TOKENS", "0");
+    expect(maintenance.cursorRecentTokenBudget()).toBe(0);
+    vi.stubEnv("PASEO_CURSOR_RECENT_TOKENS", "-3");
+    expect(maintenance.cursorRecentTokenBudget()).toBe(15000);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("keeps a bounded suffix of whole exchanges without crossing compactions or failed turns", () => {
+  const old = exchange("old", "OLD", "obsolete");
+  const last = exchange("last", "Final request\nKeep '雪'", "Approved.");
+  last.steers = [{ after: 1, user: { ...last.user, text: "New condition" } }];
+  const tail = maintenance.recentCursorContext([last], 15000);
+  expect(tail).toContain("Approved.");
+  expect(tail).toContain("New condition");
+  expect(tail).toContain("雪");
+  const previous = maintenance.recentCursorContext([old, last], 15000);
+  expect(previous.indexOf("OLD")).toBeGreaterThan(0);
+  expect(previous.indexOf("OLD")).toBeLessThan(previous.indexOf("Approved."));
+  expect(JSON.parse(tail.split("\n").at(-1)!)).toEqual({
+    users: [last.user.text, "New condition"],
+    assistant: "Approved.",
+  });
+  const budget = Math.ceil(Buffer.byteLength(tail) / 4);
+  expect(maintenance.recentCursorContext([old, last], budget)).toBe(tail);
+  expect(maintenance.recentCursorContext([last], budget - 1)).toBe("");
+  expect(maintenance.recentCursorContext([last], 0)).toBe("");
+  for (const boundary of [
+    { compact: true as const },
+    { summarized: true as const },
+    { recovered: true as const, unresolvedNativeFollowUp: true as const },
+    { terminal: { status: "cancelled" as const } },
+    { terminal: { status: "error" as const, message: "failed" } },
+    { terminal: undefined },
+    { user: { ...old.user, text: "x".repeat(61000) } },
+  ]) {
+    expect(maintenance.recentCursorContext([old, { ...old, ...boundary }, last], 15000)).toBe(tail);
+  }
+});
 it("compacts without tools and restores the saved summary once after a restart", async () => {
-  const { client, config, sdk, send, setHead, head } = fixture();
+  const { client, config, sdk, send, setHead, head, storePath } = fixture();
   const chat = await client.createSession(config);
+  const journal = new CursorTurnJournal(storePath, agentId);
+  await journal.save(exchange("earlier", "Keep the exact heading", "Heading recorded."));
   setHead("original");
   send.mockResolvedValueOnce(
     makeRun([], { id: "summary-run", status: "finished", result: "Keep cobalt." }, 1000),
@@ -197,6 +273,9 @@ it("compacts without tools and restores the saved summary once after a restart",
   expect(handoff).toContain("Cursor SDK session agent-test");
   expect(handoff).toContain("Compaction preserves both IDs");
   expect(handoff).toContain("Keep cobalt.");
+  expect(handoff).toContain("Keep the exact heading");
+  expect(handoff).toContain("Heading recorded.");
+  expect(handoff.indexOf("Heading recorded.")).toBeLessThan(handoff.indexOf("Which color?"));
   expect(send.mock.calls[1][0].text).toContain("Which color?");
   expect(sdk.Agent.resume.mock.calls.at(-1)?.[1].tools).toBeUndefined();
   send.mockResolvedValueOnce(makeRun([], { id: "second", status: "finished", result: "ok" }, 3000));
@@ -206,7 +285,10 @@ it("compacts without tools and restores the saved summary once after a restart",
 });
 
 it("keeps a cancelled post-compact checkpoint and retries the handoff", async () => {
-  const { client, config, send, setHead, head } = fixture();
+  const { client, config, send, setHead, head, storePath } = fixture();
+  await new CursorTurnJournal(storePath, agentId).save(
+    exchange("earlier", "Copy this phrase", "Ready"),
+  );
   const chat = await client.createSession(config);
   setHead("original");
   send.mockResolvedValueOnce(
@@ -222,6 +304,8 @@ it("keeps a cancelled post-compact checkpoint and retries the handoff", async ()
   await chat.run("Which color?");
   expect(head()).toEqual({ rootBlobId: "partial" });
   expect(send.mock.calls[2][0].text).toContain("Keep cobalt.");
+  expect(send.mock.calls[2][0].text).toContain("Copy this phrase");
+  expect(send.mock.calls[2][0].text).not.toContain("Stop here");
   await chat.close();
 });
 
