@@ -1,7 +1,6 @@
 ---
 name: release-stable
-description: Cut a fork (analogsea/paseo) release by merging the release-please PR on `dev`. Use when the user says "release", "cut X.Y.Z", "ship a release", "release stable", "promote", or "/release-stable". Never use docs/upstream/release.md, npm `release:*` scripts, tags or a release branch.
-user-invocable: true
+description: Cut a fork (analogsea/paseo) release by merging the release-please PR on `dev`. Use when the user says "release", "cut X.Y.Z", "ship a release", "release stable", "promote", or "/release-stable". Never ship through docs/upstream/release.md, npm `release:*` scripts, a manual tag, or a separate release branch.
 ---
 
 # Release stable (fork)
@@ -17,9 +16,37 @@ process; never follow or run them. Follow the steps below and inspect
    the minor. With no open PR, nothing releasable has landed since the last release; say so.
 2. If the user named a different version, land a conventional commit on `dev` (through a PR) whose
    body ends with a `Release-As: X.Y.Z` footer, then wait for release-please to retitle the PR.
-3. Check the PR's checks, including the `deep (*)` lanes, which run only on release PRs. If only
-   `test`, `ci` or `docs` commits landed since the PR last updated, its checks test an old `dev`:
-   run `gh pr update-branch <N> --rebase -R analogsea/paseo` and wait for the new checks.
+3. Pin the current `dev` SHA and the pending PR's head SHA and branch. Confirm the PR targets
+   `dev` and its head branch is in `analogsea/paseo`. Use
+   `git merge-base --is-ancestor <dev-sha> <head-sha>` to check whether the PR already contains
+   current `dev`. If it exits 0, skip the rebase and push and go straight to signature verification.
+   If it exits 1, inspect the commits on `dev` missing from the PR. Stop on any other exit status.
+   If those commits include changes outside `test`, `ci` or `docs`, wait for Release Please to
+   update the PR, then re-pin both refs and check again. Use a local signed rebase only when the
+   PR is behind and all missing commits are `test`, `ci` or `docs` changes. GitHub's update-branch
+   commands can generate unsigned commits.
+
+   For a PR that needs a signed rebase, find the common ancestor with
+   `git merge-base --all <dev-sha> <head-sha>`. Proceed only with one
+   common ancestor and a linear PR-only history consisting of expected release automation commits.
+   Record the clean integration tree from `git merge-tree --write-tree <dev-sha> <head-sha>`. In a
+   clean detached checkout at the pinned PR head, run
+   `git rebase --gpg-sign --no-update-refs --reapply-cherry-picks --empty=stop --onto <dev-sha> <merge-base-sha>`
+   with a GitHub-recognized signing key. Confirm the replayed history is linear on the pinned `dev`,
+   has the same commit count and produces the recorded integration tree. Run `git verify-commit`
+   on every replayed commit.
+
+   If you prepared a verified signed rebase, obtain explicit approval before replacing the bot's
+   branch tip unless the existing release grant already covers that rewrite. Recheck the pending PR and both refs, and confirm the
+   push remote targets `analogsea/paseo`. Stop on unexpected history, conflicts, changed content,
+   signing failure, ref movement or a rejected push. Use an exact lease for the existing PR branch
+   with `git push --force-with-lease=refs/heads/<pr-branch>:<old-head-sha> <fork-remote> <new-head-sha>:refs/heads/<pr-branch>`.
+   Confirm the pushed SHA is the PR head.
+
+   Before waiting for checks, require GitHub to report the exact current PR head and every replayed
+   commit as verified with
+   `gh api repos/analogsea/paseo/commits/<sha> --jq .commit.verification.verified`.
+   Wait for checks on that head, including the `deep (*)` lanes, which run only on release PRs.
    Before merging, check out the exact PR head in a fresh checkout and run
    `mise exec -- node scripts/fork-release-config.mjs` and
    `mise exec -- node .github/scripts/release-preflight.mjs`. Confirm the actual
@@ -27,10 +54,15 @@ process; never follow or run them. Follow the steps below and inspect
    pending release-please PR version). Before a manual dispatch, check the actual workspace
    versions at the pinned release tag and run the preflight with `--signing-only`
    at the current workflow revision on dev. Verify both SHAs on the run. Keep the fresh signed bundle smoke test mandatory.
+   Any caller merging the release PR, including `release-and-update-paseo`, must use step 4's
+   head and `dev` recheck and guarded squash merge.
+
 4. Merging publishes the release. A request to release (or invoking `/release-stable`) approves
    releasing the current pending release-please PR's version from `dev`. If the user names a
-   version ("cut 0.20.0"), the approval applies only to that version. Squash-merge the PR (merge
-   commits are disabled). Do not bypass required checks.
+   version ("cut 0.20.0"), the approval applies only to that version. Confirm the preflight and
+   required checks passed for the verified PR head and that the head and `dev` still match
+   the checked SHAs. Squash-merge with `--match-head-commit <checked-sha>`. Do not bypass
+   required checks.
 5. Release-please tags `paseo-vX.Y.Z`, opens a draft release and dispatches `release.yml` on `dev`.
    Watch that run to completion with a bounded watcher, then confirm the release is published and
    marked Latest. On failure, inspect the failed job and `.github/workflows/release.yml` before
