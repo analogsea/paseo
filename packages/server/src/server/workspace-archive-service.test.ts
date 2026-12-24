@@ -358,19 +358,25 @@ describe("archiveByScope", () => {
     const edit = (changes: Record<number, string>) =>
       base.map((line, index) => changes[index + 1] ?? line).join("");
 
-    async function createPublishedBranch(options: { beforeMerge?: (repo: TestRepo) => void } = {}) {
+    interface BranchOptions {
+      beforeBranch?: (main: TestRepo) => void;
+      beforeMerge?: (main: TestRepo) => void;
+    }
+
+    async function createPublishedBranch(options: BranchOptions = {}) {
       const { tempDir, repoDir } = createGitRepo();
       const paseoHome = path.join(tempDir, ".paseo");
       const main = testRepo(repoDir);
       const remote = path.join(tempDir, "remote.git");
       main.git("init", "--bare", "-b", "main", remote);
       main.git("remote", "add", "origin", remote);
+      options.beforeBranch?.(main);
       main.commit("Base", { "shared.txt": base.join(""), "old.txt": "old\n" });
       main.git("push", "origin", "main");
       const { worktreePath } = await createPaseoOwnedWorktree(repoDir, paseoHome, "landed");
       const branch = testRepo(worktreePath);
       branch.commit("Edit", { "shared.txt": edit({ 15: "draft\n" }) });
-      branch.commit("Edit again", { "shared.txt": edit({ 15: "branch\n" }) });
+      branch.commit("Edit again", { "shared.txt": edit({ 15: "branch\n", 28: "branch\n" }) });
       branch.commit("Add and remove", { "added.txt": "added\n", "old.txt": null });
       branch.commit("Add another", { "nested/second.txt": "second\n" });
       branch.git("push", "origin", "HEAD:refs/heads/topic");
@@ -404,11 +410,7 @@ describe("archiveByScope", () => {
     }
     type Fixture = Awaited<ReturnType<typeof createPublishedBranch>>;
 
-    const landed: Array<{
-      name: string;
-      beforeMerge?: (main: TestRepo) => void;
-      land: (fixture: Fixture) => void;
-    }> = [
+    const landed: Array<BranchOptions & { name: string; land: (fixture: Fixture) => void }> = [
       { name: "a multi-commit squash merge", land: ({ squash }) => squash() },
       {
         name: "a squash merge onto a base that changed the same file",
@@ -420,7 +422,7 @@ describe("archiveByScope", () => {
         land: ({ main, squash }) => {
           squash();
           main.commit("Later", {
-            "shared.txt": edit({ 14: "later\n", 15: "rewritten\n" }),
+            "shared.txt": edit({ 14: "later\n", 15: "rewritten\n", 28: "branch\n" }),
             "added.txt": null,
             "unrelated.txt": "unrelated\n",
           });
@@ -438,6 +440,25 @@ describe("archiveByScope", () => {
         },
       },
       {
+        name: "a squash merge in a repository with many older remote branches",
+        beforeBranch: (main) => {
+          for (let day = 10; day < 40; day += 1) {
+            const commit = (message: string) =>
+              execFileSync("git", ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message], {
+                cwd: main.cwd,
+                encoding: "utf8",
+                env: {
+                  ...process.env,
+                  GIT_COMMITTER_DATE: `${day * 86_400 + 1_000_000_000} +0000`,
+                },
+              }).trim();
+            main.git("update-ref", `refs/remotes/fork/stale-${day}`, commit("Stale"));
+            main.git("reset", "--soft", commit("Older"));
+          }
+        },
+        land: ({ squash }) => squash(),
+      },
+      {
         name: "a rebase merge",
         beforeMerge: (main) => main.commit("Earlier", { "unrelated.txt": "unrelated\n" }),
         land: ({ main, branch }) => {
@@ -445,8 +466,8 @@ describe("archiveByScope", () => {
         },
       },
     ];
-    test.each(landed)("archives after $name", async ({ beforeMerge, land }) => {
-      const fixture = await createPublishedBranch({ beforeMerge });
+    test.each(landed)("archives after $name", async ({ land, ...options }) => {
+      const fixture = await createPublishedBranch(options);
       land(fixture);
       fixture.finish();
       expect(fixture.branch.git("rev-list", "HEAD", "--not", "--remotes")).not.toBe("");
@@ -470,7 +491,7 @@ describe("archiveByScope", () => {
         name: "a commit after the squash merge that removes part of it",
         land: ({ branch, squash }) => {
           squash();
-          branch.commit("Late removal", { "added.txt": null });
+          branch.commit("Late removal", { "shared.txt": edit({ 15: "branch\n" }) });
         },
       },
       {
@@ -502,7 +523,7 @@ describe("archiveByScope", () => {
         land: ({ main }) => {
           main.commit("Conflicting", { "shared.txt": edit({ 15: "conflicting\n" }) });
           main.commit("Squash", {
-            "shared.txt": edit({ 15: "branch\n" }),
+            "shared.txt": edit({ 15: "branch\n", 28: "branch\n" }),
             "old.txt": null,
             "added.txt": "added\n",
             "nested/second.txt": "second\n",
@@ -539,6 +560,17 @@ describe("archiveByScope", () => {
       );
       fixture.squash({ "shared.txt": edit({ 1: "other\n" }) });
       fixture.finish();
+      await expect(fixture.archive()).rejects.toThrow(/Commits absent from remote-tracking refs/);
+    });
+
+    test("refuses when a local replace ref makes the branch look merged", async () => {
+      const fixture = await createPublishedBranch();
+      fixture.squash({ "added.txt": "other\n" });
+      const { main, branch } = fixture;
+      fixture.finish();
+      const tree = `${branch.head()}^{tree}`;
+      const forged = main.git("commit-tree", tree, "-p", "main^", "-m", "Forged");
+      main.git("replace", "main", forged);
       await expect(fixture.archive()).rejects.toThrow(/Commits absent from remote-tracking refs/);
     });
 

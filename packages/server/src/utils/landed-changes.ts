@@ -1,7 +1,10 @@
 import { runGitCommand, type GitCommandOptions } from "./run-git-command.js";
 
 // Every remote branch can add a fork point, so check only the most recent ones.
-const MAX_FORK_POINTS = 20;
+const MAX_FORK_POINTS = 5;
+
+/** Replace refs are local, so honoring them could make unsaved work look published. */
+export const ARCHIVE_GUARD_GIT_ENV = { GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1" };
 
 /**
  * Whether the content of HEAD's unpushed commits is already on a remote-tracking branch under
@@ -11,20 +14,24 @@ const MAX_FORK_POINTS = 20;
 export async function haveUnpushedCommitsLanded(cwd: string): Promise<boolean> {
   const git = createGitReader(cwd);
   try {
-    const forkPoints = (await git(["rev-list", "--boundary", "--remotes", "--not", "HEAD"]))
+    const boundary = (await git(["rev-list", "--boundary", "--remotes", "--not", "HEAD"]))
       .split("\n")
       .filter((line) => line.startsWith("-"))
-      .map((line) => line.slice(1))
-      .slice(0, MAX_FORK_POINTS);
+      .map((line) => `${line.slice(1)}\n`);
+    if (!boundary.length) return false;
+    // Boundary commits come in no useful order, so sort them newest first.
+    const forkPoints = lines(
+      await git(
+        ["rev-list", "--no-walk=sorted", `--max-count=${MAX_FORK_POINTS}`, "--stdin"],
+        boundary.join(""),
+      ),
+    );
     // The whole branch as one commit: a squash merge.
     for (const forkPoint of forkPoints) {
       if (await hasLandedAsOneCommit(git, forkPoint, "HEAD")) return true;
     }
-    if (!forkPoints.length) return false;
     // Each commit on its own: a rebase merge or cherry-picks.
-    const unpushed = (await git(["rev-list", "--parents", "HEAD", "--not", "--remotes"]))
-      .trim()
-      .split("\n");
+    const unpushed = lines(await git(["rev-list", "--parents", "HEAD", "--not", "--remotes"]));
     for (const line of unpushed) {
       const [commit, parent, ...otherParents] = line.split(" ");
       if (!commit || !parent || otherParents.length) return false;
@@ -38,8 +45,12 @@ export async function haveUnpushedCommitsLanded(cwd: string): Promise<boolean> {
 
 type GitReader = (args: string[], input?: string) => Promise<string>;
 
+function lines(output: string): string[] {
+  return output.split("\n").filter(Boolean);
+}
+
 function createGitReader(cwd: string): GitReader {
-  const options: GitCommandOptions = { cwd, envOverlay: { GIT_OPTIONAL_LOCKS: "0" } };
+  const options: GitCommandOptions = { cwd, envOverlay: ARCHIVE_GUARD_GIT_ENV };
   return async (args, input) => {
     const result = await runGitCommand(args, { ...options, input });
     if (result.truncated) throw new Error("Git output was incomplete.");
@@ -59,8 +70,7 @@ async function hasLandedAsOneCommit(git: GitReader, base: string, tip: string): 
   // No net change leaves nothing to look for, such as an empty commit or a commit and its revert.
   if (!changedPath) return false;
 
-  // The landing commit changed every path the branch did, so any one of them narrows the search.
-  const candidates = (
+  const touching = lines(
     await git([
       "--literal-pathspecs",
       "rev-list",
@@ -72,10 +82,16 @@ async function hasLandedAsOneCommit(git: GitReader, base: string, tip: string): 
       "HEAD",
       "--",
       changedPath,
-    ])
-  )
-    .split("\n")
-    .filter(Boolean);
+    ]),
+  );
+  if (!touching.length) return false;
+  // Trial merges are slow and write objects, so keep only commits that changed the same paths.
+  // Each NUL-separated record is a commit followed by its paths.
+  const changes = await git(
+    ["diff-tree", "--stdin", "-r", "--no-renames", "--name-only", "-z"],
+    touching.map((commit) => `${commit}\n`).join(""),
+  );
+  const candidates = touching.filter((commit) => `\0${changes}`.includes(`\0${commit}\0${diff}`));
   if (!candidates.length) return false;
 
   const tree = (await git(["rev-parse", "--verify", `${tip}^{tree}`])).trim();

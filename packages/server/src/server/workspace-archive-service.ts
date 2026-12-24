@@ -26,7 +26,7 @@ import type {
 } from "./workspace-registry.js";
 import { createRealpathAwarePathMatcher, isRealpathInsideRoot } from "../utils/path.js";
 import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
-import { haveUnpushedCommitsLanded } from "../utils/landed-changes.js";
+import { ARCHIVE_GUARD_GIT_ENV, haveUnpushedCommitsLanded } from "../utils/landed-changes.js";
 import {
   readPaseoWorktreeMetadata,
   setPaseoWorktreeUntrustedSource,
@@ -226,7 +226,7 @@ async function assertWorktreeChangesPublished(path: string): Promise<void> {
   );
   if (!exists) return;
 
-  const options = { cwd: path, envOverlay: { GIT_OPTIONAL_LOCKS: "0" } };
+  const options = { cwd: path, envOverlay: ARCHIVE_GUARD_GIT_ENV };
   const root = await runGitCommand(["rev-parse", "--show-toplevel"], options);
   if (!createRealpathAwarePathMatcher(path)(root.stdout.trim())) {
     throw new Error(`Cannot verify the Git worktree at ${path}.`);
