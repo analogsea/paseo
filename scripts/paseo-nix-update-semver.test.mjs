@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, createHash } from "node:crypto";
+import { existsSync, watch } from "node:fs";
 import {
   chmod,
   cp,
@@ -45,8 +46,10 @@ import {
 import {
   INSTALLED_APP,
   bundleProcesses,
+  desktopLaunch,
   installAppCopy,
   inspectInstalledApp,
+  launchDesktopApp,
   makeWritable,
   markerOutputPath,
   migrateDockTiles,
@@ -597,6 +600,49 @@ test("command orchestration preserves legacy bytes, retries interrupted migratio
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a relaunched app inherits the login session, not the updater's caller", async (t) => {
+  assert.deepEqual(desktopLaunch(INSTALLED_APP, { HOME: "/home", PASEO_AGENT_ID: "agent" }), {
+    command: "/usr/bin/open",
+    args: [INSTALLED_APP],
+    env: {},
+  });
+
+  const directory = await mkdtemp(join(tmpdir(), "paseo-launch-env-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const executable = join(directory, "Contents", "MacOS", "Paseo");
+  const recorded = join(directory, "env");
+  await mkdir(join(directory, "Contents", "MacOS"), { recursive: true });
+  await writeFile(
+    executable,
+    `#!/bin/sh\n/usr/bin/env > "${recorded}.part"\n/bin/mv "${recorded}.part" "${recorded}"\n`,
+    { mode: 0o755 },
+  );
+  const leaked = {
+    CURSOR_RIPGREP_PATH: "/nix/store/removed/rg",
+    PASEO_AGENT_ID: "agent",
+    PASEO_LOGIN_SHELL_ENV_RESOLVED: "1",
+  };
+  const previous = Object.keys(leaked).map((name) => [name, process.env[name]]);
+  t.after(() => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  Object.assign(process.env, leaked);
+
+  const appeared = new Promise((resolve) => {
+    const watcher = watch(directory, () => existsSync(recorded) && resolve());
+    t.after(() => watcher.close());
+  });
+  launchDesktopApp(directory);
+  await appeared;
+  const lines = (await readFile(recorded, "utf8")).split("\n");
+  const names = new Set(lines.map((line) => line.split("=")[0]));
+  assert.ok(names.has("HOME"));
+  for (const name of Object.keys(leaked)) assert.ok(!names.has(name), name);
 });
 
 test("Dock migration repoints store-pinned Paseo tiles at the installed app and keeps one", () => {
