@@ -236,6 +236,41 @@ function assertArchiveResult(
   expect(result.removedDirectory).toBe(expected.removedDirectory);
 }
 
+interface TestRepo {
+  cwd: string;
+  git: (...args: string[]) => string;
+  head: () => string;
+  /** Writes each file, or deletes it when its content is null, then commits everything. */
+  commit: (message: string, files: Record<string, string | null>) => void;
+}
+
+function testRepo(cwd: string): TestRepo {
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  return {
+    cwd,
+    git,
+    head: () => git("rev-parse", "HEAD"),
+    commit(message, files) {
+      for (const [file, content] of Object.entries(files)) {
+        const target = path.join(cwd, file);
+        if (content === null) {
+          rmSync(target);
+          continue;
+        }
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, content);
+      }
+      git("add", "--all");
+      git("commit", "-m", message);
+    },
+  };
+}
+
 describe("archiveByScope", () => {
   test.each(["workspace", "worktree"] as const)(
     "%s archive preserves a restored external worktree despite its marker",
@@ -316,6 +351,244 @@ describe("archiveByScope", () => {
     expect(
       (await archiveByScope(deps, { ...request, guard: { force: true } })).removedDirectory,
     ).toBe(true);
+  });
+
+  describe("guarded archive of a branch whose remote branch was deleted", () => {
+    const base = Array.from({ length: 30 }, (_, index) => `line ${index + 1}\n`);
+    const edit = (changes: Record<number, string>) =>
+      base.map((line, index) => changes[index + 1] ?? line).join("");
+
+    interface BranchOptions {
+      beforeBranch?: (main: TestRepo) => void;
+      beforeMerge?: (main: TestRepo) => void;
+    }
+
+    async function createPublishedBranch(options: BranchOptions = {}) {
+      const { tempDir, repoDir } = createGitRepo();
+      const paseoHome = path.join(tempDir, ".paseo");
+      const main = testRepo(repoDir);
+      const remote = path.join(tempDir, "remote.git");
+      main.git("init", "--bare", "-b", "main", remote);
+      main.git("remote", "add", "origin", remote);
+      options.beforeBranch?.(main);
+      main.commit("Base", { "shared.txt": base.join(""), "old.txt": "old\n" });
+      main.git("push", "origin", "main");
+      const { worktreePath } = await createPaseoOwnedWorktree(repoDir, paseoHome, "landed");
+      const branch = testRepo(worktreePath);
+      branch.commit("Edit", { "shared.txt": edit({ 15: "draft\n" }) });
+      branch.commit("Edit again", { "shared.txt": edit({ 15: "branch\n", 28: "branch\n" }) });
+      branch.commit("Add and remove", { "added.txt": "added\n", "old.txt": null });
+      branch.commit("Add another", { "nested/second.txt": "second\n" });
+      branch.git("push", "origin", "HEAD:refs/heads/topic");
+      options.beforeMerge?.(main);
+
+      const workspaceId = "ws-landed";
+      const deps = createArchiveDeps({
+        paseoHome,
+        activeWorkspaces: [{ workspaceId, cwd: worktreePath, kind: "worktree" }],
+      });
+      return {
+        main,
+        branch,
+        deps,
+        squash(changes: Record<string, string | null> = {}) {
+          main.git("merge", "--squash", branch.head());
+          main.commit("Squash", changes);
+        },
+        finish() {
+          main.git("push", "origin", "main", ":refs/heads/topic");
+          main.git("fetch", "--prune", "origin");
+          expect(main.git("for-each-ref", "refs/remotes/origin/topic")).toBe("");
+        },
+        archive: () =>
+          archiveByScope(deps, {
+            scope: { kind: "workspace", workspaceId },
+            requestId: "landed",
+            guard: {},
+          }),
+      };
+    }
+    type Fixture = Awaited<ReturnType<typeof createPublishedBranch>>;
+
+    const landed: Array<BranchOptions & { name: string; land: (fixture: Fixture) => void }> = [
+      { name: "a multi-commit squash merge", land: ({ squash }) => squash() },
+      {
+        name: "a squash merge onto a base that changed the same file",
+        beforeMerge: (main) => main.commit("Earlier", { "shared.txt": edit({ 1: "earlier\n" }) }),
+        land: ({ squash }) => squash(),
+      },
+      {
+        name: "a squash merge whose lines and files changed again later",
+        land: ({ main, squash }) => {
+          squash();
+          main.commit("Later", {
+            "shared.txt": edit({ 14: "later\n", 15: "rewritten\n", 28: "branch\n" }),
+            "added.txt": null,
+            "unrelated.txt": "unrelated\n",
+          });
+        },
+      },
+      {
+        name: "a squash merge after the branch merged its base",
+        beforeMerge: (main) => {
+          main.commit("Earlier", { "shared.txt": edit({ 1: "earlier\n" }) });
+          main.git("push", "origin", "main");
+        },
+        land: ({ branch, squash }) => {
+          branch.git("merge", "--no-edit", "main");
+          squash();
+        },
+      },
+      {
+        name: "a squash merge in a repository with many older remote branches",
+        beforeBranch: (main) => {
+          for (let day = 10; day < 40; day += 1) {
+            const commit = (message: string) =>
+              execFileSync("git", ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message], {
+                cwd: main.cwd,
+                encoding: "utf8",
+                env: {
+                  ...process.env,
+                  GIT_COMMITTER_DATE: `${day * 86_400 + 1_000_000_000} +0000`,
+                },
+              }).trim();
+            main.git("update-ref", `refs/remotes/fork/stale-${day}`, commit("Stale"));
+            main.git("reset", "--soft", commit("Older"));
+          }
+        },
+        land: ({ squash }) => squash(),
+      },
+      {
+        name: "a rebase merge",
+        beforeMerge: (main) => main.commit("Earlier", { "unrelated.txt": "unrelated\n" }),
+        land: ({ main, branch }) => {
+          main.git("cherry-pick", `HEAD..${branch.head()}`);
+        },
+      },
+    ];
+    test.each(landed)("archives after $name", async ({ land, ...options }) => {
+      const fixture = await createPublishedBranch(options);
+      land(fixture);
+      fixture.finish();
+      expect(fixture.branch.git("rev-list", "HEAD", "--not", "--remotes")).not.toBe("");
+
+      const result = await fixture.archive();
+      expect(result.directoryLeftBehind).toBeUndefined();
+      expect(result.removedDirectory).toBe(true);
+      expect(existsSync(fixture.branch.cwd)).toBe(false);
+    });
+
+    const unlanded: Array<{ name: string; land: (fixture: Fixture) => void }> = [
+      { name: "no merge", land: () => undefined },
+      {
+        name: "a commit added after the squash merge",
+        land: ({ branch, squash }) => {
+          squash();
+          branch.commit("Late", { "late.txt": "late\n" });
+        },
+      },
+      {
+        name: "a commit after the squash merge that removes part of it",
+        land: ({ branch, squash }) => {
+          squash();
+          branch.commit("Late removal", { "shared.txt": edit({ 15: "branch\n" }) });
+        },
+      },
+      {
+        name: "a commit after the squash merge that reverts all of it",
+        land: ({ branch, squash }) => {
+          squash();
+          branch.commit("Late revert", {
+            "shared.txt": base.join(""),
+            "old.txt": "old\n",
+            "added.txt": null,
+            "nested/second.txt": null,
+          });
+        },
+      },
+      {
+        name: "a squash merge that dropped a file",
+        land: ({ squash }) => squash({ "nested/second.txt": null }),
+      },
+      {
+        name: "a squash merge that kept a file the branch deleted",
+        land: ({ squash }) => squash({ "old.txt": "old\n" }),
+      },
+      {
+        name: "a squash merge that changed only whitespace",
+        land: ({ squash }) => squash({ "added.txt": "  added\n" }),
+      },
+      {
+        name: "a squash merge that does not replay cleanly onto the fork point",
+        land: ({ main }) => {
+          main.commit("Conflicting", { "shared.txt": edit({ 15: "conflicting\n" }) });
+          main.commit("Squash", {
+            "shared.txt": edit({ 15: "branch\n", 28: "branch\n" }),
+            "old.txt": null,
+            "added.txt": "added\n",
+            "nested/second.txt": "second\n",
+          });
+        },
+      },
+      {
+        name: "a rebase merge that dropped a commit",
+        land: ({ main, branch }) => {
+          main.commit("Earlier", { "unrelated.txt": "unrelated\n" });
+          main.git("cherry-pick", `main..${branch.head()}~1`);
+        },
+      },
+    ];
+    test.each(unlanded)("refuses after $name", async ({ land }) => {
+      const fixture = await createPublishedBranch();
+      land(fixture);
+      fixture.finish();
+      const head = fixture.branch.head();
+
+      await expect(fixture.archive()).rejects.toThrow(
+        /Commits absent from remote-tracking refs:\n[0-9a-f]+[\s\S]*run git fetch and retry[\s\S]*--force/,
+      );
+      expect(fixture.deps.activeWorkspaces).toHaveLength(1);
+      expect(fixture.branch.head()).toBe(head);
+    });
+
+    test("refuses when a merge driver hides the difference", async () => {
+      const fixture = await createPublishedBranch();
+      fixture.main.git("config", "merge.keep.driver", "true");
+      writeFileSync(
+        path.join(fixture.main.cwd, ".git", "info", "attributes"),
+        "shared.txt merge=keep\n",
+      );
+      fixture.squash({ "shared.txt": edit({ 1: "other\n" }) });
+      fixture.finish();
+      await expect(fixture.archive()).rejects.toThrow(/Commits absent from remote-tracking refs/);
+    });
+
+    test("refuses when a local replace ref makes the branch look merged", async () => {
+      const fixture = await createPublishedBranch();
+      fixture.squash({ "added.txt": "other\n" });
+      const { main, branch } = fixture;
+      fixture.finish();
+      const tree = `${branch.head()}^{tree}`;
+      const forged = main.git("commit-tree", tree, "-p", "main^", "-m", "Forged");
+      main.git("replace", "main", forged);
+      await expect(fixture.archive()).rejects.toThrow(/Commits absent from remote-tracking refs/);
+    });
+
+    test.each([
+      { name: "untracked", file: "untracked.txt" },
+      { name: "uncommitted", file: "added.txt" },
+    ])("refuses $name work after a squash merge", async ({ file }) => {
+      const fixture = await createPublishedBranch();
+      fixture.squash();
+      fixture.finish();
+      writeFileSync(path.join(fixture.branch.cwd, file), "unsaved\n");
+
+      // The landed commits are not part of the reason.
+      await expect(fixture.archive()).rejects.toThrow(
+        /^(?![\s\S]*Commits absent)[\s\S]*Uncommitted or untracked paths:\n.*(untracked|added)\.txt/,
+      );
+      expect(readFileSync(path.join(fixture.branch.cwd, file), "utf8")).toBe("unsaved\n");
+    });
   });
 
   test("guards a modified file hidden by the skip-worktree index flag", async () => {

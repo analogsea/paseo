@@ -26,6 +26,7 @@ import type {
 } from "./workspace-registry.js";
 import { createRealpathAwarePathMatcher, isRealpathInsideRoot } from "../utils/path.js";
 import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
+import { ARCHIVE_GUARD_GIT_ENV, haveUnpushedCommitsLanded } from "../utils/landed-changes.js";
 import {
   readPaseoWorktreeMetadata,
   setPaseoWorktreeUntrustedSource,
@@ -225,7 +226,7 @@ async function assertWorktreeChangesPublished(path: string): Promise<void> {
   );
   if (!exists) return;
 
-  const options = { cwd: path, envOverlay: { GIT_OPTIONAL_LOCKS: "0" } };
+  const options = { cwd: path, envOverlay: ARCHIVE_GUARD_GIT_ENV };
   const root = await runGitCommand(["rev-parse", "--show-toplevel"], options);
   if (!createRealpathAwarePathMatcher(path)(root.stdout.trim())) {
     throw new Error(`Cannot verify the Git worktree at ${path}.`);
@@ -244,13 +245,19 @@ async function assertWorktreeChangesPublished(path: string): Promise<void> {
   }
   const unchecked = await unverifiedIndexPaths(path, indexed.stdout);
   const changes = status.stdout.trimEnd();
-  const commits = unpushed.stdout.trim();
+  let commits = unpushed.stdout.trim();
+  if (commits && (await haveUnpushedCommitsLanded(path))) commits = "";
   if (changes || commits || unchecked.length) {
     throw new Error(
       [
         `Refusing to archive worktree ${path}.`,
         ...(changes ? [`Uncommitted or untracked paths:\n${changes}`] : []),
-        ...(commits ? [`Commits absent from remote-tracking refs:\n${commits}`] : []),
+        ...(commits
+          ? [
+              `Commits absent from remote-tracking refs:\n${commits}`,
+              "If their changes were merged, run git fetch and retry.",
+            ]
+          : []),
         ...(unchecked.length
           ? [`Paths marked assume-unchanged or skip-worktree:\n${unchecked.join("\n")}`]
           : []),
