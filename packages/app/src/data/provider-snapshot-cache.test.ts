@@ -941,7 +941,7 @@ it("coalesces missing bodies and keeps a newer pushed association when an older 
 });
 
 it.each([true, false])(
-  "keeps command queries fresh after a compact policy edit (active catalog=%s)",
+  "keeps command queries fresh after a compact shown-models edit (active catalog=%s)",
   async (activeCatalog) => {
     const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
     const { draftAgentCommandsQueryKey } = await import("@/agent-commands/cache");
@@ -979,7 +979,11 @@ it.each([true, false])(
       queryFn: fetchCommands,
       staleTime: Infinity,
     }).subscribe(() => {});
-    const push = (hash: string, models: (typeof entries)[number]["models"]) =>
+    const push = (
+      hash: string,
+      models: (typeof entries)[number]["models"],
+      shownModels?: string[],
+    ) =>
       applyProvidersSnapshotUpdate({
         serverId,
         queryClient,
@@ -992,11 +996,14 @@ it.each([true, false])(
             entries: [],
             snapshotHash: hash,
             generatedAt: "2026-09-06T12:00:00.000Z",
-            compactSnapshot: compactProviderSnapshot([{ ...entries[0]!, models }]),
+            compactSnapshot: compactProviderSnapshot([{ ...entries[0]!, models, shownModels }]),
           },
         },
       });
     try {
+      await push("shown", [model], ["astra"]);
+      expect(getProvidersSnapshot).not.toHaveBeenCalled();
+      expect(fetchCommands).not.toHaveBeenCalled();
       await push("model", [{ ...model, id: "new-model" }]);
       expect(fetchCommands).toHaveBeenCalledTimes(1);
     } finally {

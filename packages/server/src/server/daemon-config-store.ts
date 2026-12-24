@@ -605,8 +605,8 @@ export function applyMutableProviderConfigToOverrides(
 }
 
 /**
- * Shown models keep their first-picked order; an empty list means the user has not chosen, which
- * also forgets what they unchecked.
+ * Shown models keep their first-picked order. Two empty lists mean the user has not chosen, so
+ * neither is stored.
  */
 function withNormalizedShownModels<
   T extends { shownModels?: string[]; uncheckedModels?: string[] },
@@ -614,7 +614,9 @@ function withNormalizedShownModels<
   if (provider.shownModels === undefined) return provider;
   const { shownModels, uncheckedModels, ...rest } = provider;
   const shown = new Set(shownModels);
-  if (shown.size === 0) return rest as T;
+  if (shown.size === 0) {
+    return (uncheckedModels?.length ? { ...rest, uncheckedModels } : rest) as T;
+  }
   return {
     ...rest,
     shownModels: [...shown],
@@ -627,6 +629,7 @@ function withNormalizedShownModels<
 /**
  * COMPAT(providerUncheckedModels): added after v0.48.2, remove after 2027-06-24. Older apps save
  * only shownModels, so a model they drop is recorded here; otherwise it would come back as new.
+ * They clear the list to reset.
  */
 function withUncheckedModelsFromOlderApps<
   T extends { providers?: MutableDaemonConfig["providers"] },
@@ -638,7 +641,10 @@ function withUncheckedModelsFromOlderApps<
       if (!provider.shownModels || provider.uncheckedModels || !saved?.uncheckedModels) {
         return [providerId, provider];
       }
-      const uncheckedModels = [...saved.uncheckedModels, ...(saved.shownModels ?? [])];
+      const uncheckedModels =
+        provider.shownModels.length > 0
+          ? [...saved.uncheckedModels, ...(saved.shownModels ?? [])]
+          : [];
       return [providerId, { ...provider, uncheckedModels }];
     }),
   );

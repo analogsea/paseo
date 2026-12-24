@@ -1334,6 +1334,9 @@ describe("DaemonConfigStore", () => {
 
     await store.patch({ providers: { codex: { shownModels: [] } } });
     expect(saved()).toEqual({});
+
+    await store.patch({ providers: { codex: { shownModels: [], uncheckedModels: ["one"] } } });
+    expect(saved()).toEqual({ uncheckedModels: ["one"] });
   });
 
   test("a config that still has a model policy loads without it", async () => {

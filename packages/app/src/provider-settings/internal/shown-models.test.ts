@@ -70,9 +70,15 @@ describe("model picks", () => {
     expect(checkedModels(catalog, { shownModels: ["b"] })).toEqual(["b"]);
   });
 
-  it("returns to the default choice when the last model is unchecked", () => {
-    expect(togglePick(catalog, { shownModels: ["a"], uncheckedModels: ["b", "old"] }, "a")).toEqual(
-      NO_MODEL_PICKS,
-    );
+  it("keeps every model unchecked after the last one is, and still checks a new one", () => {
+    const picks = togglePick(catalog, togglePick(catalog, NO_MODEL_PICKS, "b"), "a");
+    expect(checkedModels(catalog, picks)).toEqual([]);
+    expect(checkedModels([...catalog, { id: "new" }], picks)).toEqual(["new"]);
+    expect(checkedModels(catalog, togglePick(catalog, picks, "b"))).toEqual(["b"]);
+  });
+
+  it("keeps a model unchecked when the only checked one leaves the catalog", () => {
+    const picks = togglePick(catalog, NO_MODEL_PICKS, "b");
+    expect(checkedModels([{ id: "b" }], picks)).toEqual(["a"]);
   });
 });

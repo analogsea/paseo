@@ -91,7 +91,13 @@ export function useShownModelsEditor(input: {
     });
   }, [picks, restore, save, toast]);
 
-  return { shownModels, customized: picks.shownModels.length > 0, toggle, reset, revision };
+  return {
+    shownModels,
+    customized: picks.shownModels.length + (picks.uncheckedModels?.length ?? 0) > 0,
+    toggle,
+    reset,
+    revision,
+  };
 }
 
 function ShownResetToast(props: { previous: ModelPicks; onUndo: (previous: ModelPicks) => void }) {

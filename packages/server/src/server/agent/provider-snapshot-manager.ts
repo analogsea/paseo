@@ -1495,13 +1495,12 @@ export class ProviderSnapshotManager {
   /** The record a snapshot publishes: the provider's result with the current shown models. */
   private publishedRecord(record: ProviderSnapshotRecord): ProviderSnapshotRecord {
     const picks = this.generation.modelPicks.get(record.entry.provider);
-    const shownModels =
-      picks &&
-      resolveShownModels({
-        models: record.entry.models ?? [],
-        shownModels: picks.shownModels,
-        uncheckedModels: picks.uncheckedModels,
-      });
+    const resolved = resolveShownModels({
+      models: record.entry.models ?? [],
+      shownModels: picks?.shownModels,
+      uncheckedModels: picks?.uncheckedModels,
+    });
+    const shownModels = resolved.length > 0 ? resolved : undefined;
     if (isDeepStrictEqual(record.entry.shownModels, shownModels)) return record;
     const cached = this.shownModelRecords.get(record);
     if (cached && isDeepStrictEqual(cached.entry.shownModels, shownModels)) return cached;
@@ -2191,7 +2190,8 @@ function collectModelPicks(
 ): Map<AgentProvider, ModelPicks> {
   const picks = new Map<AgentProvider, ModelPicks>();
   for (const [provider, { shownModels, uncheckedModels }] of Object.entries(overrides ?? {})) {
-    if (shownModels?.length) picks.set(provider, { shownModels, uncheckedModels });
+    if (shownModels?.length || uncheckedModels?.length)
+      picks.set(provider, { shownModels, uncheckedModels });
   }
   return picks;
 }

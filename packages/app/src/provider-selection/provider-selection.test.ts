@@ -602,3 +602,17 @@ describe("resolveEffectiveComposerModeId", () => {
     ).toBe("build");
   });
 });
+
+it("offers no default when an older host blocks every model", () => {
+  const rowsFor = (disabledByModelPolicy: boolean) =>
+    buildProviderSelectorProviders({
+      providerDefinitions: [{ id: "a", label: "A" }] as AgentProviderDefinition[],
+      modelsByProvider: new Map([
+        ["a", [{ provider: "a", id: "x", label: "X", isSelectable: false, disabledByModelPolicy }]],
+      ]),
+    }).flatMap(({ modelSelection }) =>
+      modelSelection.kind === "models" ? modelSelection.rows.map((row) => row.modelId) : [],
+    );
+  expect(rowsFor(true)).toEqual([]);
+  expect(rowsFor(false)).toEqual([""]);
+});

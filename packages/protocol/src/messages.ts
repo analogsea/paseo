@@ -351,7 +351,7 @@ const AgentModelDefinitionSchema = z.object({
   id: z.string(),
   aliases: z.array(z.string()).optional(),
   isSelectable: z.boolean().optional(),
-  // COMPAT(providerModelPolicy): sent by hosts through v0.48.2, ignored since. Remove after 2027-06-24.
+  // COMPAT(providerModelPolicy): sent by hosts through v0.48.2. Remove after 2027-06-24.
   disabledByModelPolicy: z.boolean().optional(),
   label: z.string(),
   description: z.string().optional(),

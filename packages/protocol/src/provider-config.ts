@@ -60,7 +60,7 @@ export const ProviderOverrideSchema = z.object({
   models: z.array(ProviderProfileModelSchema).optional(),
   additionalModels: z.array(ProviderProfileModelSchema).optional(),
   shownModels: z.array(z.string()).optional(),
-  // Models the user unchecked. With shownModels set, a model in neither list is new and is shown.
+  // Models the user unchecked. Once this is saved, a model in neither list is new and is shown.
   uncheckedModels: z.array(z.string()).optional(),
   disallowedTools: z.array(z.string()).optional(),
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),

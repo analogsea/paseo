@@ -563,9 +563,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
-  inlineDetails: { flex: 1, flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  compactDetails: { flex: 1, minWidth: 0, gap: theme.spacing[1] },
-  compactDescription: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   customModelText: {
     flexShrink: 1,
     minWidth: 0,

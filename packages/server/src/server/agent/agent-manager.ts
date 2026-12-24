@@ -4868,8 +4868,13 @@ export class AgentManager {
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
     const requestedModel = modelId?.trim() || null;
-    return this.runLifecycleMutation(agentId, () =>
-      this.withLiveInteractiveSessionUnlocked(
+    return this.runLifecycleMutation(agentId, async () => {
+      // Checked before a history session is upgraded, so a stale request launches nothing.
+      const current = this.requireSessionAgent(agentId);
+      if (options?.expectedProvider && current.provider !== options.expectedProvider) {
+        throw new Error("Agent provider changed during model selection");
+      }
+      return this.withLiveInteractiveSessionUnlocked(
         agentId,
         async (agent) => {
           const selection = await agent.session.setModel?.(requestedModel);
@@ -4892,8 +4897,8 @@ export class AgentManager {
           this.emitState(agent);
         },
         options,
-      ),
-    );
+      );
+    });
   }
 
   async setAgentThinkingOption(

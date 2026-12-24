@@ -95,6 +95,8 @@ export interface AgentModelDefinition {
   id: string;
   aliases?: string[];
   isSelectable?: boolean;
+  /** COMPAT(providerModelPolicy): sent by hosts through v0.48.2. Remove after 2027-06-24. */
+  disabledByModelPolicy?: boolean;
   label: string;
   description?: string;
   isDefault?: boolean;

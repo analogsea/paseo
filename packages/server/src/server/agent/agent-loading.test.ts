@@ -603,6 +603,12 @@ test.each(["mode", "thinking", "rewind"])(
         runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
       ).toHaveLength(0);
       await mkdir(cwd);
+      await expect(
+        manager.setAgentModel(agentId, "sonnet", { expectedProvider: "claude" }),
+      ).rejects.toThrow(/provider changed/i);
+      expect(
+        runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
+      ).toHaveLength(0);
       if (setting === "rewind") {
         await manager.rewind(agentId, "user-1", "conversation");
         expect(runtime.latestSession().branchRequests).toEqual(["user-1"]);
