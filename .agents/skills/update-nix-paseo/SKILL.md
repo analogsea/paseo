@@ -124,7 +124,8 @@ kill -TERM "$app_pid"
 The helper bounds its exit/install waits, replaces the app copy and opens the active
 release. Observe its exit code and installed marker; if relaunch fails, diagnose it
 without stopping the daemon. When no app is running, use `install-app` without
-`--after-exit`, then `open /Applications/Paseo.app`.
+`--after-exit`, then `env -i /usr/bin/open /Applications/Paseo.app`. A plain `open` hands
+this agent's environment to the app and every daemon it starts.
 
 ### Legacy daemon or unsafe quit path
 

@@ -440,14 +440,39 @@ function processAlive(pid) {
   }
 }
 
+// Launch as the Dock would. An agent often runs the updater, and whatever the app
+// inherits reaches every daemon it starts, including paths into releases that are
+// later removed. `env -i open` lets launchd supply the session environment; a direct exec
+// needs the session basics passed along.
+const SESSION_ENV = [
+  "HOME",
+  "LOGNAME",
+  "SHELL",
+  "SSH_AUTH_SOCK",
+  "TMPDIR",
+  "USER",
+  "__CF_USER_TEXT_ENCODING",
+];
+
+export function desktopLaunch(bundle, env = process.env) {
+  if (bundle === INSTALLED_APP)
+    return { command: "/usr/bin/env", args: ["-i", "/usr/bin/open", bundle] };
+  const session = SESSION_ENV.filter((name) => env[name] !== undefined);
+  return {
+    command: join(bundle, "Contents", "MacOS", "Paseo"),
+    args: [],
+    env: {
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+      ...Object.fromEntries(session.map((name) => [name, env[name]])),
+    },
+  };
+}
+
 /** Opens the installed copy, or execs the store executable when no copy matches. */
 export function launchDesktopApp(bundle) {
-  if (bundle === INSTALLED_APP) run("/usr/bin/open", [bundle]);
-  else
-    spawn(join(bundle, "Contents", "MacOS", "Paseo"), [], {
-      detached: true,
-      stdio: "ignore",
-    }).unref();
+  const { command, args, env } = desktopLaunch(bundle);
+  if (bundle === INSTALLED_APP) run(command, args);
+  else spawn(command, args, { detached: true, stdio: "ignore", env }).unref();
 }
 
 // A detached restart helper has no terminal. Leave the detail in the updater

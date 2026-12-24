@@ -40,7 +40,7 @@
 > mise exec -- node scripts/paseo-nix-update.mjs check     # show the latest verified release
 > mise exec -- node scripts/paseo-nix-update.mjs stage     # download and verify it
 > mise exec -- node scripts/paseo-nix-update.mjs activate  # switch to it (quit Paseo first)
-> open /Applications/Paseo.app
+> env -i /usr/bin/open /Applications/Paseo.app            # without this shell's environment
 > ```
 >
 > Activation keeps `/Applications/Paseo.app` a copy of the active release, so Dock pins and
