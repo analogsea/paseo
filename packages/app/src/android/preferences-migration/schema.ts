@@ -69,13 +69,9 @@ const AppPreferencesSchema = z.strictObject({
   pullRequestOpenLocation: z.enum(["main", "side", "explorer"]),
 });
 
-export const HiddenModelIdsTransferSchema = z.record(
-  safeIdentifier,
-  z.record(safeIdentifier, z.array(z.string().max(512)).max(2000)),
-);
-
 const CreateAgentPreferencesSchema = z.strictObject({
-  hiddenModelIds: HiddenModelIdsTransferSchema.optional(),
+  // COMPAT(hiddenModelIds): exported by apps through v0.48.2, ignored since. Remove after 2027-06-24.
+  hiddenModelIds: z.unknown().optional(),
   provider: safeIdentifier.optional(),
   providerPreferences: z
     .record(

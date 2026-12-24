@@ -997,9 +997,6 @@ it.each([true, false])(
         },
       });
     try {
-      await push("policy", [{ ...model, isSelectable: false, disabledByModelPolicy: true }]);
-      expect(getProvidersSnapshot).not.toHaveBeenCalled();
-      expect(fetchCommands).not.toHaveBeenCalled();
       await push("model", [{ ...model, id: "new-model" }]);
       expect(fetchCommands).toHaveBeenCalledTimes(1);
     } finally {

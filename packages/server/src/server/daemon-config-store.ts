@@ -590,11 +590,6 @@ export function applyMutableProviderConfigToOverrides(
     nextOverrides[providerId] = withNormalizedShownModels({
       ...previousOverride,
       ...parsedOverride,
-      ...(parsedOverride.modelPolicy
-        ? {
-            modelPolicy: deepMerge(previousOverride?.modelPolicy ?? {}, parsedOverride.modelPolicy),
-          }
-        : {}),
       ...(parsedOverride.paseoTools
         ? {
             paseoTools: {
@@ -609,12 +604,45 @@ export function applyMutableProviderConfigToOverrides(
   return nextOverrides;
 }
 
-/** Shown models keep their first-picked order; an empty list means show every model. */
-function withNormalizedShownModels<T extends { shownModels?: string[] }>(provider: T): T {
+/**
+ * Shown models keep their first-picked order; an empty list means the user has not chosen, which
+ * also forgets what they unchecked.
+ */
+function withNormalizedShownModels<
+  T extends { shownModels?: string[]; uncheckedModels?: string[] },
+>(provider: T): T {
   if (provider.shownModels === undefined) return provider;
-  const { shownModels, ...rest } = provider;
-  const unique = [...new Set(shownModels)];
-  return (unique.length > 0 ? { ...rest, shownModels: unique } : rest) as T;
+  const { shownModels, uncheckedModels, ...rest } = provider;
+  const shown = new Set(shownModels);
+  if (shown.size === 0) return rest as T;
+  return {
+    ...rest,
+    shownModels: [...shown],
+    ...(uncheckedModels
+      ? { uncheckedModels: [...new Set(uncheckedModels)].filter((id) => !shown.has(id)) }
+      : {}),
+  } as T;
+}
+
+/**
+ * COMPAT(providerUncheckedModels): added after v0.48.2, remove after 2027-06-24. Older apps save
+ * only shownModels, so a model they drop is recorded here; otherwise it would come back as new.
+ */
+function withUncheckedModelsFromOlderApps<
+  T extends { providers?: MutableDaemonConfig["providers"] },
+>(patch: T, current: MutableDaemonConfig["providers"] | undefined): T {
+  if (!patch.providers) return patch;
+  const providers = Object.fromEntries(
+    Object.entries(patch.providers).map(([providerId, provider]) => {
+      const saved = current?.[providerId];
+      if (!provider.shownModels || provider.uncheckedModels || !saved?.uncheckedModels) {
+        return [providerId, provider];
+      }
+      const uncheckedModels = [...saved.uncheckedModels, ...(saved.shownModels ?? [])];
+      return [providerId, { ...provider, uncheckedModels }];
+    }),
+  );
+  return { ...patch, providers };
 }
 
 function withNormalizedProvidersShownModels(
@@ -815,7 +843,10 @@ export class DaemonConfigStore {
       );
     }
     const { removeProviders = [], ...submittedPatch } = parsedPatch;
-    const patch = this.foldPatchProfiles(submittedPatch);
+    const patch = withUncheckedModelsFromOlderApps(
+      this.foldPatchProfiles(submittedPatch),
+      this.current.providers,
+    );
     const { features: speechPatch, ...configPatch } = patch;
     const removedProviders = Array.from(new Set(removeProviders));
     const merged = deepMerge(this.current, configPatch);

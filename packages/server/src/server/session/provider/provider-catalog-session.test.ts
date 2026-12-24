@@ -550,7 +550,7 @@ it("announces freshness and delivers policy edits without a catalog pull", async
     expect(unrelatedKey).toHaveBeenCalled();
     unrelatedKey.mockClear();
     manager.applyMutableProviderConfig(
-      { ...config, codex: { enabled: true, modelPolicy: { models: { astra: false } } } },
+      { ...config, codex: { enabled: true, shownModels: ["astra"] } },
       { replace: true },
     );
 
@@ -570,7 +570,8 @@ it("announces freshness and delivers policy edits without a catalog pull", async
       expect(
         payload.compactSnapshot?.entries.find((entry) => entry.provider === "codex"),
       ).toMatchObject({
-        models: [{ id: "astra", isSelectable: false, disabledByModelPolicy: true }],
+        models: [{ id: "astra" }],
+        shownModels: ["astra"],
       });
     }
     expect({ probes, fetches }).toEqual({ probes: 2, fetches: 2 });

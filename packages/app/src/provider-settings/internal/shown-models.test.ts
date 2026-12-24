@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { arrangeShownFirst, countShownModels, toggleShownModel } from "./shown-models";
+import {
+  arrangeShownFirst,
+  checkedModels,
+  countShownModels,
+  NO_MODEL_PICKS,
+  togglePick,
+  toggleShownModel,
+} from "./shown-models";
 
 const models = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
 
@@ -36,5 +43,36 @@ describe("arrangeShownFirst", () => {
 describe("countShownModels", () => {
   it("counts only picked models the catalog still has", () => {
     expect(countShownModels(models, ["gone", "c", "a"])).toBe(2);
+  });
+});
+
+describe("model picks", () => {
+  const catalog = [{ id: "a" }, { id: "b" }, { id: "old", legacy: true }];
+
+  it("starts with every current model checked and older releases unchecked", () => {
+    expect(checkedModels(catalog, NO_MODEL_PICKS)).toEqual(["a", "b"]);
+    expect(checkedModels([{ id: "old", legacy: true }], NO_MODEL_PICKS)).toEqual(["old"]);
+  });
+
+  it("checks a model that appears after the user chose, and keeps unchecked ones unchecked", () => {
+    const picks = togglePick(catalog, NO_MODEL_PICKS, "b");
+    expect(picks).toEqual({ shownModels: ["a"], uncheckedModels: ["b", "old"] });
+    expect(checkedModels([...catalog, { id: "new" }], picks)).toEqual(["a", "new"]);
+  });
+
+  it("remembers an unchecked model while the provider does not report it", () => {
+    const picks = togglePick(catalog, NO_MODEL_PICKS, "b");
+    const later = togglePick([{ id: "a" }, { id: "c" }], picks, "c");
+    expect(checkedModels(catalog, later)).toEqual(["a"]);
+  });
+
+  it("keeps a list saved without unchecked models as it was", () => {
+    expect(checkedModels(catalog, { shownModels: ["b"] })).toEqual(["b"]);
+  });
+
+  it("returns to the default choice when the last model is unchecked", () => {
+    expect(togglePick(catalog, { shownModels: ["a"], uncheckedModels: ["b", "old"] }, "a")).toEqual(
+      NO_MODEL_PICKS,
+    );
   });
 });

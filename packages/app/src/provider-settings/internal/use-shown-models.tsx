@@ -3,16 +3,19 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
+import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { DismissToast } from "@/components/toast-host";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-context";
-import { toggleShownModel } from "./shown-models";
+import { checkedModels, NO_MODEL_PICKS, togglePick, type ModelPicks } from "./shown-models";
 
 const RESET_UNDO_WINDOW_MS = 6000;
 
 export interface ShownModelsEditor {
   /** The models pickers show first, including a change still being saved. */
   shownModels: readonly string[];
+  /** The user has changed the default choice, so there is something to reset. */
+  customized: boolean;
   toggle: (modelId: string) => void;
   reset: () => void;
   /** Changes when the list is replaced as a whole (reset, undo), so the page can re-sort it. */
@@ -27,43 +30,50 @@ export function useShownModelsEditor(input: {
   provider: string;
   config: MutableDaemonConfig | null;
   patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
+  models: readonly AgentModelDefinition[];
 }): ShownModelsEditor {
-  const { provider, config, patchConfig } = input;
+  const { provider, config, patchConfig, models } = input;
   const { t } = useTranslation();
   const toast = useToast();
   // The list being saved. Each save sends the whole list, so the latest one wins.
-  const [pending, setPending] = useState<readonly string[] | null>(null);
+  const [pending, setPending] = useState<ModelPicks | null>(null);
   const [revision, setRevision] = useState(0);
-  const saved = config?.providers?.[provider]?.shownModels;
-  const shownModels = useMemo(() => pending ?? saved ?? [], [pending, saved]);
+  const saved = config?.providers?.[provider];
+  const picks = useMemo<ModelPicks>(
+    () =>
+      pending ?? { shownModels: saved?.shownModels ?? [], uncheckedModels: saved?.uncheckedModels },
+    [pending, saved?.shownModels, saved?.uncheckedModels],
+  );
+  const shownModels = useMemo(() => checkedModels(models, picks), [models, picks]);
 
   const save = useCallback(
-    (next: readonly string[]) => {
+    (next: ModelPicks) => {
       setPending(next);
       const settle = () => setPending((current) => (current === next ? null : current));
-      void patchConfig({ providers: { [provider]: { shownModels: [...next] } } }).then(
-        settle,
-        (error: unknown) => {
-          settle();
-          toast.error(
-            error instanceof Error && error.message
-              ? error.message
-              : t("settings.providers.models.failedToSaveShown"),
-          );
-        },
-      );
+      const patch = {
+        shownModels: [...next.shownModels],
+        ...(next.uncheckedModels ? { uncheckedModels: [...next.uncheckedModels] } : {}),
+      };
+      void patchConfig({ providers: { [provider]: patch } }).then(settle, (error: unknown) => {
+        settle();
+        toast.error(
+          error instanceof Error && error.message
+            ? error.message
+            : t("settings.providers.models.failedToSaveShown"),
+        );
+      });
     },
     [patchConfig, provider, t, toast],
   );
 
   const toggle = useCallback(
-    (modelId: string) => save(toggleShownModel(shownModels, modelId)),
-    [save, shownModels],
+    (modelId: string) => save(togglePick(models, picks, modelId)),
+    [models, picks, save],
   );
 
   const dismissResetToast = useRef<DismissToast>(() => {});
   const restore = useCallback(
-    (previous: readonly string[]) => {
+    (previous: ModelPicks) => {
       dismissResetToast.current();
       save(previous);
       setRevision((value) => value + 1);
@@ -72,21 +82,19 @@ export function useShownModelsEditor(input: {
   );
 
   const reset = useCallback(() => {
-    save([]);
+    save(NO_MODEL_PICKS);
     setRevision((value) => value + 1);
-    dismissResetToast.current = toast.show(
-      <ShownResetToast previous={shownModels} onUndo={restore} />,
-      { layout: "action", durationMs: RESET_UNDO_WINDOW_MS, testID: "provider-shown-reset-toast" },
-    );
-  }, [restore, save, shownModels, toast]);
+    dismissResetToast.current = toast.show(<ShownResetToast previous={picks} onUndo={restore} />, {
+      layout: "action",
+      durationMs: RESET_UNDO_WINDOW_MS,
+      testID: "provider-shown-reset-toast",
+    });
+  }, [picks, restore, save, toast]);
 
-  return { shownModels, toggle, reset, revision };
+  return { shownModels, customized: picks.shownModels.length > 0, toggle, reset, revision };
 }
 
-function ShownResetToast(props: {
-  previous: readonly string[];
-  onUndo: (previous: readonly string[]) => void;
-}) {
+function ShownResetToast(props: { previous: ModelPicks; onUndo: (previous: ModelPicks) => void }) {
   const { previous, onUndo } = props;
   const { t } = useTranslation();
   const undo = useCallback(() => onUndo(previous), [onUndo, previous]);

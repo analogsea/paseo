@@ -1,6 +1,5 @@
 import { submittedAttachments } from "./agent-messages/envelope.js";
 import { isRemoteWorkspacePath, readRemoteThreadWorkspace } from "../remote-workspace.js";
-import type { AgentModelDefinition } from "./agent-sdk-types.js";
 import { skillRoots, watchSkillChanges } from "./skill-catalog-watch.js";
 import type {
   AttachedAgentTool,
@@ -700,7 +699,6 @@ interface AgentManagerRescueTimeouts {
 }
 
 interface ProviderEnabledFlag {
-  policyCatalog?: (cwd: string) => Promise<AgentModelDefinition[]>;
   enabled: boolean;
   derivedFromProviderId?: string | null;
 }
@@ -4869,17 +4867,9 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, async () => {
-      const current = this.requireSessionAgent(agentId);
-      if (options?.expectedProvider && current.provider !== options.expectedProvider)
-        throw new Error("Agent provider changed during model selection");
-      const policyCatalog = this.providerDefinitions.get(current.provider)?.policyCatalog;
-      const normalizedModelId = modelId?.trim() || null;
-      const requestedModel = policyCatalog
-        ? await this.resolveAllowedModel(current.config, normalizedModelId, policyCatalog)
-        : normalizedModelId;
-      const overrides = policyCatalog && requestedModel ? { model: requestedModel } : undefined;
-      return this.withLiveInteractiveSessionUnlocked(
+    const requestedModel = modelId?.trim() || null;
+    return this.runLifecycleMutation(agentId, () =>
+      this.withLiveInteractiveSessionUnlocked(
         agentId,
         async (agent) => {
           const selection = await agent.session.setModel?.(requestedModel);
@@ -4902,9 +4892,8 @@ export class AgentManager {
           this.emitState(agent);
         },
         options,
-        overrides,
-      );
-    });
+      ),
+    );
   }
 
   async setAgentThinkingOption(
@@ -5972,9 +5961,7 @@ export class AgentManager {
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(agentId, clientMessageId, effectivePrompt);
-      const result = await this.startProviderTurn(
-        agent,
-        pendingRun,
+      const result = await agent.session.startTurn(
         effectivePrompt,
         toProviderRunOptions(runOptions),
       );
@@ -6039,10 +6026,7 @@ export class AgentManager {
   }
 
   /** Inside the agent's lane: a history session is upgraded before anything is applied to it. */
-  private async ensureInteractiveSessionUnlocked(
-    agentId: string,
-    overrides?: Pick<AgentSessionConfig, "model">,
-  ): Promise<ActiveManagedAgent> {
+  private async ensureInteractiveSessionUnlocked(agentId: string): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       const record = await this.registry?.get(agentId);
@@ -6051,16 +6035,15 @@ export class AgentManager {
         await this.assertWorkspaceResumeAllowed(record ?? null, agent, "interactive");
       }
     }
-    return this.upgradeHistorySessionUnlocked(agent, overrides);
+    return this.upgradeHistorySessionUnlocked(agent);
   }
 
   private async upgradeHistorySessionUnlocked(
     agent: ActiveManagedAgent,
-    overrides?: Pick<AgentSessionConfig, "model">,
   ): Promise<ActiveManagedAgent> {
     if (!this.historySessions.has(agent.session)) return agent;
     // Reload validates the directory before releasing readable history.
-    await this.trackAgentRegistrationOperation(this.reloadSession(agent.id, overrides));
+    await this.trackAgentRegistrationOperation(this.reloadSession(agent.id));
     return this.requireSessionAgent(agent.id);
   }
 
@@ -6069,7 +6052,6 @@ export class AgentManager {
     agentId: string,
     operation: (agent: ActiveManagedAgent) => Promise<T>,
     options?: { expectedProvider?: AgentProvider },
-    overrides?: Pick<AgentSessionConfig, "model">,
   ): Promise<T> {
     const pendingCancellation = this.pendingCancellations.get(agentId);
     if (pendingCancellation) {
@@ -6081,7 +6063,7 @@ export class AgentManager {
         timeoutMs: this.rescueTimeouts.interruptSessionMs,
       });
     }
-    const agent = await this.ensureInteractiveSessionUnlocked(agentId, overrides);
+    const agent = await this.ensureInteractiveSessionUnlocked(agentId);
     if (options?.expectedProvider && agent.provider !== options.expectedProvider) {
       throw new Error(
         `Cannot update settings for provider '${options.expectedProvider}' because agent ${agentId} is now using '${agent.provider}'`,
@@ -6093,7 +6075,7 @@ export class AgentManager {
       if (!isStaleProviderSessionError(error)) throw error;
       await this.runs.getPendingRun(agentId)?.settledPromise.catch(() => undefined);
       if (this.hasInFlightRun(agentId)) throw error;
-      await this.trackAgentRegistrationOperation(this.reloadSession(agentId, overrides));
+      await this.trackAgentRegistrationOperation(this.reloadSession(agentId));
       return await operation(this.requireSessionAgent(agentId));
     }
   }
@@ -10511,18 +10493,7 @@ export class AgentManager {
     }
 
     const shouldResolveDefaultModel = options.resolveDefaultModel ?? true;
-    const policyCatalog = this.providerDefinitions.get(normalized.provider)?.policyCatalog;
-    if (
-      policyCatalog &&
-      options.purpose !== "history" &&
-      (normalized.model || shouldResolveDefaultModel)
-    ) {
-      normalized.model = await this.resolveAllowedModel(
-        normalized,
-        normalized.model,
-        policyCatalog,
-      );
-    } else if (shouldResolveDefaultModel && !normalized.model) {
+    if (shouldResolveDefaultModel && !normalized.model) {
       const defaultModelId = await this.resolveDefaultModelId(normalized);
       if (defaultModelId) {
         normalized.model = defaultModelId;
@@ -10543,47 +10514,6 @@ export class AgentManager {
         );
       }
     }
-  }
-
-  private startProviderTurn(
-    agent: ActiveManagedAgent,
-    pending: PendingForegroundRun,
-    prompt: AgentPromptInput,
-    options?: AgentRunOptions,
-  ) {
-    // An option such as the provider connection can change the model after the session opens.
-    const policyCatalog = this.providerDefinitions.get(agent.provider)?.policyCatalog;
-    if (!policyCatalog) return agent.session.startTurn(prompt, options);
-    const model = agent.runtimeInfo?.model ?? agent.config.model;
-    if (!model)
-      throw new Error(`Provider '${agent.provider}' has no selected model under its model policy.`);
-    return this.resolveAllowedModel(agent.config, model, policyCatalog).then(() => {
-      if (pending.settled) throw new AgentTurnStartCanceledError();
-      return agent.session.startTurn(prompt, options);
-    });
-  }
-
-  private async resolveAllowedModel(
-    config: AgentSessionConfig,
-    requested: string | null | undefined,
-    policyCatalog: (cwd: string) => Promise<AgentModelDefinition[]>,
-  ): Promise<string> {
-    const { provider, cwd } = config;
-    const catalog = await policyCatalog(cwd);
-    if (requested) {
-      const model =
-        catalog.find((row) => row.id === requested) ??
-        catalog.find((row) => row.aliases?.includes(requested));
-      if (model && model.isSelectable !== false) return model.id;
-      throw new Error(
-        `Model '${requested}' is unavailable under the model policy for provider '${provider}'.`,
-      );
-    }
-    const models = catalog.filter((row) => row.isSelectable !== false);
-    const model = models.find((row) => row.isDefault) ?? models[0];
-    if (!model)
-      throw new Error(`No enabled models for provider '${provider}'. Check Settings → Providers.`);
-    return model.id;
   }
 
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {

@@ -9,6 +9,7 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { resolveShownModels } from "@getpaseo/protocol/shown-models";
 
 import type { Logger } from "pino";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
@@ -59,9 +60,7 @@ import {
   type ProviderOverride,
 } from "./provider-launch-config.js";
 import {
-  applyProviderCatalogModelPolicies,
   buildProviderRegistry,
-  sameProviderRuntimeConfig,
   shutdownAgentClients,
   type ProviderDefinition,
 } from "./provider-registry.js";
@@ -163,7 +162,7 @@ export interface ProviderSnapshot {
 export interface ProviderSnapshotTransition {
   readonly previous: ProviderSnapshot;
   readonly current: ProviderSnapshot;
-  readonly policyChanged?: true;
+  readonly configChanged?: true;
 }
 
 type ProviderSnapshotChangeListener = (transition: ProviderSnapshotTransition) => void;
@@ -257,12 +256,7 @@ export interface ProviderDiagnosticResult {
 
 export interface AgentManagerProviderState {
   providerDefinitions: Partial<
-    Record<
-      AgentProvider,
-      Pick<ProviderDefinition, "enabled" | "derivedFromProviderId"> & {
-        policyCatalog?: (cwd: string) => Promise<AgentModelDefinition[]>;
-      }
-    >
+    Record<AgentProvider, Pick<ProviderDefinition, "enabled" | "derivedFromProviderId">>
   >;
   clients: Partial<Record<AgentProvider, AgentClient>>;
   retiredProviders?: readonly AgentProvider[];
@@ -297,9 +291,11 @@ interface ProviderCatalog {
   result?: ProviderSnapshotRecord;
   stale?: RefreshReason;
   load?: Promise<void>;
-  raw?: RawProviderCatalog;
+  incomplete?: boolean;
   failure?: { entry: ProviderSnapshotEntry; retryAt: number };
 }
+
+type ModelPicks = Pick<ProviderOverride, "shownModels" | "uncheckedModels">;
 
 interface RegistryGeneration {
   definitions: Record<AgentProvider, ProviderDefinition>;
@@ -309,10 +305,10 @@ interface RegistryGeneration {
     { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction }
   >;
   /**
-   * User-picked models per provider. Published over every record, so editing them never
+   * The user's checked and unchecked models per provider. Published over every record, so editing them never
    * invalidates a client or rediscovers a catalogue.
    */
-  shownModels: ReadonlyMap<AgentProvider, readonly string[]>;
+  modelPicks: ReadonlyMap<AgentProvider, ModelPicks>;
 }
 
 interface Target {
@@ -614,10 +610,6 @@ export class ProviderSnapshotManager {
       providerDefinitions[provider] = {
         enabled: definition.enabled,
         derivedFromProviderId: definition.derivedFromProviderId,
-        ...(definition.configuration?.modelPolicies && {
-          policyCatalog: async (cwd: string) =>
-            (await this.getReadyProvider({ provider, cwd, wait: true })).models ?? [],
-        }),
       };
       if (definition.enabled) {
         clients[provider] = this.ensureClient(provider, definition, providerClients);
@@ -1160,20 +1152,13 @@ export class ProviderSnapshotManager {
       this.generation.definitions,
     );
     const changed = new Set<AgentProvider>();
-    const policyChanged = new Set<AgentProvider>();
     const clients = { ...this.providerClients };
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
-      if (
-        !before ||
-        !after ||
-        !sameProviderRuntimeConfig(before.configuration, after.configuration)
-      ) {
+      if (!before || !after || !isDeepStrictEqual(before.configuration, after.configuration)) {
         changed.add(provider);
         delete clients[provider];
-      } else if (!isDeepStrictEqual(before.configuration, after.configuration)) {
-        policyChanged.add(provider);
       } else {
         definitions[provider] = before;
       }
@@ -1197,7 +1182,7 @@ export class ProviderSnapshotManager {
         this.baseProviderOverrides = baseProviderOverrides;
         this.runtimeSettings = runtimeSettings;
         this.providerOverrides = providerOverrides;
-        this.installGeneration(generation, clients, changed, policyChanged);
+        this.installGeneration(generation, clients, changed);
       },
       discard: () => {
         if (settled) return;
@@ -1211,7 +1196,6 @@ export class ProviderSnapshotManager {
     generation: RegistryGeneration,
     clients: Record<AgentProvider, AgentClient>,
     changed: ReadonlySet<AgentProvider>,
-    policyChanged: ReadonlySet<AgentProvider> = new Set(),
   ): void {
     this.targetUsageScopes.clear();
     for (const provider of changed) {
@@ -1227,6 +1211,7 @@ export class ProviderSnapshotManager {
       }
     }
     const previousClients = this.providerClients;
+    const picksChanged = !isDeepStrictEqual(this.generation.modelPicks, generation.modelPicks);
     this.generation = generation;
     this.providerClients = clients;
     this.retireClients(previousClients, clients);
@@ -1259,10 +1244,9 @@ export class ProviderSnapshotManager {
       for (const provider of changed) catalogs.delete(provider);
       if (catalogs.size === 0) this.catalogs.delete(key);
     }
-    this.reprojectProviderCatalogs(policyChanged);
     // Inline generation changes so broad subscribers can ignore historical loading
     // snapshots without fetching bodies and accidentally starting discovery there.
-    this.publishTargets(this.targets.keys(), changed.size > 0 || policyChanged.size > 0);
+    this.publishTargets(this.targets.keys(), changed.size > 0 || picksChanged);
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
     for (const { target, providers } of warmAfterInstall) {
@@ -1361,8 +1345,7 @@ export class ProviderSnapshotManager {
           client.isCreateConfigUnattended?.bind(client) ?? definition.isCreateConfigUnattended,
         fetchCatalog: (options, _client, context) => client.fetchCatalog(options, context),
         fetchRawCatalog: undefined,
-        applyCatalogConfig: (raw) =>
-          applyProviderCatalogModelPolicies(provider, definition.configuration, raw),
+        applyCatalogConfig: undefined,
       };
     }
 
@@ -1506,19 +1489,24 @@ export class ProviderSnapshotManager {
         }),
       });
     }
-    return { definitions, order, providerStates, shownModels: collectShownModels(overrides) };
+    return { definitions, order, providerStates, modelPicks: collectModelPicks(overrides) };
   }
 
   /** The record a snapshot publishes: the provider's result with the current shown models. */
   private publishedRecord(record: ProviderSnapshotRecord): ProviderSnapshotRecord {
-    const shownModels = this.generation.shownModels.get(record.entry.provider);
+    const picks = this.generation.modelPicks.get(record.entry.provider);
+    const shownModels =
+      picks &&
+      resolveShownModels({
+        models: record.entry.models ?? [],
+        shownModels: picks.shownModels,
+        uncheckedModels: picks.uncheckedModels,
+      });
     if (isDeepStrictEqual(record.entry.shownModels, shownModels)) return record;
     const cached = this.shownModelRecords.get(record);
     if (cached && isDeepStrictEqual(cached.entry.shownModels, shownModels)) return cached;
     const { shownModels: _previous, ...entry } = record.entry;
-    const published = identifyEntry(
-      shownModels ? { ...entry, shownModels: [...shownModels] } : entry,
-    );
+    const published = identifyEntry(shownModels ? { ...entry, shownModels } : entry);
     this.shownModelRecords.set(record, published);
     return published;
   }
@@ -1689,7 +1677,7 @@ export class ProviderSnapshotManager {
               this.retireCatalog(provider, key);
               this.publishTargets(affected);
             },
-            publish: (entry, { incomplete, raw }) => {
+            publish: (entry, { incomplete }) => {
               if (!isCurrent()) return false;
               const result = identifyEntry(structuredClone(entry));
               const boundTargets = [...this.targets].flatMap(([cwd, target]) =>
@@ -1709,7 +1697,7 @@ export class ProviderSnapshotManager {
                 : undefined;
               const keepReady =
                 current.result?.entry.status === "ready" &&
-                current.raw?.incomplete !== true &&
+                !current.incomplete &&
                 failed &&
                 isTransientCatalogFailure(entry);
               if (keepReady) {
@@ -1725,7 +1713,7 @@ export class ProviderSnapshotManager {
                 );
                 return false;
               }
-              current.raw = raw ? structuredClone(raw) : undefined;
+              current.incomplete = incomplete;
               if (isGlobal && (entry.status === "ready" || entry.status === "unavailable")) {
                 this.usageActivityCache.set(provider, {
                   at: Date.now(),
@@ -1796,10 +1784,7 @@ export class ProviderSnapshotManager {
     client: AgentClient;
     verifyIdentity?: () => Promise<boolean>;
     discard: () => void;
-    publish: (
-      entry: ProviderSnapshotEntry,
-      result: { incomplete: boolean; raw?: RawProviderCatalog },
-    ) => boolean;
+    publish: (entry: ProviderSnapshotEntry, result: { incomplete: boolean }) => boolean;
   }): Promise<void> {
     const {
       cacheKey,
@@ -1925,7 +1910,6 @@ export class ProviderSnapshotManager {
         const { persisted } = outcome;
         setEntry(project(persisted.catalog, persisted.fetchedAt), {
           incomplete: false,
-          raw: persisted.catalog,
         });
         return;
       }
@@ -1934,7 +1918,6 @@ export class ProviderSnapshotManager {
       const fetchedAt = new Date().toISOString();
       const published = setEntry(project(rawCatalog, fetchedAt), {
         incomplete: rawCatalog.incomplete === true,
-        raw: rawCatalog,
       });
       if (
         published &&
@@ -2002,25 +1985,7 @@ export class ProviderSnapshotManager {
     };
   }
 
-  private reprojectProviderCatalogs(providers: ReadonlySet<AgentProvider>): void {
-    for (const catalogs of this.catalogs.values()) {
-      for (const provider of providers) {
-        const catalog = catalogs.get(provider);
-        const fetchedAt = catalog?.result?.entry.fetchedAt;
-        if (!catalog?.raw || !fetchedAt) continue;
-        catalog.result = identifyEntry(
-          this.projectCatalog(
-            this.generation.definitions[provider]!,
-            this.generation.providerStates.get(provider)!.initial.entry,
-            structuredClone(catalog.raw),
-            fetchedAt,
-          ),
-        );
-      }
-    }
-  }
-
-  private publishTargets(cwds: Iterable<string>, policyChanged = false): void {
+  private publishTargets(cwds: Iterable<string>, configChanged = false): void {
     if (this.destroyed) return;
     const transitions: ProviderSnapshotTransition[] = [];
     for (const cwd of cwds) {
@@ -2039,7 +2004,7 @@ export class ProviderSnapshotManager {
       if (sameSnapshotRecords(previous.records, records)) continue;
       const current = { cwd, records };
       target.snapshot = current;
-      transitions.push({ previous, current, ...(policyChanged ? { policyChanged } : {}) });
+      transitions.push({ previous, current, ...(configChanged ? { configChanged } : {}) });
     }
     for (const transition of transitions) {
       for (const listener of this.events.listeners("change")) {
@@ -2221,15 +2186,14 @@ export function isGlobalProviderSnapshotKey(cwd: string): boolean {
   return cwd === GLOBAL_PROVIDER_SNAPSHOT_KEY;
 }
 
-function collectShownModels(
+function collectModelPicks(
   overrides: Record<string, ProviderOverride> | undefined,
-): Map<AgentProvider, readonly string[]> {
-  const shownModels = new Map<AgentProvider, readonly string[]>();
-  for (const [provider, override] of Object.entries(overrides ?? {})) {
-    const unique = [...new Set(override.shownModels ?? [])];
-    if (unique.length > 0) shownModels.set(provider, unique);
+): Map<AgentProvider, ModelPicks> {
+  const picks = new Map<AgentProvider, ModelPicks>();
+  for (const [provider, { shownModels, uncheckedModels }] of Object.entries(overrides ?? {})) {
+    if (shownModels?.length) picks.set(provider, { shownModels, uncheckedModels });
   }
-  return shownModels;
+  return picks;
 }
 
 function identifyEntry(entry: ProviderSnapshotEntry): ProviderSnapshotRecord {

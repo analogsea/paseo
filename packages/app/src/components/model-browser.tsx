@@ -9,9 +9,6 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { useHostFeature } from "@/runtime/host-features";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -74,7 +71,6 @@ import {
 import {
   buildProviderQualifiedDescription,
   buildSelectedTriggerLabel,
-  filterHiddenProviderModels,
   getAllProviderModelRows,
   getProviderModelRows,
   resolveSelectedModelLabel,
@@ -392,7 +388,7 @@ export function useSelectedModelLabels({
 }
 
 export function useModelBrowser({
-  providers: allProviders,
+  providers,
   selectedProvider,
   selectedModel,
   isLoading,
@@ -401,27 +397,6 @@ export function useModelBrowser({
   serverId = null,
 }: ModelBrowserInput): ModelBrowserState {
   const { t } = useTranslation();
-  const { preferences } = useFormPreferences();
-  const usesHostPolicy = useHostFeature(serverId, "providerModelPolicy");
-  const { config: hostConfig } = useDaemonConfig(serverId);
-  const deviceHidden = serverId ? preferences.hiddenModelIds?.[serverId] : undefined;
-  const hiddenModelIds = useMemo(() => {
-    if (!usesHostPolicy || !deviceHidden) return deviceHidden;
-    return Object.fromEntries(
-      Object.entries(deviceHidden).filter(([id]) => !hostConfig?.providers[id]?.modelPolicy),
-    );
-  }, [deviceHidden, hostConfig, usesHostPolicy]);
-  const providers = useMemo(
-    () =>
-      filterHiddenProviderModels({
-        providers: allProviders,
-        hiddenModelIds,
-        selectedProvider,
-        selectedModel,
-      }),
-    [allProviders, hiddenModelIds, selectedProvider, selectedModel],
-  );
-
   const [view, setView] = useState<ModelBrowserView>({ kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchFocused, setIsSearchFocused] = useState(false);

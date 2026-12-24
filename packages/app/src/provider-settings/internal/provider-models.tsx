@@ -17,13 +17,7 @@ import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-bo
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
-
-import { providerModelEnabled, type ProviderModelPolicy } from "@getpaseo/protocol/provider-config";
 import { useHostFeature } from "@/runtime/host-features";
-import { setModelHidden } from "@/create-agent-preferences/preferences";
-import { Switch } from "@/components/ui/switch";
-import { useFormPreferences } from "@/hooks/use-form-preferences";
-import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { settingsStyles } from "@/styles/settings";
@@ -74,7 +68,6 @@ export function ProviderModels({
   const provider = entry.provider;
   const discovered = refresh !== null;
   const { config, patchConfig } = useDaemonConfig(serverId);
-  const supportsPolicy = useHostFeature(serverId, "providerModelPolicy");
   const [query, setQuery] = useState("");
   const [addSheetOpen, setAddSheetOpen] = useState(false);
   const [deletingModelId, setDeletingModelId] = useState<string | null>(null);
@@ -101,7 +94,12 @@ export function ProviderModels({
   // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
   const curationSupported = useHostFeature(serverId, "providerShownModels");
   const curating = discovered && curationSupported && config !== null;
-  const shownEditor = useShownModelsEditor({ provider, config, patchConfig });
+  const shownEditor = useShownModelsEditor({
+    provider,
+    config,
+    patchConfig,
+    models: discoveredModels,
+  });
   // Shown models list first, but a check never moves a row under the pointer: the order is taken
   // when the page opens, a search ends, or the list is reset, and holds while the user checks.
   const arrangementKey = `${q === "" ? "browse" : "search"}:${curating}:${shownEditor.revision}`;
@@ -192,13 +190,7 @@ export function ProviderModels({
           onToggle={shownEditor.toggle}
         />
       ) : (
-        <DiscoveredModelRow
-          serverId={serverId}
-          provider={provider}
-          key={model.id}
-          model={model}
-          first={index === 0}
-        />
+        <DiscoveredModelRow key={model.id} model={model} first={index === 0} />
       ),
     );
   }
@@ -214,8 +206,6 @@ export function ProviderModels({
         key={model.id}
         model={model}
         first={index === 0}
-        serverId={serverId}
-        provider={provider}
         deleting={deletingModelId === model.id}
         onDelete={handleDeleteCustom}
       />
@@ -224,7 +214,6 @@ export function ProviderModels({
 
   return (
     <View testID="provider-models">
-      {supportsPolicy && <ModelPolicyDefaults serverId={serverId} provider={provider} />}
       {discovered ? (
         <SettingsSection
           title={t("settings.providers.models.title")}
@@ -245,6 +234,8 @@ export function ProviderModels({
             {curating && discoveredModels.length > 0 ? (
               <ShownModelsBar
                 count={countShownModels(discoveredModels, shownEditor.shownModels)}
+                total={discoveredModels.length}
+                customized={shownEditor.customized}
                 onReset={shownEditor.reset}
               />
             ) : null}
@@ -300,167 +291,31 @@ function MutedRow({ children }: { children: string }) {
   );
 }
 
-interface ModelVisibilityProps {
-  serverId: string;
-  provider: string;
-}
-
-function ModelPolicyDefaults({ serverId, provider }: ModelVisibilityProps) {
-  const { t } = useTranslation();
-  const { preferences } = useFormPreferences();
-  const { config, patchConfig } = useDaemonConfig(serverId);
-  const toast = useToast();
-  const [saving, setSaving] = useState(false);
-  const deviceHidden = preferences.hiddenModelIds?.[serverId]?.[provider];
-  const policy = config?.providers?.[provider]?.modelPolicy;
-  const save = useCallback(
-    (modelPolicy: ProviderModelPolicy) => {
-      setSaving(true);
-      void patchConfig({ providers: { [provider]: { modelPolicy } } })
-        .catch((error: unknown) =>
-          toast.error(error instanceof Error ? error.message : String(error)),
-        )
-        .finally(() => setSaving(false));
-    },
-    [patchConfig, provider, toast],
-  );
-  const setDefaultEnabled = useCallback(
-    (enabled: boolean) => save({ defaultEnabled: enabled }),
-    [save],
-  );
-  const applyHidden = useCallback(
-    () => save({ models: Object.fromEntries((deviceHidden ?? []).map((id) => [id, false])) }),
-    [deviceHidden, save],
-  );
-  return (
-    <>
-      {deviceHidden?.length && !policy ? (
-        <Button variant="ghost" disabled={!config || saving} onPress={applyHidden}>
-          {t("settings.providers.models.applyHidden")}
-        </Button>
-      ) : null}
-      <View style={styles.modelRow}>
-        <Text style={[styles.modelTitle, styles.customModelText]}>
-          {t("settings.providers.models.allowByDefault")}
-        </Text>
-        <Switch
-          value={policy?.defaultEnabled !== false}
-          onValueChange={setDefaultEnabled}
-          disabled={!config || saving}
-          accessibilityLabel={t("settings.providers.models.allowByDefault")}
-          testID="provider-model-default-enabled"
-        />
-      </View>
-    </>
-  );
-}
-
-function ModelVisibilitySwitch(
-  props: ModelVisibilityProps & { model: { id: string; label: string } },
-) {
-  const supported = useHostFeature(props.serverId, "providerModelPolicy");
-  return supported ? <HostModelSwitch {...props} /> : <LocalModelSwitch {...props} />;
-}
-
-function HostModelSwitch({
-  serverId,
-  provider,
-  model,
-}: ModelVisibilityProps & { model: { id: string; label: string } }) {
-  const { t } = useTranslation();
-  const toast = useToast();
-  const { config, patchConfig } = useDaemonConfig(serverId);
-  const [saving, setSaving] = useState(false);
-  const policy = config?.providers?.[provider]?.modelPolicy;
-  const setEnabled = useCallback(
-    (enabled: boolean) => {
-      setSaving(true);
-      void patchConfig({
-        providers: { [provider]: { modelPolicy: { models: { [model.id]: enabled } } } },
-      })
-        .catch((error: unknown) =>
-          toast.error(error instanceof Error ? error.message : String(error)),
-        )
-        .finally(() => setSaving(false));
-    },
-    [patchConfig, provider, model.id, toast],
-  );
-  const base = config?.providers?.[provider]?.extends;
-  const inheritedDisabled =
-    typeof base === "string" &&
-    !providerModelEnabled(config?.providers?.[base]?.modelPolicy ?? {}, model.id);
-  return (
-    <Switch
-      value={!inheritedDisabled && providerModelEnabled(policy ?? {}, model.id)}
-      onValueChange={setEnabled}
-      disabled={!config || saving || Boolean(inheritedDisabled)}
-      accessibilityLabel={t("settings.providers.models.allowModel", { model: model.label })}
-      testID={`model-visibility-${model.id}`}
-    />
-  );
-}
-
-function LocalModelSwitch({
-  serverId,
-  provider,
-  model,
-}: ModelVisibilityProps & { model: { id: string; label: string } }) {
-  const { t } = useTranslation();
-  const toast = useToast();
-  const { preferences, updatePreferences, isLoading } = useFormPreferences();
-  const [saving, setSaving] = useState(false);
-  const hidden = preferences.hiddenModelIds?.[serverId]?.[provider]?.includes(model.id) ?? false;
-  const setVisible = useCallback(
-    (visible: boolean) => {
-      setSaving(true);
-      void updatePreferences((current) =>
-        setModelHidden({
-          preferences: current,
-          serverId,
-          provider,
-          modelId: model.id,
-          hidden: !visible,
-        }),
-      )
-        .catch((error: unknown) =>
-          toast.error(error instanceof Error ? error.message : String(error)),
-        )
-        .finally(() => setSaving(false));
-    },
-    [model.id, provider, serverId, toast, updatePreferences],
-  );
-  return (
-    <Switch
-      value={!hidden}
-      onValueChange={setVisible}
-      disabled={isLoading || saving}
-      accessibilityLabel={t("settings.providers.models.showInPicker", { model: model.label })}
-      testID={`model-visibility-${model.id}`}
-    />
-  );
-}
-
-function DiscoveredModelRow({
-  model,
-  first,
-  serverId,
-  provider,
-}: ModelVisibilityProps & { model: AgentModelDefinition; first: boolean }) {
+function DiscoveredModelRow({ model, first }: { model: AgentModelDefinition; first: boolean }) {
   return (
     <View style={[styles.modelRow, !first && settingsStyles.rowBorder]}>
       <ModelRowText model={model} />
-      <ModelVisibilitySwitch model={model} serverId={serverId} provider={provider} />
     </View>
   );
 }
 
-/** How many models pickers show first, and the way back to showing all of them. */
-function ShownModelsBar({ count, onReset }: { count: number; onReset: () => void }) {
+/** How many models pickers show first, and the way back to the default choice. */
+function ShownModelsBar({
+  count,
+  total,
+  customized,
+  onReset,
+}: {
+  count: number;
+  total: number;
+  customized: boolean;
+  onReset: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <SettingsRow
       label={
-        count > 0
+        count < total
           ? t("settings.providers.models.shownCount", { count })
           : t("settings.providers.models.allShown")
       }
@@ -470,7 +325,7 @@ function ShownModelsBar({ count, onReset }: { count: number; onReset: () => void
       <Button
         variant="secondary"
         onPress={onReset}
-        disabled={count === 0}
+        disabled={!customized}
         accessibilityLabel={t("settings.providers.models.resetShownLabel")}
         testID="provider-shown-models-reset"
       >
@@ -533,9 +388,7 @@ function CustomModelRow({
   first,
   deleting,
   onDelete,
-  serverId,
-  provider,
-}: ModelVisibilityProps & {
+}: {
   model: ProviderProfileModel;
   first: boolean;
   deleting: boolean;
@@ -559,7 +412,6 @@ function CustomModelRow({
         {model.id}
       </Text>
       <View style={styles.modelRowFiller} />
-      <ModelVisibilitySwitch model={model} serverId={serverId} provider={provider} />
       <ToolbarButton
         label={t("settings.providers.models.removeModel", { id: model.id })}
         onPress={handleDelete}
