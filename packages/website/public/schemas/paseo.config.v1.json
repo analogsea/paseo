@@ -533,23 +533,6 @@
                   "required": ["id", "label"]
                 }
               },
-              "modelPolicy": {
-                "type": "object",
-                "properties": {
-                  "defaultEnabled": {
-                    "type": "boolean"
-                  },
-                  "models": {
-                    "type": "object",
-                    "propertyNames": {
-                      "type": "string"
-                    },
-                    "additionalProperties": {
-                      "type": "boolean"
-                    }
-                  }
-                }
-              },
               "additionalModels": {
                 "type": "array",
                 "items": {
@@ -595,6 +578,12 @@
                 }
               },
               "shownModels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "uncheckedModels": {
                 "type": "array",
                 "items": {
                   "type": "string"

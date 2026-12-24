@@ -98,7 +98,7 @@ export class ProviderCatalogSession {
         return {
           type: "providers_snapshot_update",
           payload: this.snapshotPayload(current, {
-            includeContent: transition.policyChanged,
+            includeContent: transition.configChanged,
           }),
         };
       });

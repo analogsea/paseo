@@ -2115,6 +2115,11 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
       expect(getCodexEntry()?.models).toEqual(models);
       expect(listener).toHaveBeenCalledTimes(1);
 
+      manager.applyMutableProviderConfig({
+        codex: { shownModels: ["o3"], uncheckedModels: ["gpt-5-mini"] },
+      });
+      expect(getCodexEntry()?.shownModels).toEqual(["o3", "gpt-5"]);
+
       manager.applyMutableProviderConfig({ codex: { shownModels: [] } });
       await manager.warmUpSnapshotForCwd({ cwd });
 
@@ -2434,7 +2439,7 @@ describe("ProviderSnapshotManager lifecycle", () => {
     expect(shutdown).toHaveBeenCalledTimes(1);
   });
 
-  test("policy-only edits preserve installed clients and in-flight Cursor discovery", async () => {
+  test("shown-model edits preserve installed clients and in-flight Cursor discovery", async () => {
     const started = Promise.withResolvers<void>();
     const result = Promise.withResolvers<{ models: AgentModelDefinition[]; modes: AgentMode[] }>();
     const isAvailable = vi.fn(async () => true);
@@ -2459,8 +2464,8 @@ describe("ProviderSnapshotManager lifecycle", () => {
         const next = manager.applyMutableProviderConfig(
           {
             ...config,
-            "cursor-sdk": { enabled: true, modelPolicy: { models: { active: edit % 2 === 0 } } },
-            codex: { enabled: true, modelPolicy: { defaultEnabled: false } },
+            "cursor-sdk": { enabled: true, shownModels: [`pick-${edit}`], uncheckedModels: [] },
+            codex: { enabled: true, shownModels: ["o3"] },
           },
           { replace: true },
         ).clients;
@@ -2473,7 +2478,8 @@ describe("ProviderSnapshotManager lifecycle", () => {
       });
       await expect(pending).resolves.toMatchObject({
         status: "ready",
-        models: [{ id: "active", isSelectable: false, disabledByModelPolicy: true }],
+        models: [{ id: "active" }],
+        shownModels: ["pick-5", "active"],
       });
       expect(fetchCatalog).toHaveBeenCalledTimes(1);
       expect(isAvailable).toHaveBeenCalledTimes(1);

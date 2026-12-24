@@ -2879,7 +2879,6 @@ export class VoiceAssistantWebSocketServer {
         commitBaseClassification: true,
         // COMPAT(providerRemoval): added in v0.1.105, drop the gate when floor >= v0.1.105.
         providerRemoval: true,
-        providerModelPolicy: true,
         hopliteProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("hoplite"),
         // COMPAT(fxProvider): added after v0.15.3, remove after 2027-05-09 once host floor includes the bundled adapter.
         fxProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("fx"),
@@ -2932,6 +2931,8 @@ export class VoiceAssistantWebSocketServer {
         routedNetworkTunnel: true,
         // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
         providerShownModels: true,
+        // COMPAT(providerUncheckedModels): added after v0.48.2, remove gate after 2027-06-24.
+        providerUncheckedModels: true,
         // COMPAT(uploadedImageAttachments): added in v0.18.2, remove gate after 2027-06-01.
         uploadedImageAttachments: true,
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.

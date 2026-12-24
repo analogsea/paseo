@@ -102,6 +102,8 @@ function buildModelSelection(
   if (selectableModels.length === 0) {
     return {
       kind: "models",
+      // COMPAT(providerModelPolicy): a host through v0.48.2 that blocks every model also rejects its
+      // default. Remove after 2027-06-24.
       rows: models.some((model) => model.disabledByModelPolicy)
         ? []
         : [buildSyntheticDefaultRow(provider, providerLabel)],
@@ -400,27 +402,4 @@ export function resolveSubmissionReadiness(input: {
     return { ok: false, reason: i18n.t("providerSelection.readiness.workspaceDirectoryNotFound") };
   }
   return { ok: true };
-}
-
-export function filterHiddenProviderModels(input: {
-  providers: ProviderSelectorProvider[];
-  hiddenModelIds: Record<string, string[]> | undefined;
-  selectedProvider: string;
-  selectedModel: string;
-}): ProviderSelectorProvider[] {
-  return input.providers.map((provider) => {
-    if (provider.modelSelection.kind !== "models") return provider;
-    const hidden = new Set(input.hiddenModelIds?.[provider.id]);
-    return {
-      ...provider,
-      modelSelection: {
-        ...provider.modelSelection,
-        rows: provider.modelSelection.rows.filter(
-          (row) =>
-            !hidden.has(row.modelId) ||
-            (row.provider === input.selectedProvider && row.modelId === input.selectedModel),
-        ),
-      },
-    };
-  });
 }

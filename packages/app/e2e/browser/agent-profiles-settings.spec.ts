@@ -1,5 +1,5 @@
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { openModelPicker, closeModelPicker } from "../support/helpers/agent-profiles";
+import { openModelPicker } from "../support/helpers/agent-profiles";
 import { expect, test } from "../support/fixtures";
 import {
   browserBackWithConfirm,
@@ -31,22 +31,10 @@ import {
   toggleAgentProfileCustomize,
 } from "../support/helpers/agent-profiles";
 
-function modelControlFitsViewport(element: Element): boolean {
-  const control = element.getBoundingClientRect();
-  return (
-    control.left >= 0 &&
-    control.right <= window.innerWidth &&
-    control.top >= 0 &&
-    control.bottom <= window.innerHeight &&
-    control.width > 0 &&
-    control.height > 0
-  );
-}
-
 const MOCK_PROVIDER_LABEL = "Mock Load Test";
 
 test.describe("Agent profiles settings", () => {
-  test("disables models on the host and restores them from provider settings", async ({
+  test("unchecked models leave the picker's main list and can be checked again", async ({
     page,
   }, testInfo) => {
     const session = await seedMockAgentWorkspace({
@@ -58,62 +46,46 @@ test.describe("Agent profiles settings", () => {
       await openAgentRoute(page, session);
       await openModelPicker(page);
       const picker = page.getByTestId("combobox-desktop-container");
-      const search = picker.getByTestId(/^model-search(?:-all)?-input$/);
+      const row = picker.getByTestId("model-row-mock-one-minute-stream");
       const settings = page.getByTestId("provider-settings-sheet");
-      await page.getByTestId("selector-header-settings-mock").click();
-      await expect(settings).toBeVisible();
-      await settings.getByTestId("provider-settings-search").fill("one-minute-stream");
-      const unused = settings.getByTestId("model-visibility-one-minute-stream");
+      const openSettings = async () => {
+        await page.getByTestId("selector-header-settings-mock").click();
+        await expect(settings).toBeVisible();
+      };
+      const closeSettings = async () => {
+        await settings.getByLabel("Close", { exact: true }).click();
+        await expect(settings).not.toBeVisible();
+      };
+      const unused = settings.getByTestId("provider-shown-model-one-minute-stream");
+
+      await expect(row).toBeVisible();
+      await openSettings();
+      await expect(settings.getByTestId("provider-model-default-enabled")).toHaveCount(0);
       await expect(unused).toBeChecked();
       await unused.click();
       await expect(unused).not.toBeChecked();
-      await settings.getByTestId("provider-settings-search").fill("ten-second-stream");
-      const selected = settings.getByTestId("model-visibility-ten-second-stream");
-      await expect(selected).toBeVisible();
-      await selected.click();
-      await expect(selected).not.toBeChecked();
-      await page.screenshot({ path: testInfo.outputPath("model-settings-hidden.png") });
-      await page.setViewportSize({ width: 390, height: 844 });
-      const phoneSelected = page.getByRole("switch", {
-        name: "Allow Ten second stream on this host",
-        exact: true,
+      await page.screenshot({ path: testInfo.outputPath("model-settings-unchecked.png") });
+      await closeSettings();
+      await expect(picker.getByTestId("model-row-mock-ten-second-stream")).toBeVisible();
+      await expect(row).toHaveCount(0);
+
+      // A model that appears after the user chose starts checked.
+      await session.client.patchDaemonConfig({
+        providers: { mock: { additionalModels: [{ id: "brand-new", label: "Brand new" }] } },
       });
-      await expect(phoneSelected).toBeVisible();
-      await phoneSelected.scrollIntoViewIfNeeded();
-      await expect.poll(() => phoneSelected.evaluate(modelControlFitsViewport)).toBe(true);
-      await page.screenshot({ path: testInfo.outputPath("model-settings-phone.png") });
-      await page.setViewportSize({ width: 1280, height: 720 });
-      await expect(selected).toBeVisible();
-      await settings.getByLabel("Close", { exact: true }).click();
-      await expect(settings).not.toBeVisible();
-      await closeModelPicker(page);
-      await openModelPicker(page);
-      await search.fill("one-minute-stream");
-      await expect(picker.getByText("No models match your search", { exact: true })).toBeVisible();
-      await expect(picker.getByTestId("model-row-mock-one-minute-stream")).toHaveCount(0);
-      await search.fill("ten-second-stream");
-      await expect(picker.getByTestId("model-row-mock-ten-second-stream")).toHaveCount(0);
-      await expect(
-        session.client.createAgent({
-          provider: "mock",
-          cwd: session.cwd,
-          workspaceId: session.workspaceId,
-          model: "ten-second-stream",
-        }),
-      ).rejects.toThrow(/model policy/i);
-      await page.getByTestId("selector-header-settings-mock").click();
-      await expect(settings).toBeVisible();
-      await settings.getByTestId("provider-settings-search").fill("one-minute-stream");
-      await expect(unused).not.toBeChecked();
+      await expect(picker.getByTestId("model-row-mock-brand-new")).toBeVisible();
+      await expect(row).toHaveCount(0);
+
+      await openSettings();
       await unused.click();
       await expect(unused).toBeChecked();
-      await settings.getByLabel("Close", { exact: true }).click();
-      await expect(settings).not.toBeVisible();
-      await search.fill("one-minute-stream");
-      await expect(picker.getByTestId("model-row-mock-one-minute-stream")).toBeVisible();
+      await closeSettings();
+      await expect(row).toBeVisible();
     } finally {
       try {
-        await session.client.editDaemonConfig("providers.mock.modelPolicy", { unset: true });
+        await session.client.patchDaemonConfig({
+          providers: { mock: { shownModels: [], additionalModels: [] } },
+        });
       } finally {
         await session.cleanup();
       }

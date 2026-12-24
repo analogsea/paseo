@@ -318,50 +318,23 @@ describe("portable preferences projection", () => {
   });
 });
 
-it("transfers hidden model IDs only for matching hosts and preserves destination hosts", async () => {
+it("imports the other defaults from an app that exported hidden model IDs", async () => {
   const source = new MemoryStorage();
-  source.values.set(
-    "@paseo:create-agent-preferences",
-    JSON.stringify({
-      hiddenModelIds: {
-        hostA: { pi: ["anthropic/sonnet", "", "Model (local)", 42] },
-        notExported: { codex: ["Model (local)", null] },
-      },
-    }),
-  );
-  const transfer = parseTransferForPreview(
+  source.values.set("@paseo:create-agent-preferences", JSON.stringify({ provider: "pi" }));
+  const exported = JSON.parse(
     await createPreferencesTransfer({
       storage: source,
       configuredDaemonIds: ["hostA"],
       sourceLabel: "Test",
     }),
   );
-  expect(transfer.createAgent.hiddenModelIds).toEqual({
-    hostA: { pi: ["anthropic/sonnet", "", "Model (local)"] },
-  });
-  const destination = new MemoryStorage();
-  destination.values.set(
-    "@paseo:create-agent-preferences",
-    JSON.stringify({ provider: "pi", hiddenModelIds: { hostB: { codex: ["keep"] } } }),
-  );
+  exported.createAgent.hiddenModelIds = { hostA: { pi: ["sonnet"] } };
+  const transfer = parseTransferForPreview(JSON.stringify(exported));
   const writes = await buildSelectedPreferencesImport({
-    storage: destination,
+    storage: new MemoryStorage(),
     transfer,
-    destinationDaemonIds: ["hostA", "hostB"],
+    destinationDaemonIds: ["hostA"],
     selected: ["defaults"],
   });
-  expect(JSON.parse(writes[0].value)).toEqual({
-    provider: "pi",
-    hiddenModelIds: {
-      hostA: { pi: ["anthropic/sonnet", "", "Model (local)"] },
-      hostB: { codex: ["keep"] },
-    },
-  });
-  const unmatched = await buildSelectedPreferencesImport({
-    storage: destination,
-    transfer,
-    destinationDaemonIds: ["hostB"],
-    selected: ["defaults"],
-  });
-  expect(JSON.parse(unmatched[0].value).hiddenModelIds).toEqual({ hostB: { codex: ["keep"] } });
+  expect(JSON.parse(writes[0].value)).toEqual({ provider: "pi" });
 });

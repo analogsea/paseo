@@ -62,11 +62,7 @@ export function invalidateCommandsForProviderChange(input: {
     status: entry.status,
     enabled: entry.enabled,
     source: entry.source,
-    // Model policy changes picker eligibility without changing command discovery.
-    models: entry.models?.map(({ disabledByModelPolicy, isSelectable, ...model }) => ({
-      ...model,
-      isSelectable: !disabledByModelPolicy && isSelectable === false ? false : undefined,
-    })),
+    models: entry.models,
     modes: entry.modes,
     defaultModeId: entry.defaultModeId,
   });

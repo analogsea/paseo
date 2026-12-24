@@ -1319,19 +1319,40 @@ describe("DaemonConfigStore", () => {
     expect(persisted.daemon?.browserTools).toEqual({ enabled: true });
   });
 
-  test("successive per-model edits preserve the host policy after restart", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-provider-policy-"));
+  test("models an older app drops stay unchecked, and a reset forgets every choice", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-provider-unchecked-"));
     tempDirs.push(paseoHome);
     const store = new DaemonConfigStore(paseoHome, reloadableConfig({}));
-    await store.patch({ providers: { codex: { modelPolicy: { defaultEnabled: false } } } });
-    await Promise.all(
-      ["one", "two"].map((id) =>
-        store.patch({ providers: { codex: { modelPolicy: { models: { [id]: true } } } } }),
-      ),
+    const saved = () => loadPersistedConfig(paseoHome).agents?.providers?.codex;
+    await store.patch({
+      providers: { codex: { shownModels: ["one", "two"], uncheckedModels: ["three"] } },
+    });
+
+    // An older app saves only the shown list.
+    await store.patch({ providers: { codex: { shownModels: ["two"] } } });
+    expect(saved()).toEqual({ shownModels: ["two"], uncheckedModels: ["three", "one"] });
+
+    await store.patch({ providers: { codex: { shownModels: [] } } });
+    expect(saved()).toEqual({});
+
+    await store.patch({ providers: { codex: { shownModels: [], uncheckedModels: ["one"] } } });
+    expect(saved()).toEqual({ uncheckedModels: ["one"] });
+  });
+
+  test("a config that still has a model policy loads without it", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-provider-policy-"));
+    tempDirs.push(paseoHome);
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          providers: { codex: { modelPolicy: { models: { one: false } }, shownModels: ["two"] } },
+        },
+      }),
     );
-    expect(loadPersistedConfig(paseoHome).agents?.providers?.codex?.modelPolicy).toEqual({
-      defaultEnabled: false,
-      models: { one: true, two: true },
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.codex).toEqual({
+      shownModels: ["two"],
     });
   });
 

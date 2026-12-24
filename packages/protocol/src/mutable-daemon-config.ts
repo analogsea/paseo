@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ProviderModelPolicySchema, ProviderPaseoToolsPolicySchema } from "./provider-config.js";
+import { ProviderPaseoToolsPolicySchema } from "./provider-config.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
 import { TerminalProfileSchema } from "./terminal-profile.js";
 import { PluginIdSchema, PluginSourceSchema } from "./plugin-config.js";
@@ -20,8 +20,8 @@ const MutableDaemonProviderConfigSchema = z
   .object({
     paseoTools: ProviderPaseoToolsPolicySchema.optional(),
     enabled: z.boolean().optional(),
-    modelPolicy: ProviderModelPolicySchema.optional(),
     shownModels: z.array(z.string()).optional(),
+    uncheckedModels: z.array(z.string()).optional(),
     additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
   })
   .passthrough();

@@ -351,6 +351,7 @@ const AgentModelDefinitionSchema = z.object({
   id: z.string(),
   aliases: z.array(z.string()).optional(),
   isSelectable: z.boolean().optional(),
+  // COMPAT(providerModelPolicy): sent by hosts through v0.48.2. Remove after 2027-06-24.
   disabledByModelPolicy: z.boolean().optional(),
   label: z.string(),
   description: z.string().optional(),
@@ -5174,6 +5175,7 @@ export const ServerInfoStatusPayloadSchema = z
         commitBaseClassification: z.boolean().optional(),
         // COMPAT(providerRemoval): added in v0.1.105, drop the gate when floor >= v0.1.105.
         providerRemoval: z.boolean().optional(),
+        // COMPAT(providerModelPolicy): sent by hosts through v0.48.2, ignored since. Remove after 2027-06-24.
         providerModelPolicy: z.boolean().optional(),
         // COMPAT(hopliteProvider): added after v0.11.2, remove after 2027-04-15 once host floor includes the bundled adapter.
         hopliteProvider: z.boolean().optional(),
@@ -5247,6 +5249,8 @@ export const ServerInfoStatusPayloadSchema = z
         routedNetworkTunnel: z.boolean().optional(),
         // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
         providerShownModels: z.boolean().optional(),
+        // COMPAT(providerUncheckedModels): added after v0.48.2, remove gate after 2027-06-24.
+        providerUncheckedModels: z.boolean().optional(),
         // COMPAT(uploadedImageAttachments): added in v0.18.2, remove gate after 2027-06-01.
         // Older hosts strip `role: "image"` from `uploaded_file` attachments and render them
         // as plain file-path text instead of vision blocks.

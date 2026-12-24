@@ -1,5 +1,54 @@
+import { resolveShownModels } from "@getpaseo/protocol/shown-models";
+
 interface IdentifiedModel {
   id: string;
+}
+
+interface CatalogModel extends IdentifiedModel {
+  legacy?: boolean;
+}
+
+/** What the host stores for one provider. Two empty lists mean the user has not chosen. */
+export interface ModelPicks {
+  shownModels: readonly string[];
+  uncheckedModels?: readonly string[];
+}
+
+export const NO_MODEL_PICKS: ModelPicks = { shownModels: [], uncheckedModels: [] };
+
+/**
+ * A host that cannot act on unchecked models still echoes them back, so they are neither sent to it
+ * nor read from it. Settings then agrees with the shown models that host publishes.
+ */
+export function picksForHost(picks: ModelPicks, supportsUnchecked: boolean): ModelPicks {
+  return supportsUnchecked ? picks : { shownModels: picks.shownModels };
+}
+
+/** The checked models. Until the user chooses, that is what pickers show: all but older releases. */
+export function checkedModels(models: readonly CatalogModel[], picks: ModelPicks): string[] {
+  const shown = resolveShownModels({
+    models,
+    shownModels: picks.shownModels,
+    uncheckedModels: picks.uncheckedModels,
+  });
+  const chosen = Boolean(picks.uncheckedModels?.length) || countShownModels(models, shown) > 0;
+  if (chosen) return shown;
+  const current = models.filter((model) => !model.legacy);
+  return (current.length > 0 ? current : models).map((model) => model.id);
+}
+
+/**
+ * Checks or unchecks one model and records every other reported model as decided, so a model that
+ * appears later is recognised as new.
+ */
+export function togglePick(
+  models: readonly CatalogModel[],
+  picks: ModelPicks,
+  modelId: string,
+): ModelPicks {
+  const shownModels = toggleShownModel(checkedModels(models, picks), modelId);
+  const decided = new Set([...(picks.uncheckedModels ?? []), ...models.map((model) => model.id)]);
+  return { shownModels, uncheckedModels: [...decided].filter((id) => !shownModels.includes(id)) };
 }
 
 /** Checking a model adds it after the ones already picked; unchecking removes it. */
