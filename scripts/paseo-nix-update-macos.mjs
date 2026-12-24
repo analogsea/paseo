@@ -22,10 +22,9 @@ function warn(what, error) {
   process.stderr.write(`${what}: ${error instanceof Error ? error.message : String(error)}\n`);
 }
 
-function run(command, args, { input, allowFailure = false, timeout, env } = {}) {
+function run(command, args, { input, allowFailure = false, timeout } = {}) {
   const result = spawnSync(command, args, {
     encoding: "utf8",
-    env,
     input,
     maxBuffer: 256 * 1024 * 1024,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -443,7 +442,7 @@ function processAlive(pid) {
 
 // Launch as the Dock would. An agent often runs the updater, and whatever the app
 // inherits reaches every daemon it starts, including paths into releases that are
-// later removed. `open` lets launchd supply the session environment; a direct exec
+// later removed. `env -i open` lets launchd supply the session environment; a direct exec
 // needs the session basics passed along.
 const SESSION_ENV = [
   "HOME",
@@ -456,7 +455,8 @@ const SESSION_ENV = [
 ];
 
 export function desktopLaunch(bundle, env = process.env) {
-  if (bundle === INSTALLED_APP) return { command: "/usr/bin/open", args: [bundle], env: {} };
+  if (bundle === INSTALLED_APP)
+    return { command: "/usr/bin/env", args: ["-i", "/usr/bin/open", bundle] };
   const session = SESSION_ENV.filter((name) => env[name] !== undefined);
   return {
     command: join(bundle, "Contents", "MacOS", "Paseo"),
@@ -471,7 +471,7 @@ export function desktopLaunch(bundle, env = process.env) {
 /** Opens the installed copy, or execs the store executable when no copy matches. */
 export function launchDesktopApp(bundle) {
   const { command, args, env } = desktopLaunch(bundle);
-  if (bundle === INSTALLED_APP) run(command, args, { env });
+  if (bundle === INSTALLED_APP) run(command, args);
   else spawn(command, args, { detached: true, stdio: "ignore", env }).unref();
 }
 
