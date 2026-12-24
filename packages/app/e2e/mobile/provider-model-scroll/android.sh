@@ -49,13 +49,16 @@ if jq -e --arg first "$first" 'index($first) != null' <<<"$after" >/dev/null; th
 fi
 
 model=$(jq -r '.[1]' <<<"$after")
+is_checked() {
+  jq -r --arg model "$model" '
+    first(.data.nodes[] | select(.kind == "checkbox" and .label == $model)) | .checked == true
+  ' "$1"
+}
+initial=$(is_checked "$artifacts/after.json")
 ad press "role=checkbox label=\"$model\"" --settle
 ad snapshot --json > "$artifacts/checked.json"
-jq -e --arg model "$model" '
-  any(.data.nodes[]; .kind == "checkbox" and .label == $model and .checked == true)
-' "$artifacts/checked.json" >/dev/null
+toggled=$(is_checked "$artifacts/checked.json")
+[[ "$initial $toggled" == "true false" || "$initial $toggled" == "false true" ]]
 ad press 'id="provider-shown-models-reset"' --settle
 ad snapshot --json > "$artifacts/reset.json"
-jq -e --arg model "$model" '
-  any(.data.nodes[]; .kind == "checkbox" and .label == $model and .checked == false)
-' "$artifacts/reset.json" >/dev/null
+[[ "$(is_checked "$artifacts/reset.json")" == "$initial" ]]

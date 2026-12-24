@@ -16,6 +16,14 @@ export interface ModelPicks {
 
 export const NO_MODEL_PICKS: ModelPicks = { shownModels: [], uncheckedModels: [] };
 
+/**
+ * A host that cannot act on unchecked models still echoes them back, so they are neither sent to it
+ * nor read from it. Settings then agrees with the shown models that host publishes.
+ */
+export function picksForHost(picks: ModelPicks, supportsUnchecked: boolean): ModelPicks {
+  return supportsUnchecked ? picks : { shownModels: picks.shownModels };
+}
+
 /** The checked models. Until the user chooses, that is what pickers show: all but older releases. */
 export function checkedModels(models: readonly CatalogModel[], picks: ModelPicks): string[] {
   const shown = resolveShownModels({

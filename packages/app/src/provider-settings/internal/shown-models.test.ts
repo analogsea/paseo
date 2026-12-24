@@ -4,6 +4,7 @@ import {
   checkedModels,
   countShownModels,
   NO_MODEL_PICKS,
+  picksForHost,
   togglePick,
   toggleShownModel,
 } from "./shown-models";
@@ -75,6 +76,13 @@ describe("model picks", () => {
     expect(checkedModels(catalog, picks)).toEqual([]);
     expect(checkedModels([...catalog, { id: "new" }], picks)).toEqual(["new"]);
     expect(checkedModels(catalog, togglePick(catalog, picks, "b"))).toEqual(["b"]);
+  });
+
+  it("matches an older host, which folds a new model until it is checked", () => {
+    const echoed = togglePick(catalog, NO_MODEL_PICKS, "b");
+    const grown = [...catalog, { id: "new" }];
+    expect(checkedModels(grown, picksForHost(echoed, false))).toEqual(["a"]);
+    expect(checkedModels(grown, picksForHost(echoed, true))).toEqual(["a", "new"]);
   });
 
   it("keeps a model unchecked when the only checked one leaves the catalog", () => {

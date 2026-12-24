@@ -2931,6 +2931,8 @@ export class VoiceAssistantWebSocketServer {
         routedNetworkTunnel: true,
         // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
         providerShownModels: true,
+        // COMPAT(providerUncheckedModels): added after v0.48.2, remove gate after 2027-06-24.
+        providerUncheckedModels: true,
         // COMPAT(uploadedImageAttachments): added in v0.18.2, remove gate after 2027-06-01.
         uploadedImageAttachments: true,
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.

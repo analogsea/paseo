@@ -7,7 +7,13 @@ import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { DismissToast } from "@/components/toast-host";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-context";
-import { checkedModels, NO_MODEL_PICKS, togglePick, type ModelPicks } from "./shown-models";
+import {
+  checkedModels,
+  NO_MODEL_PICKS,
+  picksForHost,
+  togglePick,
+  type ModelPicks,
+} from "./shown-models";
 
 const RESET_UNDO_WINDOW_MS = 6000;
 
@@ -31,8 +37,10 @@ export function useShownModelsEditor(input: {
   config: MutableDaemonConfig | null;
   patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
   models: readonly AgentModelDefinition[];
+  /** The host records unchecked models. */
+  supportsUnchecked: boolean;
 }): ShownModelsEditor {
-  const { provider, config, patchConfig, models } = input;
+  const { provider, config, patchConfig, models, supportsUnchecked } = input;
   const { t } = useTranslation();
   const toast = useToast();
   // The list being saved. Each save sends the whole list, so the latest one wins.
@@ -41,13 +49,18 @@ export function useShownModelsEditor(input: {
   const saved = config?.providers?.[provider];
   const picks = useMemo<ModelPicks>(
     () =>
-      pending ?? { shownModels: saved?.shownModels ?? [], uncheckedModels: saved?.uncheckedModels },
-    [pending, saved?.shownModels, saved?.uncheckedModels],
+      pending ??
+      picksForHost(
+        { shownModels: saved?.shownModels ?? [], uncheckedModels: saved?.uncheckedModels },
+        supportsUnchecked,
+      ),
+    [pending, saved?.shownModels, saved?.uncheckedModels, supportsUnchecked],
   );
   const shownModels = useMemo(() => checkedModels(models, picks), [models, picks]);
 
   const save = useCallback(
-    (next: ModelPicks) => {
+    (nextPicks: ModelPicks) => {
+      const next = picksForHost(nextPicks, supportsUnchecked);
       setPending(next);
       const settle = () => setPending((current) => (current === next ? null : current));
       const patch = {
@@ -63,7 +76,7 @@ export function useShownModelsEditor(input: {
         );
       });
     },
-    [patchConfig, provider, t, toast],
+    [patchConfig, provider, supportsUnchecked, t, toast],
   );
 
   const toggle = useCallback(

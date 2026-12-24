@@ -99,6 +99,8 @@ export function ProviderModels({
     config,
     patchConfig,
     models: discoveredModels,
+    // COMPAT(providerUncheckedModels): added after v0.48.2, remove gate after 2027-06-24.
+    supportsUnchecked: useHostFeature(serverId, "providerUncheckedModels"),
   });
   // Shown models list first, but a check never moves a row under the pointer: the order is taken
   // when the page opens, a search ends, or the list is reset, and holds while the user checks.
