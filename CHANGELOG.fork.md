@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.48.3](https://github.com/analogsea/paseo/compare/paseo-v0.48.2...paseo-v0.48.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **providers:** choose picker models with checkboxes that start checked, replacing the "Allow models by default" toggle that could empty the model picker ([9735b18](https://github.com/analogsea/paseo/commit/9735b182a95bf396e83f858cfe4b16af76fc4d7d))
+* **workspace:** archive worktrees whose commits landed in a squash merge ([#782](https://github.com/analogsea/paseo/issues/782)) ([8a45ba9](https://github.com/analogsea/paseo/commit/8a45ba9e6a86b97c7e5ab36211bd075c21a8680c))
+
 ## [0.48.2](https://github.com/analogsea/paseo/compare/paseo-v0.48.1...paseo-v0.48.2) (2026-12-23)
 
 
