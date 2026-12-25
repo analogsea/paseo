@@ -47,7 +47,11 @@ import {
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { AgentManager } from "../agent-manager.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
-import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill.js";
+import {
+  terminateWithTreeKill,
+  type ProcessTerminator,
+  type TreeKillTarget,
+} from "../../../utils/tree-kill.js";
 import {
   COPILOT_AGENT_FEATURE_OPTION,
   COPILOT_ALLOW_ALL_MODE_ID,
@@ -5099,19 +5103,15 @@ describe("ACPAgentSession", () => {
     await received;
     await agent.closeTransport();
 
-    await vi.waitFor(
-      () =>
-        expect(terminalEvents(events)).toEqual([
-          expect.objectContaining({
-            type: "turn_failed",
-            turnId,
-            error: "ACP agent disconnected",
-          }),
-        ]),
-      { timeout: 1_000 },
-    );
     await agent.connection.closed;
-    expect(terminalEvents(events)).toHaveLength(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(terminalEvents(events)).toEqual([
+      expect.objectContaining({
+        type: "turn_failed",
+        turnId,
+        error: "ACP agent disconnected",
+      }),
+    ]);
     expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
   }, 3_000);
 
@@ -5155,8 +5155,7 @@ describe("ACPAgentSession", () => {
 
     const { turnId } = await session.startTurn("hello");
     await agent.connection.closed;
-
-    await vi.waitFor(() => expect(terminalEvents(events)).toHaveLength(1));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(terminalEvents(events)).toEqual([
       expect.objectContaining({ type: "turn_completed", turnId }),
     ]);
@@ -6093,6 +6092,8 @@ new AgentSideConnection(
 
 function observeTimerRegistration(delay: number) {
   const registered = Promise.withResolvers<void>();
+  const registeredAgain = Promise.withResolvers<void>();
+  let matchingTimers = 0;
   const schedule = globalThis.setTimeout;
   const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
     callback: () => void,
@@ -6100,10 +6101,26 @@ function observeTimerRegistration(delay: number) {
     ...args: unknown[]
   ) => {
     const timer = schedule(callback, ms, ...args);
-    if (ms === delay) registered.resolve();
+    if (ms === delay) {
+      matchingTimers += 1;
+      if (matchingTimers === 1) registered.resolve();
+      if (matchingTimers === 2) registeredAgain.resolve();
+    }
     return timer;
   }) as typeof setTimeout);
-  return { registered: registered.promise, restore: () => spy.mockRestore() };
+  return {
+    registered: registered.promise,
+    registeredAgain: registeredAgain.promise,
+    restore: () => spy.mockRestore(),
+  };
+}
+
+function killFixtureChild(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -6285,10 +6302,15 @@ describe("ACPAgentSession after its provider process exits", () => {
     const events: AgentStreamEvent[] = [];
     provider.subscribe((event) => events.push(event));
 
+    const { child, connection } = asInternals<{
+      child: ChildProcess;
+      connection: AcpClientConnection;
+    }>(provider);
+    const exited = once(child, "exit");
     const { turnId } = await provider.startTurn("crash");
-    await vi.waitFor(() => expect(terminalEvents(events)).toHaveLength(1), { timeout: 3_000 });
-
-    await vi.waitFor(() => expect(terminalEvents(events)).toHaveLength(1));
+    await Promise.all([exited, connection.closed]);
+    // Both the pending prompt and the disconnect listener defer failure to the check phase.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(terminalEvents(events)).toEqual([
       expect.objectContaining({
         type: "turn_failed",
@@ -6752,7 +6774,11 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
   function createLiveSession(
     cwd: string,
     scriptPath: string,
-    options: { interruptGraceMs?: number; interruptKillGraceMs?: number } = {},
+    options: {
+      interruptGraceMs?: number;
+      interruptKillGraceMs?: number;
+      terminateProcess?: ProcessTerminator;
+    } = {},
   ): ACPAgentSession {
     return new ACPAgentSession(
       { provider: "acp-test", cwd },
@@ -6841,10 +6867,12 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         resumeMode,
       });
       const logger = createTestLogger();
+      const terminateProcess = vi.fn(terminateWithTreeKill);
       const client = new ACPAgentClient({
         provider: "acp-test",
         logger,
         defaultCommand: [process.execPath, scriptPath],
+        terminateProcess,
         capabilities: {
           supportsStreaming: true,
           supportsSessionPersistence: true,
@@ -6880,31 +6908,48 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         await manager.waitForAgentRunStart(agent.id);
         await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true), { timeout: 5_000 });
 
-        // Overlapping interrupts coalesce into a single retirement.
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        // Overlapping interrupts coalesce into a single retirement of this child.
+        terminateProcess.mockClear();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const grace = observeTimerRegistration(120);
-        onTestFinished(() => {
-          grace.restore();
-          vi.useRealTimers();
-        });
         const cancellation = Promise.all([
           manager.cancelAgentRun(agent.id),
           manager.cancelAgentRun(agent.id),
         ]);
-        await grace.registered;
-        await vi.advanceTimersByTimeAsync(119);
-        const internals = asInternals<{ retiringForInterrupt: boolean }>(firstSession);
-        expect(internals.retiringForInterrupt).toBe(false);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(internals.retiringForInterrupt).toBe(true);
+        let settled: Awaited<typeof cancellation>;
+        try {
+          await grace.registered;
+          await vi.advanceTimersByTimeAsync(119);
+          const aliveBeforeDeadline = isProcessAlive(firstPid);
+          const callsBeforeDeadline = terminateProcess.mock.calls.length;
+
+          await vi.advanceTimersByTimeAsync(1);
+          expect(terminateProcess).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ pid: firstPid }),
+            expect.anything(),
+          );
+
+          // Tree shutdown arms its own grace only after the real tree walk and signal.
+          await grace.registeredAgain;
+          await vi.advanceTimersByTimeAsync(120);
+          settled = await cancellation;
+          expect(aliveBeforeDeadline).toBe(true);
+          expect(callsBeforeDeadline).toBe(0);
+        } finally {
+          try {
+            if (isProcessAlive(firstPid)) {
+              // Release the fixture if a deadline assertion failed before retirement completed.
+              killFixtureChild(firstPid);
+              await vi.runOnlyPendingTimersAsync();
+              await cancellation;
+            }
+          } finally {
+            grace.restore();
+            vi.useRealTimers();
+          }
+        }
+        const [firstCancel, secondCancel] = settled;
         await expect.poll(() => readFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
-        await vi.waitFor(() => expect(isProcessAlive(Number(firstPid))).toBe(false), {
-          interval: 25,
-          timeout: 5_000,
-        });
-        const [firstCancel, secondCancel] = await cancellation;
-        grace.restore();
-        vi.useRealTimers();
         expect(firstCancel).toEqual({ status: "settled" });
         expect(secondCancel).toEqual({ status: "not_running" });
         await drainingFirst;
@@ -6954,7 +6999,9 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       cancelMode: "ignore",
       resumeMode: "none",
     });
+    const terminateProcess = vi.fn(terminateWithTreeKill);
     const session = createLiveSession(dir, scriptPath, {
+      terminateProcess,
       interruptGraceMs: 120,
       interruptKillGraceMs: 120,
     });
@@ -6970,17 +7017,23 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const grace = observeTimerRegistration(120);
-      onTestFinished(grace.restore);
-      const interruption = session.interrupt();
-      await grace.registered;
-      await vi.advanceTimersByTimeAsync(119);
-      const internals = asInternals<{ retiringForInterrupt: boolean }>(session);
-      expect(internals.retiringForInterrupt).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      await interruption;
+      try {
+        const interruption = session.interrupt();
+        await grace.registered;
+        await vi.advanceTimersByTimeAsync(119);
+        expect(isProcessAlive(firstPid)).toBe(true);
+        expect(terminateProcess).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(terminateProcess).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ pid: firstPid }),
+          expect.anything(),
+        );
+        await interruption;
+      } finally {
+        grace.restore();
+        vi.useRealTimers();
+      }
       await expect.poll(() => readFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
-      grace.restore();
-      vi.useRealTimers();
 
       expect(() => process.kill(firstPid, 0)).toThrow();
       expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();

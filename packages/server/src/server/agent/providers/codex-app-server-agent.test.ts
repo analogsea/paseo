@@ -280,9 +280,28 @@ async function startPublicSteeringSession(
   return { session, paseoTurnId: started.turnId };
 }
 
-async function waitForInterruptReply(appServer: FakeCodexAppServer): Promise<void> {
-  const request = appServer.requests().find((message) => message.method === "turn/interrupt");
-  expect(request?.id).toBeDefined();
+function stdoutHasReply(
+  frames: ReadonlyArray<readonly [unknown, ...unknown[]]>,
+  id: unknown,
+): boolean {
+  return frames.some(([frame]) =>
+    String(frame)
+      .trim()
+      .split("\n")
+      .some((line) => {
+        const message = JSON.parse(line) as { id?: unknown; result?: unknown; error?: unknown };
+        return message.id === id && ("result" in message || "error" in message);
+      }),
+  );
+}
+
+async function waitForInterruptReply(
+  appServer: FakeCodexAppServer,
+  frames: ReadonlyArray<readonly [unknown, ...unknown[]]>,
+): Promise<void> {
+  const id = appServer.requests().find((message) => message.method === "turn/interrupt")?.id;
+  expect(id).toBeDefined();
+  await expect.poll(() => stdoutHasReply(frames, id)).toBe(true);
 
   // A request from Codex on the same stdout stream proves the preceding reply was read.
   const reply = appServer.nextResponse();
@@ -291,6 +310,16 @@ async function waitForInterruptReply(appServer: FakeCodexAppServer): Promise<voi
   );
   expect(JSON.parse(await reply)).toMatchObject({ id: 900_001 });
 }
+
+test("recognizes an interrupt reply by its JSON-RPC ID", () => {
+  const frames = [
+    ['{ "id": 17, "method": "test/other-request" }\n'],
+    ['{ "result": {}, "id": 170 }\n'],
+    ['{ "result": {}, "id" : 17 }\n'],
+  ];
+  expect(stdoutHasReply(frames.slice(0, 2), 17)).toBe(false);
+  expect(stdoutHasReply(frames, 17)).toBe(true);
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -7184,13 +7213,7 @@ describe("Codex app-server provider", () => {
       await appServer.waitForRequest("turn/interrupt");
       expect(interruptedTurns).toEqual([{ threadId: "thread-1", turnId: "" }]);
       // Startup interrupt reply alone does not settle until terminal turn/completed.
-      const interruptId = appServer
-        .requests()
-        .find((message) => message.method === "turn/interrupt")?.id;
-      const replied = () =>
-        replies.mock.calls.some(([frame]) => String(frame).includes(`"id":${interruptId},`));
-      await expect.poll(replied).toBe(true);
-      await waitForInterruptReply(appServer);
+      await waitForInterruptReply(appServer, replies.mock.calls);
       expect(settled).toBe(false);
 
       appServer.completeTurn({ status: "interrupted" });
@@ -7239,13 +7262,7 @@ describe("Codex app-server provider", () => {
         interruptSettled = true;
       });
       await appServer.waitForRequest("turn/interrupt");
-      const interruptId = appServer
-        .requests()
-        .find((message) => message.method === "turn/interrupt")?.id;
-      const replied = () =>
-        replies.mock.calls.some(([frame]) => String(frame).includes(`"id":${interruptId},`));
-      await expect.poll(replied).toBe(true);
-      await waitForInterruptReply(appServer);
+      await waitForInterruptReply(appServer, replies.mock.calls);
       expect(interruptSettled).toBe(false);
 
       appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });

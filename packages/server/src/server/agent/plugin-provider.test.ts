@@ -3945,17 +3945,20 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
   }
 });
 
-test("reopens cleanly for mode changes and follow-up sends initiated while Stop is closing a slow ACP process", async () => {
-  const logger = createTestLogger();
-  const home = await mkdtemp(join(tmpdir(), "paseo-acp-slow-stop-"));
-  const storage = new AgentStorage(join(home, "agents"), logger);
-  const script = join(home, "slow-stop-agent.cjs");
-  const stoppingFile = join(home, "stopping.pid");
-  const releaseFile = join(home, "release-stop");
-  const { writeFile } = await import("node:fs/promises");
-  await writeFile(
-    script,
-    `
+test.each(process.platform === "win32" ? ["connector"] : ["process", "connector"])(
+  "reopens cleanly for mode changes and follow-up sends while Stop is closing a slow ACP %s",
+  async (transport) => {
+    const logger = createTestLogger();
+    const home = await mkdtemp(join(tmpdir(), "paseo-acp-slow-stop-"));
+    const storage = new AgentStorage(join(home, "agents"), logger);
+    const script = join(home, "slow-stop-agent.cjs");
+    const stoppingFile = join(home, "stopping.pid");
+    const releaseFile = join(home, "release-stop");
+    const { writeFile } = await import("node:fs/promises");
+    if (transport === "process")
+      await writeFile(
+        script,
+        `
     const { createInterface } = require("node:readline");
     const { existsSync, watch, writeFileSync } = require("node:fs");
     const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
@@ -4008,66 +4011,148 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
       }
     });
     `,
-  );
-  const registration = runAcpProvider({
-    id: "slow-stop-acp",
-    label: "Slow Stop ACP",
-    command: [process.execPath, script],
-    acpOptions: {
-      deferTurnOnRunningTools: { settleDelayMs: 25, quietLimitMs: 1_000 },
-    },
-  });
-  const plugins = new PluginAgentClientRegistry(logger);
-  plugins.replace([registration]);
-  const manager = new AgentManager({ clients: plugins.clients(), registry: storage, logger });
-  try {
-    const agent = await manager.createAgent({ provider: registration.id, cwd: home }, undefined, {
-      workspaceId: undefined,
+      );
+    const connectorStopping = Promise.withResolvers<void>();
+    const releaseConnector = Promise.withResolvers<void>();
+    const connector = () => {
+      let send!: (message: AcpStreamMessage) => void;
+      let mode = "default";
+      let canceled = false;
+      const configOptions = () => [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: mode,
+          options: [
+            { value: "default", name: "Default" },
+            { value: "plan", name: "Plan" },
+          ],
+        },
+      ];
+      return {
+        readable: new ReadableStream<AcpStreamMessage>({
+          start(controller) {
+            send = (message) => controller.enqueue(message);
+          },
+        }),
+        writable: new WritableStream<AcpStreamMessage>({
+          write(message) {
+            if (!("method" in message)) return;
+            if (message.method === "session/cancel") canceled = true;
+            if (!("id" in message)) return;
+            const reply = (result: unknown) => send({ jsonrpc: "2.0", id: message.id, result });
+            if (message.method === "initialize") {
+              reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+            } else if (message.method === "session/new" || message.method === "session/load") {
+              reply({ sessionId: "slow-s1", configOptions: configOptions() });
+            } else if (message.method === "session/set_config_option") {
+              mode = (message.params as { value: string }).value;
+              reply({ configOptions: configOptions() });
+            } else if (message.method === "session/prompt") {
+              const { prompt } = message.params as { prompt: Array<{ text?: string }> };
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "slow-s1",
+                  update:
+                    prompt[0]?.text === "start bg"
+                      ? {
+                          sessionUpdate: "tool_call",
+                          toolCallId: "slow-bg-1",
+                          name: "run_command",
+                          title: "Slow bg job",
+                          status: "in_progress",
+                        }
+                      : {
+                          sessionUpdate: "agent_message_chunk",
+                          content: { type: "text", text: "After stop reply" },
+                        },
+                },
+              });
+              reply({ stopReason: "end_turn" });
+            } else if (message.method === "session/close") {
+              reply({});
+            }
+          },
+          async close() {
+            if (canceled) {
+              connectorStopping.resolve();
+              await releaseConnector.promise;
+            }
+          },
+        }),
+      };
+    };
+    const registration = runAcpProvider({
+      id: "slow-stop-acp",
+      label: "Slow Stop ACP",
+      ...(transport === "process" ? { command: [process.execPath, script] } : { connector }),
+      acpOptions: {
+        deferTurnOnRunningTools: { settleDelayMs: 25, quietLimitMs: 1_000 },
+      },
     });
-    const first = await sendPreparedPromptToAgent({
-      agentManager: manager,
-      agentStorage: storage,
-      agentId: agent.id,
-      prompt: "start bg",
-      logger,
-    });
-    if (first.disposition === "turn_started") await first.started;
-    await expect
-      .poll(async () =>
-        (await manager.getTimeline(agent.id)).some(
-          (item) => item.type === "tool_call" && item.status === "running",
-        ),
-      )
-      .toBe(true);
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([registration]);
+    const manager = new AgentManager({ clients: plugins.clients(), registry: storage, logger });
+    try {
+      const agent = await manager.createAgent({ provider: registration.id, cwd: home }, undefined, {
+        workspaceId: undefined,
+      });
+      const first = await sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "start bg",
+        logger,
+      });
+      if (first.disposition === "turn_started") await first.started;
+      await expect
+        .poll(async () =>
+          (await manager.getTimeline(agent.id)).some(
+            (item) => item.type === "tool_call" && item.status === "running",
+          ),
+        )
+        .toBe(true);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
-    // Hold the child after SIGTERM and request a mode change while Stop is closing it.
-    const stopPromise = manager.cancelAgentRun(agent.id);
-    await expect.poll(() => readIfPresent(stoppingFile)).not.toBe("");
-    const modePromise = manager.setAgentMode(agent.id, "plan");
-    await writeFile(releaseFile, "");
-    await Promise.all([stopPromise, modePromise]);
-    expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+      // Windows force-terminates process trees. Use the ACP cancel and stream-close exchange there.
+      const stopPromise = manager.cancelAgentRun(agent.id);
+      if (transport === "process")
+        await expect.poll(() => readIfPresent(stoppingFile)).not.toBe("");
+      else await connectorStopping.promise;
+      const modePromise = manager.setAgentMode(agent.id, "plan");
+      if (transport === "process") await writeFile(releaseFile, "");
+      else releaseConnector.resolve();
+      await Promise.all([stopPromise, modePromise]);
+      expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
 
-    // A follow-up prompt immediately after Stop + mode change succeeds cleanly.
-    const next = await sendPreparedPromptToAgent({
-      agentManager: manager,
-      agentStorage: storage,
-      agentId: agent.id,
-      prompt: "fresh prompt",
-      logger,
-    });
-    expect(next.disposition).toBe("turn_started");
-    if (next.disposition === "turn_started") await next.started;
-    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
-  } finally {
-    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
-    await plugins.shutdown();
-    await storage.flush();
-    await rm(home, { recursive: true, force: true });
-  }
-});
+      // A follow-up prompt immediately after Stop + mode change succeeds cleanly.
+      const next = await sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "fresh prompt",
+        logger,
+      });
+      expect(next.disposition).toBe("turn_started");
+      if (next.disposition === "turn_started") await next.started;
+      await expect
+        .poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 })
+        .toBe("idle");
+    } finally {
+      releaseConnector.resolve();
+      if (transport === "process") await writeFile(releaseFile, "");
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      await plugins.shutdown();
+      await storage.flush();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
 
 test("does not block mode changes after a plugin refuses Stop by ignoring session.interrupt", async () => {
   const logger = createTestLogger();

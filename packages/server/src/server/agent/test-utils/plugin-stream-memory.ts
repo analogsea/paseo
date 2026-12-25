@@ -95,7 +95,7 @@ const before = process.memoryUsage().heapUsed;
 const steps = 4;
 const chunks = 200;
 const expected = new Map<string, string>();
-for (let step = 0; step < steps; step++) {
+function emitBurst(step: number): void {
   for (let index = 0; index < sessions.length; index++) {
     const text = `${index}:${step}:` + "推理".repeat(15000) + "a\uD83D\uDE00b";
     expected.set(`${index}:${step}`, text);
@@ -135,8 +135,24 @@ for (let step = 0; step < steps; step++) {
       },
     });
   }
-  // Wait for both the root and child events already queued by this burst.
-  await Promise.all(agents.map(({ id }) => manager["drainSessionEvents"](id)));
+}
+
+for (let step = 0; step < steps; step++) {
+  const pending = new Set(agents.map(({ id }) => id));
+  const persisted = Promise.withResolvers<void>();
+  const unsubscribe = manager.subscribe((update) => {
+    if (update.type !== "provider_subagent" || update.event.type !== "timeline") return;
+    const { parentAgentId, row } = update.event;
+    if (row.item.type !== "assistant_message" || row.item.messageId !== "answer-" + step) return;
+    if (pending.delete(parentAgentId) && pending.size === 0) persisted.resolve();
+  });
+  try {
+    emitBurst(step);
+    // The final child row is published after this agent's earlier root and child rows are stored.
+    await persisted.promise;
+  } finally {
+    unsubscribe();
+  }
 }
 global.gc();
 const retained = process.memoryUsage().heapUsed - before;

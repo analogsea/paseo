@@ -460,20 +460,16 @@ describe("Claude prompt snapshot on resume", () => {
       model: "claude-opus-4-8",
       pluginAppendSystemPrompt: ["Plugin A"],
     });
-    const internal = session as unknown as { ensureHistoryReady(): Promise<void> };
-    const ensureHistoryReady = internal.ensureHistoryReady.bind(internal);
-    const ready = Promise.withResolvers<void>();
-    const history = vi.spyOn(internal, "ensureHistoryReady");
+    const turnStarted = Promise.withResolvers<void>();
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "turn_started") turnStarted.resolve();
+    });
     try {
       // Listing commands launches the query; the turn arrives while its setup is pending.
       const commands = session.listCommands?.();
       await started;
-      history.mockImplementation(async () => {
-        await ensureHistoryReady();
-        ready.resolve();
-      });
       const turn = session.run("during setup");
-      await ready.promise;
+      await turnStarted.promise;
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(harness.userMessageIds).toHaveLength(0);
 
@@ -483,7 +479,7 @@ describe("Claude prompt snapshot on resume", () => {
       expect(harness.launches).toHaveLength(1);
     } finally {
       releaseFlagSettings();
-      history.mockRestore();
+      unsubscribe();
       await session.close();
     }
   });
