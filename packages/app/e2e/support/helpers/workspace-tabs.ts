@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 export async function getWorkspaceTabTestIds(page: Page): Promise<string[]> {
@@ -31,6 +32,7 @@ export async function expectSetupTabNotSeeded(page: Page, workspaceId: string): 
   await expect(tab).toHaveCount(0);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     await page.clock.runFor(100);
+    await waitForBrowserPaint(page);
     expect(await tab.count()).toBe(0);
   }
 }

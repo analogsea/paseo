@@ -1,3 +1,4 @@
+import { createServer, type Socket } from "node:net";
 import { daemonTest, test, expect } from "../support/fixtures";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
@@ -32,6 +33,37 @@ import {
   observeSetupPanelTraffic,
 } from "../support/helpers/workspace-setup";
 
+/** A setup child waits for EOF, which the test sends after observing the running state. */
+async function startSetupGate() {
+  const clients = new Set<Socket>();
+  let released = false;
+  const server = createServer((client) => {
+    clients.add(client);
+    client.once("close", () => clients.delete(client));
+    if (released) client.end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("Setup gate has no TCP address");
+  }
+  return {
+    command: `node -e "require('node:net').connect(${address.port}, '127.0.0.1').resume()"`,
+    release() {
+      released = true;
+      for (const client of clients) client.end();
+    },
+    async close() {
+      for (const client of clients) client.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 interface WorkspaceScriptStarter {
   startWorkspaceScript(
     workspaceId: string,
@@ -50,30 +82,46 @@ test.beforeEach(async ({ page }) => {
 
 test.describe("Workspace setup streaming", () => {
   test("does not seed the setup tab while workspace setup is running", async ({ page }) => {
-    const client = await connectWorkspaceSetupClient();
-    const repo = await createTempGitRepo("setup-open-", {
-      paseoConfig: {
-        worktree: {
-          setup: [
-            "sh -c 'echo starting setup; for i in $(seq 1 30); do echo tick $i; sleep 1; done; echo setup complete'",
-          ],
-        },
-      },
-    });
-
+    const gate = await startSetupGate();
     try {
-      await seedProjectForWorkspaceSetup(client, repo.path);
-      const workspace = await createWorkspaceThroughDaemon(client, {
-        cwd: repo.path,
-        worktreeSlug: `setup-open-${Date.now()}`,
+      const client = await connectWorkspaceSetupClient();
+      const repo = await createTempGitRepo("setup-open-", {
+        paseoConfig: {
+          worktree: {
+            setup: [`echo starting setup && ${gate.command} && echo setup complete`],
+          },
+        },
       });
-      await openHomeWithProject(page, repo.path);
-      await navigateToWorkspaceViaSidebar(page, workspace.id);
 
-      await expectSetupTabNotSeeded(page, workspace.id);
+      try {
+        await seedProjectForWorkspaceSetup(client, repo.path);
+        const running = waitForWorkspaceSetupProgress(
+          client,
+          (payload) =>
+            payload.status === "running" &&
+            setupCommandOutput(payload.detail).includes("starting setup"),
+        );
+        const workspace = await createWorkspaceThroughDaemon(client, {
+          cwd: repo.path,
+          worktreeSlug: `setup-open-${Date.now()}`,
+        });
+        await running;
+        await openHomeWithProject(page, repo.path);
+        await navigateToWorkspaceViaSidebar(page, workspace.id);
+
+        await expectSetupTabNotSeeded(page, workspace.id);
+        const completed = waitForWorkspaceSetupProgress(
+          client,
+          (payload) => payload.status === "completed",
+        );
+        gate.release();
+        await completed;
+      } finally {
+        await client.close();
+        await repo.cleanup();
+      }
     } finally {
-      await client.close();
-      await repo.cleanup();
+      await gate.close();
     }
   });
 
@@ -82,9 +130,7 @@ test.describe("Workspace setup streaming", () => {
     const repo = await createTempGitRepo("setup-ui-flow-", {
       paseoConfig: {
         worktree: {
-          setup: [
-            "sh -c 'echo starting setup; sleep 1; echo loading dependencies; sleep 1; echo setup complete'",
-          ],
+          setup: ["echo starting setup; echo loading dependencies; echo setup complete"],
         },
       },
       files: [{ path: "src/index.ts", content: "export const ready = true;\n" }],
@@ -163,50 +209,56 @@ test.describe("Workspace setup streaming", () => {
   });
 
   daemonTest("streams running and completed setup snapshots for a successful setup", async () => {
-    const client = await connectWorkspaceSetupClient();
-    const repo = await createTempGitRepo("setup-success-", {
-      paseoConfig: {
-        worktree: {
-          setup: ["sh -c 'echo starting setup; sleep 2; echo setup complete'"],
-        },
-      },
-    });
-
+    const gate = await startSetupGate();
     try {
-      await seedProjectForWorkspaceSetup(client, repo.path);
-      const initialRunning = waitForWorkspaceSetupProgress(
-        client,
-        (payload) => payload.status === "running" && payload.detail.commands.length === 0,
-      );
-      const runningWithOutput = waitForWorkspaceSetupProgress(
-        client,
-        (payload) =>
-          payload.status === "running" &&
-          setupCommandOutput(payload.detail).includes("starting setup"),
-      );
-      const completed = waitForWorkspaceSetupProgress(
-        client,
-        (payload) =>
-          payload.status === "completed" &&
-          setupCommandOutput(payload.detail).includes("setup complete"),
-      );
-
-      await createWorkspaceThroughDaemon(client, {
-        cwd: repo.path,
-        worktreeSlug: "workspace-setup-success",
+      const client = await connectWorkspaceSetupClient();
+      const repo = await createTempGitRepo("setup-success-", {
+        paseoConfig: {
+          worktree: {
+            setup: [`echo starting setup && ${gate.command} && echo setup complete`],
+          },
+        },
       });
 
-      const initialPayload = await initialRunning;
-      const runningPayload = await runningWithOutput;
-      const completedPayload = await completed;
+      try {
+        await seedProjectForWorkspaceSetup(client, repo.path);
+        const initialRunning = waitForWorkspaceSetupProgress(
+          client,
+          (payload) => payload.status === "running" && payload.detail.commands.length === 0,
+        );
+        const runningWithOutput = waitForWorkspaceSetupProgress(
+          client,
+          (payload) =>
+            payload.status === "running" &&
+            setupCommandOutput(payload.detail).includes("starting setup"),
+        );
 
-      expect(initialPayload.detail.log).toBe("");
-      expect(setupCommandOutput(runningPayload.detail)).toContain("starting setup");
-      expect(setupCommandOutput(completedPayload.detail)).toContain("setup complete");
-      expect(completedPayload.error).toBeNull();
+        await createWorkspaceThroughDaemon(client, {
+          cwd: repo.path,
+          worktreeSlug: "workspace-setup-success",
+        });
+
+        const initialPayload = await initialRunning;
+        const runningPayload = await runningWithOutput;
+        const completed = waitForWorkspaceSetupProgress(
+          client,
+          (payload) =>
+            payload.status === "completed" &&
+            setupCommandOutput(payload.detail).includes("setup complete"),
+        );
+        gate.release();
+        const completedPayload = await completed;
+
+        expect(initialPayload.detail.log).toBe("");
+        expect(setupCommandOutput(runningPayload.detail)).toContain("starting setup");
+        expect(setupCommandOutput(completedPayload.detail)).toContain("setup complete");
+        expect(completedPayload.error).toBeNull();
+      } finally {
+        await client.close();
+        await repo.cleanup();
+      }
     } finally {
-      await client.close();
-      await repo.cleanup();
+      await gate.close();
     }
   });
 
@@ -215,7 +267,7 @@ test.describe("Workspace setup streaming", () => {
     const repo = await createTempGitRepo("setup-failure-", {
       paseoConfig: {
         worktree: {
-          setup: ["sh -c 'echo starting setup; sleep 2; echo setup failed 1>&2; exit 1'"],
+          setup: ["sh -c 'echo starting setup; echo setup failed 1>&2; exit 1'"],
         },
       },
     });
@@ -324,7 +376,7 @@ test.describe("Workspace setup streaming", () => {
     const repo = await createTempGitRepo("setup-svc-ui-", {
       paseoConfig: {
         worktree: {
-          setup: ["sh -c 'echo bootstrapping; sleep 1; echo setup complete'"],
+          setup: ["echo bootstrapping; echo setup complete"],
         },
         scripts: {
           web: {
@@ -374,7 +426,7 @@ test.describe("Workspace setup streaming", () => {
     const repo = await createTempGitRepo("setup-scripts-", {
       paseoConfig: {
         worktree: {
-          setup: ["sh -c 'echo bootstrapping; sleep 1; echo setup complete'"],
+          setup: ["echo bootstrapping; echo setup complete"],
         },
         scripts: {
           editor: {
