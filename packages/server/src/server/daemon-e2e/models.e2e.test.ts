@@ -2,7 +2,6 @@ import { createPaseoApi } from "@getpaseo/client";
 import { describe, test, expect, vi } from "vitest";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../config.js";
@@ -278,12 +277,9 @@ test("Antigravity returns a late full page before Import Session times out", asy
 });
 
 async function waitForFixture(condition: () => boolean, description: string): Promise<void> {
-  // Use real timers for subprocess I/O while the RPC clock is paused.
-  const deadline = Date.now() + 10_000;
-  while (!condition()) {
-    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${description}`);
-    await delay(10);
-  }
+  // Vitest advances the fake clock by its poll interval. Keep the full fixture
+  // guard well inside the margin before the next RPC deadline.
+  await expect.poll(condition, { timeout: 10_000, interval: 50, message: description }).toBe(true);
 }
 
 test("answers a directory the client never asked about with a hash it already holds", async () => {

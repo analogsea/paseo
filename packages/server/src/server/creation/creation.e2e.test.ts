@@ -544,13 +544,15 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
   async (type) => {
     const directory = await mkdtemp(join(tmpdir(), "creation-agent-identity-"));
     let creations = 0;
+    const start = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const daemon = await createCreationDaemon({
       agentClients: createTestAgentClients({
         beforeCreateSession: async (config) => {
           if (config.internal) return;
           creations++;
-          // A real provider or Git checkout may take longer than Vitest's default 1s poll budget.
-          await new Promise((resolve) => setTimeout(resolve, 1_200));
+          start.resolve();
+          await release.promise;
         },
       }),
     });
@@ -560,12 +562,15 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
         config: { provider: "codex", cwd: directory },
         idempotencyKey: "same-agent",
       };
-      const first = await peer.request({ ...request, type, requestId: "first" });
-      const replay = await peer.request({
+      const firstRequest = peer.request({ ...request, type, requestId: "first" });
+      await start.promise;
+      const replayRequest = peer.request({
         ...request,
         type: type === "agent.create.request" ? "create_agent_request" : "agent.create.request",
         requestId: "replay",
       });
+      release.resolve();
+      const [first, replay] = await Promise.all([firstRequest, replayRequest]);
       const createdAgent = (message: SessionOutboundMessage) => {
         if (message.type === "agent.create.response") {
           expect(message.payload.error).toBeNull();
@@ -587,6 +592,7 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
       expect(createdAgent(legacyReplay)?.title).toBe("Updated after creation");
       expect(creations).toBe(1);
     } finally {
+      release.resolve();
       peer.close();
       await daemon.close();
       await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

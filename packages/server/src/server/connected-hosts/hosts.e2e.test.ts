@@ -3,7 +3,7 @@ import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import pino from "pino";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -59,6 +59,8 @@ function completionLogger() {
   );
 }
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   for (const close of cleanup.splice(0).toReversed()) await close();
 });
 async function daemon(
@@ -95,6 +97,13 @@ async function online(paseo: ReturnType<typeof createPaseoApi>): Promise<HostDir
     )
     .toBe("online");
   return directory;
+}
+
+async function elapseAgentMessageWindow(client: DaemonClient, recipient: string) {
+  await expect
+    .poll(async () => (await client.listAgentQueue(recipient)).items.length, { timeout: 5_000 })
+    .toBeGreaterThan(0);
+  await vi.advanceTimersByTimeAsync(2_000);
 }
 
 test("SDK saves unreachable hosts, rejects syntax and preserves source identity without exposing secrets", async () => {
@@ -166,10 +175,12 @@ test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origi
   await expect(second.hosts.client(directory.self.serverId)).rejects.toMatchObject({
     code: "unsupported_capability",
   });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   await paseo.hosts.update(saved.registrationId, { enabled: false });
   await expect(paseo.hosts.client(serverId)).rejects.toMatchObject({ code: "host_disabled" });
   await paseo.hosts.update(saved.registrationId, { enabled: true });
   await online(paseo);
+  await vi.advanceTimersByTimeAsync(1_500);
   await expect
     .poll(
       async () => {
@@ -705,8 +716,12 @@ test("resuming an A session with narrower grants terminates existing routes and 
     sessionPermissions: ["daemon.read", "workspace.read"],
     reconnect: { enabled: false },
   });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const retry = vi.spyOn(globalThis, "setTimeout");
   await restricted.connect();
   cleanup.push(() => restricted.close());
+  await expect.poll(() => retry.mock.calls.some(([, delay]) => delay === 1_500)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_500);
   await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(2);
   await expect(
     remote.workspaces.create({ source: { kind: "directory", path: b.workDir } }),
@@ -869,9 +884,11 @@ test("a destination updated past unsupported_capability keeps its guidance while
   const destination = await updatableDestination();
   const a = await daemon();
   const { paseo } = await api(a);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const host = await paseo.hosts.add({ connection: `127.0.0.1:${destination.port}` });
-  await capabilityRetry(paseo);
+  const retryAt = await capabilityRetry(paseo);
   destination.hold();
+  await vi.advanceTimersByTimeAsync(retryAt - Date.now());
   await expect
     .poll(async () => (await paseo.hosts.list()).hosts[0], { timeout: 5000 })
     .toMatchObject({ status: "connecting", error: { code: "unsupported_capability" } });
@@ -895,17 +912,32 @@ test("disabling or removing a host cancels its pending capability retry", async 
   const destination = await updatableDestination();
   const a = await daemon();
   const { paseo } = await api(a);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const hosts = ConnectedHosts.prototype as unknown as {
+    scheduleAcceptanceRetry: ConnectedHosts["scheduleAcceptanceRetry"];
+  };
+  const schedule = vi.spyOn(hosts, "scheduleAcceptanceRetry");
+  const cancel = vi.spyOn(globalThis, "clearTimeout");
+  const scheduledRetry = () => {
+    const result = schedule.mock.results.at(-1);
+    expect(result?.type).toBe("return");
+    return result!.value;
+  };
   const host = await paseo.hosts.add({ connection: `127.0.0.1:${destination.port}` });
   let retryAt = await capabilityRetry(paseo);
+  let retry = scheduledRetry();
   let connections = destination.connections();
   await paseo.hosts.update(host.registrationId, { enabled: false });
-  await new Promise((resolve) => setTimeout(resolve, retryAt - Date.now() + 500));
+  expect(cancel).toHaveBeenCalledWith(retry);
+  await vi.advanceTimersByTimeAsync(retryAt - Date.now() + 500);
   expect(destination.connections()).toBe(connections);
   await paseo.hosts.update(host.registrationId, { enabled: true });
   retryAt = await capabilityRetry(paseo);
+  retry = scheduledRetry();
   connections = destination.connections();
   await paseo.hosts.remove(host.registrationId);
-  await new Promise((resolve) => setTimeout(resolve, retryAt - Date.now() + 500));
+  expect(cancel).toHaveBeenCalledWith(retry);
+  await vi.advanceTimersByTimeAsync(retryAt - Date.now() + 500);
   expect(destination.connections()).toBe(connections);
 });
 
@@ -988,11 +1020,15 @@ test("a capability retry over a relay keeps the protected endpoint security it n
   if (!address || typeof address === "string") throw new Error("Missing relay port");
   const a = await daemon();
   const { paseo } = await api(a);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   await paseo.hosts.add({
     connection: `relay://127.0.0.1:${address.port}/srv_relayed?key=${encodeURIComponent(exportPublicKey(keys.publicKey))}`,
   });
-  await capabilityRetry(paseo);
-  await expect.poll(() => retryClosed, { timeout: 15000 }).toBe(true);
+  const retryAt = await capabilityRetry(paseo);
+  await vi.advanceTimersByTimeAsync(retryAt - Date.now());
+  await expect.poll(() => connections).toBe(2);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await expect.poll(() => retryClosed).toBe(true);
   expect(legacyReceived).toEqual([]);
 });
 
@@ -1005,10 +1041,14 @@ test("an unreachable saved target becomes online after its daemon starts without
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
   const a = await daemon();
   const { paseo } = await api(a);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const host = await paseo.hosts.add({ connection: `127.0.0.1:${address.port}` });
   await expect.poll(async () => (await paseo.hosts.list()).hosts[0]!.status).toBe("offline");
   const b = await createTestPaseoDaemon({ listenPort: address.port });
   cleanup.push(() => b.close());
+  const retryAt = (await paseo.hosts.list()).hosts[0]?.nextRetryAt;
+  expect(retryAt).toEqual(expect.any(String));
+  await vi.advanceTimersByTimeAsync(Date.parse(retryAt!) - Date.now());
   expect((await online(paseo)).hosts[0]).toMatchObject({
     registrationId: host.registrationId,
     serverId: b.daemon.getServerId(),
@@ -1121,12 +1161,19 @@ test("disposing an origin during routed handshake settles acquisition and closes
   expect(ws.clients.size).toBe(1);
   expect(connections).toBe(1);
   routeClosed = false;
+  routeHello = false;
   const next = await api(a);
-  await expect(next.paseo.hosts.client("srv_pending")).rejects.toMatchObject({
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const acquiring = next.paseo.hosts.client("srv_pending");
+  const rejected = expect(acquiring).rejects.toMatchObject({
     code: "host_offline",
     serverId: "srv_pending",
+    message: expect.stringContaining("Host handshake timed out"),
   });
+  await expect.poll(() => routeHello).toBe(true);
+  await vi.advanceTimersByTimeAsync(15_000);
   await expect.poll(() => routeClosed).toBe(true);
+  await rejected;
   expect(ws.clients.size).toBe(1);
   expect(connections).toBe(1);
   expect((await next.paseo.workspaces.list()).entries).toEqual([]);
@@ -1268,7 +1315,12 @@ test("a resumed physical link re-admits every logical session under its current 
     reconnect: { enabled: false },
   });
   cleanup.push(() => narrowed.close());
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const retry = vi.spyOn(globalThis, "setTimeout");
   await narrowed.connect();
+  const nextRetry = () => retry.mock.calls.some(([, delay]) => delay === 1_500);
+  await expect.poll(nextRetry).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_500);
   await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(2);
   expect(logical.getLastServerInfoMessage()?.permissions).toEqual([
     "daemon.read",
@@ -1282,7 +1334,10 @@ test("a resumed physical link re-admits every logical session under its current 
     reconnect: { enabled: false },
   });
   cleanup.push(() => restored.close());
+  retry.mockClear();
   await restored.connect();
+  await expect.poll(nextRetry).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_500);
   await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(3);
   expect(logical.getLastServerInfoMessage()?.permissions).toContain("workspace.write");
   expect(recoveryCalls.length).toBeGreaterThanOrEqual(2);
@@ -1290,7 +1345,7 @@ test("a resumed physical link re-admits every logical session under its current 
   await scoped.workspaces.create({ source: { kind: "directory", path: b.workDir } });
 });
 
-import { DaemonLinkEndpoint, VirtualHostSocket } from "./index.js";
+import { ConnectedHosts, DaemonLinkEndpoint, VirtualHostSocket } from "./index.js";
 import { SessionDelivery } from "../session/owned-subscriptions/index.js";
 import { sendBoundedPhysicalFrameAndWait } from "../websocket/physical-socket.js";
 
@@ -1428,6 +1483,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     cleanup.push(() => b.close());
     const a = await daemon();
     const { paseo, client } = await api(a);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const host = await paseo.hosts.add({
       connection: `ssh://${userInfo().username}@127.0.0.1:${address.port}?daemonPort=${b.port}&password=ssh-password`,
     });
@@ -1442,6 +1498,12 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     cleanup.push(async () => {
       sshd.kill();
     });
+    await expect
+      .poll(() => readFile(join(root, "sshd.log"), "utf8").catch(() => ""), {
+        timeout: 5_000,
+      })
+      .toContain("Server listening");
+    await vi.advanceTimersByTimeAsync(1_500);
     await online(paseo);
     const attempts = async () =>
       (await readFile(join(root, "attempts"), "utf8")).trim().split("\n").length;
@@ -1470,6 +1532,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     await paseo.hosts.update(host.registrationId, { enabled: false });
     await paseo.hosts.update(host.registrationId, { enabled: true });
     await online(paseo);
+    await vi.advanceTimersByTimeAsync(1_500);
     await expect
       .poll(
         async () => {
@@ -1634,6 +1697,7 @@ test(
       workspaceId: workspace.id,
       cwd: a.workDir,
     });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const self = await call("create_agent", {
       title: "Self child",
       provider: "claude/claude-test",
@@ -1655,6 +1719,8 @@ test(
       "paseo.parent-agent-id": parent.id,
       "paseo.parent-server-id": directory.self.serverId,
     });
+    await expect.poll(async () => (await aClient.listAgentQueue(parent.id)).items).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2_000);
     await expect
       .poll(() => parentPrompts.join("\n"), { timeout: 10000 })
       .toContain(`Agent ${self.agentId}`);
@@ -1692,6 +1758,7 @@ test(
         sessionMode: "full-access",
       }),
     ).toMatchObject({ success: true, serverId, guidance: expect.stringContaining("notified") });
+    await vi.advanceTimersByTimeAsync(2_000);
     await bApi.client.waitForFinish(String(remote.agentId), 10000);
     expect(await call("get_agent_activity", { serverId, agentId: remote.agentId })).toMatchObject({
       serverId,
@@ -1715,6 +1782,7 @@ test(
         }),
       ]),
     });
+    await elapseAgentMessageWindow(aClient, parent.id);
     await expect
       .poll(
         () => parentPrompts.filter((prompt) => prompt.includes(`Agent ${remote.agentId}`)).length,
@@ -1748,6 +1816,7 @@ test(
         serverId: directory.self.serverId,
         deliveryStatus: "queued",
       });
+      await vi.advanceTimersByTimeAsync(2_000);
       await aClient.waitForFinish(String(self.agentId), 10000);
       expect(
         await call("get_agent_activity", { ...selector, agentId: self.agentId }),
@@ -1761,6 +1830,7 @@ test(
           expect.objectContaining({ agentId: self.agentId, title: "Self child" }),
         ]),
       });
+      await elapseAgentMessageWindow(aClient, parent.id);
       await expect
         .poll(
           () => parentPrompts.filter((prompt) => prompt.includes(`Agent ${self.agentId}`)).length,
@@ -1889,6 +1959,7 @@ test(
     });
     const parentTools = a.nativeTools(parent.id);
     const childTools = b.nativeTools(child.id);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const task = await parentTools.callTool({
       name: "send_agent_prompt",
       arguments: { serverId: bId, agentId: child.id, prompt: "Do the delegated task" },
@@ -1906,7 +1977,13 @@ test(
       serverId: bId,
     });
     // An idle recipient must not report old idle as completion of its queued task.
-    expect((await destination.client.waitForFinish(child.id, 50)).status).toBe("timeout");
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const waiting = destination.client.waitForFinish(child.id, 50);
+    await expect.poll(() => timers.mock.calls.some(([, delay]) => delay === 50)).toBe(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect((await waiting).status).toBe("timeout");
+    timers.mockRestore();
+    await vi.advanceTimersByTimeAsync(2_000);
     await childStarted.promise;
     const report = await childTools.callTool({
       name: "send_agent_prompt",
@@ -1919,8 +1996,7 @@ test(
     });
     expect(report.isError).not.toBe(true);
     expect(report.structuredContent).toMatchObject({ deliveryStatus: "queued", serverId: aId });
-    // A CLI process can take longer than the two-second quiet window to start.
-    // Exercise each delivery across windows; delivery.test.ts owns batching with a clock.
+    await elapseAgentMessageWindow(origin.client, parent.id);
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toMatch(/^REMOTE_REPORT <ready>\n\n<paseo-message /);
 
@@ -1945,6 +2021,7 @@ test(
       },
     );
     expect(JSON.parse(cli.stdout)).toMatchObject({ status: "queued" });
+    await vi.advanceTimersByTimeAsync(2_000);
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain("LOCAL_CLI_REPORT");
     const receiptStates = async () => {
@@ -1983,6 +2060,8 @@ test(
       arguments: { serverId: bId, agentId: child.id, prompt: "Finish without reporting" },
     });
     expect(followUp.isError).not.toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await elapseAgentMessageWindow(origin.client, parent.id);
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(3);
     expect(parentPrompts[2]).toContain('event="finished"');
     expect(parentPrompts[2]).toContain(`source-agent-id="${child.id}"`);
@@ -2168,7 +2247,9 @@ test(
     await online(recovered.paseo);
     expect(parentPrompts).toEqual([]);
     expect(await records(restarted.paseoHome)).toHaveLength(1);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     finish.resolve();
+    await elapseAgentMessageWindow(recovered.client, parent.id);
     await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain(`Agent ${childId}`);
     expect(parentPrompts[0]).toContain(`Server: ${remoteId}`);
@@ -2317,6 +2398,7 @@ test(
       title: "Permission parent",
     });
     const mcp = a.nativeTools(parent.id);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const response = await mcp.callTool({
       name: "create_agent",
       arguments: {
@@ -2330,6 +2412,7 @@ test(
     });
     expect(response.isError).not.toBe(true);
     const childId = (response.structuredContent as { agentId: string }).agentId;
+    await elapseAgentMessageWindow(origin.client, parent.id);
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain('event="permission-required"');
     expect(parentPrompts[0]).toContain("--host DAEMON_ENDPOINT permit allow");
@@ -2345,6 +2428,7 @@ test(
     expect(parentPrompts).toHaveLength(1);
     expect((await destination.client.fetchAgent(childId))?.agent.status).toBe("running");
     finish.resolve();
+    await elapseAgentMessageWindow(origin.client, parent.id);
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain('event="finished"');
     await expect
@@ -2468,8 +2552,10 @@ test.each(["removed", "disabled"] as const)(
     });
     expect(response.isError).not.toBe(true);
     const childId = (response.structuredContent as { agentId: string }).agentId;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     if (availability === "removed") await origin.paseo.hosts.remove(saved.registrationId);
     else await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
+    await elapseAgentMessageWindow(origin.client, parent.id);
     await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain(`Status of child agent ${childId}`);
     expect(parentPrompts[0]).toContain(`Server: ${serverId}`);
@@ -2799,8 +2885,11 @@ test.each([false, true])(
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({ deliveryStatus: "queued", status: "closed" });
     await started.promise;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     expect(parentPrompts).toEqual([]);
+    expect((await origin.client.listAgentQueue(parent.id)).items).toEqual([]);
     finish.resolve();
+    await elapseAgentMessageWindow(origin.client, parent.id);
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain('event="finished"');
     expect(parentPrompts[0]).not.toContain('event="closed"');
@@ -3026,7 +3115,7 @@ test(
       }),
     });
     const b = await daemon();
-    const { paseo } = await api(a);
+    const { paseo, client } = await api(a);
     await paseo.hosts.add({ connection: `127.0.0.1:${b.port}`, label: "ShortId B" });
     const serverId = (await online(paseo)).hosts[0]!.serverId!;
     const workspace = await paseo.workspaces.create({
@@ -3058,6 +3147,7 @@ test(
       snapshot: { id: child.id, title: "ShortId remote child" },
     });
 
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const prompted = await mcp.callTool({
       name: "send_agent_prompt",
       arguments: {
@@ -3068,6 +3158,7 @@ test(
       },
     });
     expect(prompted.isError, JSON.stringify(prompted)).not.toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
     await destination.client.waitForFinish(child.id, 10000);
 
     const activity = await mcp.callTool({
@@ -3081,6 +3172,7 @@ test(
       content: expect.stringContaining("REMOTE_SHORTID_MARKER"),
     });
 
+    await elapseAgentMessageWindow(client, parent.id);
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain('event="finished"');
     expect(parentPrompts[0]).toContain(`source-agent-id="${child.id}"`);

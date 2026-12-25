@@ -2351,7 +2351,6 @@ describe("PluginService required plugin concurrency", () => {
     releaseCandidateStart!();
     const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
     await secondStopReached;
-    await new Promise((resolve) => setTimeout(resolve, 25));
     expect(beforeSeenRunning).toEqual([]);
 
     releaseDisableSave!();

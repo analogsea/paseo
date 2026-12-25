@@ -15,14 +15,30 @@ import type { PaseoToolCatalog } from "../agent/tools/types.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 
-// The deterministic Codex provider cannot steer, so a steer is held like a queued message, and a
-// prompt mentioning sleep runs a 250 ms shell call. A blocking send must report the turn its own
-// message ran in, not the turn it was held behind.
+async function elapseNotificationWindow(client: DaemonClient, recipient: string): Promise<void> {
+  await expect
+    .poll(async () => (await client.listAgentQueue(recipient)).items)
+    .toContainEqual(
+      expect.objectContaining({ sender: expect.objectContaining({ kind: "agent_notification" }) }),
+    );
+  await vi.advanceTimersByTimeAsync(2_000);
+}
+
+// The deterministic Codex provider cannot steer, so a steer is held like a queued message.
+// A blocking send must report the turn its own message ran in.
 test("waiting on a held send follows the message it sent", async () => {
-  const daemon = await createTestPaseoDaemon();
+  let activeTurn = Promise.withResolvers<void>();
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      beforeTurnComplete: async (prompt) => {
+        if (prompt === "Hold the first turn") await activeTurn.promise;
+      },
+    }),
+  });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await client.connect();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const agent = await client.createAgent({
       provider: "codex",
       cwd: daemon.paseoHome,
@@ -31,24 +47,27 @@ test("waiting on a held send follows the message it sent", async () => {
     });
     const caller = await client.createAgent({ provider: "codex", cwd: daemon.paseoHome });
     for (const behavior of ["steer", "queue"] as const) {
-      await client.sendMessage(agent.id, "run sleep in the shell");
+      activeTurn = Promise.withResolvers<void>();
+      await client.sendMessage(agent.id, "Hold the first turn");
       const messageId = randomUUID();
-      const dispatch = await client.sendAgentMessage(
-        agent.id,
-        "run sleep in the shell, then say 'state saved'",
-        {
-          activeTurnBehavior: behavior,
-          ...(behavior === "queue" ? { sourceAgentId: caller.id } : {}),
-          messageId,
-        },
-      );
+      const dispatch = await client.sendAgentMessage(agent.id, "Say 'state saved'", {
+        activeTurnBehavior: behavior,
+        ...(behavior === "queue" ? { sourceAgentId: caller.id } : {}),
+        messageId,
+      });
       if (behavior === "queue") expect(dispatch.deliveryStatus).toBe("queued");
       else expect(dispatch.disposition).toBeUndefined();
-      const state = await client.waitForFinish(agent.id, 20_000, { messageId });
+      const waiting = client.waitForFinish(agent.id, 20_000, { messageId });
+      await client.ping();
+      activeTurn.resolve();
+      if (behavior === "queue") await vi.advanceTimersByTimeAsync(2_000);
+      const state = await waiting;
       expect(state.status).toBe("idle");
       expect(state.lastMessage).toContain("state saved");
     }
   } finally {
+    vi.useRealTimers();
+    activeTurn.resolve();
     await client.close();
     await daemon.close();
   }
@@ -74,6 +93,7 @@ test("queued sends batch in order and notify the caller when their turn finishes
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await client.connect();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const create = (title: string) =>
       client.createAgent({
         provider: "codex",
@@ -96,10 +116,13 @@ test("queued sends batch in order and notify the caller when their turn finishes
     expect(second).toMatchObject({ deliveryStatus: "queued", notifyOnFinish: true });
     expect(starts).toEqual([]);
     firstTurn.resolve();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await elapseNotificationWindow(client, caller.id);
     expect(await notification.promise).toContain("state saved");
     expect(starts).toHaveLength(1);
     expect(starts[0]).toMatch(/Checkpoint context[\s\S]*state saved/);
   } finally {
+    vi.useRealTimers();
     firstTurn.resolve();
     await client.close();
     await daemon.close();
@@ -122,6 +145,7 @@ test("an accepted notified send reports a later dispatch failure to its caller",
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await client.connect();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const create = (title: string) =>
       client.createAgent({
         provider: "codex",
@@ -137,8 +161,10 @@ test("an accepted notified send reports a later dispatch failure to its caller",
       sessionMode: "plan",
     });
     expect(receipt.notifyOnFinish).toBe(true);
+    await elapseNotificationWindow(client, caller.id);
     expect(await failureNotice.promise).toContain("Mode change failed in provider");
   } finally {
+    vi.useRealTimers();
     await client.close();
     await daemon.close();
   }
@@ -226,6 +252,7 @@ test("connected-host sends subscribe only for direct children unless explicitly 
   try {
     await caller.connect();
     await recipient.connect();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     await caller.addHost({ connection: `127.0.0.1:${remote.port}` });
     await expect.poll(async () => (await caller.listHosts()).hosts[0]?.status).toBe("online");
     const parent = await caller.createAgent({ provider: "codex", cwd: origin.paseoHome });
@@ -286,9 +313,13 @@ test("connected-host sends subscribe only for direct children unless explicitly 
       }),
     ]);
     finishTask.resolve();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.poll(async () => (await caller.listAgentQueue(parent.id)).items).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2_000);
     await expect.poll(() => notifications.join("\n"), { timeout: 10_000 }).toContain(child.id);
     await expect.poll(() => notifications.join("\n"), { timeout: 10_000 }).toContain(peer.id);
   } finally {
+    vi.useRealTimers();
     finishTask.resolve();
     await Promise.all([caller.close(), recipient.close()]);
     await Promise.all([origin.close(), remote.close()]);
@@ -533,8 +564,7 @@ test("real CLI revises an earlier message, then clears the chat into a fresh one
     "text:revised context",
   );
   expect(revised).toMatchObject({ agentId: agent.id, messageId: target, changed: true });
-  await client.waitForFinish(agent.id, 10_000, { messageId: revised.clientMessageId });
-  expect(JSON.stringify(prompts.at(-1))).toMatch(/second draft.*revised context/);
+  await expect.poll(() => JSON.stringify(prompts.at(-1))).toMatch(/second draft.*revised context/);
   const history = JSON.stringify((await client.fetchAgentTimeline(agent.id)).entries);
   expect(history).toContain("second draft");
   expect(history).not.toContain("first draft");
@@ -574,9 +604,8 @@ test("real CLI revises an earlier message, then clears the chat into a fresh one
     options: { fixtureOption: "kept" },
   });
 
-  const prompted = await cli("agent", "clear", cleared.agentId, image("start over"));
-  await client.waitForFinish(prompted.agentId, 10_000);
-  expect(JSON.stringify(prompts.at(-1))).toContain(image("start over"));
+  await cli("agent", "clear", cleared.agentId, image("start over"));
+  await expect.poll(() => JSON.stringify(prompts.at(-1))).toContain(image("start over"));
 }, 60_000);
 
 test("real CLI answers a question and approves one plan by request and action ID", async () => {

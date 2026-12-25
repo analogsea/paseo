@@ -243,7 +243,7 @@ async function startBrowserToolsDaemonHarness(): Promise<BrowserToolsDaemonHarne
           requests.close();
           clients.delete(client);
           await client.close();
-          await waitFor(() => broker.getRegisteredClientCount() === 0);
+          await expect.poll(() => broker.getRegisteredClientCount()).toBe(0);
         },
       };
     },
@@ -449,14 +449,4 @@ function closeHttpServer(server: HTTPServer): Promise<void> {
       resolve();
     });
   });
-}
-
-async function waitFor(predicate: () => boolean): Promise<void> {
-  const startedAt = Date.now();
-  while (!predicate()) {
-    if (Date.now() - startedAt > 500) {
-      throw new Error("Timed out waiting for browser tools WebSocket state");
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
 }

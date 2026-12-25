@@ -467,6 +467,7 @@ describe("AgentConfigSession", () => {
     delivery.attach(socket, true);
 
     let releaseAgentUpdate!: () => void;
+    const waitingForAgentUpdate = Promise.withResolvers<void>();
     const pendingAgentUpdate = new Promise<void>((resolve) => {
       releaseAgentUpdate = resolve;
     });
@@ -477,6 +478,7 @@ describe("AgentConfigSession", () => {
           delivery.reply(msg);
         },
         runAfterAgentUpdates: async (_agentId, action) => {
+          waitingForAgentUpdate.resolve();
           await pendingAgentUpdate;
           action();
         },
@@ -498,7 +500,7 @@ describe("AgentConfigSession", () => {
     });
 
     // Wait for ensureLoaded + setThinking to reach runAfterAgentUpdates.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await Promise.race([waitingForAgentUpdate.promise, pendingRequest]);
     expect(settled).toBe(false);
     expect(delivered).toEqual([]);
 

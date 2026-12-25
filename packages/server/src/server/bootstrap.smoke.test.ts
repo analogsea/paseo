@@ -1699,6 +1699,8 @@ test.each(["reject", "stall"] as const)(
       finishStream = resolve;
     });
     const never = new Promise<never>(() => {});
+    const peerClosing = Promise.withResolvers<void>();
+    const terminationSeen = Promise.withResolvers<void>();
     const claude = new ClaudeAgentClient({
       logger: pino({ level: "silent" }),
       resolveBinary: async () => process.execPath,
@@ -1707,13 +1709,16 @@ test.each(["reject", "stall"] as const)(
           command: process.execPath,
           args: [
             "-e",
-            "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)",
+            "process.on('SIGTERM', () => console.log('term')); console.log('ready'); require('node:net').createServer().listen(0, '127.0.0.1')",
           ],
           cwd: process.cwd(),
           env: process.env,
           signal: new AbortController().signal,
         }) as ChildProcess;
         child.stdout!.once("data", ready);
+        child.stdout!.on("data", (data) => {
+          if (String(data).includes("term")) terminationSeen.resolve();
+        });
         let initialized = false;
         // An injected SDK adapter leaves an active turn and both close requests unanswered.
         return {
@@ -1765,6 +1770,7 @@ test.each(["reject", "stall"] as const)(
       },
       closeSession: async () => {
         if (!armed) return;
+        peerClosing.resolve();
         if (failure === "reject") throw new Error("peer close rejected");
         await never;
       },
@@ -1790,7 +1796,17 @@ test.each(["reject", "stall"] as const)(
       peerRun = handle.daemon.agentManager.runAgent(peer.id, "keep working").catch(() => undefined);
       await peerReady;
       armed = true;
-      await handle.daemon.stop();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const exited = once(child!, "exit");
+      const stopping = handle.daemon.stop();
+      await peerClosing.promise;
+      if (!isPlatform("win32")) {
+        await terminationSeen.promise;
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      await exited;
+      if (failure === "stall") await vi.advanceTimersByTimeAsync(5_000);
+      await stopping;
       stopped = true;
       // Windows taskkill is forceful on the first signal; POSIX escalates after SIGTERM.
       expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
@@ -1804,6 +1820,7 @@ test.each(["reject", "stall"] as const)(
       expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
       expect((await handle.daemon.agentStorage.get(peer.id))?.lastStatus).toBe("running");
     } finally {
+      vi.useRealTimers();
       finishStream();
       if (child && child.exitCode === null && child.signalCode === null) {
         const exited = once(child, "exit");
@@ -2000,14 +2017,8 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       .then(() => "replaying");
     expect(await Promise.race([timelineRequest, replayStarted])).toBe("replaying");
 
-    const outcome = await Promise.race([
-      handle.daemon.stop().then(() => {
-        stopped = true;
-        return "stopped";
-      }),
-      new Promise<string>((resolve) => setTimeout(() => resolve("timed_out"), 12_000)),
-    ]);
-    expect(outcome).toBe("stopped");
+    await handle.daemon.stop();
+    stopped = true;
     await expect(timelineRequest).resolves.toMatchObject({ status: "rejected" });
     // The ACP child process must be terminated when provider shutdown cancels replay.
     await expect
