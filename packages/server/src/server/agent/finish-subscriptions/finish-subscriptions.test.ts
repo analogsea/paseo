@@ -1,4 +1,5 @@
 import { setImmediate as waitForImmediate } from "node:timers/promises";
+import * as timers from "node:timers/promises";
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { HostObservationError } from "../host-operations/index.js";
 import { randomUUID } from "node:crypto";
@@ -6,7 +7,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { openDaemonDatabase } from "../../database/index.js";
 import { AgentManager } from "../agent-manager.js";
 import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
@@ -50,6 +51,10 @@ import {
   type FinishNotificationSurface,
 } from "./internal/notification.js";
 import type { FinishObservationResult } from "./internal/observation-buffer.js";
+
+vi.mock("node:timers/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof timers>()),
+}));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -542,11 +547,49 @@ test("failed removal after dispatch acknowledgment retries only storage, preserv
   await until(() => state.observation.waits.length === 1);
   state.observation.waits[0]!.result.resolve(outcome("idle"));
   await until(() => state.delivery.prompts.length === 1);
-  state.delivery.acknowledgments[0]!.resolve("steered");
-  await expectSettled(state);
-  expect(state.delivery.prompts).toHaveLength(1);
-  expect(state.delivery.prompts[0]).toContain("finished.");
-  expect(state.observation.waits).toHaveLength(1);
+  const retries = [Promise.withResolvers<number>(), Promise.withResolvers<number>()];
+  let nextRetry = 0;
+  const pause = vi.spyOn(timers, "setTimeout").mockImplementation((delay, value, options) => {
+    const result = new Promise<typeof value>((resolve, reject) => {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", abort);
+        resolve(value);
+      }, delay);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+    retries[nextRetry++]?.resolve(delay!);
+    return result;
+  });
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    state.delivery.acknowledgments[0]!.resolve("steered");
+    for (const [index, retry] of retries.entries()) {
+      const delay = 1_000 * 2 ** index;
+      expect(await retry.promise).toBe(delay);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(await state.store.list()).toHaveLength(1);
+      expect(nextRetry).toBe(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await expectSettled(state);
+    expect(state.delivery.prompts).toHaveLength(1);
+    expect(state.delivery.prompts[0]).toContain("finished.");
+    expect(state.observation.waits).toHaveLength(1);
+  } finally {
+    try {
+      await state.service.close();
+    } finally {
+      pause.mockRestore();
+      vi.useRealTimers();
+    }
+  }
 });
 
 test("shutdown during observation setup owns rejection of the already-canceled next result", async () => {

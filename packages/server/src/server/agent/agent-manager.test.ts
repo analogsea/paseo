@@ -11974,6 +11974,21 @@ test("a sender's start wait never adopts an unlinked run after a stale start", a
   }
 });
 
+async function settleAfterInterruptDeadline<T>(operation: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    const result = operation();
+    void result.catch(() => {});
+    await expect.poll(() => timers.mock.calls.some(([, delay]) => delay === 2_000)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    return await result;
+  } finally {
+    timers.mockRestore();
+    vi.useRealTimers();
+  }
+}
+
 test("acknowledged cancellation settles a pending run before it has a turn id", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cancel-pending-start-"));
   const startEntered = deferred<void>();
@@ -12015,7 +12030,11 @@ test("acknowledged cancellation settles a pending run before it has a turn id", 
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
     expect(manager.hasInFlightRun(agent.id)).toBe(true);
 
-    await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+    await expect(
+      settleAfterInterruptDeadline(() => manager.cancelAgentRun(agent.id)),
+    ).resolves.toEqual({
+      status: "settled",
+    });
     expect(manager.hasInFlightRun(agent.id)).toBe(false);
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
 
@@ -15139,10 +15158,10 @@ test("replaceAgentRun succeeds when foreground turn terminal event is never deli
   expect(beforeReplace?.lifecycle).toBe("running");
   expect(beforeReplace?.activeForegroundTurnId).toBe("turn-1");
 
-  // Replace the hung run. cancelAgentRun will time out after 2s because
-  // no terminal event arrives. After the fix, it should force-clear the
-  // stale foreground state so streamAgent can proceed.
-  const secondRun = await manager.replaceAgentRun(snapshot.id, "replacement prompt");
+  // A missing terminal event should release the stale foreground run at the settlement deadline.
+  const secondRun = await settleAfterInterruptDeadline(() =>
+    manager.replaceAgentRun(snapshot.id, "replacement prompt"),
+  );
   const collectedEvents: AgentStreamEvent[] = [];
   const secondRunDrain = (async () => {
     for await (const event of secondRun) {
