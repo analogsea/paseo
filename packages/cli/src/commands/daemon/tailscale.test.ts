@@ -3,12 +3,14 @@ import { runTailscaleSet } from "./tailscale.js";
 
 const off = { ip: "100.64.0.9", address: null, state: "off" as const };
 const setTailscaleEnabled = vi.fn();
+const getDaemonStatus = vi.fn();
 const close = vi.fn(async () => undefined);
 
 vi.mock("../../utils/client.js", () => ({
   connectToDaemon: vi.fn(async () => ({
     getLastServerInfoMessage: () => ({ features: { tailscale: true } }),
     setTailscaleEnabled,
+    getDaemonStatus,
     close,
   })),
 }));
@@ -32,10 +34,21 @@ describe("daemon tailscale off", () => {
   });
 
   it("reports the expected disconnect once confirmed", async () => {
+    getDaemonStatus.mockResolvedValue({
+      tailscale: { ...off, state: "on", disconnectsCurrentConnection: true },
+    });
     setTailscaleEnabled.mockRejectedValue(lost);
     const result = await runTailscaleSet(false, { ...options, yes: true });
     expect(setTailscaleEnabled).toHaveBeenCalledWith(false, true);
     expect(result.data).toMatchObject({ state: "disconnected" });
+  });
+
+  it("fails when a confirmed change loses a connection that did not use Tailscale", async () => {
+    getDaemonStatus.mockResolvedValue({
+      tailscale: { ...off, state: "on", disconnectsCurrentConnection: false },
+    });
+    setTailscaleEnabled.mockRejectedValue(lost);
+    await expect(runTailscaleSet(false, { ...options, yes: true })).rejects.toBe(lost);
   });
 
   it("still fails when a connection drops without confirmation", async () => {

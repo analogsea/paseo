@@ -61,7 +61,7 @@ describe("push notifications", () => {
       deliverOne: async (token) => {
         delivered.push(token);
         return token.includes("stale")
-          ? { outcome: "failed", error: "DeviceNotRegistered" }
+          ? { outcome: "failed", error: `"${token}" is not registered` }
           : { outcome: "accepted" };
       },
     });
@@ -76,7 +76,7 @@ describe("push notifications", () => {
       pushNotifications.sendTestToDevices({ title: "Paseo", body: "Test" }),
     ).resolves.toEqual([
       { tokenSuffix: "aaaaaa", outcome: "accepted" },
-      { tokenSuffix: "bbbbbb", outcome: "failed", error: "DeviceNotRegistered" },
+      { tokenSuffix: "bbbbbb", outcome: "failed", error: '"this device" is not registered' },
       { tokenSuffix: "cccccc", outcome: "disabled" },
     ]);
     expect(delivered).toEqual(["ExponentPushToken[on-aaaaaa]", "ExponentPushToken[stale-bbbbbb]"]);

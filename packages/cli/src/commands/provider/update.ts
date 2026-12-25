@@ -70,6 +70,8 @@ export async function runProviderUpdateCommand(
           : null;
       if (checked?.error) throw new Error(checked.error);
       const data = { provider, installation, updateCheck: checked?.updateCheck ?? null };
+      if (installation?.inspection?.status === "error" || data.updateCheck?.status === "error")
+        process.exitCode = 1;
       return { type: "single", data, schema };
     }
     if (!installation?.canUpdate)
@@ -151,20 +153,27 @@ async function runUpdate(
     () =>
       reject({
         code: "PROVIDER_UPDATE_TIMEOUT",
-        message: `${provider} is still updating on the host. Run the command again to rejoin it.`,
+        message: `${provider} did not finish updating in time. If it is still running, the same command rejoins it.`,
       }),
     timeoutMs,
   );
-  try {
+  let ended = false;
+  const start = async () => {
     await observation.ready;
+    // The deadline or a disconnect may have ended the command while this waited.
+    if (ended) return settled;
     const started = await client.updateProvider(provider);
     if (started.error || !started.update)
       throw new Error(started.error ?? `The host did not start updating ${provider}.`);
     seen.operationId = started.update.operation.id;
     if (seen.latest?.operation.id !== seen.operationId) seen.latest = started.update;
     settle();
-    return await settled;
+    return settled;
+  };
+  try {
+    return await Promise.race([settled, start()]);
   } finally {
+    ended = true;
     clearTimeout(timer);
     stopWatching();
     detach();

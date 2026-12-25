@@ -59,6 +59,12 @@ export interface PushDeviceTestResult {
   error?: string;
 }
 
+/** Expo quotes the token in some refusals. */
+function redactToken(message: string, token: string): string {
+  const id = token.match(/\[(.+)\]$/)?.[1] ?? token;
+  return message.replaceAll(token, "this device").replaceAll(id, "this device");
+}
+
 export type PushNotificationSender = Pick<PushNotifications, "send">;
 
 export function createPushNotifications(options: {
@@ -144,7 +150,7 @@ export function createPushNotifications(options: {
             return { tokenSuffix, outcome: "disabled" as const };
           const result = await deliverOne(token, payload);
           return result.outcome === "failed"
-            ? { tokenSuffix, outcome: result.outcome, error: result.error }
+            ? { tokenSuffix, outcome: result.outcome, error: redactToken(result.error, token) }
             : { tokenSuffix, outcome: result.outcome };
         }),
       );

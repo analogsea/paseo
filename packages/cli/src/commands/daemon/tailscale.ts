@@ -72,8 +72,13 @@ export async function runTailscaleSet(
 ): Promise<SingleResult<TailscaleResult>> {
   const confirmed = !enabled && options.yes === true;
   const client = await connectToDaemon({ target: options.daemonTarget });
+  let cutsConnection = false;
   try {
     requireFeature(client, "tailscale");
+    if (confirmed) {
+      const { tailscale } = await client.getDaemonStatus({ includeProviders: false });
+      cutsConnection = tailscale?.disconnectsCurrentConnection === true;
+    }
     const result = await client.setTailscaleEnabled(enabled, confirmed);
     if (result.confirmationRequired)
       throw {
@@ -83,7 +88,7 @@ export async function runTailscaleSet(
       };
     return { type: "single", data: result.tailscale, schema };
   } catch (error) {
-    if (confirmed && (error as { code?: string } | null)?.code === "DAEMON_CONNECTION_LOST")
+    if (cutsConnection && (error as { code?: string } | null)?.code === "DAEMON_CONNECTION_LOST")
       return { type: "single", data: { state: "disconnected", ip: null, address: null }, schema };
     throw error;
   } finally {
