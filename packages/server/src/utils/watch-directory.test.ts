@@ -1,4 +1,4 @@
-import { FSWatcher } from "node:fs";
+import type { FSWatcher } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
@@ -91,25 +91,25 @@ test.runIf(process.platform === "win32").each([false, true])(
     const directory = await createWatchedDirectory();
     const filenames: Array<string | null> = [];
     const errors: Error[] = [];
-    const removed = Promise.withResolvers<void>();
-    const closed = Promise.withResolvers<void>();
+    let closed = false;
+    let deliveredByRemoval: number | undefined;
     const watcher = watchDirectory(directory, { recursive }, (_eventType, filename) => {
       filenames.push(filename);
     });
-    expect(watcher).toBeInstanceOf(FSWatcher);
-    (watcher as FSWatcher).once("close", closed.resolve);
+    (watcher as FSWatcher).once("close", () => {
+      closed = true;
+    });
     watcher.on("error", (error) => {
+      deliveredByRemoval ??= filenames.length;
       errors.push(error);
-      removed.resolve();
     });
     try {
       await rm(directory, { recursive: true });
-      await removed.promise;
-      const deliveredByRemoval = filenames.length;
-      await closed.promise;
+      await expect.poll(() => deliveredByRemoval, { timeout: 5_000 }).toBeDefined();
+      await expect.poll(() => closed, { timeout: 5_000 }).toBe(true);
 
       expect(errors.map(errorCode)).toEqual(["ENOENT"]);
-      expect(filenames).toHaveLength(deliveredByRemoval);
+      expect(filenames.length).toBe(deliveredByRemoval);
       expect(filenames.filter((filename) => filename !== null && isAbsolute(filename))).toEqual([]);
     } finally {
       watcher.close();

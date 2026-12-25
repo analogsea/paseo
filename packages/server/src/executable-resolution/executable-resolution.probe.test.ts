@@ -77,14 +77,32 @@ const timers = require("node:timers");
 const assert = require("node:assert/strict");
 const { existsSync, readFileSync, watch, writeFileSync } = require("node:fs");
 const [modulePath, executable, pidFile, gate, mode] = process.argv.slice(1);
+const probeTimeout = 12_345;
 const realSetTimeout = timers.setTimeout;
+const realClearTimeout = timers.clearTimeout;
 const deadline = Promise.withResolvers();
+let registering = false;
+let cleared = false;
+const handle = {
+  ref() { return this; },
+  unref() { return this; },
+};
 timers.setTimeout = (callback, ms, ...args) => {
-  if (callback.name === "delayedKill") {
-    deadline.resolve({ ms, fire: callback });
-    return undefined;
+  if (registering && ms === probeTimeout) {
+    deadline.resolve(() => {
+      assert.equal(cleared, false, "probe deadline was cancelled before firing");
+      callback(...args);
+    });
+    return handle;
   }
   return realSetTimeout(callback, ms, ...args);
+};
+timers.clearTimeout = (timer) => {
+  if (timer === handle) {
+    cleared = true;
+    return;
+  }
+  return realClearTimeout(timer);
 };
 const ready = Promise.withResolvers();
 const watcher = watch(require("node:path").dirname(pidFile), () => {
@@ -93,7 +111,9 @@ const watcher = watch(require("node:path").dirname(pidFile), () => {
 (async () => {
   require("tsx/cjs");
   const { probeExecutable } = require(modulePath);
-  const result = probeExecutable(executable, 1000);
+  registering = true;
+  const result = probeExecutable(executable, probeTimeout);
+  registering = false;
   try {
     await Promise.race([
       ready.promise,
@@ -105,13 +125,13 @@ const watcher = watch(require("node:path").dirname(pidFile), () => {
         deadline.promise,
         result.then(() => assert.fail("probe settled before arming a timeout")),
       ]);
-      assert.equal(timeout.ms, 1000);
       if (mode === "stall") {
-        timeout.fire();
+        timeout();
       } else {
         writeFileSync(gate, "release\n");
       }
       assert.equal(await result, true);
+      if (mode === "success") assert.equal(cleared, true, "probe deadline was not cancelled");
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     } finally {
       try { process.kill(pid, "SIGKILL"); } catch {}
