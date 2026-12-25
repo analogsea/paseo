@@ -178,7 +178,6 @@ test.describe("Settings toggle tab regression", () => {
   test("returning from settings does not flash the composer at maximum height", async ({
     page,
   }) => {
-    await page.clock.install();
     const workspace = await seedWorkspace({ repoPrefix: "settings-composer-height-" });
 
     try {
@@ -204,15 +203,17 @@ test.describe("Settings toggle tab regression", () => {
       expect(baselineHeight).toBeDefined();
 
       await startComposerFrameCapture(page);
-      await pressSettingsToggleShortcut(page);
-      await expect(page).toHaveURL(/\/settings\/general$/);
-      await pressSettingsToggleShortcut(page);
-      await expect(page).not.toHaveURL(/\/settings(\/|$)/);
-      await expect(input).toHaveValue("Keep this short draft in the composer");
-      await page.clock.runFor(250);
-      await waitForBrowserPaint(page);
-
-      const frames = await stopComposerFrameCapture(page);
+      let frames: ComposerFrame[];
+      try {
+        await pressSettingsToggleShortcut(page);
+        await expect(page).toHaveURL(/\/settings\/general$/);
+        await pressSettingsToggleShortcut(page);
+        await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+        await expect(input).toHaveValue("Keep this short draft in the composer");
+        await waitForBrowserPaint(page);
+      } finally {
+        frames = await stopComposerFrameCapture(page);
+      }
       const visibleFrames = frames.filter((frame) => frame.visible);
       expect(visibleFrames.length, "Capture must observe the visible composer").toBeGreaterThan(0);
       const tallestIndex = visibleFrames.reduce(

@@ -1048,27 +1048,32 @@ export async function captureCompactSidebarReturn(page: Page, returnAction: () =
     }
     requestAnimationFrame(sample);
   });
-  await returnAction();
-  await page.clock.runFor(1_500);
-  await waitForBrowserPaint(page);
-  return page.evaluate(() => {
-    const capture = (
-      window as typeof window & {
-        __sidebarFrameCapture: {
-          frames: {
-            time: number;
-            pathname: string;
-            sidebarVisible: boolean;
-            settingsVisible: boolean;
-            closeX: number | null;
-          }[];
-          stopped: boolean;
-        };
-      }
-    ).__sidebarFrameCapture;
-    capture.stopped = true;
-    return capture.frames;
-  });
+  let frames;
+  try {
+    await returnAction();
+    await expectCompactSettingsList(page);
+    await waitForBrowserPaint(page);
+  } finally {
+    frames = await page.evaluate(() => {
+      const capture = (
+        window as typeof window & {
+          __sidebarFrameCapture: {
+            frames: {
+              time: number;
+              pathname: string;
+              sidebarVisible: boolean;
+              settingsVisible: boolean;
+              closeX: number | null;
+            }[];
+            stopped: boolean;
+          };
+        }
+      ).__sidebarFrameCapture;
+      capture.stopped = true;
+      return capture.frames;
+    });
+  }
+  return frames;
 }
 
 export async function captureCompactSidebarContext(page: Page) {

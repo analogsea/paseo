@@ -404,15 +404,18 @@ async function stopPopoverFrameRecorder(page: Page): Promise<PopoverFrame[]> {
   });
 }
 
-function visiblePopoverFrames(frames: PopoverFrame[]): PopoverFrame[] {
-  return frames.filter(
-    (frame) =>
-      frame.exists &&
-      frame.height > 0 &&
-      frame.opacity > 0.95 &&
-      frame.display !== "none" &&
-      frame.visibility !== "hidden",
+function isPopoverFrameVisible(frame: PopoverFrame): boolean {
+  return (
+    frame.exists &&
+    frame.height > 0 &&
+    frame.opacity > 0.95 &&
+    frame.display !== "none" &&
+    frame.visibility !== "hidden"
   );
+}
+
+function visiblePopoverFrames(frames: PopoverFrame[]): PopoverFrame[] {
+  return frames.filter(isPopoverFrameVisible);
 }
 
 function formatFrame(frame: PopoverFrame | undefined): string {
@@ -457,19 +460,12 @@ function recordCommandRequestsByAgentId(page: Page): string[] {
 }
 
 function expectPopoverDoesNotDisappearAfterFirstVisible(frames: PopoverFrame[]): void {
-  const firstVisibleIndex = frames.findIndex(
-    (frame) =>
-      frame.exists &&
-      frame.height > 0 &&
-      frame.opacity > 0.95 &&
-      frame.display !== "none" &&
-      frame.visibility !== "hidden",
-  );
+  const firstVisibleIndex = frames.findIndex(isPopoverFrameVisible);
   expect(firstVisibleIndex).toBeGreaterThanOrEqual(0);
 
   const hiddenFrame = frames
     .slice(firstVisibleIndex)
-    .find((frame) => !frame.exists || frame.opacity < 0.95);
+    .find((frame) => !isPopoverFrameVisible(frame));
   expect(
     hiddenFrame,
     `expected mounted popover to stay visible while filtering; hidden=${formatFrame(hiddenFrame)}`,
@@ -782,7 +778,6 @@ test.describe("Composer autocomplete", () => {
   test("does not flash at the wrong position on the first slash command paint", async ({
     page,
   }) => {
-    await page.clock.install();
     await installListCommandsStub(page);
     const agent = await openReadyMockAgent(page);
 
@@ -792,11 +787,14 @@ test.describe("Composer autocomplete", () => {
       await input.click();
 
       await startPopoverFrameRecorder(page);
-      await page.keyboard.type("/");
-      await expect(page.getByText("/help", { exact: true })).toBeVisible({ timeout: 30_000 });
-      await page.clock.runFor(250);
-      await waitForBrowserPaint(page);
-      const frames = await stopPopoverFrameRecorder(page);
+      let frames: PopoverFrame[];
+      try {
+        await page.keyboard.type("/");
+        await expect(page.getByText("/help", { exact: true })).toBeVisible({ timeout: 30_000 });
+        await waitForBrowserPaint(page);
+      } finally {
+        frames = await stopPopoverFrameRecorder(page);
+      }
 
       expectPopoverFramesStable(frames);
     } finally {
@@ -865,7 +863,6 @@ test.describe("Composer autocomplete", () => {
   });
 
   test("stays visible while filtering slash command results", async ({ page }) => {
-    await page.clock.install();
     await installListCommandsStub(page);
     const agent = await openReadyMockAgent(page);
 
@@ -880,16 +877,20 @@ test.describe("Composer autocomplete", () => {
       });
 
       await startPopoverFrameRecorder(page);
-      for (const key of "tdd") {
-        await page.keyboard.press(key);
-        await page.clock.runFor(40);
+      let frames: PopoverFrame[];
+      try {
+        await waitForBrowserPaint(page);
+        for (const key of "tdd") {
+          await page.keyboard.press(key);
+          await waitForBrowserPaint(page);
+        }
+        await expect(popover.getByText("/tdd", { exact: true }).first()).toBeVisible({
+          timeout: 30_000,
+        });
+        await waitForBrowserPaint(page);
+      } finally {
+        frames = await stopPopoverFrameRecorder(page);
       }
-      await expect(popover.getByText("/tdd", { exact: true }).first()).toBeVisible({
-        timeout: 30_000,
-      });
-      await page.clock.runFor(250);
-      await waitForBrowserPaint(page);
-      const frames = await stopPopoverFrameRecorder(page);
 
       expectPopoverDoesNotDisappearAfterFirstVisible(frames);
     } finally {

@@ -10,18 +10,21 @@ async function openMockAgentAtMobileBreakpoint(page: Page) {
   const session = await seedMockAgentWorkspace({
     repoPrefix: "bottom-sheet-reopen-",
     title: "Bottom sheet reopen e2e",
-    initialPrompt: "Prepare a bottom sheet reopen test agent.",
-    model: "ten-second-stream",
   });
-  await openAgentRoute(page, session);
-  await expect(page.getByTestId("workspace-tab-switcher-trigger")).toBeVisible({
-    timeout: 30_000,
-  });
-  await expectComposerVisible(page);
-  await expect(page.getByRole("button", { name: /Select model/ })).toBeVisible({
-    timeout: 30_000,
-  });
-  return session;
+  try {
+    await openAgentRoute(page, session);
+    await expect(page.getByTestId("workspace-tab-switcher-trigger")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expectComposerVisible(page);
+    await expect(page.getByRole("button", { name: /Select model/ })).toBeVisible({
+      timeout: 30_000,
+    });
+    return session;
+  } catch (error) {
+    await session.cleanup();
+    throw error;
+  }
 }
 
 function bottomSheetBackdrop(page: Page) {
@@ -102,9 +105,6 @@ async function returnHomeWithBack(page: Page) {
 async function openAndCloseTabSwitcherTwice(page: Page) {
   await openTabSwitcher(page);
   await waitForBrowserPaint(page);
-  // Opening is already observable. Install before the first dismissal arms
-  // the animation and any erroneous re-presentation.
-  await page.clock.install();
   await closeBottomSheetWithBackdrop(page);
   await openTabSwitcher(page);
   await closeBottomSheetWithBackdrop(page);
@@ -119,6 +119,7 @@ async function openAndCloseModelSelectorTwice(page: Page) {
 
 test.describe("mobile bottom sheet reopen", () => {
   test("sheets reopen and a model pick returns to Home", async ({ page }) => {
+    await page.clock.install();
     const session = await openMockAgentAtMobileBreakpoint(page);
     try {
       await test.step("tab switcher opens, closes, and reopens", async () => {
