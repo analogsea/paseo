@@ -81,6 +81,19 @@ async function getIPv6LoopbackAddress(): Promise<string> {
   return `[::1]:${bound.port}`;
 }
 
+/** Fail a readiness wait early enough for the test's own cleanup to run. */
+async function within(what: string, ready: Promise<unknown>): Promise<void> {
+  let settled = false;
+  const watched = ready.finally(() => {
+    settled = true;
+  });
+  void watched.catch(() => {});
+  await expect
+    .poll(() => settled, { interval: 0, timeout: 10_000, message: `waiting for ${what}` })
+    .toBe(true);
+  await watched;
+}
+
 describe("paseo daemon bootstrap", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -1779,6 +1792,7 @@ test.each(["reject", "stall"] as const)(
       },
     });
     const handle = await createTestPaseoDaemon({ agentClients: { claude, codex: peers.codex } });
+    let stopping: Promise<void> | undefined;
     let stopped = false;
     let run: Promise<unknown> | undefined;
     let peerRun: Promise<unknown> | undefined;
@@ -1790,7 +1804,7 @@ test.each(["reject", "stall"] as const)(
         { workspaceId: undefined },
       );
       run = handle.daemon.agentManager.runAgent(agent.id, "keep working").catch(() => undefined);
-      await processReady;
+      await within("the provider process", processReady);
       expect(handle.daemon.agentManager.getAgent(agent.id)?.lifecycle).toBe("running");
       const peer = await handle.daemon.agentManager.createAgent(
         { provider: "codex", cwd: handle.paseoHome, modeId: "full-access" },
@@ -1798,20 +1812,23 @@ test.each(["reject", "stall"] as const)(
         { workspaceId: undefined },
       );
       peerRun = handle.daemon.agentManager.runAgent(peer.id, "keep working").catch(() => undefined);
-      await peerReady;
+      await within("the peer turn", peerReady);
       armed = true;
       clock = installTimeoutClock([5_000], { includeTimeoutsFrom: "tree-kill." });
       const exited = once(child!, "exit");
-      const stopping = handle.daemon.stop();
-      await peerClosing.promise;
+      stopping = (async () => {
+        await handle.daemon.stop();
+        stopped = true;
+      })();
+      void stopping.catch(() => {});
+      await within("the peer close", peerClosing.promise);
       if (!isPlatform("win32")) {
-        await terminationSeen.promise;
+        await within("SIGTERM", terminationSeen.promise);
         await clock.advance(2_000);
       }
-      await exited;
+      await within("the provider exit", exited);
       if (failure === "stall") await clock.advance(5_000);
-      await stopping;
-      stopped = true;
+      await within("shutdown", stopping);
       // Windows taskkill is forceful on the first signal; POSIX escalates after SIGTERM.
       expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
       expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
@@ -1824,14 +1841,29 @@ test.each(["reject", "stall"] as const)(
       expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
       expect((await handle.daemon.agentStorage.get(peer.id))?.lastStatus).toBe("running");
     } finally {
-      clock?.restore();
       finishStream();
       if (child && child.exitCode === null && child.signalCode === null) {
         const exited = once(child, "exit");
         child.kill("SIGKILL");
         await exited;
       }
-      if (!stopped) await handle.daemon.stop();
+      try {
+        // A failed run can leave shutdown waiting on the virtual clock.
+        if (clock && stopping) {
+          await expect
+            .poll(
+              async () => {
+                if (!stopped) await vi.advanceTimersToNextTimerAsync();
+                return stopped;
+              },
+              { interval: 0, timeout: 10_000 },
+            )
+            .toBe(true);
+        }
+      } finally {
+        clock?.restore();
+      }
+      if (!stopping) await handle.daemon.stop();
       await Promise.all([run, peerRun]);
       await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
       await rm(handle.workDir, { recursive: true, force: true });

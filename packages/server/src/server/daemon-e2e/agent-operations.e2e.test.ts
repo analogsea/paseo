@@ -1,4 +1,4 @@
-import { withinVirtualDeadline } from "../test-utils/virtual-deadline.js";
+import { withFrozenTime } from "../test-utils/frozen-time.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -175,7 +175,7 @@ describe("cancelAgent", () => {
       30000,
     );
 
-    const afterCancel = await withinVirtualDeadline(3_000, async () => {
+    const afterCancel = await withFrozenTime(async () => {
       await ctx.client.cancelAgent(agent.id);
       return ctx.client.waitForFinish(agent.id, 10_000);
     });

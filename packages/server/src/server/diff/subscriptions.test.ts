@@ -122,10 +122,10 @@ test("a cold diff finishes ahead of a queued background Git burst", async () => 
       }
     })();
     let settled = false;
-    const work = Promise.all([burst, readDiff]).finally(() => {
+    // Drive the throttle until both finish, even if one fails, so cleanup never races Git.
+    void Promise.allSettled([burst, readDiff]).finally(() => {
       settled = true;
     });
-    void work.catch(() => {});
     await expect
       .poll(
         async () => {
@@ -135,7 +135,7 @@ test("a cold diff finishes ahead of a queued background Git burst", async () => 
         { interval: 0 },
       )
       .toBe(true);
-    await work;
+    await Promise.all([burst, readDiff]);
     expect(completed).toEqual(["diff", "burst"]);
   } finally {
     clock.restore();

@@ -1,4 +1,4 @@
-import { withinVirtualDeadline } from "./test-utils/virtual-deadline.js";
+import { withFrozenTime } from "./test-utils/frozen-time.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { buildStoredAgentPayload } from "./agent/agent-projections.js";
 import {
@@ -4970,7 +4970,7 @@ test("open_project_response returns immediately even when the GitHub fetch is sl
 
   // The response must arrive while the git snapshot remains unresolved.
   try {
-    await withinVirtualDeadline(500, () =>
+    await withFrozenTime(() =>
       session.handleMessage({ type: "open_project_request", cwd, requestId: "req-slow-github" }),
     );
 
