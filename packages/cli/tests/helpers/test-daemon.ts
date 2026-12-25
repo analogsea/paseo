@@ -91,9 +91,20 @@ function readNodeErrnoCode(error: unknown): string | undefined {
     : undefined;
 }
 
-function signalProcessTree(pid: number, signal: NodeJS.Signals | 0): boolean {
+async function signalProcessTree(pid: number, signal: NodeJS.Signals | 0): Promise<boolean> {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false;
+  }
+
+  // Killing only the Windows launcher would orphan its children before taskkill can find them.
+  if (process.platform === "win32" && signal !== 0) {
+    try {
+      await execFileAsync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { timeout: 5_000 });
+      return true;
+    } catch (error) {
+      if (!(await signalProcessTree(pid, 0))) return false;
+      throw error;
+    }
   }
 
   if (process.platform !== "win32") {
@@ -124,7 +135,7 @@ async function processTreeIsRunning(pid: number, processRef: ChildProcess): Prom
   if (process.platform === "win32") {
     return processRef.exitCode === null && processRef.signalCode === null;
   }
-  if (!signalProcessTree(pid, 0)) return false;
+  if (!(await signalProcessTree(pid, 0))) return false;
   // A reparented zombie has already stopped and may remain in the group until reaped.
   const { stdout } = await execFileAsync("ps", ["-axo", "pgid=,stat="], { timeout: 5_000 });
   return stdout.split("\n").some((line) => {
@@ -136,6 +147,7 @@ async function processTreeIsRunning(pid: number, processRef: ChildProcess): Prom
 export async function terminateProcessTree(
   processRef: ChildProcess,
   timeoutMs: number,
+  signal: NodeJS.Signals = "SIGTERM",
 ): Promise<void> {
   const pid = processRef.pid;
   if (pid === undefined) return;
@@ -143,14 +155,14 @@ export async function terminateProcessTree(
   const exited = leaderRunning
     ? once(processRef, "exit", { signal: AbortSignal.timeout(timeoutMs) })
     : null;
-  if (leaderRunning || process.platform !== "win32") signalProcessTree(pid, "SIGTERM");
-  try {
-    await exited;
-  } catch (error) {
-    if (!(error instanceof Error) || error.name !== "AbortError") throw error;
-  }
+  await Promise.all([
+    exited?.catch((error: unknown) => {
+      if (!(error instanceof Error) || error.name !== "AbortError") throw error;
+    }),
+    leaderRunning || process.platform !== "win32" ? signalProcessTree(pid, signal) : null,
+  ]);
   if (await processTreeIsRunning(pid, processRef)) {
-    signalProcessTree(pid, "SIGKILL");
+    if (signal !== "SIGKILL") await signalProcessTree(pid, "SIGKILL");
     await waitForState(
       async () => ((await processTreeIsRunning(pid, processRef)) ? undefined : true),
       timeoutMs,
@@ -417,25 +429,32 @@ export async function runPaseoCli(
     let timedOut = false;
     const timeoutId = setTimeout(() => {
       timedOut = true;
-      failure = new Error(`CLI command timed out after ${timeout}ms: paseo ${args.join(" ")}`);
-      if (proc.pid) signalProcessTree(proc.pid, "SIGKILL");
+      const timeoutError = new Error(
+        `CLI command timed out after ${timeout}ms: paseo ${args.join(" ")}`,
+      );
+      // Descendants can keep inherited output pipes open after the launcher exits.
+      // Verify process cleanup independently, then close our side of the pipes.
+      void terminateProcessTree(proc, 5_000, "SIGKILL")
+        .finally(() => {
+          proc.stdout?.destroy();
+          proc.stderr?.destroy();
+        })
+        .then(
+          () => reject(timeoutError),
+          (cleanupError) =>
+            reject(
+              new AggregateError([timeoutError, cleanupError], "Timed out cleaning up the CLI"),
+            ),
+        );
     }, timeout);
 
     proc.once("error", (error) => {
       failure ??= error;
     });
 
-    // A caller may remove the CLI's fixture files as soon as this promise settles.
     proc.once("close", (code) => {
       clearTimeout(timeoutId);
-      if (timedOut) {
-        void terminateProcessTree(proc, 5_000).then(
-          () => reject(failure),
-          (cleanupError) =>
-            reject(new AggregateError([failure, cleanupError], "Timed out cleaning up the CLI")),
-        );
-        return;
-      }
+      if (timedOut) return;
       if (failure) {
         reject(failure);
         return;
