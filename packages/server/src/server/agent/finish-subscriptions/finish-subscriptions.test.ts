@@ -1503,6 +1503,11 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       serverId: "origin",
       logger,
     });
+    const followedNotificationTurn = new Set<string>();
+    const notificationRecipients: string[] = [];
+    const unsubscribeEnqueued = delivery.onEnqueued(({ recipientId, source }) => {
+      if (source?.kind === "agent-notification") notificationRecipients.push(recipientId);
+    });
     const finishSubscriptions = createFinishSubscriptions({
       store,
       messages: () => delivery,
@@ -1511,6 +1516,20 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       logger,
       retryDelayMs: 1,
       ...observation,
+      async open(...args) {
+        const stream = await observation.open(...args);
+        let notificationOnly = false;
+        return {
+          close: () => stream.close(),
+          async next() {
+            // Rearming means delivery (if any) from the previous outcome has settled.
+            if (notificationOnly) followedNotificationTurn.add(args[0].childAgentId);
+            const result = await stream.next();
+            notificationOnly = result.notificationOnly === true;
+            return result;
+          },
+        };
+      },
     });
     manager.setAwaitedAgents(finishSubscriptions);
     const unsubWithdrawn = delivery.onWithdrawn(({ id }) => finishSubscriptions.withdraw(id));
@@ -1629,6 +1648,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
     }
 
     async function close() {
+      unsubscribeEnqueued();
       unsubWithdrawn();
       await finishSubscriptions.close();
       await delivery.close();
@@ -1654,6 +1674,8 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       sendAgentPrompt,
       tickTimers,
       notificationsReceived,
+      followedNotificationTurn,
+      notificationRecipients,
       close,
     };
   }
@@ -1928,8 +1950,10 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       a.session.completeTurn("A waiting on bg");
       await until(() => daemon.notificationsReceived(b.session) >= 1);
 
-      await daemon.delivery.waitForDispatch(a.id, AbortSignal.timeout(5_000));
-      await daemon.delivery.waitForDispatch(b.id, AbortSignal.timeout(5_000));
+      // B's first notice was steered into A's original turn. A's notice starts
+      // a notification-only turn on B; its observation must finish deciding it.
+      await until(() => daemon.followedNotificationTurn.has(b.id));
+      expect(daemon.notificationRecipients.toSorted()).toEqual([a.id, b.id].sort());
       expect(daemon.notificationsReceived(a.session)).toBe(1);
       expect(daemon.notificationsReceived(b.session)).toBe(1);
       expect(await daemon.store.list()).toHaveLength(2);
@@ -1993,9 +2017,11 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       parent.session.completeTurn("Parent finished turn 1");
       await until(() => daemon.notificationsReceived(c1.session) >= 1);
 
-      // Both queues drain while C2 continues running.
-      await daemon.delivery.waitForDispatch(parent.id, AbortSignal.timeout(5_000));
-      await daemon.delivery.waitForDispatch(c1.id, AbortSignal.timeout(5_000));
+      // C1 receives the parent's notice as a new turn while C2 continues running.
+      await until(() => daemon.followedNotificationTurn.has(c1.id));
+      expect(
+        daemon.notificationRecipients.filter((id) => id === parent.id || id === c1.id).sort(),
+      ).toEqual([parent.id, c1.id].sort());
       expect(daemon.notificationsReceived(parent.session)).toBe(1);
       expect(daemon.notificationsReceived(c1.session)).toBe(1);
 
@@ -2480,11 +2506,19 @@ test("a notice survives a hold from before startup and the withdrawal of its fir
 
 test("agents whose messages to each other keep failing do not notify in a loop", async () => {
   let failures = 0;
+  const callerIsActive = vi.fn(async () => true);
+  const scheduled = new Set<() => void>();
+  const fireScheduled = () => {
+    const due = Array.from(scheduled);
+    for (const callback of due) {
+      if (scheduled.delete(callback)) callback();
+    }
+  };
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
     schedule: (_delay, callback) => {
-      const pending = setImmediate(callback);
-      return () => clearImmediate(pending);
+      scheduled.add(callback);
+      return () => scheduled.delete(callback);
     },
     dispatch: async ({ sessionMode }) => {
       if (sessionMode !== "broken") return "steered";
@@ -2495,41 +2529,59 @@ test("agents whose messages to each other keep failing do not notify in a loop",
   });
   const home = await mkdtemp(join(tmpdir(), "finish-loop-"));
   homes.push(home);
+  const store = createJsonFinishSubscriptionStore(home);
   const service = createFinishSubscriptions({
-    store: createJsonFinishSubscriptionStore(home),
+    store,
     messages: () => delivery,
     ...observed(new Observation()),
-    callerIsActive: async () => true,
+    callerIsActive,
     serverId: "origin",
     logger: createTestLogger(),
   });
   services.push(service);
   await service.start();
-  const notices: string[] = [];
-  delivery.onEnqueued(({ recipientId, source }) => {
-    if (source?.kind === "agent-notification") notices.push(recipientId);
+  const notices: Array<{ recipientId: string; id: string }> = [];
+  const held = new Set<string>();
+  delivery.onEnqueued(({ recipientId, id, source }) => {
+    if (source?.kind === "agent-notification") notices.push({ recipientId, id });
   });
-  for (const [caller, child] of [
-    ["a", "b"],
-    ["b", "a"],
-  ] as const) {
-    await service.register({ callerAgentId: caller, childAgentId: child, messageId: caller }, true);
-    await delivery.enqueue({
-      recipientId: child,
-      messageId: caller,
-      text: "work",
-      sessionMode: "broken",
-      source: { kind: "agent-message", agentId: caller },
-    });
+  delivery.onDispatchHeld(({ messageIds }) => {
+    for (const id of messageIds) held.add(id);
+  });
+  try {
+    for (const [caller, child] of [
+      ["a", "b"],
+      ["b", "a"],
+    ] as const) {
+      await service.register(
+        { callerAgentId: caller, childAgentId: child, messageId: caller },
+        true,
+      );
+      await delivery.enqueue({
+        recipientId: child,
+        messageId: caller,
+        text: "work",
+        sessionMode: "broken",
+        source: { kind: "agent-message", agentId: caller },
+      });
+    }
+    fireScheduled();
+    await until(() => notices.length >= 2);
+    expect(notices.map((notice) => notice.recipientId).sort()).toEqual(["a", "b"]);
+    // Both notices are queued behind failed work. Run and acknowledge that second
+    // wave, then fence the held-notice decisions on the store before counting.
+    const firstNotices = [...notices];
+    fireScheduled();
+    await until(() => firstNotices.every(({ id }) => held.has(id)));
+    await store.list();
+    expect(callerIsActive).toHaveBeenCalledTimes(2);
+    expect(failures).toBe(4);
+    expect(notices).toEqual(firstNotices);
+    expect(scheduled.size).toBe(0);
+  } finally {
+    await service.close();
+    await delivery.close();
   }
-  await until(() => notices.length === 2);
-  // Both resulting turns must drain without triggering another failed dispatch.
-  await delivery.waitForDispatch("a", AbortSignal.timeout(5_000));
-  await delivery.waitForDispatch("b", AbortSignal.timeout(5_000));
-  expect(notices.toSorted()).toEqual(["a", "b"]);
-  expect(failures).toBeLessThan(6);
-  await service.close();
-  await delivery.close();
 });
 
 function observed(observation: Observation) {
