@@ -1,6 +1,31 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DesktopDialogBridge, DesktopDialogOpenOptions } from "@/desktop/host";
 import { normalizePickedImageAssets, pickImagesWithDesktopDialog } from "./image-attachment-picker";
+import { normalizePickedImageAssets as normalizeNativePickedImageAssets } from "./image-attachment-picker.native";
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d];
+
+// Like Expo's FileHandle, reads settle later and fail once the handle is closed.
+vi.mock("expo-file-system", () => ({
+  File: class {
+    open() {
+      let closed = false;
+      return {
+        async readBytes(length: number) {
+          await Promise.resolve();
+          if (closed) {
+            throw new Error("Unable to read from a file handle: 'file handle is closed'");
+          }
+          return new Uint8Array(PNG_SIGNATURE.slice(0, length));
+        },
+        close() {
+          closed = true;
+        },
+      };
+    }
+  },
+}));
+vi.mock("expo-image-manipulator", () => ({ ImageManipulator: {}, SaveFormat: {} }));
 
 function fakeDialogReturning(selection: string | string[] | null): {
   dialog: DesktopDialogBridge;
@@ -125,5 +150,19 @@ describe("image-attachment-picker", () => {
     await expect(pickImagesWithDesktopDialog({})).rejects.toThrow(
       "Desktop dialog API is not available.",
     );
+  });
+
+  it("reads the native file header before closing its handle", async () => {
+    const result = await normalizeNativePickedImageAssets([
+      { uri: "file:///cache/picked.jpeg", mimeType: "image/jpeg", fileName: "picked.jpeg" },
+    ]);
+
+    expect(result).toEqual([
+      {
+        source: { kind: "file_uri", uri: "file:///cache/picked.jpeg" },
+        mimeType: "image/png",
+        fileName: "picked.png",
+      },
+    ]);
   });
 });

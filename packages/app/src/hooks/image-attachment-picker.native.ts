@@ -21,7 +21,7 @@ async function readPickedImageHeader(uri: string): Promise<Uint8Array | null> {
   try {
     const handle = new File(uri).open();
     try {
-      return handle.readBytes(HEADER_SNIFF_BYTES);
+      return await handle.readBytes(HEADER_SNIFF_BYTES);
     } finally {
       handle.close();
     }
