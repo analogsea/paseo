@@ -242,8 +242,8 @@ test.describe("usage modal", () => {
       ],
     });
     await gotoAppShell(page);
-    // Three Weekly labels overflow the summary, so it falls back to compact shorthands.
-    await expectPinnedUsage(page, ["31% wk", "20% wk", "12% wk"]);
+    // The default desktop sidebar has room for the full period labels.
+    await expectPinnedUsage(page, ["31% Weekly", "20% Weekly", "12% Weekly"]);
     await openUsageFromItem(page);
     await expectUsageCardOrder(page, ["alpha:a", "beta:home", "beta:work"]);
 

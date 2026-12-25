@@ -192,6 +192,16 @@ test("Created stays stable, Last prompt follows human submissions and survives t
       model: "e2e-fast-stream",
       title: "Ordering agent",
     });
+    // Keep the workspace active when the prompted tab is archived. Archiving its
+    // last live agent would also archive the workspace.
+    await seed.client.createAgent({
+      provider: "mock",
+      cwd: seed.repoPath,
+      workspaceId: seed.workspaceId,
+      modeId: "load-test",
+      model: "e2e-fast-stream",
+      title: "Unprompted keeper",
+    });
     const newerAgent = await seed.client.createAgent({
       provider: "mock",
       cwd: seed.repoPath,

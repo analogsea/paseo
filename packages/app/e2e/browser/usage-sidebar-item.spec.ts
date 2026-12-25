@@ -238,7 +238,7 @@ test.describe("Usage item", () => {
 
     await test.step("with summary off, More's Usage row opens a sheet without leaving the current screen", async () => {
       await openUsageFromPhoneMore(page);
-      await expect(usageModal(page).getByText("Claude", { exact: true })).toBeVisible();
+      await expect(usageModal(page).getByTestId("usage-report-claude:default")).toBeVisible();
       await expect(page).toHaveURL(startingUrl);
       await qaScreenshot(page, "compact-usage-icon-sheet");
       await setSummaryInSidebar(page, true);
@@ -259,7 +259,7 @@ test.describe("Usage item", () => {
         .first()
         .click({ position: { x: 12, y: 12 } });
       await openUsageFromItem(page);
-      await expect(usageModal(page).getByText("Codex", { exact: true })).toBeVisible();
+      await expect(usageModal(page).getByTestId("usage-report-codex:default")).toBeVisible();
       await expect(page).toHaveURL(startingUrl);
       await qaScreenshot(page, "compact-usage-summary-sheet");
       await closeUsageFromBackdrop(page);
