@@ -54,6 +54,9 @@ export default defineConfig({
     ],
   },
   test: {
+    testTimeout: 15_000,
+    // Allow real process and socket readiness to surface its own failure before the test guard.
+    expect: { poll: { timeout: 5_000 } },
     // Fake-timer suites freeze p-throttle's clock, so a real per-second cap deadlocks them.
     env: {
       PASEO_GIT_MAX_PROCESSES_PER_SECOND: "10000",

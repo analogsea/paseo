@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import diagnosticsChannel from "node:diagnostics_channel";
 import { existsSync, watch } from "node:fs";
@@ -93,7 +94,7 @@ function openInput(
 async function waitForEvent(
   events: ProviderEvent[],
   predicate: (event: ProviderEvent) => boolean,
-  timeout = 3_000,
+  timeout?: number,
 ): Promise<ProviderEvent> {
   await expect.poll(() => events.find(predicate), { timeout }).toBeTruthy();
   return events.find(predicate)!;
@@ -626,9 +627,15 @@ describe("runAcpProvider", () => {
       acpOptions: { loadReplayQuietPeriodMs: 1_000 },
     }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
     const events: ProviderEvent[] = [];
-    let sessionChild!: ChildProcess;
+    const closed = Promise.withResolvers<unknown[]>();
+    const guard = AbortSignal.timeout(5_000);
     const capture = (message: unknown) => {
-      sessionChild = (message as { process: ChildProcess }).process;
+      const child = (message as { process: ChildProcess }).process;
+      child.once("spawn", () => {
+        if (!child.spawnargs.includes(script)) return;
+        diagnosticsChannel.unsubscribe("child_process", capture);
+        void once(child, "close", { signal: guard }).then(closed.resolve, closed.reject);
+      });
     };
     diagnosticsChannel.subscribe("child_process", capture);
     connection.onEvent((event) => events.push(event));
@@ -641,7 +648,7 @@ describe("runAcpProvider", () => {
         history: "replay",
         persistence: { version: 1, data: { sessionId: "crash-session" } },
       });
-      await expect.poll(() => sessionChild?.exitCode).toBe(1);
+      expect(await closed.promise).toEqual([1, null]);
       await vi.advanceTimersByTimeAsync(1_001);
       await waitForEvent(
         events,
@@ -684,8 +691,10 @@ describe("runAcpProvider", () => {
       `
       import { existsSync, watch, writeFileSync } from "node:fs";
       const afterRelease = (file, action) => {
+        let fired = false;
         const check = () => {
-          if (!existsSync(file)) return;
+          if (fired || !existsSync(file)) return;
+          fired = true;
           watcher.close();
           action();
         };
@@ -3591,14 +3600,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(30);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:turn-1" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(32);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-1" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(
         events.filter((event) => event.type === "session.turn").map((event) => event.state),
       ).toEqual(["started", "completed"]);
@@ -3733,14 +3743,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "tool_call_update", toolCallId: "silent-1", status: "completed" },
       });
-      await vi.advanceTimersByTimeAsync(50);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:quiet-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(52);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:quiet-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -3866,14 +3877,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 220, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(25);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:turn-2" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-2" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -4233,14 +4245,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 300, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(25);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:turn-1" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-1" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(cancelCount).toBe(0);
     } finally {
       await connection.close();
@@ -4358,14 +4371,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(30);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:race-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(32);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:race-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -4766,14 +4780,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 350, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(50);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:multi-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(52);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:multi-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(cancelCount).toBe(0);
       expect(events).toContainEqual(
         expect.objectContaining({
@@ -4892,14 +4907,15 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "assistant_message" &&
           event.item.text === "Second steer delivered",
       );
-      await vi.advanceTimersByTimeAsync(25);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:drop-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:drop-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(promptCount).toBe(3);
     } finally {
       await connection.close();
@@ -5016,14 +5032,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 250, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(40);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:usage-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(42);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:usage-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -5142,14 +5159,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 260, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(40);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:mid-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(42);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:mid-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -5259,14 +5277,15 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "assistant_message" &&
           event.item.text === "Second steer succeeded",
       );
-      await vi.advanceTimersByTimeAsync(25);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:rpc-err-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:rpc-err-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(promptCount).toBe(3);
     } finally {
       await connection.close();
@@ -5400,14 +5419,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(25);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:keep-alive-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:keep-alive-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
 
       // Case 2: Explicit Stop before steer rejects -> turn reports canceled, not failed.
       await connection.send({
@@ -5727,14 +5747,15 @@ describe("deferTurnOnRunningTools", () => {
       }, 20);
 
       // Turn must still settle in ~60ms despite the daemon updates every 20ms.
-      await vi.advanceTimersByTimeAsync(60);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:chatty-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(62);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:chatty-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       if (daemonTicker) clearInterval(daemonTicker);
       await connection.close();
@@ -5816,14 +5837,15 @@ describe("deferTurnOnRunningTools", () => {
           rawInput: { CommandLine: "npm run dev", IsDaemon: true },
         },
       });
-      await vi.advanceTimersByTimeAsync(60);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:late-daemon-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(62);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:late-daemon-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -6152,18 +6174,19 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: textChunk("Review complete and applied."),
       });
-      await vi.advanceTimersByTimeAsync(399);
       instances[1].notify("session/update", {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 450, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:interim-two-tools-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:interim-two-tools-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -6279,18 +6302,19 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: textChunk("Long review finished."),
       });
-      await vi.advanceTimersByTimeAsync(399);
       instances[1].notify("session/update", {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 400, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:interim-status-check-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:interim-status-check-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -6378,7 +6402,6 @@ describe("deferTurnOnRunningTools", () => {
       ).toBe(false);
 
       // Reclassifying the still-running tool as a daemon releases the settled reply on settleDelayMs.
-      await vi.advanceTimersByTimeAsync(399);
       instances[1].notify("session/update", {
         sessionId: "connector-session",
         update: {
@@ -6388,13 +6411,15 @@ describe("deferTurnOnRunningTools", () => {
           rawInput: { CommandLine: "npm run dev", IsDaemon: true },
         },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:daemon-reclassify-after-usage-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:daemon-reclassify-after-usage-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -6998,15 +7023,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 350, size: 1000 },
       });
-      await vi.advanceTimersByTimeAsync(40);
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:two-tool-steer-turn" &&
-          event.state === "completed",
-        400,
-      );
+      await vi.advanceTimersByTimeAsync(42);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:two-tool-steer-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -9136,8 +9161,10 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
         `    if (cfg.cancelMode === "responsive" && pendingPromptId !== null) {`,
         `      const id = pendingPromptId;`,
         `      pendingPromptId = null;`,
+        `      let fired = false;`,
         `      const reply = () => {`,
-        `        if (!existsSync(cfg.responsiveRelease)) return;`,
+        `        if (fired || !existsSync(cfg.responsiveRelease)) return;`,
+        `        fired = true;`,
         `        watcher.close();`,
         `        write({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });`,
         `      };`,
@@ -10511,9 +10538,12 @@ lines.on("line", (line) => {
       capabilities: ["prompt.message", "session.persistence"],
     });
     const events: ProviderEvent[] = [];
-    let sessionChild!: ChildProcess;
+    let sessionChild: ChildProcess | undefined;
     const capture = (message: unknown) => {
-      sessionChild = (message as { process: ChildProcess }).process;
+      const child = (message as { process: ChildProcess }).process;
+      child.once("spawn", () => {
+        if (child.spawnargs.includes(executable)) sessionChild = child;
+      });
     };
     diagnosticsChannel.subscribe("child_process", capture);
     connection.onEvent((event) => events.push(event));
@@ -10527,6 +10557,7 @@ lines.on("line", (line) => {
         config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
         history: "replay",
       });
+      // Overflow is reported by the stream reader, before process reaping.
       await expect.poll(() => sessionChild?.stdout?.destroyed).toBe(true);
       await vi.advanceTimersByTimeAsync(201);
       const failed = await waitForEvent(

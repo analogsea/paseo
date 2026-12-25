@@ -10643,7 +10643,10 @@ test("uploadFile started while connecting waits for the connection and uploads",
     requestId: "req-upload-connecting",
     chunkSize: 5,
   });
-  void upload.catch(() => undefined);
+  const settled = vi.fn();
+  void upload.then(settled, settled);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(settled).not.toHaveBeenCalled();
   expect(mock.sent).toEqual([]);
   mock.triggerOpen();
   await connection;

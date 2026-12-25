@@ -2089,27 +2089,26 @@ test("background work subscriptions keep an update that overtakes their list", a
     }),
   );
   const listRequest = parseSentSessionMessage(ws.sent.at(-1));
-  ws.message(
-    sessionMessage({
-      type: "agent.background_work.update",
-      payload: { subscriptionId: "background-work-sdk", agentId: "agent-a", items: [] },
-    }),
-  );
-  ws.message(
-    sessionMessage({
-      type: "agent.background_work.list.response",
-      payload: {
-        requestId: listRequest.requestId,
-        agentId: "agent-a",
-        items: [SHELL_ITEM],
-        error: null,
-      },
-    }),
-  );
-
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    await vi.advanceTimersByTimeAsync(0);
+    ws.message(
+      sessionMessage({
+        type: "agent.background_work.update",
+        payload: { subscriptionId: "background-work-sdk", agentId: "agent-a", items: [] },
+      }),
+    );
+    ws.message(
+      sessionMessage({
+        type: "agent.background_work.list.response",
+        payload: {
+          requestId: listRequest.requestId,
+          agentId: "agent-a",
+          items: [SHELL_ITEM],
+          error: null,
+        },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1);
     expect(received).toEqual([[]]);
   } finally {
     vi.useRealTimers();
@@ -2399,21 +2398,21 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
     }),
   );
   const reconnectReq = parseSentSessionMessage(next.sent.at(-1));
-  next.message(
-    sessionMessage({
-      type: "agent.queue.sync.response",
-      payload: {
-        requestId: reconnectReq.requestId,
-        subscriptionId: "queue-sdk-2",
-        sync: { mode: "changes", epoch: "epoch-1", headSeq: 3 },
-        delta: { upserts: [], removals: [] },
-        error: null,
-      },
-    }),
-  );
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    await vi.advanceTimersByTimeAsync(0);
+    next.message(
+      sessionMessage({
+        type: "agent.queue.sync.response",
+        payload: {
+          requestId: reconnectReq.requestId,
+          subscriptionId: "queue-sdk-2",
+          sync: { mode: "changes", epoch: "epoch-1", headSeq: 3 },
+          delta: { upserts: [], removals: [] },
+          error: null,
+        },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1);
   } finally {
     vi.useRealTimers();
   }
@@ -2440,21 +2439,21 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
   );
 
   unsubscribe();
-  next.message(
-    sessionMessage({
-      type: "agent.queue.update",
-      payload: {
-        subscriptionId: "queue-sdk-2",
-        epoch: "epoch-1",
-        prevSeq: 4,
-        seq: 5,
-        event: { upserts: [{ seq: 5, value: QUEUED_ITEM }], removals: [], meta: { held: true } },
-      },
-    }),
-  );
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    await vi.advanceTimersByTimeAsync(0);
+    next.message(
+      sessionMessage({
+        type: "agent.queue.update",
+        payload: {
+          subscriptionId: "queue-sdk-2",
+          epoch: "epoch-1",
+          prevSeq: 4,
+          seq: 5,
+          event: { upserts: [{ seq: 5, value: QUEUED_ITEM }], removals: [], meta: { held: true } },
+        },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1);
     expect(received).toHaveLength(3);
   } finally {
     vi.useRealTimers();
