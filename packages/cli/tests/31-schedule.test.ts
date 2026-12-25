@@ -396,15 +396,24 @@ try {
         ids(await cli(["heartbeat", "ls", "--all"], "")),
         [own.id, foreign.id].sort(),
       );
-      const untargeted = await ctx.paseo(["heartbeat", "ls", "--json"], {
-        env: { PASEO_AGENT_ID: "" },
-      });
-      assert.notEqual(untargeted.exitCode, 0);
-      assert.match(untargeted.stderr, /Pass --agent/);
+      const gone = await workspace.agents.create({ config: { provider: "claude/haiku" } });
+      await cli(["agent", "archive", gone.id]);
+      const create = ["heartbeat", "create", "Rejected", "--cron", "0 0 1 1 *"];
+      for (const [args, message, agentId] of [
+        [["heartbeat", "ls"], /Pass --agent/, ""],
+        [create, /Pass --agent/, ""],
+        [[...create, "--agent", " "], /--agent needs an agent ID/, caller.id],
+        [[...create, "--agent", gone.id], /is archived/, caller.id],
+        [["heartbeat", "ls", "--all", "--agent", other.id], /not both/, caller.id],
+      ] as const) {
+        const result = await ctx.paseo([...args, "--json"], { env: { PASEO_AGENT_ID: agentId } });
+        assert.notEqual(result.exitCode, 0, args.join(" "));
+        assert.match(result.stderr, message);
+      }
       assert.equal((await cli(["heartbeat", "pause", own.id])).status, "paused");
       assert.equal((await cli(["heartbeat", "resume", own.id])).status, "active");
-      assert.equal((await cli(["heartbeat", "pause", foreign.id])).status, "paused");
-      assert.equal((await cli(["heartbeat", "resume", foreign.id])).status, "active");
+      assert.equal((await cli(["heartbeat", "pause", foreign.id], "")).status, "paused");
+      assert.equal((await cli(["heartbeat", "resume", foreign.id], "")).status, "active");
       const updated = await cli(["heartbeat", "update", foreign.id, "--cron", "0 0 2 1 *"]);
       assert.match(updated.cadence, /0 0 2 1 \*/);
       // A new-agent schedule is not a heartbeat, whoever asks.
@@ -416,7 +425,7 @@ try {
         assert.match(result.stderr, /Heartbeat not found/);
       }
       await cli(["heartbeat", "delete", own.id]);
-      await cli(["heartbeat", "delete", foreign.id]);
+      await cli(["heartbeat", "delete", foreign.id], "");
       await cli(["schedule", "delete", id]);
     } finally {
       await sdk.close();

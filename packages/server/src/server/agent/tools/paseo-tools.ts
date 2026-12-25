@@ -3378,7 +3378,7 @@ function createToolCatalog(
     {
       title: "Create heartbeat",
       description:
-        "Create a recurring heartbeat that prompts an existing agent on a cron cadence. It prompts you unless you pass agentId.",
+        "Create a recurring heartbeat that prompts an existing agent on a cron cadence. It prompts you unless you pass agentId. A name the target already uses replaces that heartbeat.",
       inputSchema: z
         .object({
           prompt: z.string().trim().min(1, "prompt is required"),
@@ -3411,6 +3411,9 @@ function createToolCatalog(
       }
       resolveCallerAgent();
       const target = agentId ? await requireQueueRecipient(agentId) : { id: callerAgentId };
+      if ("archivedAt" in target && target.archivedAt) {
+        throw new PaseoToolInputError(`Agent ${target.id} is archived`);
+      }
 
       const expiresAt = scheduleExpiryFromDuration({ expiresIn });
       const schedule = await scheduleService.createOrReplace({

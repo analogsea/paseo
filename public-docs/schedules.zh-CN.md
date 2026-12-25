@@ -13,7 +13,7 @@ Paseo 还有 **heartbeat**。heartbeat 会定期向一个已有的 Agent 发送�
 两者使用同一个 cron 引擎，但在产品中是分开的：
 
 - **定时任务**每次运行都会创建一个新的 Agent。你可以查看、暂停、恢复、运行一次、更新或删除它们。
-- **heartbeat** 针对一个已有的 Agent，刻意保持轻量：使用 CLI 创建或删除，或只更新它们的 cron 周期和时区。
+- **heartbeat** 针对一个已有的 Agent。使用 CLI 可以管理任何 Agent 的 heartbeat。更新只会改变它们的 cron 周期和时区。
 
 cron 是标准的节奏表示。CLI 接受 `5m` 或 `1h` 这样的简单预设，但会把它们编译成 cron，而不是另存一种间隔类型。
 

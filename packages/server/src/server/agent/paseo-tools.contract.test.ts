@@ -7216,12 +7216,13 @@ describe("create_heartbeat native tool", () => {
   });
 
   it.each([
-    { agentId: "other-agent", target: { type: "agent", agentId: "other-agent" } },
-    { agentId: "missing-agent", target: null },
-  ])("targets $agentId when given one", async ({ agentId, target }) => {
+    { agentId: "other-agent", error: null },
+    { agentId: "missing-agent", error: "Agent missing-agent not found" },
+    { agentId: "archived-agent", error: "Agent archived-agent is archived" },
+  ])("resolves the requested target $agentId", async ({ agentId, error }) => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockImplementation((id: string) =>
-      id === "missing-agent"
+      id === "missing-agent" || id === "archived-agent"
         ? null
         : createManagedAgent({
             id,
@@ -7232,6 +7233,9 @@ describe("create_heartbeat native tool", () => {
             availableModes: [],
             config: { title: id },
           }),
+    );
+    spies.agentStorage.get.mockImplementation(async (id: string) =>
+      id === "archived-agent" ? { id, archivedAt: "2026-01-01T00:00:00.000Z" } : null,
     );
     const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
       createStoredSchedule(input),
@@ -7250,12 +7254,14 @@ describe("create_heartbeat native tool", () => {
       agentId,
     });
 
-    if (target) {
-      await created;
-      expect(createOrReplace).toHaveBeenCalledWith(expect.objectContaining({ target }));
-    } else {
-      await expect(created).rejects.toThrow("Agent missing-agent not found");
+    if (error) {
+      await expect(created).rejects.toThrow(error);
       expect(createOrReplace).not.toHaveBeenCalled();
+    } else {
+      await created;
+      expect(createOrReplace).toHaveBeenCalledWith(
+        expect.objectContaining({ target: { type: "agent", agentId } }),
+      );
     }
   });
 

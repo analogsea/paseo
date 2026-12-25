@@ -35,23 +35,23 @@ const heartbeatDeleteSchema: OutputSchema<HeartbeatDeleteRow> = {
   ],
 };
 
-function callerAgentId(): string | undefined {
-  return process.env.PASEO_AGENT_ID?.trim() || undefined;
-}
-
-async function resolveTargetAgentId(
+async function resolveTargetAgent(
   client: Awaited<ReturnType<typeof connectScheduleClient>>["client"],
   requested: string | undefined,
-): Promise<string> {
-  const agentId = requested?.trim() || callerAgentId();
+): Promise<{ id: string; archivedAt?: string | null }> {
+  const agentId = (requested ?? process.env.PASEO_AGENT_ID)?.trim();
   if (!agentId) {
-    throw new Error("Pass --agent <id>, or run this command inside a Paseo agent");
+    throw new Error(
+      requested === undefined
+        ? "Pass --agent <id>, or run this command inside a Paseo agent"
+        : "--agent needs an agent ID",
+    );
   }
   const found = await client.fetchAgent({ agentId });
   if (!found) {
     throw new Error(`Agent ${agentId} is not available on the selected daemon`);
   }
-  return found.agent.id;
+  return found.agent;
 }
 
 async function requireHeartbeat(
@@ -79,7 +79,8 @@ async function runCreateHeartbeat(
   if (options.expiresIn) parseDuration(options.expiresIn);
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const agentId = await resolveTargetAgentId(client, options.agent);
+    const agent = await resolveTargetAgent(client, options.agent);
+    if (agent.archivedAt) throw new Error(`Agent ${agent.id} is archived`);
     const maxRuns = options.maxRuns ? Number.parseInt(options.maxRuns, 10) : undefined;
     if (maxRuns !== undefined && (!Number.isSafeInteger(maxRuns) || maxRuns <= 0)) {
       throw new Error("--max-runs must be a positive integer");
@@ -91,7 +92,7 @@ async function runCreateHeartbeat(
         expression: cron,
         ...(options.timezone?.trim() ? { timezone: options.timezone.trim() } : {}),
       },
-      target: { type: "agent", agentId },
+      target: { type: "agent", agentId: agent.id },
       ...(options.replace ? { replaceExisting: true } : {}),
       ...(options.name?.trim() ? { name: options.name.trim() } : {}),
       ...(maxRuns ? { maxRuns } : {}),
@@ -169,12 +170,13 @@ async function runListHeartbeats(
 ): Promise<ListResult<ScheduleRow>> {
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    if (options.all && options.agent) throw new Error("Use --all or --agent, not both");
-    const agentId = options.all ? null : await resolveTargetAgentId(client, options.agent);
+    if (options.all && options.agent !== undefined)
+      throw new Error("Use --all or --agent, not both");
+    const agent = options.all ? null : await resolveTargetAgent(client, options.agent);
     const payload = await client.scheduleList();
     if (payload.error) throw new Error(payload.error);
     const schedules = payload.schedules.filter(
-      ({ target }) => target.type === "agent" && (agentId === null || target.agentId === agentId),
+      ({ target }) => target.type === "agent" && (agent === null || target.agentId === agent.id),
     );
     return { type: "list", data: schedules.map(toScheduleRow), schema: scheduleSchema };
   } catch (error) {
@@ -214,7 +216,7 @@ async function runHeartbeatOnce(
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
     await requireHeartbeat(client, id);
-    const payload = await client.scheduleRunOnce({ id, callerAgentId: callerAgentId() });
+    const payload = await client.scheduleRunOnce({ id });
     if (payload.error || !payload.schedule) {
       throw new Error(payload.error ?? `Failed to run heartbeat: ${id}`);
     }

@@ -18,4 +18,4 @@ Example prompts:
 
 The agent picks the cron cadence, agent settings, and prompt from what you asked, creates the schedule, and reports back. You can manage a new-agent schedule the same way — "pause the triage schedule", "make the build check run every 2 minutes instead", "run it once now", or "delete it" — or from the [Schedules view](/docs/schedules) and the [CLI](/docs/schedules-cli).
 
-An agent scheduling itself to wake up later is a **heartbeat**. An agent can create or delete its heartbeat, or update its cadence and time zone. Changing the prompt requires explicit named replacement with `heartbeat create --replace`, or deletion and recreation. See [heartbeat commands](/docs/schedules-cli#heartbeats).
+An agent scheduling itself to wake up later is a **heartbeat**. An agent can manage its own heartbeats and those of other agents. Updates change only the cadence and time zone. Changing the prompt requires explicit named replacement with `heartbeat create --replace`, or deletion and recreation. See [heartbeat commands](/docs/schedules-cli#heartbeats).

@@ -95,6 +95,9 @@ paseo heartbeat create \
 ```bash
 paseo heartbeat ls --all
 paseo heartbeat update <id> --cron "*/10 * * * *"
+paseo heartbeat pause <id>
+paseo heartbeat resume <id>
+paseo heartbeat run-once <id>
 paseo heartbeat delete <id>
 ```
 
