@@ -142,6 +142,10 @@ class Delivery implements FinishMessages {
     this.enqueuedListeners.add(listener);
     return () => this.enqueuedListeners.delete(listener);
   }
+  holds = new Map<string, { error: unknown }>();
+  dispatchHoldOf(_recipientId: string, messageId: string) {
+    return this.holds.get(messageId);
+  }
   heldListeners = new Set<Parameters<FinishMessages["onDispatchHeld"]>[0]>();
   onDispatchHeld(listener: Parameters<FinishMessages["onDispatchHeld"]>[0]) {
     this.heldListeners.add(listener);
@@ -166,6 +170,7 @@ async function scenario(
   followLimitMs?: number,
   surface: FinishNotificationSurface = { native: true },
   pendingDispatch?: Promise<unknown>,
+  heldBeforeStart: string[] = [],
 ) {
   const home = directory ?? (await mkdtemp(join(tmpdir(), "finish-recovery-")));
   if (!directory) homes.push(home);
@@ -183,6 +188,8 @@ async function scenario(
   const observation = new Observation();
   const delivery = new Delivery();
   delivery.pendingDispatch = pendingDispatch;
+  for (const id of heldBeforeStart)
+    delivery.holds.set(id, { error: new Error("Failed before startup") });
   let active = true;
   const service = createFinishSubscriptions({
     store,
@@ -2366,6 +2373,34 @@ test("a failed dispatch tells each caller once per prompt, also after a restart"
   await until(() => restarted.delivery.prompts.length === 1);
   expect(restarted.delivery.prompts[0]).toContain("Mode change failed");
   expect(await restarted.store.list()).toHaveLength(4);
+});
+
+test("a notice survives a hold from before startup and the withdrawal of its first prompt", async () => {
+  const first = await scenario();
+  await first.service.register({ ...intent, messageId: "early" }, true);
+  await first.service.close();
+  const restarted = await scenario(first.home, 0, 1, undefined, undefined, new Promise(() => {}), [
+    "early",
+  ]);
+  await until(() => restarted.delivery.prompts.length === 1);
+  expect(restarted.delivery.prompts[0]).toContain("Failed before startup");
+
+  const state = await scenario();
+  await state.service.register({ ...intent, messageId: "one" }, true);
+  await state.service.register({ ...intent, messageId: "two" }, true);
+  const enqueue = state.delivery.enqueue.bind(state.delivery);
+  const refused = deferred<void>();
+  let full = true;
+  state.delivery.enqueue = async (message) => {
+    if (!full) return enqueue(message);
+    refused.resolve();
+    throw new Error("Queue is full");
+  };
+  state.delivery.hold(new Error("Mode change failed"), "one", "two");
+  await refused.promise;
+  await state.service.withdraw("one");
+  full = false;
+  await until(() => state.delivery.prompts.length === 1);
 });
 
 test("agents whose messages to each other keep failing do not notify in a loop", async () => {

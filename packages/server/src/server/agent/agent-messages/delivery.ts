@@ -79,6 +79,8 @@ interface Admitted extends QueuedContent {
   held: boolean;
   /** True when explicitly released by Send now (`promote`) and allowed to replace a non-steering turn. */
   promoted: boolean;
+  /** The failed dispatch that holds this message, for a subscription restored after it. */
+  holdError?: { error: unknown };
   /** No automatic release, even when another message reopens the inbox. */
   uncertainSteer?: boolean;
   outOfBandDeclined: boolean;
@@ -288,6 +290,8 @@ export interface AgentMessageDelivery {
   onWithdrawn(
     listener: (message: { recipientId: string; id: string }) => void | Promise<void>,
   ): () => void;
+  /** The failed dispatch that currently holds a message. */
+  dispatchHoldOf(recipientId: string, messageId: string): { error: unknown } | undefined;
   /** A failed dispatch held the queue. These messages were not delivered and stay queued. */
   onDispatchHeld(
     listener: (held: {
@@ -881,14 +885,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /** Holds everything queued here, not only the batch that failed. */
-  function holdAfterFailure(recipientId: string, error: unknown): void {
+  function holdAfterFailure(recipientId: string, error: unknown, stopped: () => boolean): void {
     const inbox = inboxes.get(recipientId);
-    if (!inbox) return;
+    if (!inbox || closed || stopped()) return;
     hold(recipientId, inbox);
     // A steer awaiting its receipt may still be accepted, so it is not reported as held.
-    const messageIds = idsOf(
-      inbox.messages.filter((message) => isQueued(message) && !message.uncertainSteer),
+    const undelivered = inbox.messages.filter(
+      (message) => isQueued(message) && !message.uncertainSteer,
     );
+    for (const message of undelivered) message.holdError = { error };
+    const messageIds = idsOf(undelivered);
     for (const listener of dispatchHeldListeners)
       try {
         listener({ recipientId, messageIds, error });
@@ -973,7 +979,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     // Transient timeouts, non-fatal RPC failures, and rejected turn starts stay queued
     // and hold until the next user prompt instead of dropping batches.
     await handBack(recipientId, messages);
-    holdAfterFailure(recipientId, error);
+    holdAfterFailure(recipientId, error, stopped);
     report(error, recipientId, request.messageIds);
     return "done";
   }
@@ -1872,6 +1878,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     onEnqueued(listener) {
       enqueuedListeners.add(listener);
       return () => enqueuedListeners.delete(listener);
+    },
+    dispatchHoldOf(recipientId, messageId) {
+      const message = findAdmitted(recipientId, messageId);
+      return message && isQueued(message) && message.held ? message.holdError : undefined;
     },
     onDispatchHeld(listener) {
       dispatchHeldListeners.add(listener);

@@ -66,7 +66,13 @@ export interface FinishObservationSession {
 /** What finish subscriptions need from message delivery. */
 export type FinishMessages = Pick<
   AgentMessageDelivery,
-  "dispatchOf" | "enqueue" | "hasPending" | "onDispatchHeld" | "onEnqueued" | "waitForDispatch"
+  | "dispatchHoldOf"
+  | "dispatchOf"
+  | "enqueue"
+  | "hasPending"
+  | "onDispatchHeld"
+  | "onEnqueued"
+  | "waitForDispatch"
 >;
 export type FinishObservationReportTracker = Pick<ReportTracker, "onActivity" | "isReported">;
 export interface FinishObservation {
@@ -267,21 +273,25 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           held.has(record.messageId),
         ),
       );
-      const [first] = affected;
-      if (!first) continue;
-      for (const watch of affected) watch.heldReported = true;
-      const task = sendHeldNotice(first, error);
-      tasks.add(task);
-      void task.then(() => tasks.delete(task));
+      if (affected.length) trackHeldNotice(affected, error);
     }
   }
-  /** Retries until the caller's queue takes the notice or the prompt no longer waits. */
-  async function sendHeldNotice(watch: Watch, error: unknown): Promise<void> {
-    const { signal } = watch.controller;
-    const record = watch.records[0]!;
-    for (let attempt = 0; watch.pending && !signal.aborted; attempt++) {
+  function trackHeldNotice(held: Watch[], error: unknown): void {
+    for (const watch of held) watch.heldReported = true;
+    const task = sendHeldNotice(held, error);
+    tasks.add(task);
+    void task.then(() => tasks.delete(task));
+  }
+  /** Retries until the caller's queue takes the notice or none of its prompts still waits. */
+  async function sendHeldNotice(held: Watch[], error: unknown): Promise<void> {
+    const waits = (watch: Watch) => watch.pending && !watch.controller.signal.aborted;
+    for (let attempt = 0; ; attempt++) {
+      const watch = held.find(waits);
+      if (!watch) return;
+      const record = watch.records[0]!;
       try {
         if (await suppressed(record)) return;
+        if (!waits(watch)) continue;
         await deps.messages().enqueue({
           recipientId: record.callerAgentId,
           messageId: `${record.id}:held`,
@@ -303,7 +313,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       } catch (failure) {
         if (attempt === 0)
           deps.logger.warn({ err: failure, subscription: record.id }, "Retrying held notice");
-        await delay(signal, attempt);
+        await delay(watch.controller.signal, attempt);
       }
     }
   }
@@ -342,6 +352,12 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (accepted.length) attach(accepted, false);
     for (const { record, dispatched } of queued) {
       const registration = attachPending(record);
+      // Its queue is restored first, so its dispatch may have failed before this watch existed.
+      const hold = record.messageId
+        ? deps.messages().dispatchHoldOf(record.childAgentId, record.messageId)
+        : undefined;
+      if (hold)
+        reportHeld({ recipientId: record.childAgentId, messageIds: [record.messageId!], ...hold });
       void dispatched
         .then(registration.accept, registration.reject)
         .catch((error) =>
