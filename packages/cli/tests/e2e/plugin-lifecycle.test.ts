@@ -111,9 +111,17 @@ const gateWaitBuild = [
   'const fs = require("node:fs");',
   'const path = require("node:path");',
   "const gate = process.argv[2];",
-  "const watcher = fs.watch(path.dirname(gate), () => { if (fs.existsSync(gate)) watcher.close(); });",
+  "let closed = false;",
+  "function closeWatcher() {",
+  "  if (closed) return;",
+  "  closed = true;",
+  "  watcher.close();",
+  "}",
+  "function checkGate() { if (fs.existsSync(gate)) closeWatcher(); }",
+  "const watcher = fs.watch(path.dirname(gate), checkGate);",
+  'watcher.on("error", (error) => { closeWatcher(); console.error(error); process.exitCode = 1; });',
   'fs.writeFileSync(process.argv[1], "started");',
-  "if (fs.existsSync(gate)) watcher.close();",
+  "checkGate();",
 ].join("\n");
 
 /** Plugin whose every activation appends one line, so a test can count real reactivations. */

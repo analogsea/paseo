@@ -178,13 +178,12 @@ import('node:fs').then(({appendFileSync, existsSync, watch}) => {
   );
 
   // A restart includes worker startup and client reconnection, as initial readiness does.
-  const deadline = Date.now() + daemonReadyTimeoutMs;
   let statusAfterRestart = statusBeforeRestart;
   await waitFor(
     async () => {
       try {
         const observed = await client!.getDaemonStatus({
-          timeout: Math.max(1, deadline - Date.now()),
+          timeout: daemonReadyTimeoutMs,
         });
         if (observed.pid === workerPidBeforeRestart || !isProcessRunning(observed.pid))
           return false;

@@ -11,6 +11,7 @@ import { WebSocket } from "ws";
 import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
+import { terminateProcessTree } from "./helpers/test-daemon.ts";
 
 const paseoHome = await mkdtemp(join(tmpdir(), "paseo-sigint-supervisor-"));
 const cwd = join(paseoHome, "workspace");
@@ -136,8 +137,11 @@ async function startSupervisor() {
       );
     }
   } catch (error) {
-    await client?.close();
-    child.kill("SIGTERM");
+    try {
+      await client?.close();
+    } finally {
+      await terminateProcessTree(child, 5_000);
+    }
     throw error;
   }
   return { child, client, output: () => output };
@@ -289,9 +293,13 @@ try {
   console.error(daemon?.output());
   throw error;
 } finally {
-  await daemon?.client.close();
-  if (await readDaemonInstance(paseoHome)) {
-    await runLocalPaseo(["daemon", "stop", "--home", paseoHome, "--force"], env);
+  try {
+    await daemon?.client.close();
+    if (await readDaemonInstance(paseoHome)) {
+      await runLocalPaseo(["daemon", "stop", "--home", paseoHome, "--force"], env);
+    }
+  } finally {
+    if (daemon) await terminateProcessTree(daemon.child, 5_000);
+    await rm(paseoHome, { recursive: true, force: true });
   }
-  await rm(paseoHome, { recursive: true, force: true });
 }

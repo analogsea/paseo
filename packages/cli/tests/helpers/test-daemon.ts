@@ -18,7 +18,9 @@ import { existsSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { fileURLToPath } from "url";
-import { ChildProcess, spawn } from "child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { promisify } from "node:util";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 
 export interface TestDaemonContext {
@@ -46,6 +48,7 @@ const TEST_DAEMON_ENV_DEFAULTS: Record<string, string> = {
 };
 const TEST_DAEMON_HOST = "127.0.0.1";
 const TSX_ENTRY = fileURLToPath(import.meta.resolve("tsx/cli"));
+const execFileAsync = promisify(execFile);
 
 const DEFAULT_OUTPUT_CAPTURE_LIMIT = 256 * 1024;
 const TEST_OUTPUT_CAPTURE_LIMIT = Number.parseInt(
@@ -88,7 +91,7 @@ function readNodeErrnoCode(error: unknown): string | undefined {
     : undefined;
 }
 
-function signalProcessTree(pid: number, signal: NodeJS.Signals): boolean {
+function signalProcessTree(pid: number, signal: NodeJS.Signals | 0): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false;
   }
@@ -117,30 +120,43 @@ function signalProcessTree(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
-async function terminateProcessTree(processRef: ChildProcess, timeoutMs: number): Promise<void> {
-  const pid = processRef.pid;
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return;
+async function processTreeIsRunning(pid: number, processRef: ChildProcess): Promise<boolean> {
+  if (process.platform === "win32") {
+    return processRef.exitCode === null && processRef.signalCode === null;
   }
-  if (processRef.exitCode !== null || processRef.signalCode !== null) {
-    return;
-  }
-
-  signalProcessTree(pid, "SIGTERM");
-
-  await new Promise<void>((resolve) => {
-    const done = () => resolve();
-    const onExit = () => {
-      clearTimeout(timeoutId);
-      done();
-    };
-    const timeoutId = setTimeout(() => {
-      signalProcessTree(pid, "SIGKILL");
-      processRef.removeListener("exit", onExit);
-      done();
-    }, timeoutMs);
-    processRef.once("exit", onExit);
+  if (!signalProcessTree(pid, 0)) return false;
+  // A reparented zombie has already stopped and may remain in the group until reaped.
+  const { stdout } = await execFileAsync("ps", ["-axo", "pgid=,stat="], { timeout: 5_000 });
+  return stdout.split("\n").some((line) => {
+    const [group, state] = line.trim().split(/\s+/);
+    return Number(group) === pid && !state.startsWith("Z");
   });
+}
+
+export async function terminateProcessTree(
+  processRef: ChildProcess,
+  timeoutMs: number,
+): Promise<void> {
+  const pid = processRef.pid;
+  if (pid === undefined) return;
+  const leaderRunning = processRef.exitCode === null && processRef.signalCode === null;
+  const exited = leaderRunning
+    ? once(processRef, "exit", { signal: AbortSignal.timeout(timeoutMs) })
+    : null;
+  if (leaderRunning || process.platform !== "win32") signalProcessTree(pid, "SIGTERM");
+  try {
+    await exited;
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "AbortError") throw error;
+  }
+  if (await processTreeIsRunning(pid, processRef)) {
+    signalProcessTree(pid, "SIGKILL");
+    await waitForState(
+      async () => ((await processTreeIsRunning(pid, processRef)) ? undefined : true),
+      timeoutMs,
+      "Process tree " + pid + " survived SIGKILL",
+    );
+  }
 }
 
 /**
@@ -397,25 +413,38 @@ export async function runPaseoCli(
       options?.onStderr?.(formatOutputCapture(stderr));
     });
 
+    let failure: Error | undefined;
+    let timedOut = false;
     const timeoutId = setTimeout(() => {
-      if (proc.pid) {
-        signalProcessTree(proc.pid, "SIGKILL");
-      }
-      reject(new Error(`CLI command timed out after ${timeout}ms: paseo ${args.join(" ")}`));
+      timedOut = true;
+      failure = new Error(`CLI command timed out after ${timeout}ms: paseo ${args.join(" ")}`);
+      if (proc.pid) signalProcessTree(proc.pid, "SIGKILL");
     }, timeout);
 
-    proc.on("exit", (code) => {
+    proc.once("error", (error) => {
+      failure ??= error;
+    });
+
+    // A caller may remove the CLI's fixture files as soon as this promise settles.
+    proc.once("close", (code) => {
       clearTimeout(timeoutId);
+      if (timedOut) {
+        void terminateProcessTree(proc, 5_000).then(
+          () => reject(failure),
+          (cleanupError) =>
+            reject(new AggregateError([failure, cleanupError], "Timed out cleaning up the CLI")),
+        );
+        return;
+      }
+      if (failure) {
+        reject(failure);
+        return;
+      }
       resolve({
         exitCode: code ?? 1,
         stdout: formatOutputCapture(stdout),
         stderr: formatOutputCapture(stderr),
       });
-    });
-
-    proc.on("error", (err) => {
-      clearTimeout(timeoutId);
-      reject(err);
     });
   });
 }

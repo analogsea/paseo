@@ -13,7 +13,7 @@ import { generateLocalPairingOffer } from "@getpaseo/server/pairing";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { WebSocket } from "ws";
 import { getAvailablePort } from "../helpers/network.ts";
-import { createE2ETestContext } from "../helpers/test-daemon.ts";
+import { createE2ETestContext, terminateProcessTree } from "../helpers/test-daemon.ts";
 
 const nodeMajor = Number((process.versions.node ?? "0").split(".")[0] ?? "0");
 const shouldRunRelayE2e = process.env.FORCE_RELAY_E2E === "1" || nodeMajor < 25;
@@ -23,8 +23,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const relayDir = path.resolve(__dirname, "../../../relay");
 const STARTUP_HOOK_TIMEOUT_MS = 120_000;
 const SHUTDOWN_TIMEOUT_MS = 15_000;
-
-function ignoreError() {}
 
 function emitRelayLines(chunk: Buffer, prefix: "stdout" | "stderr"): void {
   const lines = chunk.toString().split("\n");
@@ -67,7 +65,7 @@ function spawnRelayDevServer(port: number): ChildProcess {
       cwd: relayDir,
       env: { ...process.env },
       stdio: ["ignore", "pipe", "pipe"],
-      detached: false,
+      detached: process.platform !== "win32",
     },
   );
 }
@@ -104,27 +102,25 @@ async function waitForServer(
   );
 }
 
-async function stopRelayProcess(relayProcess: ChildProcess): Promise<void> {
-  if (relayProcess.exitCode !== null || relayProcess.signalCode !== null) return;
-  const exited = once(relayProcess, "exit");
-  const forceKill = setTimeout(() => relayProcess.kill("SIGKILL"), SHUTDOWN_TIMEOUT_MS);
-  try {
-    relayProcess.kill("SIGTERM");
-    await exited;
-  } finally {
-    clearTimeout(forceKill);
-  }
-}
-
 async function withSlowRelay<T>(
   relayPort: number,
   run: (endpoint: string, countPendingConnections: () => number, release: () => void) => Promise<T>,
 ): Promise<T> {
   const clients = new Set<net.Socket>();
+  let released = false;
+  function forward(client: net.Socket) {
+    if (client.destroyed) return;
+    const relay = net.connect(relayPort, "127.0.0.1");
+    relay.on("error", () => client.destroy());
+    relay.on("close", () => client.destroy());
+    client.on("close", () => relay.destroy());
+    client.pipe(relay).pipe(client);
+  }
   const proxy = net.createServer((client) => {
     clients.add(client);
     client.on("error", () => client.destroy());
     client.on("close", () => clients.delete(client));
+    if (released) forward(client);
   });
   try {
     proxy.listen(0, "127.0.0.1");
@@ -135,13 +131,9 @@ async function withSlowRelay<T>(
       "127.0.0.1:" + address.port,
       () => clients.size,
       () => {
-        for (const client of clients) {
-          const relay = net.connect(relayPort, "127.0.0.1");
-          relay.on("error", () => client.destroy());
-          relay.on("close", () => client.destroy());
-          client.on("close", () => relay.destroy());
-          client.pipe(relay).pipe(client);
-        }
+        if (released) return;
+        released = true;
+        for (const client of clients) forward(client);
       },
     );
   } finally {
@@ -212,7 +204,7 @@ async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000
     try {
       await waitForServer(relayPort, relayProcess, 60_000);
     } catch (error) {
-      await stopRelayProcess(relayProcess);
+      await terminateProcessTree(relayProcess, 5_000);
       relayProcess = null;
       throw error;
     }
@@ -246,7 +238,7 @@ async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000
     } finally {
       ctx = null;
       if (relayProcess) {
-        await stopRelayProcess(relayProcess);
+        await terminateProcessTree(relayProcess, 5_000);
         relayProcess = null;
       }
     }
@@ -289,7 +281,7 @@ async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000
       let agentsClock: Awaited<ReturnType<typeof createCliClock>> | undefined;
       try {
         agentsClock = await createCliClock(context.workDir);
-        const commands = Promise.all([
+        const commands = [
           context.paseo(["--host", offer.url, "daemon", "status", "--json"], {
             timeout: 35_000,
             env: statusClock.env,
@@ -298,17 +290,29 @@ async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000
             timeout: 35_000,
             env: agentsClock.env,
           }),
-        ]);
-        void commands.catch(ignoreError);
-        await expect.poll(countPendingConnections, { timeout: 10_000 }).toBe(2);
-        // Both clients are trying to connect. Cross the former deadline before forwarding either handshake.
-        await Promise.all([statusClock.advance(17_000), agentsClock.advance(17_000)]);
-        release();
-        const [status, agents] = await commands;
-        expect(status.exitCode, status.stdout || status.stderr).toBe(0);
-        expect(JSON.parse(status.stdout).connectedDaemon).toBe("reachable");
-        expect(agents.exitCode, agents.stdout || agents.stderr).toBe(0);
-        expect(JSON.parse(agents.stdout)).toEqual(JSON.parse(direct.stdout));
+        ] as const;
+        const settledCommands = Promise.allSettled(commands);
+        try {
+          await expect.poll(countPendingConnections, { timeout: 10_000 }).toBe(2);
+          // Both clients are trying to connect. Cross the former deadline before forwarding either handshake.
+          const advances = await Promise.allSettled([
+            statusClock.advance(17_000),
+            agentsClock.advance(17_000),
+          ]);
+          for (const outcome of advances) {
+            if (outcome.status === "rejected") throw outcome.reason;
+          }
+          release();
+          const [status, agents] = await Promise.all(commands);
+          expect(status.exitCode, status.stdout || status.stderr).toBe(0);
+          expect(JSON.parse(status.stdout).connectedDaemon).toBe("reachable");
+          expect(agents.exitCode, agents.stdout || agents.stderr).toBe(0);
+          expect(JSON.parse(agents.stdout)).toEqual(JSON.parse(direct.stdout));
+        } finally {
+          // Late connections must also be forwarded if setup failed before both arrived.
+          release();
+          await settledCommands;
+        }
       } finally {
         await Promise.all([statusClock.close(), agentsClock?.close()]);
       }
