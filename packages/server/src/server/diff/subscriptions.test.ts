@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, writeFile, rm, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { expect, test, vi } from "vitest";
+import { expect, test, vi, type MockInstance } from "vitest";
 import { DiffOpcode, type DiffFrame } from "@getpaseo/protocol/binary-frames/index";
 import { DiffSubscriptions } from "./index.js";
 import { createFileObserver } from "../file-observer/index.js";
@@ -1330,6 +1330,14 @@ test.each(["pinned", "HEAD"] as const)(
   30000,
 );
 
+async function advanceMetadataPoll(timers: MockInstance<typeof setTimeout>) {
+  await expect.poll(() => timers.mock.calls.some(([, delay]) => delay === 5_000)).toBe(true);
+  timers.mockClear();
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect.poll(() => timers.mock.calls.some(([, delay]) => delay === 150)).toBe(true);
+  await vi.advanceTimersByTimeAsync(150);
+}
+
 test.skipIf(process.platform !== "linux")(
   "overflow fallback opens before probing refs and refreshes only comparisons whose inputs move",
   async () => {
@@ -1341,6 +1349,8 @@ test.skipIf(process.platform !== "linux")(
     };
     const selectedFrames: DiffFrame[] = [];
     const pinnedFrames: DiffFrame[] = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timers = vi.spyOn(globalThis, "setTimeout");
     try {
       const head = git("rev-parse", "HEAD");
       const selectedRef = "refs/heads/selected";
@@ -1401,10 +1411,9 @@ test.skipIf(process.platform !== "linux")(
       // Move the selected ref before the first poll. The pinned comparison shares the
       // same working tree and Git metadata, but the ref is unrelated to its inputs.
       git("update-ref", selectedRef, moved);
+      await advanceMetadataPoll(timers);
       await expect
-        .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.Begin), {
-          timeout: 10000,
-        })
+        .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.Begin))
         .toMatchObject({ revision: 2, baseSha: moved });
       await expect
         .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.End))
@@ -1423,8 +1432,13 @@ test.skipIf(process.platform !== "linux")(
       expect(pinnedFrames.filter((frame) => frame.opcode === DiffOpcode.Begin)).toHaveLength(1);
       expect(fixture.subscriptions.getMetrics().computations).toBe(3);
     } finally {
-      await fixture.close();
-      stopGitCommandMetrics();
+      try {
+        await fixture.close();
+      } finally {
+        timers.mockRestore();
+        vi.useRealTimers();
+        stopGitCommandMetrics();
+      }
     }
   },
   30000,
@@ -1438,6 +1452,8 @@ test.skipIf(process.platform !== "linux")(
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd: fixture.cwd, encoding: "utf8" }).trim();
     const frames: DiffFrame[] = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timers = vi.spyOn(globalThis, "setTimeout");
     try {
       git("branch", "selected");
       const empty = git("hash-object", "-t", "tree", "-w", "--stdin");
@@ -1474,31 +1490,41 @@ test.skipIf(process.platform !== "linux")(
 
       await rename(overflow, join(fixture.cwd, ".git", "refs", "heads", "overflow"));
       await expect
-        .poll(() => fixture.subscriptions.getMetrics(), { timeout: 10000 })
-        .toMatchObject({ metadataObservers: 0, fallbackTargets: 2 });
+        .poll(() => fixture.subscriptions.getMetrics())
+        .toMatchObject({
+          metadataObservers: 0,
+          fallbackTargets: 2,
+        });
+      await expect.poll(() => timers.mock.calls.some(([, delay]) => delay === 150)).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
       // Filesystem events can trigger several refreshes while the observer falls back.
       await expect
         .poll(
           () =>
             frames.findLast((frame) => frame.opcode === DiffOpcode.End && frame.error === null)
               ?.revision,
-          { timeout: 5000 },
         )
         .toBeGreaterThan(1);
 
       git("update-ref", "refs/heads/selected", moved);
+      await advanceMetadataPoll(timers);
       await expect
-        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), {
-          timeout: 12000,
-        })
-        .toMatchObject({ baseSha: moved });
+        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin))
+        .toMatchObject({
+          baseSha: moved,
+        });
       await Promise.all([subscription.release(), invalid.release()]);
       expect(fixture.subscriptions.getMetrics()).toMatchObject({
         metadataObservers: 0,
         fallbackTargets: 0,
       });
     } finally {
-      await fixture.close();
+      try {
+        await fixture.close();
+      } finally {
+        timers.mockRestore();
+        vi.useRealTimers();
+      }
       await rm(overflow, { recursive: true, force: true });
     }
   },
@@ -1514,6 +1540,8 @@ test.skipIf(process.platform !== "linux")(
       execFileSync("git", args, { cwd: fixture.cwd, encoding: "utf8" }).trim();
     const frames: DiffFrame[] = [];
     const ref = "refs/heads/selected";
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timers = vi.spyOn(globalThis, "setTimeout");
     try {
       const head = git("rev-parse", "HEAD");
       const empty = git("hash-object", "-t", "tree", "-w", "--stdin");
@@ -1559,15 +1587,22 @@ test.skipIf(process.platform !== "linux")(
 
       git("worktree", "remove", removed);
       git("update-ref", ref, moved);
+      await advanceMetadataPoll(timers);
       await expect
-        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), {
-          timeout: 12000,
-        })
-        .toMatchObject({ revision: 2, headSha: moved });
+        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin))
+        .toMatchObject({
+          revision: 2,
+          headSha: moved,
+        });
       await unavailable.release();
       await remaining.release();
     } finally {
-      await fixture.close();
+      try {
+        await fixture.close();
+      } finally {
+        timers.mockRestore();
+        vi.useRealTimers();
+      }
       await rm(removed, { recursive: true, force: true });
     }
   },
