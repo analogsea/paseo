@@ -8,7 +8,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
@@ -1429,7 +1429,7 @@ function trackDetachedMetro(runtimeDir, metroPidFile) {
       syncBuiltinESMExports();
     `,
   );
-  return ["--import", preloadPath];
+  return ["--import", pathToFileURL(preloadPath).href];
 }
 
 async function stopDetachedMetro(metroPidFile) {
