@@ -72,6 +72,7 @@ describe("cropPng", () => {
     expect(() => cropPng(encode(pixels, 3), rect)).toThrow("Unsupported");
     expect(() => cropPng(encode(pixels, 2, 16), rect)).toThrow("Unsupported");
     expect(() => cropPng(encode(pixels).subarray(0, 60), rect)).toThrow("truncated");
+    expect(() => cropPng(encode(pixels).subarray(0, -12), rect)).toThrow("truncated");
     expect(() => cropPng(encode(pixels), { ...rect, width: 9 })).toThrow("outside");
     expect(() => cropPng(encode(pixels), { ...rect, x: -1 })).toThrow("outside");
     expect(() => cropPng(encode(pixels), { ...rect, height: 0 })).toThrow("outside");

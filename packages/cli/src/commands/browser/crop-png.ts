@@ -45,6 +45,7 @@ function predictor(filter: number, left: number, up: number, corner: number): nu
 function readPng(png: Buffer) {
   if (!png.subarray(0, 8).equals(SIGNATURE)) throw new Error("The screenshot is not a PNG");
   let header: Buffer | undefined;
+  let ended = false;
   const compressed: Buffer[] = [];
   for (let at = 8; at + 8 <= png.length;) {
     const length = png.readUInt32BE(at);
@@ -55,8 +56,10 @@ function readPng(png: Buffer) {
     const data = png.subarray(at + 8, at + 8 + length);
     if (type === "IHDR") header = data;
     if (type === "IDAT") compressed.push(data);
+    if (type === "IEND") ended = true;
     at += length + 12;
   }
+  if (!ended) throw new Error("The screenshot PNG is truncated");
   const pixelBytes = header?.length === 13 && PIXEL_BYTES.get(header.readUInt8(9));
   // After the bit depth and color type: default compression, default filtering, no interlacing.
   if (!header || !pixelBytes || header.readUInt8(8) !== 8 || header.readUIntBE(10, 3) !== 0)

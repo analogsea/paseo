@@ -1,3 +1,5 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AgentAttachment, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { Command } from "commander";
 import { randomUUID } from "node:crypto";
 import { collectAttachment, prepareAttachments } from "../../utils/agent-attachments.js";
@@ -51,20 +53,38 @@ export function addRewindOptions(command: Command): Command {
     );
 }
 
-// The daemon's limits (agent/preprocess-image.ts). It checks them only after the rewind.
+// The daemon's limits (agent/preprocess-image.ts, agent/prompt-attachments.ts). It checks them only
+// after the rewind.
 const MAX_IMAGES = 100;
-const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
+const MAX_ENCODED_IMAGE_LENGTH = 64 * 1024 * 1024;
+const MAX_REMOTE_FILES = 100;
+const MAX_REMOTE_BYTES = 50 * 1024 * 1024;
 
 async function readRevisionImages(paths: string[]) {
   if (paths.length > MAX_IMAGES)
     throw { code: "TOO_MANY_IMAGES", message: `Attach at most ${MAX_IMAGES} images.` };
   const images = await readImageFiles(paths);
-  const large = images.findIndex(
-    (image) => Buffer.byteLength(image.data, "base64") > MAX_IMAGE_BYTES,
-  );
+  const large = images.findIndex((image) => image.data.length > MAX_ENCODED_IMAGE_LENGTH);
   if (large >= 0)
-    throw { code: "IMAGE_TOO_LARGE", message: `Image is larger than 64 MiB: ${paths[large]}` };
+    throw { code: "IMAGE_TOO_LARGE", message: `Image is larger than 48 MiB: ${paths[large]}` };
   return images;
+}
+
+/** Remote-execution workspaces also limit all images and files together. */
+export function assertRemoteRevisionBudget(
+  images: ReadonlyArray<{ data: string }> = [],
+  attachments: readonly AgentAttachment[] = [],
+): void {
+  const sizes = [
+    ...images.map((image) => Buffer.byteLength(image.data, "base64")),
+    ...attachments.flatMap((item) => (item.type === "uploaded_file" ? [item.size] : [])),
+  ];
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  if (sizes.length > MAX_REMOTE_FILES || total > MAX_REMOTE_BYTES)
+    throw {
+      code: "ATTACHMENTS_TOO_LARGE",
+      message: "A remote workspace accepts at most 100 images and files, 50 MiB in total.",
+    };
 }
 
 /** Reads everything the revised message needs, so a bad input fails before the rewind. */
@@ -87,6 +107,24 @@ async function prepareRevision(options: RewindOptions) {
     attachments: await prepareAttachments(options.attach),
   };
 }
+
+/** Uploads files and checks the target's limits, still before the rewind. */
+async function resolveRevisionMessage(
+  client: DaemonClient,
+  revision: NonNullable<Awaited<ReturnType<typeof prepareRevision>>>,
+  agent: AgentSnapshotPayload,
+) {
+  const attachments = await resolveSendAttachments(client, revision.attachments, agent.id);
+  const workspace = agent.workspaceId && (await client.fetchWorkspace(agent.workspaceId));
+  if (workspace && workspace.execution) assertRemoteRevisionBudget(revision.images, attachments);
+  return {
+    images: revision.images,
+    attachments,
+    sourceAgentId: await resolveCallerAgentId(client),
+    messageId: randomUUID(),
+  };
+}
+
 export async function runRewindCommand(
   id: string,
   options: RewindOptions,
@@ -110,20 +148,13 @@ export async function runRewindCommand(
     };
     if (supported[mode] !== true)
       throw { code: "UNSUPPORTED_FEATURE", message: `This agent cannot rewind ${mode}.` };
-    const attachments =
-      revision && (await resolveSendAttachments(client, revision.attachments, agentId));
-    const sourceAgentId = revision && (await resolveCallerAgentId(client));
+    const message =
+      revision && snapshot && (await resolveRevisionMessage(client, revision, snapshot.agent));
     await client.rewindAgent(agentId, messageId, mode);
-    if (!revision)
+    if (!message)
       return { type: "single", data: { agentId, messageId, mode, changed: true }, schema };
-    const clientMessageId = randomUUID();
     try {
-      await client.sendAgentMessage(agentId, revision.text, {
-        images: revision.images,
-        attachments,
-        sourceAgentId,
-        messageId: clientMessageId,
-      });
+      await client.sendAgentMessage(agentId, revision.text, message);
     } catch (error) {
       throw {
         code: "REVISION_NOT_SENT",
@@ -133,7 +164,7 @@ export async function runRewindCommand(
     }
     return {
       type: "single",
-      data: { agentId, messageId, mode, changed: true, clientMessageId },
+      data: { agentId, messageId, mode, changed: true, clientMessageId: message.messageId },
       schema,
     };
   } finally {
