@@ -2527,6 +2527,7 @@ function createToolCatalog(
             sessionMode,
             activeTurnBehavior,
             onDispatch: confirmDispatch,
+            onDispatchHeld: (error) => notification?.held(error),
           })
           .catch((error) => {
             rejectNotification();

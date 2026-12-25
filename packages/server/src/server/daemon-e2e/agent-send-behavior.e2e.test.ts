@@ -601,7 +601,12 @@ test("real CLI sends attachments and downloads only selected scoped assistant im
   await cli("permit", "allow", agent.id, request.id, "--selected-action-id", "implement");
   expect(prompts[0]).toEqual(
     expect.arrayContaining([
-      { type: "image", mimeType: "image/png", data: png.toString("base64") },
+      {
+        type: "image",
+        mimeType: "image/png",
+        data: png.toString("base64"),
+        fileName: "plot (fixture).png",
+      },
     ]),
   );
 

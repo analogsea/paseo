@@ -151,3 +151,15 @@ export function formatFinishNotificationBody(params: FinishNotificationBodyInput
   }
   return sections.join("\n\n");
 }
+
+export function formatHeldPromptNotificationBody(params: {
+  childAgentId: string;
+  serverId: string;
+  error: string;
+}): string {
+  return [
+    `Your message to agent ${params.childAgentId} was not delivered: ${params.error}`,
+    `Server: ${params.serverId}`,
+    "It stays queued and is held until another prompt reaches that agent. You will be notified when the agent finishes it.",
+  ].join("\n\n");
+}

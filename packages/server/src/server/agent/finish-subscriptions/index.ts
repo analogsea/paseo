@@ -10,6 +10,7 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import {
   formatFinishNotificationBody,
+  formatHeldPromptNotificationBody,
   finishNotificationEvents,
   type FinishNotificationReason,
   type FinishNotificationSurface,
@@ -95,6 +96,8 @@ export interface FinishRegistration {
   accept(): void;
   /** Rejected dispatch preserves preceding registrations. */
   reject(): Promise<void>;
+  /** A failed dispatch left the prompt queued and held. Tells the caller and stays pending. */
+  held(error: unknown): void;
 }
 export interface FinishSubscriptions {
   start(): Promise<void>;
@@ -140,6 +143,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   let recovering = true;
   let unsubscribeEnqueued: (() => void) | undefined;
   const registering = new Map<string, number>();
+  const heldFailures = new WeakMap<object, Set<string>>();
   const awaitedListeners = new Set<(callerAgentId: string) => void>();
   let mutations = Promise.resolve();
   function normalizeServerId(serverId: string | undefined): string | undefined {
@@ -243,6 +247,40 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     // Only IDs captured by this observer are eligible; newer registrations survive.
     for (const record of watch.records) await deps.store.remove(record.id);
   }
+  /** Tells the caller once per failure, however many of its prompts that failure held. */
+  async function reportHeld(watch: Watch, error: unknown): Promise<void> {
+    const record = watch.records[0];
+    if (!record || !watch.pending || closed) return;
+    if (typeof error === "object" && error !== null) {
+      const told = heldFailures.get(error) ?? new Set<string>();
+      if (told.has(key(record))) return;
+      heldFailures.set(error, told.add(key(record)));
+    }
+    if (!(await deps.callerIsActive(record.callerAgentId))) return;
+    await deps.messages().enqueue({
+      recipientId: record.callerAgentId,
+      text: formatHeldPromptNotificationBody({
+        childAgentId: record.childAgentId,
+        serverId: record.serverId ?? deps.serverId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+      source: {
+        kind: "agent-notification",
+        agentId: record.childAgentId,
+        serverId: record.serverId ?? deps.serverId,
+        event: "errored",
+      },
+      activeTurnBehavior: "steer",
+      unarchive: false,
+    });
+  }
+  function trackHeldReport(watch: Watch, error: unknown): void {
+    const task = reportHeld(watch, error).catch((failure) =>
+      deps.logger.error({ err: failure }, "Failed to report a held prompt to its caller"),
+    );
+    tasks.add(task);
+    void task.then(() => tasks.delete(task));
+  }
   /** A watch that supersedes its group's older ones once its prompt is dispatched. */
   function attachPending(record: FinishSubscription): FinishRegistration {
     const predecessors = [...(watches.get(key(record)) ?? [])];
@@ -265,6 +303,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           await remove(watch);
           stop(watch, group);
         }),
+      held: (error) => trackHeldReport(watch, error),
     };
   }
   /** A subscription whose prompt is still queued waits for it, as it did before the restart. */
@@ -620,7 +659,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
               watch.records.some((prior) => prior.messageId === record.messageId),
             )
           ) {
-            return { accept() {}, async reject() {} };
+            return { accept() {}, async reject() {}, held() {} };
           }
         }
         await deps.store.put(record);

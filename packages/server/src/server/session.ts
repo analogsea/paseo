@@ -12270,6 +12270,7 @@ export class Session {
           .enqueue(
             {
               onDispatch: () => notification?.accept(),
+              onDispatchHeld: (error) => notification?.held(error),
               recipientId: agentId,
               expectedWorkspaceId,
               messageId,

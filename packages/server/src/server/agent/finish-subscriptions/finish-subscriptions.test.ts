@@ -2331,3 +2331,25 @@ describe("finish notification guidance", () => {
     ).toContain("permit allow");
   });
 });
+
+test("a failed dispatch tells each caller once and keeps its subscription", async () => {
+  const state = await scenario();
+  const first = await state.service.register({ ...intent, messageId: "one" }, true);
+  const second = await state.service.register({ ...intent, messageId: "two" }, true);
+  const other = await state.service.register(
+    { ...intent, callerAgentId: "other", messageId: "three" },
+    true,
+  );
+  const failure = new Error("Mode change failed");
+  for (const registration of [first, second, other]) registration.held(failure);
+  await until(() => state.delivery.prompts.length === 2);
+  expect(state.delivery.prompts[0]).toContain("was not delivered: Mode change failed");
+  expect(await state.store.list()).toHaveLength(3);
+
+  first.held(new Error("Failed again"));
+  await until(() => state.delivery.prompts.length === 3);
+  second.accept();
+  second.held(new Error("Already running"));
+  await state.service.close();
+  expect(state.delivery.prompts).toHaveLength(3);
+});

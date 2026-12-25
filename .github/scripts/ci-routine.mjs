@@ -250,6 +250,7 @@ export function planCommands(selection, cwd = root) {
       "focused server integration",
       [
         "src/server/creation/creation.e2e.test.ts",
+        "src/server/daemon-e2e/agent-send-behavior.e2e.test.ts",
         "src/server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts",
         "src/server/daemon-e2e/models.e2e.test.ts",
         "src/server/daemon-e2e/live-preferences.e2e.test.ts",
