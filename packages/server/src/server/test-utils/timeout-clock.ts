@@ -1,7 +1,14 @@
 import { expect, vi } from "vitest";
+import { promisify } from "node:util";
 
 /** Keep I/O and its timers live while controlling the named product deadlines. */
-export function installTimeoutClock(delays: ReadonlyArray<number>, options?: { date?: boolean }) {
+export function installTimeoutClock(
+  delays: ReadonlyArray<number>,
+  options?: { date?: boolean; includeTimeoutsFrom?: string },
+) {
+  if (delays.some((delay) => delay <= 0)) {
+    throw new Error("Use a positive product timeout to install a timeout clock");
+  }
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
   vi.useFakeTimers({
@@ -13,7 +20,14 @@ export function installTimeoutClock(delays: ReadonlyArray<number>, options?: { d
   const scheduled = vi
     .spyOn(globalThis, "setTimeout")
     .mockImplementation((callback, ms, ...args) => {
-      if (ms === undefined || !delays.includes(ms)) return realSetTimeout(callback, ms, ...args);
+      const owner = options?.includeTimeoutsFrom;
+      if (
+        ms === undefined ||
+        ms <= 0 ||
+        (!delays.includes(ms) && !(owner && new Error().stack?.includes(owner)))
+      ) {
+        return realSetTimeout(callback, ms, ...args);
+      }
       const timer = fakeSetTimeout(() => {
         pending.delete(timer);
         callback(...args);
@@ -21,9 +35,15 @@ export function installTimeoutClock(delays: ReadonlyArray<number>, options?: { d
       pending.set(timer, ms);
       return timer;
     });
+  const customPromisify = Object.getOwnPropertyDescriptor(realSetTimeout, promisify.custom);
+  if (customPromisify) Object.defineProperty(scheduled, promisify.custom, customPromisify);
   const canceled = vi.spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
-    if (timer !== undefined && typeof timer === "object" && pending.delete(timer)) {
-      fakeClearTimeout(timer);
+    const tracked =
+      typeof timer === "object"
+        ? timer
+        : [...pending.keys()].find((handle) => Number(handle) === Number(timer));
+    if (tracked && pending.delete(tracked)) {
+      fakeClearTimeout(tracked);
     } else {
       realClearTimeout(timer);
     }

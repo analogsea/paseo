@@ -4,7 +4,7 @@ import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { fork, type ChildProcess } from "node:child_process";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeAgentClient } from "./agent/providers/claude/agent.js";
 import http from "node:http";
@@ -12,11 +12,12 @@ import { createServer as createNetServer } from "node:net";
 import path from "node:path";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import pino from "pino";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { createPaseoDaemon, parseListenString, type PaseoDaemonConfig } from "./bootstrap.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
+import { spawnPluginChild } from "./plugins/runtime.js";
 import { loadConfig } from "./config.js";
 import {
   FileBackedProjectRegistry,
@@ -31,6 +32,8 @@ import { generateLocalPairingOffer } from "./pairing-offer.js";
 import { readLocalCredential } from "./local-credential.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
+import { createProcessClock } from "./test-utils/process-clock.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { buildServiceTunnelExposureId } from "./tunnels/index.js";
@@ -1779,6 +1782,7 @@ test.each(["reject", "stall"] as const)(
     let stopped = false;
     let run: Promise<unknown> | undefined;
     let peerRun: Promise<unknown> | undefined;
+    let clock: ReturnType<typeof installTimeoutClock> | undefined;
     try {
       const agent = await handle.daemon.agentManager.createAgent(
         { provider: "claude", cwd: handle.paseoHome },
@@ -1796,16 +1800,16 @@ test.each(["reject", "stall"] as const)(
       peerRun = handle.daemon.agentManager.runAgent(peer.id, "keep working").catch(() => undefined);
       await peerReady;
       armed = true;
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      clock = installTimeoutClock([5_000], { includeTimeoutsFrom: "tree-kill." });
       const exited = once(child!, "exit");
       const stopping = handle.daemon.stop();
       await peerClosing.promise;
       if (!isPlatform("win32")) {
         await terminationSeen.promise;
-        await vi.advanceTimersByTimeAsync(2_000);
+        await clock.advance(2_000);
       }
       await exited;
-      if (failure === "stall") await vi.advanceTimersByTimeAsync(5_000);
+      if (failure === "stall") await clock.advance(5_000);
       await stopping;
       stopped = true;
       // Windows taskkill is forceful on the first signal; POSIX escalates after SIGTERM.
@@ -1820,7 +1824,7 @@ test.each(["reject", "stall"] as const)(
       expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
       expect((await handle.daemon.agentStorage.get(peer.id))?.lastStatus).toBe("running");
     } finally {
-      vi.useRealTimers();
+      clock?.restore();
       finishStream();
       if (child && child.exitCode === null && child.signalCode === null) {
         const exited = once(child, "exit");
@@ -1846,6 +1850,16 @@ test("shutdown finishes promptly when a persisted ACP plugin reopen is still str
   await mkdir(workspace, { recursive: true });
   const pluginId = "streaming-replay-plugin";
   const providerId = "streaming-replay-acp";
+  const replayDeadline = "waitForLoadReplay";
+  const replayClock = createProcessClock({
+    holdSetBy: replayDeadline,
+    releaseOnMessage: "provider.close",
+  });
+  onTestFinished(async () => {
+    replayClock.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+  let pluginPid: number | undefined;
 
   await writeFile(
     agentScriptPath,
@@ -1853,7 +1867,6 @@ test("shutdown finishes promptly when a persisted ACP plugin reopen is still str
 import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
-let stream;
 createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -1863,30 +1876,24 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     send({ id: msg.id, result: { sessionId: "new-session", configOptions: [] } });
   } else if (msg.method === "session/load") {
     const sid = msg.params.sessionId;
+    send({
+      method: "session/update",
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "history",
+          content: { type: "text", text: "replayed message" },
+        },
+      },
+    });
     send({ id: msg.id, result: { configOptions: [] } });
     writeFileSync(${JSON.stringify(replayStartedPath)}, String(process.pid));
-    let count = 0;
-    stream = setInterval(() => {
-      count += 1;
-      send({
-        method: "session/update",
-        params: {
-          sessionId: sid,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            messageId: "chunk-" + count,
-            content: { type: "text", text: "replayed message " + count },
-          },
-        },
-      });
-    }, 20);
   } else if (msg.method === "session/close") {
-    clearInterval(stream);
     send({ id: msg.id, result: {} });
   }
 });
 process.on("SIGTERM", () => {
-  clearInterval(stream);
   process.exit(0);
 });
 `,
@@ -1907,8 +1914,6 @@ const provider: ProviderRegistration = runAcpProvider({
   id: ${JSON.stringify(providerId)},
   label: "Streaming replay ACP",
   command: [${JSON.stringify(process.execPath)}, ${JSON.stringify(agentScriptPath)}],
-  // Replay must still be streaming when the daemon stops. The agent sends a chunk every 20 ms, so
-  // only a runner stall longer than this period can end replay first and let the reopen finish.
   acpOptions: { loadReplayQuietPeriodMs: 1_000 },
 });
 
@@ -1976,6 +1981,16 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
     paseoHomeRoot,
     workDir: path.join(root, "static"),
     pluginsEnabled: true,
+    spawnPluginChild: () => {
+      const child = spawnPluginChild((entry, args, options) =>
+        fork(entry, args, {
+          ...options,
+          execArgv: [...(options?.execArgv ?? []), replayClock.nodeOptions],
+        }),
+      );
+      pluginPid = child.pid;
+      return child;
+    },
     plugins: {
       [pluginId]: { source: "directory", path: pluginDirectory, enabled: true },
     },
@@ -1986,6 +2001,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
   try {
     await client.connect();
     expect(handle.daemon.agentManager.getRegisteredProviderIds()).toContain(providerId);
+    let timelineSettled = false;
     const timelineRequest = client
       .fetchAgentTimeline(agentId, { direction: "tail", limit: 20 })
       .then(
@@ -1994,7 +2010,10 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
           status: "rejected",
           error: error instanceof Error ? error.message : String(error),
         }),
-      );
+      )
+      .finally(() => {
+        timelineSettled = true;
+      });
 
     const replayStarted = expect
       .poll(
@@ -2016,6 +2035,9 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       .not.toBeNull()
       .then(() => "replaying");
     expect(await Promise.race([timelineRequest, replayStarted])).toBe("replaying");
+    expect(pluginPid).toBeDefined();
+    await replayClock.waitForHeldTimer(pluginPid!, replayDeadline, AbortSignal.timeout(10_000));
+    expect(timelineSettled).toBe(false);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const scheduled = vi.spyOn(globalThis, "setTimeout");
@@ -2078,6 +2100,5 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       }
     }
     if (!stopped) await handle.daemon.stop().catch(() => undefined);
-    await rm(root, { recursive: true, force: true });
   }
 }, 30_000);

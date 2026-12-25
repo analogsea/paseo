@@ -4201,7 +4201,9 @@ async function expectReloadToTimeOut(manager: AgentManager, agentId: string) {
   try {
     const reloading = manager.reloadAgentSession(agentId);
     const rejected = expect(reloading).rejects.toThrow("Timed out closing");
-    await expect.poll(() => scheduled.mock.calls.some(([, delay]) => delay === 10)).toBe(true);
+    await expect
+      .poll(() => scheduled.mock.calls.some(([, delay]) => delay === 10), { interval: 0 })
+      .toBe(true);
     await vi.advanceTimersByTimeAsync(10);
     await rejected;
   } finally {

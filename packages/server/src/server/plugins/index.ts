@@ -92,6 +92,7 @@ interface PluginServiceDependencies {
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
   runtime?: PluginRuntimePort;
+  spawnChild?: NonNullable<ConstructorParameters<typeof PluginRuntime>[2]>["spawnChild"];
   managedSources?: ManagedPluginSources;
   builtinPlugins?: BuiltinPluginLoader;
   onRequiredPluginFailure?: (failure: { pluginId: string; reason: string }) => void;
@@ -163,6 +164,7 @@ export class PluginService {
       new PluginRuntime(logger, daemonVersion, {
         compatibilityVersion: dependencies.compatibilityVersion,
         settingsDirectory: dependencies.settingsDirectory,
+        spawnChild: dependencies.spawnChild,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
           for (const listener of this.settingsListeners) listener(pluginId, settingsId);

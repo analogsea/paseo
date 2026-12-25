@@ -12,6 +12,7 @@ import pino from "pino";
 import {
   createPaseoDaemon,
   type PaseoDaemonConfig,
+  type PaseoDaemonDependencies,
   type PaseoOpenAIConfig,
   type PaseoSpeechConfig,
 } from "../bootstrap.js";
@@ -48,6 +49,8 @@ interface TestPaseoDaemonOptions {
   workDir?: string;
   cleanup?: boolean;
   openai?: PaseoOpenAIConfig;
+  speechService?: PaseoDaemonDependencies["speechService"];
+  spawnPluginChild?: PaseoDaemonDependencies["spawnPluginChild"];
   // localModelsDir defaults to the local provider's modelsDir, then to a dir under paseoHome.
   speech?: Omit<PaseoSpeechConfig, "localModelsDir"> & { localModelsDir?: string };
   voiceLlmProvider?: PaseoDaemonConfig["voiceLlmProvider"];
@@ -126,6 +129,8 @@ export async function createTestPaseoDaemon(
         createToolCatalog = factory;
       },
       getTailscaleNetwork: options.getTailscaleNetwork,
+      speechService: options.speechService,
+      spawnPluginChild: options.spawnPluginChild,
       builtinPlugins: options.builtinPlugins ?? new BuiltinPluginLoader(undefined, []),
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
       serverFeatureOverrides: {
