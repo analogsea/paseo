@@ -302,6 +302,11 @@ to its host never finished while another agent streamed, and forced a full persi
 When one of its rows is pending, the read still flushes every pending row, so it is bounded: after
 three lost races it reports a miss, not an empty result, and the owner falls back to the network.
 
+Changes persist one second after they are accepted. Progress in a running turn, meaning its timeline,
+its agent row and a checkpoint on its own, waits up to 15 seconds instead, because each write replaces
+the whole row and catch-up restores anything lost. Any other change, the end of the turn, and hiding
+the app persist it sooner.
+
 The first resume request is bounded. If it reports more newer history, fetch one latest complete-turn tail
 instead of replaying every missed page. Live gap recovery still pages forward until current.
 
