@@ -157,6 +157,25 @@ try {
   assert.equal((await local("daemon", "tailscale", "status")).state, "waiting");
   assert.equal((await local("daemon", "tailscale", "off")).state, "off");
 
+  // settings-01: tool switches change the running daemon and its file; this older alias agrees.
+  const remoteConfig = (...args: string[]) =>
+    cli(["daemon", "config", ...args, "--host", endpoint]);
+  const toolGroups = async () => (await remoteConfig("get", "tools.groups")).value;
+  assert.equal((await remoteConfig("set", "tools.groups.browser", "false")).value, false);
+  assert.equal((await remoteConfig("set", "browserTools.enabled", "true")).value, true);
+  assert.equal((await remoteConfig("set", "tools.groups.schedules", "false")).value, false);
+  assert.deepEqual(await toolGroups(), {
+    orchestration: true,
+    schedules: false,
+    changeRequests: true,
+    browser: true,
+  });
+  const saved = JSON.parse(await readFile(join(home, "config.json"), "utf8"));
+  assert.deepEqual(saved.daemon.tools.groups, { browser: true, schedules: false });
+  await remoteConfig("unset", "tools.groups.schedules");
+  assert.equal((await toolGroups()).schedules, true);
+  await fails("Edit one of", ["daemon", "config", "set", "tools", "{}", "--host", endpoint]);
+
   // settings-03: a failed update reports the updater's output, then a good one changes the version.
   await writeFile(piBroken, "");
   await assert.rejects(

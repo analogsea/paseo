@@ -576,6 +576,16 @@ paseo daemon tailscale on
 paseo daemon tailscale off
 ```
 
+`config` 加上 `--host` 可编辑运行中 daemon 的设置，包括 Agent 工具开关，以及让 Mac 为中继保持唤醒的开关：
+
+```bash
+paseo daemon config get tools --host devbox:6767
+paseo daemon config set tools.groups.browser true --host devbox:6767
+paseo daemon config set relay.keepAwake true --host macbook:6767
+```
+
+这些路径不带 `--home` 所用的 `daemon.` 前缀。工具组有 `orchestration`、`schedules`、`changeRequests` 和 `browser`；`tools.enabled` 可一次开启或关闭全部工具。`unset` 会恢复开关的默认值。
+
 根级别名 `start`、`status`、`restart`、`reload` 和 `pair` 与 `daemon` 下的命令相同。根级的 `run` 和 `stop` 仍然是 Agent 操作。
 
 ### 前台部署与迁移 {#foreground-deployments-and-migration}

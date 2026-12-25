@@ -757,6 +757,16 @@ paseo daemon tailscale on
 paseo daemon tailscale off
 ```
 
+`config` with `--host` edits a running daemon's settings, including the switches for agent tools and for keeping a Mac awake for the relay:
+
+```bash
+paseo daemon config get tools --host devbox:6767
+paseo daemon config set tools.groups.browser true --host devbox:6767
+paseo daemon config set relay.keepAwake true --host macbook:6767
+```
+
+These paths omit the `daemon.` prefix that `--home` uses. The tool groups are `orchestration`, `schedules`, `changeRequests`, and `browser`; `tools.enabled` turns them all on or off. `unset` restores a switch's default.
+
 The root aliases `start`, `status`, `restart`, `reload`, and `pair` use the same commands as `daemon`. Root `run` and `stop` remain agent operations.
 
 ### Foreground deployments and migration
