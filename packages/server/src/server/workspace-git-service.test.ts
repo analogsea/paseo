@@ -741,6 +741,24 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
+  test("a Git-only read after the grace does not pass off retained pull request data as fresh", async () => {
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({ getPullRequestStatus, now: () => new Date() });
+    try {
+      await service.getSnapshot(REPO_CWD);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+      await service.getSnapshot(REPO_CWD, { includeForge: false });
+      const forgeReads = getPullRequestStatus.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(500);
+      await service.getSnapshot(REPO_CWD);
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(forgeReads + 1);
+    } finally {
+      await service.dispose();
+    }
+  });
+
   test("a read before forge data is loaded still reads Git again in a directory nobody watches", async () => {
     let branch = "main";
     const service = createService({

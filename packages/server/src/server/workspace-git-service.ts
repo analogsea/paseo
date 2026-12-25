@@ -4389,7 +4389,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const retained = !hadPreviousGit ? target.retainedSnapshot : null;
     if (retained && retainedSnapshotMatchesGit(retained.snapshot, target.latestGit)) {
       target.latestForge = retained.snapshot.forge;
-      target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
+      // A listener's poll replaces the retained forge data; without one, the next read must.
+      target.latestForgeLoadedAtMs = target.listeners.size > 0 ? target.latestGitLoadedAtMs : null;
       this.restoreRetainedForgeWeb(target, remoteUrl, retained);
       return;
     }
