@@ -80,14 +80,12 @@ afterEach(async () => {
 test("Metro readiness rejects another HTTP listener on the selected port", async () => {
   endpoint = await MetroPort.listen();
 
-  await expect(waitForMetro(endpoint.port, { label: "Metro", timeoutMs: 150 })).rejects.toThrow(
+  await expect(waitForMetro(endpoint.port, { label: "Metro", timeoutMs: 1 })).rejects.toThrow(
     "Expected Metro status",
   );
 
   endpoint.serveMetro();
-  await expect(waitForMetro(endpoint.port, { label: "Metro", timeoutMs: 150 })).resolves.toBe(
-    undefined,
-  );
+  await expect(waitForMetro(endpoint.port, { label: "Metro" })).resolves.toBe(undefined);
 });
 
 test("Metro warmup compiles the document's same-origin scripts before tests start", async () => {

@@ -86,6 +86,7 @@ async function waitForServer(
 ): Promise<void> {
   const { host = "127.0.0.1", timeoutMs = 15_000, label, childProcess, getRecentOutput } = options;
   let exited: Error | undefined;
+  let lastAttempt: Promise<unknown> | undefined;
   try {
     await expect(async () => {
       if (childProcess && (childProcess.exitCode !== null || childProcess.signalCode !== null)) {
@@ -94,11 +95,19 @@ async function waitForServer(
         );
         return;
       }
-      await probe(host, port);
+      const attempt = probe(host, port);
+      lastAttempt = attempt.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await attempt;
     }).toPass({ timeout: timeoutMs });
   } catch (error) {
+    // The deadline can pass while a probe is in flight; wait for it so the message has the reason.
+    const lastError = await lastAttempt;
+    const reason = lastError instanceof Error ? ` Last connection error: ${lastError.message}` : "";
     throw new Error(
-      `${label} did not start on ${host}:${port} within ${timeoutMs}ms.${formatRecentOutput(getRecentOutput)}`,
+      `${label} did not start on ${host}:${port} within ${timeoutMs}ms.${reason}${formatRecentOutput(getRecentOutput)}`,
       { cause: error },
     );
   }
