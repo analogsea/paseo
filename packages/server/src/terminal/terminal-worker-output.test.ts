@@ -1,5 +1,10 @@
+import { EventEmitter } from "node:events";
+import type { Socket } from "node:net";
 import { afterEach, expect, test, vi } from "vitest";
 import type { LocalTerminalSession, ServerMessage } from "./terminal.js";
+import { createTerminalReplayController } from "./terminal-replay.js";
+import { attachFramedSocket, FrameDecoder } from "./terminal-worker-frames.js";
+import type { TerminalWorkerToParentMessage } from "./terminal-worker-protocol.js";
 import { forwardTerminalOutput } from "./terminal-worker-output.js";
 
 afterEach(() => vi.useRealTimers());
@@ -57,34 +62,77 @@ test("forwards the PTY burst and its final revision within one worker flush wind
       return vi.fn();
     },
     getReplayPreamble: () => "",
-  };
-  const send = vi.fn();
-  const { outputCoalescer, unsubscribeMessage } = forwardTerminalOutput(
-    session as unknown as LocalTerminalSession,
-    send,
-  );
+    serializeReplay: () => ({
+      metadata: { rows: 1, cols: 80, retainedHistoryLines: 0, revision: 0, replayPreamble: "" },
+      data: Buffer.from("snapshot"),
+    }),
+  } as unknown as LocalTerminalSession;
+  const controller = createTerminalReplayController({
+    getSession: (id) => (id === session.id ? session : undefined),
+    flushOutput: (): void => outputCoalescer.flush(),
+  });
+  const { outputCoalescer, unsubscribeMessage } = forwardTerminalOutput(session, controller.send);
+
+  const decoder = new FrameDecoder();
+  const received: TerminalWorkerToParentMessage[] = [];
+  let acknowledgeReplay: (() => void) | undefined;
+  const socket = Object.assign(new EventEmitter(), {
+    writable: true,
+    writableLength: 0,
+    destroyed: false,
+    write(frame: Buffer, acknowledge: () => void): boolean {
+      const messages = decoder.push(frame) as TerminalWorkerToParentMessage[];
+      received.push(...messages);
+      if (
+        messages.some(
+          (message) => message.type === "terminalReplay" && message.event.type === "begin",
+        )
+      ) {
+        acknowledgeReplay = acknowledge;
+      } else {
+        acknowledge();
+      }
+      return true;
+    },
+    destroy: vi.fn(),
+  }) as unknown as Socket;
+  controller.setConnection(attachFramedSocket(socket, () => {}));
+  const replay = controller.replay({
+    type: "replayTerminal",
+    terminalId: session.id,
+    requestId: "in-flight-replay",
+  });
+  const liveOutput = () => received.filter((message) => message.type === "terminalMessage");
+  const outputMessage = (data: string, revision: number) => ({
+    type: "terminalMessage",
+    terminalId: session.id,
+    message: { type: "output", data, revision },
+    replayPreamble: "",
+  });
+  const echo = outputMessage("echo", 1);
   try {
+    // Hold the replay's first write acknowledgement while forwarding the entire live burst.
+    expect(received.map((message) => message.type)).toEqual(["terminalReplay"]);
+    expect(acknowledgeReplay).toBeTypeOf("function");
+
     emit({ type: "output", data: "echo", revision: 1 });
-    expect(send).toHaveBeenCalledWith({
-      type: "terminalMessage",
-      terminalId: session.id,
-      message: { type: "output", data: "echo", revision: 1 },
-      replayPreamble: "",
-    });
+    expect(liveOutput()).toEqual([echo]);
     emit({ type: "output", data: "key-1 ", revision: 2 });
     await vi.advanceTimersByTimeAsync(4);
     emit({ type: "output", data: "key-2 ", revision: 3 });
     emit({ type: "output", data: "drained", revision: 4 });
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(liveOutput()).toEqual([echo]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(send).toHaveBeenLastCalledWith({
-      type: "terminalMessage",
-      terminalId: session.id,
-      message: { type: "output", data: "key-1 key-2 drained", revision: 4 },
-      replayPreamble: "",
-    });
+    expect(liveOutput()).toEqual([echo, outputMessage("key-1 key-2 drained", 4)]);
+    expect(received.map((message) => message.type)).toEqual([
+      "terminalReplay",
+      "terminalMessage",
+      "terminalMessage",
+    ]);
   } finally {
+    acknowledgeReplay?.();
+    await replay;
+    controller.setConnection(null);
     unsubscribeMessage();
     outputCoalescer.dispose();
   }
