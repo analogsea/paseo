@@ -10,7 +10,6 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import {
@@ -1700,38 +1699,58 @@ test("working-tree observation stays responsive with thousands of ignored direct
     writeFileSync(path.join(trackedDir, `file-${i}.txt`), "x");
   }
 
+  const observer = createFileObserver();
+  const fencePath = path.join(repo, "observer-fence");
+  const fenceSeen = Promise.withResolvers<void>();
+  const fileObserver: FileObserver = {
+    subscribe: (directory, callback, options) =>
+      observer.subscribe(
+        directory,
+        (error, changes) => {
+          const relevant = changes.filter((change) => change.path !== fencePath);
+          if (error || relevant.length) callback(error, relevant);
+          if (relevant.length < changes.length) fenceSeen.resolve();
+        },
+        options,
+      ),
+    getDiagnostics: () => observer.getDiagnostics(),
+    close: () => observer.close(),
+  };
   const service = new WorkspaceGitServiceImpl({
     logger: pino({ enabled: false }),
     paseoHome: path.join(root, "home"),
+    fileObserver,
   });
   cleanup.push(() => service.dispose());
 
   let notifications = 0;
-  const eld = monitorEventLoopDelay({ resolution: 10 });
-  eld.enable();
   let watch: Awaited<ReturnType<WorkspaceGitServiceImpl["requestWorkingTreeWatch"]>> | null = null;
   try {
+    const cpuBeforeSetup = process.cpuUsage();
     watch = await service.requestWorkingTreeWatch(repo, () => {
       notifications += 1;
     });
+    const setupCpu = process.cpuUsage(cpuBeforeSetup);
+    expect(setupCpu.user + setupCpu.system).toBeLessThan(1_000_000);
     expect(service.getMetrics().fileObserver.activeObservationCount).toBe(1);
-    // Allow one timer tick to capture any event-loop stall from setup.
-    await new Promise<void>((resolve) => setTimeout(resolve, 30));
-    eld.disable();
 
-    // Even under CI scheduling jitter, setup must not block the event loop for seconds.
-    expect(eld.max / 1e6).toBeLessThan(1_000);
-
-    // Ignored writes stay silent while tracked writes still notify.
     notifications = 0;
     writeFileSync(path.join(repo, "ig-0", "out.bin"), "ignored-change");
-    await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    mkdirSync(fencePath);
+    await fenceSeen.promise;
+    await expect
+      .poll(() => observer.getDiagnostics())
+      .toMatchObject({
+        pendingEventCount: 0,
+        pendingClassificationCount: 0,
+        pendingReconciliationWorkCount: 0,
+        reconciliationInFlightCount: 0,
+      });
     expect(notifications).toBe(0);
 
     writeFileSync(trackedFile, "updated\n");
     await expect.poll(() => notifications, { timeout: 5_000 }).toBeGreaterThan(0);
   } finally {
-    eld.disable();
     watch?.unsubscribe();
   }
 }, 30_000);
@@ -1807,10 +1826,37 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
 
     // 1. Delete an unrelated packed branch ref and re-pack: neither active worktree should refresh.
     startGitCommandMetrics();
-    runGit(repo, "update-ref", "-d", "refs/heads/unused-packed");
-    runGit(repo, "pack-refs", "--all");
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    await waitForGitCommandMetricsIdle({ quietMs: 400, timeoutMs: 10_000 });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const applied = Promise.withResolvers<void>();
+    const serviceRefDispatch = service as unknown as {
+      applyPackedRefsSnapshot: WorkspaceGitServiceImpl["applyPackedRefsSnapshot"];
+    };
+    const apply = serviceRefDispatch.applyPackedRefsSnapshot.bind(serviceRefDispatch);
+    const observeRefs = vi
+      .spyOn(serviceRefDispatch, "applyPackedRefsSnapshot")
+      .mockImplementation((target, reason, after, skipRefresh) => {
+        apply(target, reason, after, skipRefresh);
+        if (after && !after.has("refs/heads/unused-packed")) applied.resolve();
+      });
+    try {
+      runGit(repo, "update-ref", "-d", "refs/heads/unused-packed");
+      runGit(repo, "pack-refs", "--all");
+      // Observe the changed ref set before advancing through the refresh debounce.
+      let appliedRefSet = false;
+      void applied.promise.then(() => {
+        appliedRefSet = true;
+        return undefined;
+      });
+      await expect.poll(() => appliedRefSet, { timeout: 5_000 }).toBe(true);
+      await vi.advanceTimersByTimeAsync(600);
+      await vi.waitFor(() => {
+        expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
+      });
+    } finally {
+      observeRefs.mockRestore();
+      vi.useRealTimers();
+    }
+    await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 10_000 });
     const unusedBranchRefreshCmds = stopGitCommandMetrics().submissions.filter(
       (cmd) =>
         cmd.args[0] !== "for-each-ref" &&

@@ -12,7 +12,7 @@ import {
 } from "./test-fixtures/reconciliation-registries.js";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type pino from "pino";
-import { afterAll, beforeAll, afterEach, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, afterEach, describe, expect, test, vi } from "vitest";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
@@ -263,8 +263,7 @@ describe("WorkspaceReconciliationService", () => {
     const release = deferred();
     const calls: string[] = [];
     let recovered = false;
-    let ticks = 0;
-    const probe = setInterval(() => ticks++, 1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
@@ -277,9 +276,10 @@ describe("WorkspaceReconciliationService", () => {
       },
     });
     try {
-      const result = await service.runOnce();
-      expect(ticks).toBeGreaterThan(0);
-      expect(result.durationMs).toBeLessThan(1000);
+      const scan = service.runOnce();
+      await vi.waitFor(() => expect(calls).toHaveLength(2), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(30);
+      const result = await scan;
       expect(result.changesApplied).toEqual([]);
       expect(calls).toEqual(ids.slice(0, 2).map((id) => path.join(rootPath, id)));
       expect([...workspaces.values()].map((workspace) => workspace.archivedAt)).toEqual([
@@ -309,7 +309,7 @@ describe("WorkspaceReconciliationService", () => {
       expect(warnRecords.filter((record) => record.message.includes("saturated"))).toHaveLength(1);
     } finally {
       release.resolve();
-      clearInterval(probe);
+      vi.useRealTimers();
       service.dispose();
     }
   });
@@ -348,6 +348,10 @@ describe("WorkspaceReconciliationService", () => {
     const calls: string[] = [];
     let outstanding = 0;
     let maximumOutstanding = 0;
+    const firstHealthy = Promise.withResolvers<void>();
+    const secondHealthyStarted = Promise.withResolvers<void>();
+    const remainingHealthy = Promise.withResolvers<void>();
+    const firstHealthyStarted = Promise.withResolvers<void>();
     const { logger, warnRecords } = createCapturingLogger();
     const service = new WorkspaceReconciliationService({
       projectRegistry,
@@ -358,14 +362,27 @@ describe("WorkspaceReconciliationService", () => {
         calls.push(targetPath);
         maximumOutstanding = Math.max(maximumOutstanding, ++outstanding);
         if (path.basename(targetPath) === "hung") return new Promise(() => {});
-        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        if (targetPath === path.join(rootPath, healthyIds[0])) {
+          firstHealthyStarted.resolve();
+          await firstHealthy.promise;
+        } else {
+          secondHealthyStarted.resolve();
+          await remainingHealthy.promise;
+        }
         outstanding--;
         return "directory";
       },
     });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const result = await service.runOnce();
-      expect(result.durationMs).toBeGreaterThan(100);
+      const scan = service.runOnce();
+      await firstHealthyStarted.promise;
+      await vi.advanceTimersByTimeAsync(90);
+      firstHealthy.resolve();
+      await secondHealthyStarted.promise;
+      await vi.advanceTimersByTimeAsync(10);
+      remainingHealthy.resolve();
+      const result = await scan;
       expect(calls).toEqual(
         ["hung", ...healthyIds].map((id) => path.join(rootPath, id)).concat(rootPath),
       );
@@ -375,6 +392,9 @@ describe("WorkspaceReconciliationService", () => {
       expect(result.changesApplied).toEqual([]);
       expect(warnRecords.filter((record) => record.message.includes("saturated"))).toEqual([]);
     } finally {
+      firstHealthy.resolve();
+      remainingHealthy.resolve();
+      vi.useRealTimers();
       service.dispose();
     }
   });
@@ -880,6 +900,8 @@ describe("WorkspaceReconciliationService", () => {
     const reads: Array<{ cwd: string; priority: string | undefined }> = [];
     let inFlight = 0;
     let maxInFlight = 0;
+    const parallelReadsStarted = Promise.withResolvers<void>();
+    const parallelReads = Promise.withResolvers<void>();
     const service = new WorkspaceReconciliationService({
       projectRegistry,
       workspaceRegistry,
@@ -888,16 +910,22 @@ describe("WorkspaceReconciliationService", () => {
       workspaceGitService: {
         async getCheckout(cwd, options) {
           reads.push({ cwd, priority: options?.priority });
+          if (cwd === projectRoot)
+            return createCheckout(cwd, { isGit: true, currentBranch: "main", worktreeRoot: cwd });
           inFlight += 1;
           maxInFlight = Math.max(maxInFlight, inFlight);
-          await new Promise((resolve) => setTimeout(resolve, 1));
+          if (inFlight === 4) parallelReadsStarted.resolve();
+          await parallelReads.promise;
           inFlight -= 1;
           return createCheckout(cwd, { isGit: true, currentBranch: "main", worktreeRoot: cwd });
         },
       },
     });
 
-    await service.runOnce();
+    const scan = service.runOnce();
+    await parallelReadsStarted.promise;
+    parallelReads.resolve();
+    await scan;
 
     expect(reads.map((read) => read.cwd).sort()).toEqual([projectRoot, ...siblingCwds].sort());
     expect(new Set(reads.map((read) => read.priority))).toEqual(new Set(["background"]));

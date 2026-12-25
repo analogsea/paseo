@@ -63,6 +63,7 @@ describe("ensureWorkspaceServicePortPlan", () => {
 
   it("shares one first-plan build across concurrent callers", async () => {
     let allocationCount = 0;
+    const allocatingSecondPort = Promise.withResolvers<void>();
     const firstAllocation = createDeferredPort();
     const secondAllocation = createDeferredPort();
 
@@ -74,6 +75,7 @@ describe("ensureWorkspaceServicePortPlan", () => {
         if (allocationCount === 1) {
           return await firstAllocation.promise;
         }
+        allocatingSecondPort.resolve();
         return await secondAllocation.promise;
       },
     });
@@ -89,7 +91,7 @@ describe("ensureWorkspaceServicePortPlan", () => {
     await Promise.resolve();
     expect(allocationCount).toBe(1);
     firstAllocation.resolve(4301);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await allocatingSecondPort.promise;
     expect(allocationCount).toBe(2);
     secondAllocation.resolve(4302);
 

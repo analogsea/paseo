@@ -41,17 +41,6 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
     let repoDir: string;
     let realTerminalManagers: TerminalManager[];
 
-    async function waitForPathExists(targetPath: string, timeoutMs = 10000): Promise<void> {
-      const startedAt = Date.now();
-      while (Date.now() - startedAt < timeoutMs) {
-        if (existsSync(targetPath)) {
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-      throw new Error(`Timed out waiting for path: ${targetPath}`);
-    }
-
     function readEnvFile(path: string): Record<string, string> {
       const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -139,8 +128,8 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
 
       const apiEnvPath = join(repoDir, "api-env.json");
       const webEnvPath = join(repoDir, "web-env.json");
-      await waitForPathExists(apiEnvPath);
-      await waitForPathExists(webEnvPath);
+      await expect.poll(() => existsSync(apiEnvPath), { timeout: 10_000 }).toBe(true);
+      await expect.poll(() => existsSync(webEnvPath), { timeout: 10_000 }).toBe(true);
 
       const apiEnv = readEnvFile(apiEnvPath);
       const webEnv = readEnvFile(webEnvPath);

@@ -4967,15 +4967,12 @@ test("open_project_response returns immediately even when the GitHub fetch is sl
     return snapshotPromise;
   };
 
-  const start = Date.now();
+  // The response must arrive while the git snapshot remains unresolved.
   await session.handleMessage({
     type: "open_project_request",
     cwd,
     requestId: "req-slow-github",
   });
-  const elapsedMs = Date.now() - start;
-
-  expect(elapsedMs).toBeLessThan(500);
 
   const response = findByType(emitted, "open_project_response");
   expect(response?.payload.error).toBeNull();
@@ -8059,7 +8056,7 @@ test("subscribed fetch_workspaces includes git enrichment in the initial snapsho
     requestId: "req-fetch-workspaces",
     subscribe: {},
   });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await waitForImmediate();
 
   const response = findByType(emitted, "fetch_workspaces_response");
   expect(response?.payload.entries.map((entry) => [entry.id, entry.diffStat])).toEqual([
@@ -9361,7 +9358,7 @@ async function createSessionWithTerminalManager(options: {
 }
 
 async function flushTerminalContributionWork(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await waitForImmediate();
 }
 
 async function waitForWorkspaceUpdate(
@@ -9369,15 +9366,11 @@ async function waitForWorkspaceUpdate(
   predicate: (message: Extract<SessionOutboundMessage, { type: "workspace_update" }>) => boolean,
   description: string,
 ): Promise<Extract<SessionOutboundMessage, { type: "workspace_update" }>> {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < 1000) {
+  return vi.waitFor(() => {
     const match = filterByType(emitted, "workspace_update").find(predicate);
-    if (match) {
-      return match;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error(`Timed out waiting for workspace_update: ${description}`);
+    if (!match) throw new Error(`Waiting for workspace_update: ${description}`);
+    return match;
+  });
 }
 
 test("overlapping workspace rebuilds publish the newest provider subagent status", async () => {
@@ -11575,11 +11568,15 @@ test("single-workspace emit and open_project_request do not wait behind a held 2
     workspaceRuntimeStore.set(
       createWorkspaceRuntimeSnapshot(otherCwd, { git: { currentBranch: "feature/other" } }),
     );
-    const otherEmitResult = await Promise.race([
-      session.emitWorkspaceUpdateForWorkspaceId(otherRecord.workspaceId).then(() => "resolved"),
-      new Promise<string>((resolve) => setTimeout(() => resolve("blocked"), 150)),
-    ]);
-    expect(otherEmitResult).toBe("resolved");
+    let otherUpdateFinished = false;
+    const otherUpdate = session
+      .emitWorkspaceUpdateForWorkspaceId(otherRecord.workspaceId)
+      .then(() => {
+        otherUpdateFinished = true;
+        return undefined;
+      });
+    await vi.waitFor(() => expect(otherUpdateFinished).toBe(true));
+    await otherUpdate;
 
     // Release the held transport frame and verify ws-other's update arrives ahead of
     // the remaining 199 burst frames.

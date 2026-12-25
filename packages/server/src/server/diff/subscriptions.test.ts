@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, writeFile, rm, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { DiffOpcode, type DiffFrame } from "@getpaseo/protocol/binary-frames/index";
 import { DiffSubscriptions } from "./index.js";
 import { createFileObserver } from "../file-observer/index.js";
@@ -442,8 +442,13 @@ test("a cached replay completes before a live refresh can depend on it", async (
       head: { kind: "worktree" },
       highlight: false,
     } as const;
-    const first = await subscriptions.subscribe(compare, async () => {});
+    const liveRefresh = Promise.withResolvers<void>();
+    let started = false;
+    const first = await subscriptions.subscribe(compare, async (frame) => {
+      if (started && frame.opcode === DiffOpcode.Begin) liveRefresh.resolve();
+    });
     await first.start();
+    started = true;
     const second = await subscriptions.subscribe(compare, async (frame) => {
       frames.push(frame);
       if (frames.length === 1) {
@@ -454,8 +459,11 @@ test("a cached replay completes before a live refresh can depend on it", async (
     const replay = second.start();
     await replayBegan;
     await writeFile(join(cwd, "a.txt"), "second\n");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await subscriptions.invalidateForCwd(cwd);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await vi.advanceTimersByTimeAsync(150);
+    await liveRefresh.promise;
+    vi.useRealTimers();
     resume();
     await replay;
     await expect
@@ -472,6 +480,7 @@ test("a cached replay completes before a live refresh can depend on it", async (
     await first.release();
   } finally {
     resume();
+    vi.useRealTimers();
     await subscriptions.close();
     await rm(cwd, { recursive: true, force: true });
   }
@@ -620,17 +629,18 @@ test("stat-only changes reuse cached bodies and send no body frames", async () =
       frames.flatMap((frame) => (frame.opcode === DiffOpcode.Bodies ? frame.files : [])),
     ).toContainEqual(expect.objectContaining({ path: "file.txt" }));
     frames.length = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     for (let index = 0; index < 3; index++) {
       const ended = frames.filter((frame) => frame.opcode === DiffOpcode.End).length;
       const timestamp = new Date(Date.now() + 1000 * (index + 1));
       await utimes(path, timestamp, timestamp);
       await streams.invalidateForCwd(cwd);
+      await vi.advanceTimersByTimeAsync(150);
       await expect
         .poll(() => frames.filter((frame) => frame.opcode === DiffOpcode.End).length, {
           timeout: 5000,
         })
         .toBeGreaterThanOrEqual(ended + 1);
-      await new Promise((resolve) => setTimeout(resolve, 300));
     }
     expect(frames.filter((frame) => frame.opcode === DiffOpcode.Bodies)).toHaveLength(0);
     const beginnings = frames.filter((frame) => frame.opcode === DiffOpcode.Begin);
@@ -640,6 +650,7 @@ test("stat-only changes reuse cached bodies and send no body frames", async () =
     }
     await subscription.release();
   } finally {
+    vi.useRealTimers();
     await streams.close();
     await rm(cwd, { recursive: true, force: true });
   }
