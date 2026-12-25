@@ -87,7 +87,7 @@ class FakeTab implements TabContents {
   public networkEntries: unknown[] = [];
   public consoleMessages: BrowserAutomationConsoleLogEntry[] = [];
   public dialogsToCapture: BrowserAutomationDialogEvent[] = [];
-  public paintDelayMs = 0;
+  public paintGate?: Promise<void>;
   public captureNeverPaints = false;
   public captureThrows = false;
   public captureErrorMessage = "capture failed";
@@ -144,8 +144,8 @@ class FakeTab implements TabContents {
 
   public async executeJavaScript(code: string): Promise<unknown> {
     this.scripts.push(code);
-    if (code.includes("requestAnimationFrame") && this.paintDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, this.paintDelayMs));
+    if (code.includes("requestAnimationFrame") && this.paintGate) {
+      await this.paintGate;
     }
     if (code.includes("document.body.innerText")) {
       return this.bodyText;
@@ -1278,20 +1278,26 @@ describe("executeAutomationCommand", () => {
     const browser = new BrowserAutomationHarness();
     browser.tab.bodyText = "Still loading";
 
-    const result = await browser.execute({
-      command: "wait",
-      args: { browserId: BROWSER_A, text: "Ready", timeoutMs: 1 },
-    });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const waiting = browser.execute({
+        command: "wait",
+        args: { browserId: BROWSER_A, text: "Ready", timeoutMs: 1 },
+      });
 
-    expect(result).toEqual({
-      requestId: "req-wait",
-      ok: false,
-      error: {
-        code: "browser_timeout",
-        message: "Timed out waiting for browser text: Ready",
-        retryable: true,
-      },
-    });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(await waiting).toEqual({
+        requestId: "req-wait",
+        ok: false,
+        error: {
+          code: "browser_timeout",
+          message: "Timed out waiting for browser text: Ready",
+          retryable: true,
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("type focuses a ref in DOM without CDP mousePressed before inserting text", async () => {
@@ -1982,7 +1988,8 @@ describe("executeAutomationCommand", () => {
     vi.useFakeTimers();
     try {
       const browser = new BrowserAutomationHarness();
-      browser.tab.paintDelayMs = 4_000;
+      const paint = Promise.withResolvers<void>();
+      browser.tab.paintGate = paint.promise;
       browser.tab.captureNeverPaints = true;
       let result: unknown;
       void browser
@@ -1994,7 +2001,9 @@ describe("executeAutomationCommand", () => {
           result = value;
           return value;
         });
-      await vi.advanceTimersByTimeAsync(4_999);
+      await vi.advanceTimersByTimeAsync(4_000);
+      paint.resolve();
+      await vi.advanceTimersByTimeAsync(999);
       expect(result).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
       expect(result).toMatchObject({ ok: false, error: { code: "screenshot_no_frame" } });
