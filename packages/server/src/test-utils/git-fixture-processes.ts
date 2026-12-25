@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import * as spawn from "../utils/spawn.js";
 
 // Use only for fixtures that start Git in a detached POSIX group. Track the actual group
@@ -26,7 +26,7 @@ export function trackFixtureGit(argument: string) {
     return child;
   });
   let cleanup: Promise<void> | undefined;
-  return () =>
+  const reap = () =>
     (cleanup ??= (async () => {
       observer.mockRestore();
       for (const pid of groups) {
@@ -38,6 +38,8 @@ export function trackFixtureGit(argument: string) {
       }
       await expect.poll(() => running.size, { interval: 0, timeout: 5_000 }).toBe(0);
     })());
+  onTestFinished(reap);
+  return reap;
 }
 
 // The event is real I/O. Poll with zero virtual time so readiness cannot fire product deadlines.

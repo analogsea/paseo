@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand } from "./run-git-command.js";
+import * as spawn from "./spawn.js";
 
 const tempDirs: string[] = [];
 
@@ -229,7 +230,9 @@ describe.skipIf(process.platform === "win32")("runGitCommand process tree", () =
     try {
       const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1000, timeout: 2000 });
       const result = helper.command.catch((error: unknown) => error);
-      await expect.poll(() => helperPid(helper), { interval: 0 }).toBeGreaterThan(0);
+      await expect
+        .poll(() => helperPid(helper), { interval: 0, timeout: 5_000 })
+        .toBeGreaterThan(0);
       const pid = helperPid(helper);
       expect(helperIsRunning(pid)).toBe(true);
       const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
@@ -264,38 +267,49 @@ describe.skipIf(process.platform === "win32")("runGitCommand process tree", () =
       await expect.poll(() => helperIsRunning(pid)).toBe(false);
       await finished;
     } finally {
-      // Still release the fixture if the independent cleanup itself regresses.
-      await vi.advanceTimersByTimeAsync(7_000);
-      await finished;
-      vi.useRealTimers();
+      try {
+        await reap();
+      } finally {
+        // Keep a fallback for the regression where the independent reaper fails.
+        try {
+          await vi.advanceTimersByTimeAsync(7_000);
+        } finally {
+          vi.useRealTimers();
+        }
+      }
     }
   }, 10000);
 
-  it("reaps the FIFO fixture even after the Git leader closes", async () => {
+  it("reaps a FIFO helper and restores spawn in test teardown after the Git leader closes", async () => {
     const repo = makeTempRepo();
     const gate = path.join(repo, "gate");
     const ready = path.join(repo, "ready");
     execFileSync("mkfifo", [gate]);
-    const reap = trackFixtureGit("paseo-helper");
+    const originalSpawn = spawn.spawnProcess;
     let pid: number | undefined;
-    try {
-      await runGitCommand(
-        [
-          "-c",
-          `alias.paseo-helper=!/bin/cat '${gate}' >/dev/null 2>&1 & echo $! > '${ready}'`,
-          "paseo-helper",
-        ],
-        { cwd: repo, timeout: 2_000 },
-      );
-      pid = Number(readFileSync(ready, "utf8"));
-      expect(pid).toBeGreaterThan(1);
-      expect(helperIsRunning(pid)).toBe(true);
-      await reap();
-      await expect.poll(() => helperIsRunning(pid!), { timeout: 5_000 }).toBe(false);
-    } finally {
-      if (pid && helperIsRunning(pid)) process.kill(pid, "SIGKILL");
-      await reap();
-    }
+    const fixtureIsRunning = () => helperIsRunning(pid!);
+    // Finish hooks run in reverse registration order. Let the tracker reap first, then inspect.
+    onTestFinished(async () => {
+      try {
+        expect(spawn.spawnProcess).toBe(originalSpawn);
+        expect(pid).toBeGreaterThan(1);
+        await expect.poll(fixtureIsRunning, { timeout: 5_000 }).toBe(false);
+      } finally {
+        if (pid && helperIsRunning(pid)) process.kill(pid, "SIGKILL");
+      }
+    });
+    trackFixtureGit("paseo-helper");
+    await runGitCommand(
+      [
+        "-c",
+        `alias.paseo-helper=!/bin/cat '${gate}' >/dev/null 2>&1 & echo $! > '${ready}'`,
+        "paseo-helper",
+      ],
+      { cwd: repo, timeout: 2_000 },
+    );
+    pid = Number(readFileSync(ready, "utf8"));
+    expect(pid).toBeGreaterThan(1);
+    expect(helperIsRunning(pid)).toBe(true);
   }, 10000);
 
   it("stops a helper before returning truncated output", async () => {
@@ -341,7 +355,7 @@ it.skipIf(process.platform === "win32")(
         { cwd: repo, timeout: 500 },
       );
       const result = command.catch((error: unknown) => error);
-      await expect.poll(() => existsSync(ready), { interval: 0 }).toBe(true);
+      await expect.poll(() => existsSync(ready), { interval: 0, timeout: 5_000 }).toBe(true);
       const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
       await vi.advanceTimersByTimeAsync(500 - 1);
       expect(sentKill()).toBe(false);

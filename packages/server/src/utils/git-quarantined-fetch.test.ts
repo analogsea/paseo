@@ -539,6 +539,7 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
       await fx.git(fx.clone, ["remote", "set-url", "origin", remote.url]);
       const before = await remoteTrackingRefs(fx);
 
+      trackFixtureGit("fetch");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const kill = vi.spyOn(process, "kill");
       onTestFinished(() => {
@@ -763,6 +764,7 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
       await publishLargeBranch(fx);
       const remote = await serveStallingHttpRemote(fx.remote, 524_288);
       await fx.git(fx.clone, ["remote", "add", "slow", remote.url]);
+      trackFixtureGit("fetch");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const kill = vi.spyOn(process, "kill");
       onTestFinished(() => {
