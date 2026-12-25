@@ -45,7 +45,10 @@ export async function expectDiagramRemainsRenderedWhileStreaming(
       box?.height,
       "the inline diagram should remain tall enough to read",
     ).toBeGreaterThanOrEqual(56);
-    const didComplete = await Promise.race([completed, page.waitForTimeout(16).then(() => false)]);
+    const nextFrame = page.evaluate(
+      () => new Promise<number>((resolve) => requestAnimationFrame(resolve)),
+    );
+    const didComplete = await Promise.race([completed, nextFrame.then(() => false)]);
     if (didComplete) return completion;
   }
 }

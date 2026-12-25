@@ -1,3 +1,5 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
+import { observeBrowserSessionMessages } from "../support/helpers/ws-frames";
 import { test, expect } from "../support/fixtures";
 import {
   awaitAssistantMessage,
@@ -8,7 +10,7 @@ import {
   expectScrollFollowsNewContent,
 } from "../support/helpers/agent-stream";
 import {
-  expectScrollStaysFixed,
+  watchScrollAnchor,
   clickToolCallBesideScrollToBottomButton,
   readScrollMetrics,
   scrollAgentChatToBottom,
@@ -170,7 +172,9 @@ test.describe("Agent stream UI", () => {
         deltaY: -900,
         minDistanceFromBottom: 300,
       });
-      await expectScrollStaysFixed(page, baseline, { durationMs: 30_000 });
+      const anchor = await watchScrollAnchor(page, baseline);
+      await anchor.waitForContentGrowths(3);
+      await anchor.expectFixed();
 
       const finalMetrics = await readScrollMetrics(page);
       expect(finalMetrics.contentHeight).toBeGreaterThan(baseline.contentHeight);
@@ -184,6 +188,21 @@ test.describe("Agent stream UI", () => {
     withWorkspace,
   }) => {
     test.setTimeout(180_000);
+    await page.clock.install();
+    const historyReceived = Promise.withResolvers<void>();
+    let createdAgentId: string | undefined;
+    observeBrowserSessionMessages<{
+      type?: string;
+      payload?: { agentId?: string; direction?: string };
+    }>(page, (message) => {
+      if (
+        createdAgentId &&
+        message.type === "fetch_agent_timeline_response" &&
+        message.payload?.agentId === createdAgentId &&
+        message.payload.direction === "tail"
+      )
+        historyReceived.resolve();
+    });
     const timelineGate = await delayCreatedAgentInitialTailResponse(page);
     const workspace = await withWorkspace({
       prefix: "stream-scroll-away-delayed-history-",
@@ -205,7 +224,7 @@ test.describe("Agent stream UI", () => {
       state: "visible",
       timeout: 30_000,
     });
-    await timelineGate.waitForCreatedAgent();
+    createdAgentId = await timelineGate.waitForCreatedAgent();
     await timelineGate.waitForDelayedResponse();
     await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible({
       timeout: 30_000,
@@ -222,9 +241,12 @@ test.describe("Agent stream UI", () => {
       minDistanceFromBottom: 300,
     });
 
+    const anchor = await watchScrollAnchor(page, baseline);
     timelineGate.release();
-    await timelineGate.waitForForwardedResponse();
-    await expectScrollStaysFixed(page, baseline);
+    await historyReceived.promise;
+    await waitForBrowserPaint(page);
+    await page.clock.runFor(2_000);
+    await anchor.expectFixed();
   });
 
   test("keeps tool calls clickable beside the scroll-to-bottom button", async ({ page }) => {

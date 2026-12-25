@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
@@ -81,7 +82,7 @@ async function scrollDown(page: Page, view: FileView): Promise<number> {
     expect(await viewScroll(page, view, 1200)).toBeGreaterThan(1000);
   }).toPass({ timeout: 15_000 });
   // CodeMirror can adjust the offset once after a scroll; read it after that settles.
-  await page.waitForTimeout(300);
+  await waitForBrowserPaint(page);
   return viewScroll(page, view);
 }
 

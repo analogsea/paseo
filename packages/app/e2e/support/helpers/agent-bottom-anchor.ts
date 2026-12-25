@@ -138,44 +138,17 @@ export async function scrollChatAwayFromBottom(
   if (!box) {
     throw new Error("Agent chat scroll container is not visible");
   }
-  // Letting the scroll animation stop before measuring is an optimization, so it must never be
-  // the thing that decides the test — the assertion below is. The old wait could not say that:
-  // it resolved only from a `requestAnimationFrame` sampler started by a `wheel` listener, and
-  // rAF does not fire at all while the page is occluded, which is reachable on a CI runner and
-  // stalls the sampler on its first frame. A missed wheel event did the same. Either way the
-  // test hung until its own timeout with nothing to read. A timed sampler with a deadline
-  // cannot: worst case it gives up and the poll below reports what the scroll actually did.
-  const wheelSettled = scroll.evaluate((root: Element, timeoutMs: number) => {
-    const scrollElement = root as HTMLElement;
-    return new Promise<void>((resolve) => {
-      const startedAt = Date.now();
-      let sawWheel = false;
-      let previousOffset = scrollElement.scrollTop;
-      let stableSamples = 0;
-      root.addEventListener(
-        "wheel",
-        () => {
-          sawWheel = true;
-        },
-        { once: true },
-      );
-      const sample = () => {
-        const currentOffset = scrollElement.scrollTop;
-        const isStable = sawWheel && Math.abs(currentOffset - previousOffset) <= 0.5;
-        stableSamples = isStable ? stableSamples + 1 : 0;
-        previousOffset = currentOffset;
-        if (stableSamples >= 3 || Date.now() - startedAt >= timeoutMs) {
-          resolve();
-          return;
-        }
-        setTimeout(sample, 16);
-      };
-      sample();
+  await scroll.evaluate((root: Element) => {
+    root.removeAttribute("data-e2e-scroll-ended");
+    root.addEventListener("scrollend", () => root.setAttribute("data-e2e-scroll-ended", "true"), {
+      once: true,
     });
-  }, WHEEL_SETTLE_TIMEOUT_MS);
+  });
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, input.deltaY);
-  await wheelSettled;
+  await expect(scroll).toHaveAttribute("data-e2e-scroll-ended", "true", {
+    timeout: WHEEL_SETTLE_TIMEOUT_MS,
+  });
 
   await expect
     .poll(async () => {
@@ -287,27 +260,45 @@ export async function clickToolCallBesideScrollToBottomButton(page: Page): Promi
   };
 }
 
-export async function expectScrollStaysFixed(
-  page: Page,
-  baseline: ScrollMetrics,
-  input?: { durationMs?: number; sampleIntervalMs?: number; tolerancePx?: number },
-): Promise<void> {
-  const durationMs = input?.durationMs ?? 2_000;
-  const sampleIntervalMs = input?.sampleIntervalMs ?? 250;
-  const tolerancePx = input?.tolerancePx ?? DEFAULT_SCROLL_TOLERANCE_PX;
-  const samples: Array<{ elapsedMs: number; offsetY: number; contentHeight: number }> = [];
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < durationMs) {
-    await page.waitForTimeout(sampleIntervalMs);
-    const metrics = await readScrollMetrics(page);
-    samples.push({
-      elapsedMs: Date.now() - startedAt,
-      offsetY: metrics.offsetY,
-      contentHeight: metrics.contentHeight,
-    });
-    expect(
-      metrics.offsetY,
-      JSON.stringify({ baseline, samples: samples.slice(-12) }),
-    ).toBeLessThanOrEqual(baseline.offsetY + tolerancePx);
-  }
+/** Watches the actual scroll surface through content changes and keeps the largest offset seen. */
+export async function watchScrollAnchor(page: Page, baseline: ScrollMetrics) {
+  const scroll = getVisibleChatScroll(page);
+  const recorder = await scroll.evaluateHandle((root, initialHeight) => {
+    const node = root as HTMLElement;
+    const heights = new Set<number>();
+    let greatestOffset = node.scrollTop;
+    let stopped = false;
+    const sample = () => {
+      if (stopped) return;
+      if (node.scrollHeight > initialHeight) heights.add(node.scrollHeight);
+      greatestOffset = Math.max(greatestOffset, node.scrollTop);
+      requestAnimationFrame(sample);
+    };
+    sample();
+    return {
+      growths: () => heights.size,
+      stop: () => {
+        sample();
+        stopped = true;
+        return greatestOffset;
+      },
+    };
+  }, baseline.contentHeight);
+  return {
+    async waitForContentGrowths(count: number): Promise<void> {
+      await expect
+        .poll(() => recorder.evaluate((state) => state.growths()), {
+          message: "The stream should grow while the viewport stays anchored",
+          timeout: 45_000,
+        })
+        .toBeGreaterThanOrEqual(count);
+    },
+    async expectFixed(): Promise<void> {
+      const greatestOffset = await recorder.evaluate((state) => state.stop());
+      await recorder.dispose();
+      expect(greatestOffset, JSON.stringify({ baseline, greatestOffset })).toBeLessThanOrEqual(
+        baseline.offsetY + DEFAULT_SCROLL_TOLERANCE_PX,
+      );
+    },
+  };
 }
