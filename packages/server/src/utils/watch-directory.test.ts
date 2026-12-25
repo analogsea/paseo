@@ -1,3 +1,4 @@
+import { FSWatcher } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
@@ -91,9 +92,12 @@ test.runIf(process.platform === "win32").each([false, true])(
     const filenames: Array<string | null> = [];
     const errors: Error[] = [];
     const removed = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
     const watcher = watchDirectory(directory, { recursive }, (_eventType, filename) => {
       filenames.push(filename);
     });
+    expect(watcher).toBeInstanceOf(FSWatcher);
+    (watcher as FSWatcher).once("close", closed.resolve);
     watcher.on("error", (error) => {
       errors.push(error);
       removed.resolve();
@@ -102,7 +106,7 @@ test.runIf(process.platform === "win32").each([false, true])(
       await rm(directory, { recursive: true });
       await removed.promise;
       const deliveredByRemoval = filenames.length;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await closed.promise;
 
       expect(errors.map(errorCode)).toEqual(["ENOENT"]);
       expect(filenames).toHaveLength(deliveredByRemoval);

@@ -1,3 +1,5 @@
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import {
   chmodSync,
   existsSync,
@@ -9,20 +11,18 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, test } from "vitest";
 
 import { isPlatform } from "../test-utils/platform.js";
 import { probeExecutable } from "./executable-resolution.js";
 
 const timeoutMs = 1000;
-const timeoutSlackMs = 500;
 const tempDirs: string[] = [];
 
 interface ProbeFixture {
   name: string;
   expected: boolean;
-  create: (dir: string) => { executablePath: string; pidFile?: string };
+  create: (dir: string) => string;
 }
 
 function makeTempDir(): string {
@@ -43,19 +43,6 @@ function scriptPath(dir: string, name: string): string {
   return process.platform === "win32" ? path.join(dir, `${name}.cmd`) : path.join(dir, name);
 }
 
-function createHangingFixture(dir: string): string {
-  if (process.platform === "win32") {
-    return writeExecutable(
-      scriptPath(dir, "hangs"),
-      "@echo off\r\n:loop\r\ntimeout /T 5 /NOBREAK > NUL\r\ngoto loop\r\n",
-    );
-  }
-  return writeExecutable(
-    scriptPath(dir, "hangs"),
-    `#!/bin/sh\ntrap '' TERM\necho $$ > "${path.join(dir, "hangs.pid")}"\nwhile :; do :; done\n`,
-  );
-}
-
 function createNoVersionFixture(dir: string): string {
   if (process.platform === "win32") {
     return writeExecutable(scriptPath(dir, "no-version"), "@echo off\r\nexit /b 0\r\n");
@@ -73,16 +60,6 @@ function createNonZeroFixture(dir: string): string {
   return writeExecutable(scriptPath(dir, "non-zero"), "#!/bin/sh\necho oops 1>&2\nexit 1\n");
 }
 
-function createSlowSuccessFixture(dir: string): string {
-  if (process.platform === "win32") {
-    return writeExecutable(
-      scriptPath(dir, "slow-success"),
-      "@echo off\r\nping -n 1 127.0.0.1 > NUL\r\nexit /b 0\r\n",
-    );
-  }
-  return writeExecutable(scriptPath(dir, "slow-success"), "#!/bin/sh\nsleep 0.05\nexit 0\n");
-}
-
 function createDirectoryFixture(dir: string): string {
   const directoryPath = path.join(dir, "candidate-directory");
   mkdirSync(directoryPath);
@@ -93,46 +70,81 @@ function missingAbsolutePath(): string {
   return process.platform === "win32" ? "C:\\no\\such\\path.exe" : "/no/such/path";
 }
 
-async function waitForFile(filePath: string): Promise<void> {
-  const deadline = performance.now() + timeoutSlackMs;
-  while (!existsSync(filePath) && performance.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
+// Node's execFile captures the timers module when it first loads. Start a clean
+// process so the probe still exercises execFile's real spawn, kill and reap path.
+const controlledProbe = String.raw`
+const timers = require("node:timers");
+const assert = require("node:assert/strict");
+const { existsSync, readFileSync, watch, writeFileSync } = require("node:fs");
+const [modulePath, executable, pidFile, gate, mode] = process.argv.slice(1);
+const realSetTimeout = timers.setTimeout;
+const deadline = Promise.withResolvers();
+timers.setTimeout = (callback, ms, ...args) => {
+  if (callback.name === "delayedKill") {
+    deadline.resolve({ ms, fire: callback });
+    return undefined;
   }
-}
+  return realSetTimeout(callback, ms, ...args);
+};
+const ready = Promise.withResolvers();
+const watcher = watch(require("node:path").dirname(pidFile), () => {
+  if (existsSync(pidFile) && readFileSync(pidFile, "utf8").trim()) ready.resolve();
+});
+(async () => {
+  require("tsx/cjs");
+  const { probeExecutable } = require(modulePath);
+  const result = probeExecutable(executable, 1000);
+  try {
+    await Promise.race([
+      ready.promise,
+      result.then(() => assert.fail("probe settled before the fixture reached the gate")),
+    ]);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    try {
+      const timeout = await Promise.race([
+        deadline.promise,
+        result.then(() => assert.fail("probe settled before arming a timeout")),
+      ]);
+      assert.equal(timeout.ms, 1000);
+      if (mode === "stall") {
+        timeout.fire();
+      } else {
+        writeFileSync(gate, "release\n");
+      }
+      assert.equal(await result, true);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    } finally {
+      try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+  } finally {
+    watcher.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+`;
 
 const fixtures: ProbeFixture[] = [
   {
-    name: "hangs forever after starting",
-    expected: true,
-    create: (dir) => ({
-      executablePath: createHangingFixture(dir),
-      pidFile: process.platform === "win32" ? undefined : path.join(dir, "hangs.pid"),
-    }),
-  },
-  {
     name: "does not know --version and exits zero",
     expected: true,
-    create: (dir) => ({ executablePath: createNoVersionFixture(dir) }),
+    create: (dir) => createNoVersionFixture(dir),
   },
   {
     name: "exits non-zero immediately",
     expected: true,
-    create: (dir) => ({ executablePath: createNonZeroFixture(dir) }),
-  },
-  {
-    name: "starts slowly and exits zero",
-    expected: true,
-    create: (dir) => ({ executablePath: createSlowSuccessFixture(dir) }),
+    create: (dir) => createNonZeroFixture(dir),
   },
   {
     name: "points at a directory",
     expected: false,
-    create: (dir) => ({ executablePath: createDirectoryFixture(dir) }),
+    create: (dir) => createDirectoryFixture(dir),
   },
   {
     name: "does not exist at an absolute path",
     expected: false,
-    create: () => ({ executablePath: missingAbsolutePath() }),
+    create: missingAbsolutePath,
   },
 ];
 
@@ -143,40 +155,52 @@ afterEach(() => {
 });
 
 describe("probeExecutable", () => {
-  // POSIX-only: positive fixtures rely on direct script probing; Windows command-script probing has separate coverage.
-  test.skipIf(isPlatform("win32")).each(fixtures.filter((fixture) => fixture.expected))(
-    "$name",
-    async ({ create, expected }) => {
-      const { executablePath, pidFile } = create(makeTempDir());
-      const startedAt = performance.now();
-
-      const result = await probeExecutable(executablePath, timeoutMs);
-
-      expect(result).toBe(expected);
-      expect(performance.now() - startedAt).toBeLessThanOrEqual(timeoutMs + timeoutSlackMs);
-      if (pidFile) {
-        await waitForFile(pidFile);
-        const pid = Number(readFileSync(pidFile, "utf8"));
-        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  test.skipIf(isPlatform("win32")).each(["stall", "success"])(
+    "reaps the executable after a gated probe (%s)",
+    async (mode) => {
+      const dir = makeTempDir();
+      const pidFile = path.join(dir, "probe.pid");
+      const gate = path.join(dir, "gate");
+      execFileSync("mkfifo", [gate]);
+      const executable = writeExecutable(
+        path.join(dir, "probe"),
+        `#!/bin/sh\ntrap '' TERM\necho $$ > "${pidFile}"\nread release < "${gate}"\n`,
+      );
+      try {
+        await promisify(execFile)(
+          process.execPath,
+          [
+            "-e",
+            controlledProbe,
+            path.join(import.meta.dirname, "executable-resolution.ts"),
+            executable,
+            pidFile,
+            gate,
+            mode,
+          ],
+          { timeout: 10_000 },
+        );
+      } finally {
+        if (existsSync(pidFile)) {
+          const pid = Number(readFileSync(pidFile, "utf8"));
+          if (pid > 1) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // The probe normally reaps its own child.
+            }
+          }
+        }
       }
     },
+    15_000,
   );
 
-  test.each(fixtures.filter((fixture) => !fixture.expected))(
+  // Positive command-script probing on Windows has separate coverage.
+  test.each(fixtures.filter((fixture) => !fixture.expected || !isPlatform("win32")))(
     "$name",
     async ({ create, expected }) => {
-      const { executablePath, pidFile } = create(makeTempDir());
-      const startedAt = performance.now();
-
-      const result = await probeExecutable(executablePath, timeoutMs);
-
-      expect(result).toBe(expected);
-      expect(performance.now() - startedAt).toBeLessThanOrEqual(timeoutMs + timeoutSlackMs);
-      if (pidFile) {
-        await waitForFile(pidFile);
-        const pid = Number(readFileSync(pidFile, "utf8"));
-        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
-      }
+      await expect(probeExecutable(create(makeTempDir()), timeoutMs)).resolves.toBe(expected);
     },
   );
 });

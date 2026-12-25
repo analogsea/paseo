@@ -1,7 +1,7 @@
 import { mkdtemp, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import {
   acquirePidLock,
@@ -217,12 +217,27 @@ describe("pid-lock ownership", () => {
       const rewriteHandle = await open(pidPath, "r+");
       await rewriteHandle.truncate(0);
 
-      const refresh = refreshPidLock(paseoHome, { ownerPid: process.pid });
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      await rewriteHandle.writeFile(JSON.stringify(lock));
-      await rewriteHandle.close();
-
-      await expect(refresh).resolves.toBeUndefined();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const scheduled = Promise.withResolvers<void>();
+      const schedule = setTimeout;
+      const timer = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation((callback, ms, ...args) => {
+          if (ms === 50) scheduled.resolve();
+          return schedule(callback, ms, ...args);
+        });
+      try {
+        const refresh = refreshPidLock(paseoHome, { ownerPid: process.pid });
+        await Promise.race([scheduled.promise, refresh]);
+        expect(timer).toHaveBeenCalledWith(expect.any(Function), 50);
+        await rewriteHandle.writeFile(JSON.stringify(lock));
+        await vi.advanceTimersByTimeAsync(50);
+        await refresh;
+      } finally {
+        timer.mockRestore();
+        vi.useRealTimers();
+        await rewriteHandle.close();
+      }
     } finally {
       await rm(paseoHome, { recursive: true, force: true });
     }
@@ -261,15 +276,19 @@ describe("pid-lock ownership", () => {
     const paseoHome = await mkdtemp(join(tmpdir(), "paseo-pid-lock-empty-"));
     const ownerPid = process.pid + 10_000;
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       await writeFile(join(paseoHome, "paseo.pid"), "");
 
-      await expect(getPidLockInfo(paseoHome)).resolves.toBeNull();
-      await acquirePidLock(paseoHome, null, { ownerPid });
+      const empty = getPidLockInfo(paseoHome);
+      await vi.waitFor(() => expect(empty).resolves.toBeNull());
+      const acquired = acquirePidLock(paseoHome, null, { ownerPid });
+      await vi.waitFor(() => expect(acquired).resolves.toBeUndefined());
 
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(ownerPid);
     } finally {
+      vi.useRealTimers();
       await rm(paseoHome, { recursive: true, force: true });
     }
   });
@@ -278,15 +297,16 @@ describe("pid-lock ownership", () => {
     const paseoHome = await mkdtemp(join(tmpdir(), "paseo-pid-lock-unparseable-"));
     const pidPath = join(paseoHome, "paseo.pid");
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       await writeFile(pidPath, JSON.stringify({ pid: "unknown" }));
 
-      await expect(
-        acquirePidLock(paseoHome, null, { ownerPid: process.pid + 10_000 }),
-      ).rejects.toThrow("Cannot read daemon state");
+      const acquired = acquirePidLock(paseoHome, null, { ownerPid: process.pid + 10_000 });
+      await vi.waitFor(() => expect(acquired).rejects.toThrow("Cannot read daemon state"));
 
       await expect(readFile(pidPath, "utf-8")).resolves.toBe(JSON.stringify({ pid: "unknown" }));
     } finally {
+      vi.useRealTimers();
       await rm(paseoHome, { recursive: true, force: true });
     }
   });

@@ -1,12 +1,15 @@
 import { EventEmitter } from "node:events";
 import { renameSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createFileObserver } from "../index.js";
 import { createLinuxBackend } from "./linux.js";
 import { createObserverPaths } from "./paths.js";
+
+beforeEach(() => vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] }));
+afterEach(() => vi.useRealTimers());
 
 test("a file created immediately before new directory coverage is discovered", async () => {
   const root = await mkdtemp(join(tmpdir(), "linux-coverage-"));
@@ -192,10 +195,7 @@ test("scan yields to the event loop and aborts mid-directory when the observatio
         inspected += 1;
         if (!scheduledYieldProbe && inspected === 260) {
           scheduledYieldProbe = true;
-          const until = performance.now() + 15;
-          while (performance.now() < until) {
-            // busy wait
-          }
+          vi.advanceTimersByTime(15);
           setImmediate(() => {
             if (inspected < totalFiles) {
               yieldedBeforeFinish = true;
@@ -262,10 +262,7 @@ test.skipIf(process.platform !== "linux")(
             inspectedMoved += 1;
             if (!scheduledLateWrite && inspectedMoved === 260) {
               scheduledLateWrite = true;
-              const until = performance.now() + 15;
-              while (performance.now() < until) {
-                // Ensure the next stride boundary exceeds the 8 ms slice budget.
-              }
+              vi.advanceTimersByTime(15);
               setImmediate(() => {
                 if (inspectedMoved < totalFiles) {
                   wroteDuringYield = true;
@@ -340,10 +337,7 @@ test.skipIf(process.platform !== "linux")(
             inspectedTarget += 1;
             if (!scheduledSwap && inspectedTarget === 260) {
               scheduledSwap = true;
-              const until = performance.now() + 15;
-              while (performance.now() < until) {
-                // Ensure the next stride boundary exceeds the 8 ms slice budget.
-              }
+              vi.advanceTimersByTime(15);
               setImmediate(() => {
                 if (inspectedTarget < totalFiles) {
                   swappedDuringYield = true;
@@ -394,7 +388,7 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 
-test("parallel directory scanning completes well under deadline under synthetic await latency while bounding concurrency", async () => {
+test("parallel directory scanning overlaps a bounded number of filesystem operations", async () => {
   const root = await mkdtemp(join(tmpdir(), "linux-scan-parallel-"));
   const subdirs = 64;
   await Promise.all(
@@ -407,8 +401,7 @@ test("parallel directory scanning completes well under deadline under synthetic 
   // Symlinks to directories must not be followed into the watched directory set.
   await symlink(join(root, "dir-0"), join(root, "link-to-dir-0"));
 
-  const delayMs = 15;
-  const delay = () => new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+  const overlapping = Promise.withResolvers<void>();
   let activeReads = 0;
   let peakReads = 0;
   const watchedDirs = new Set<string>();
@@ -434,15 +427,14 @@ test("parallel directory scanning completes well under deadline under synthetic 
       return { close: () => {}, on: () => {} } as never;
     },
     {
-      stat: (async (...args: Parameters<typeof stat>) => {
-        await delay();
-        return stat(...args);
-      }) as typeof stat,
       readdir: (async (...args: Parameters<typeof readdir>) => {
         activeReads += 1;
         peakReads = Math.max(peakReads, activeReads);
         try {
-          await delay();
+          if (String(args[0]) !== root) {
+            if (activeReads >= 2) overlapping.resolve();
+            await overlapping.promise;
+          }
           return await readdir(...args);
         } finally {
           activeReads -= 1;
@@ -451,16 +443,12 @@ test("parallel directory scanning completes well under deadline under synthetic 
     },
   );
   try {
-    const startedAt = performance.now();
     await backend.start();
-    const elapsedMs = performance.now() - startedAt;
 
     expect(watchedDirs.size).toBe(subdirs + 1);
     expect(watchedDirs.has(join(root, "link-to-dir-0"))).toBe(false);
     expect(peakReads).toBeGreaterThan(1);
     expect(peakReads).toBeLessThanOrEqual(16);
-    // Serial scan of 64 dirs * 4 awaits * 15ms would take >= 3,840ms; bounded parallel scan finishes well under 1.5s.
-    expect(elapsedMs).toBeLessThan(1_500);
   } finally {
     active = false;
     await backend.close();
@@ -516,7 +504,6 @@ test("parallel directory scan stops promptly on abort and drains in-flight worke
             if (startedSubdirReads === 4) {
               active = false;
             }
-            await new Promise<void>((resolve) => setTimeout(resolve, 10));
           }
           return await readdir(...args);
         } finally {
@@ -588,7 +575,6 @@ test("parallel directory scan enforces maxWatchedDirectories without leaking wat
       readdir: (async (...args: Parameters<typeof readdir>) => {
         inFlightOps += 1;
         try {
-          await new Promise<void>((resolve) => setTimeout(resolve, 5));
           return await readdir(...args);
         } finally {
           inFlightOps -= 1;

@@ -772,6 +772,8 @@ describe("Gitea-family ChangeRequestSource polling", () => {
 
   it("pauses the host when a sibling request fails before an Actions rate limit arrives", async () => {
     vi.useFakeTimers();
+    const releaseFirstActions = Promise.withResolvers<void>();
+    let actionsCalls = 0;
     const origin = "https://codeberg.org";
     const { runner, calls } = createFakeTeaRunner(async (args) => {
       if (args[0] === "login") {
@@ -785,7 +787,7 @@ describe("Gitea-family ChangeRequestSource polling", () => {
         return teaHttp({ message: "oops" }, { status: "500 Internal Server Error" });
       }
       if (endpoint.includes("/actions/tasks?")) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        if (++actionsCalls === 1) await releaseFirstActions.promise;
         return teaHttp(
           { message: "slow down" },
           { status: "429 Too Many Requests", headers: { "Retry-After": "60" } },
@@ -805,6 +807,10 @@ describe("Gitea-family ChangeRequestSource polling", () => {
     try {
       service.changeRequests!.observe(`${origin}/Org/Repo/pulls/1`, observer);
       await vi.advanceTimersByTimeAsync(75);
+      expect(calls.some(({ args }) => args.at(-1)?.includes("/status?"))).toBe(true);
+      expect(actionsCalls).toBe(1);
+      releaseFirstActions.resolve();
+      await vi.advanceTimersByTimeAsync(0);
       expect(errors[0]).toMatchObject({ status: 500 });
       service.changeRequests!.observe(`${origin}/Org/Repo/pulls/2`, observer);
       await vi.advanceTimersByTimeAsync(59_999);
@@ -817,6 +823,7 @@ describe("Gitea-family ChangeRequestSource polling", () => {
       await vi.advanceTimersByTimeAsync(60_050);
       expect(calls.some(({ args }) => args.at(-1)?.endsWith("/pulls/2"))).toBe(true);
     } finally {
+      releaseFirstActions.resolve();
       service.dispose?.();
     }
   });
