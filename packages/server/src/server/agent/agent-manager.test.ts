@@ -2337,14 +2337,14 @@ test("Stop can cancel startup while an interrupting send waits behind it", async
   try {
     await startAgentRun(manager, agentId, "slow startup", logger, { replaceRunning: true });
     await entered.promise;
-    const replacement = startAgentRun(manager, agentId, "queued replacement", logger, {
-      replaceRunning: true,
-    });
-    void replacement.catch(() => undefined);
-    const stop = manager.cancelAgentRun(agentId);
-    await vi.waitFor(() => expect(session.interruptCount).toBe(3), { timeout: 1000 });
-    await stop;
-    await replacement;
+    await settleAfterInterruptDeadline(async () => {
+      const replacement = startAgentRun(manager, agentId, "queued replacement", logger, {
+        replaceRunning: true,
+      });
+      const stop = manager.cancelAgentRun(agentId);
+      await Promise.all([stop, replacement]);
+    }, 2_000);
+    expect(session.interruptCount).toBe(3);
     await manager.waitForAgentRunStart(agentId);
     expect(session.startPrompts.slice(-2)).toEqual(["slow startup", "queued replacement"]);
   } finally {
@@ -2381,10 +2381,15 @@ test("an interrupting send replaces a turn whose start never finishes", async ()
   });
   try {
     await startAgentRun(manager, agent.id, "stalled start", logger, { replaceRunning: true });
-    await startAgentRun(manager, agent.id, "recovery", logger, {
-      replaceRunning: true,
-      activeTurnBehavior: "interrupt",
-    });
+    await settleAfterInterruptDeadline(
+      () =>
+        startAgentRun(manager, agent.id, "recovery", logger, {
+          replaceRunning: true,
+          activeTurnBehavior: "interrupt",
+        }),
+      10,
+      10,
+    );
     await manager.waitForAgentRunStart(agent.id);
     expect(session.startPrompts).toEqual(["stalled start", "recovery"]);
   } finally {
@@ -4417,7 +4422,9 @@ test("cancelAgentRun preserves running state when the provider interrupt hangs",
     });
     await running;
 
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(
+      settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10, 10),
+    ).resolves.toEqual({
       status: "refused",
     });
     expect(fixture.session.interruptCalled).toBe(true);
@@ -4440,7 +4447,9 @@ test("cancelAgentRun preserves the active turn when the provider rejects the int
   try {
     await fixture.startForegroundRun();
 
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(
+      settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10),
+    ).resolves.toEqual({
       status: "refused",
     });
     expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
@@ -4536,7 +4545,9 @@ test.each([
 
     try {
       await fixture.startForegroundRun();
-      await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+      await expect(
+        settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10),
+      ).resolves.toEqual({
         status: "settled",
       });
 
@@ -4552,7 +4563,9 @@ test.each([
         await running;
       }
 
-      await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+      await expect(
+        settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10),
+      ).resolves.toEqual({
         status: "settled",
       });
       expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
@@ -4585,7 +4598,9 @@ test("the provider's terminal for a run bound to an already finalized turn settl
 
   try {
     await fixture.startForegroundRun();
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(
+      settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10),
+    ).resolves.toEqual({
       status: "settled",
     });
 
@@ -10108,7 +10123,12 @@ test("failed replacement cancellation preserves an autonomous running state", as
     });
     await running;
 
-    await expect(manager.replaceAgentRun(agent.id, "replacement prompt")).rejects.toThrow(
+    await expect(
+      settleAfterInterruptDeadline(
+        () => manager.replaceAgentRun(agent.id, "replacement prompt"),
+        10,
+      ),
+    ).rejects.toThrow(
       `Cannot replace agent ${agent.id} because its active run cancellation was not acknowledged`,
     );
     expect(manager.getAgent(agent.id)).toMatchObject({
@@ -11974,17 +11994,39 @@ test("a sender's start wait never adopts an unlinked run after a stale start", a
   }
 });
 
-async function settleAfterInterruptDeadline<T>(operation: () => Promise<T>): Promise<T> {
+async function settleAfterInterruptDeadline<T>(
+  operation: () => Promise<T>,
+  ...deadlines: number[]
+): Promise<T> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const timers = vi.spyOn(globalThis, "setTimeout");
+  const scheduled = vi.spyOn(globalThis, "setTimeout");
+  const canceled = vi.spyOn(globalThis, "clearTimeout");
+  const fired = new Set<ReturnType<typeof setTimeout>>();
   try {
     const result = operation();
     void result.catch(() => {});
-    await expect.poll(() => timers.mock.calls.some(([, delay]) => delay === 2_000)).toBe(true);
-    await vi.advanceTimersByTimeAsync(2_000);
+    for (const deadline of deadlines) {
+      const next = () =>
+        scheduled.mock.calls
+          .flatMap(([, delay], index) => {
+            const timer = scheduled.mock.results[index]?.value;
+            return delay === deadline &&
+              timer &&
+              !fired.has(timer) &&
+              !canceled.mock.calls.some(([cleared]) => cleared === timer)
+              ? [timer]
+              : [];
+          })
+          .at(-1);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect.poll(next, { interval: 0 }).toBeDefined();
+      fired.add(next()!);
+      await vi.advanceTimersByTimeAsync(deadline);
+    }
     return await result;
   } finally {
-    timers.mockRestore();
+    canceled.mockRestore();
+    scheduled.mockRestore();
     vi.useRealTimers();
   }
 }
@@ -12031,7 +12073,7 @@ test("acknowledged cancellation settles a pending run before it has a turn id", 
     expect(manager.hasInFlightRun(agent.id)).toBe(true);
 
     await expect(
-      settleAfterInterruptDeadline(() => manager.cancelAgentRun(agent.id)),
+      settleAfterInterruptDeadline(() => manager.cancelAgentRun(agent.id), 2_000),
     ).resolves.toEqual({
       status: "settled",
     });
@@ -15159,8 +15201,9 @@ test("replaceAgentRun succeeds when foreground turn terminal event is never deli
   expect(beforeReplace?.activeForegroundTurnId).toBe("turn-1");
 
   // A missing terminal event should release the stale foreground run at the settlement deadline.
-  const secondRun = await settleAfterInterruptDeadline(() =>
-    manager.replaceAgentRun(snapshot.id, "replacement prompt"),
+  const secondRun = await settleAfterInterruptDeadline(
+    () => manager.replaceAgentRun(snapshot.id, "replacement prompt"),
+    2_000,
   );
   const collectedEvents: AgentStreamEvent[] = [];
   const secondRunDrain = (async () => {
@@ -19119,7 +19162,9 @@ test("late cancelAgentRun after a timed-out Stop escalates to session.forceInter
     const draining = drainAsyncGenerator(manager.streamAgent(created.id, "hang"));
     await manager.waitForAgentRunStart(created.id);
 
-    await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "refused" });
+    await expect(
+      settleAfterInterruptDeadline(() => manager.cancelAgentRun(created.id), 25, 25),
+    ).resolves.toEqual({ status: "refused" });
     await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "settled" });
     await draining;
     expect(interruptCalls).toEqual(["interrupt", "forceInterrupt"]);

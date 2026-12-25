@@ -208,7 +208,9 @@ test("paseo.agents.ref().send with activeTurnBehavior queue works while running 
       activeTurnBehavior: "queue",
       guidance: "The agent is idle, so your message starts a turn now.",
     });
-    await expect.poll(() => runtime.prompts.length).toBe(3);
+    // Real provider transport may need to answer, but that must happen with the
+    // coalescing clock parked at zero. A 2 s fallback must not satisfy this poll.
+    await expect.poll(() => runtime.prompts.length, { interval: 0, timeout: 5_000 }).toBe(3);
     expect(runtime.prompts[2]).toBe("Immediate while idle");
   } finally {
     vi.useRealTimers();

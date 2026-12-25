@@ -165,10 +165,54 @@ class Delivery implements FinishMessages {
 }
 const homes: string[] = [];
 const services: FinishSubscriptions[] = [];
+let restoreSubscriptionClock: (() => void) | undefined;
+
 afterEach(async () => {
-  for (const service of services.splice(0)) await service.close();
-  await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
+  try {
+    for (const service of services.splice(0)) await service.close();
+  } finally {
+    restoreSubscriptionClock?.();
+    restoreSubscriptionClock = undefined;
+    await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
+  }
 });
+
+function useSubscriptionClock() {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const delays: Array<number | undefined> = [];
+  const pause = vi.spyOn(timers, "setTimeout").mockImplementation((delay, value, options) => {
+    const result = new Promise<typeof value>((resolve, reject) => {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", abort);
+        resolve(value);
+      }, delay);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+    delays.push(delay);
+    return result;
+  });
+
+  restoreSubscriptionClock = () => {
+    pause.mockRestore();
+    vi.useRealTimers();
+  };
+  return {
+    async advance(delay: number, beforeDeadline?: () => void | Promise<void>) {
+      await expect.poll(() => delays.length, { interval: 0 }).toBeGreaterThan(0);
+      expect(delays.shift()).toBe(delay);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      await beforeDeadline?.();
+      expect(delays).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+    },
+  };
+}
 async function scenario(
   directory?: string,
   removalFailures = 0,
@@ -250,7 +294,8 @@ function outcome(
 }
 async function until(check: () => boolean) {
   // Notices follow real file writes, which can stall past the 1s poll default on Windows CI.
-  await expect.poll(check, { timeout: 10_000 }).toBe(true);
+  // The observation and store use real I/O. Polling must not advance the retry clock.
+  await expect.poll(check, { timeout: 10_000, interval: vi.isFakeTimers() ? 0 : 50 }).toBe(true);
 }
 
 async function expectSettled(state: Awaited<ReturnType<typeof scenario>>) {
@@ -365,7 +410,9 @@ test("remote recovery before three failed observations still reports child compl
   await first.service.close();
   const state = await scenario(first.home);
   await until(() => state.observation.waits.length === 1);
+  const clock = useSubscriptionClock();
   state.observation.waits[0]!.result.reject(new HostObservationError("unreachable"));
+  await clock.advance(1);
   await until(() => state.observation.waits.length === 2);
   expect(await state.store.list()).toHaveLength(1);
   expect(state.delivery.prompts).toHaveLength(0);
@@ -439,7 +486,9 @@ test("dispatch failure retains intent and retries the ordinary finish notificati
   await until(() => state.observation.waits.length === 1);
   state.observation.waits[0]!.result.resolve(outcome());
   await until(() => state.delivery.prompts.length === 1);
+  const clock = useSubscriptionClock();
   state.delivery.acknowledgments[0]!.reject(new Error("Provider unavailable"));
+  await clock.advance(1);
   await until(() => state.delivery.prompts.length === 2);
   expect(await state.store.list()).toHaveLength(1);
   expect(state.observation.waits).toHaveLength(1);
@@ -483,10 +532,12 @@ test("finish notification limits a long last response and points to activity for
 test("three failed remote observations consume intent only after unavailable-notification acknowledgment", async () => {
   const state = await scenario();
   await state.service.register({ ...intent, serverId: "remote" });
+  const clock = useSubscriptionClock();
   for (let attempt = 0; attempt < 3; attempt++) {
     await until(() => state.observation.waits.length === attempt + 1);
     expect(state.delivery.prompts).toEqual([]);
     state.observation.waits[attempt]!.result.reject(new HostObservationError("unreachable"));
+    if (attempt < 2) await clock.advance(2 ** attempt);
   }
   await until(() => state.delivery.prompts.length === 1);
   expect(state.delivery.prompts[0]).toContain(
@@ -507,15 +558,18 @@ test("three failed remote observations consume intent only after unavailable-not
 test("connecting does not spend the remote failure budget and recovery before three failures still completes", async () => {
   const state = await scenario();
   await state.service.register({ ...intent, serverId: "remote" });
+  const clock = useSubscriptionClock();
   for (let attempt = 0; attempt < 4; attempt++) {
     await until(() => state.observation.waits.length === attempt + 1);
     expect(state.delivery.prompts).toEqual([]);
     state.observation.waits[attempt]!.result.reject(new HostObservationError("connecting"));
+    await clock.advance(2 ** attempt);
   }
   for (let attempt = 4; attempt < 6; attempt++) {
     await until(() => state.observation.waits.length === attempt + 1);
     expect(state.delivery.prompts).toEqual([]);
     state.observation.waits[attempt]!.result.reject(new HostObservationError("unreachable"));
+    await clock.advance(8);
   }
   await until(() => state.observation.waits.length === 7);
   expect(state.delivery.prompts).toEqual([]);
@@ -532,7 +586,9 @@ test("removed-host notice retries parent dispatch without observing again or del
   await until(() => state.delivery.prompts.length === 1);
   expect(state.delivery.prompts[0]).toContain("Host remote was removed or is unavailable.");
   expect(state.delivery.prompts[0]).toContain("Status of child agent child (child) is unknown.");
+  const clock = useSubscriptionClock();
   state.delivery.acknowledgments[0]!.reject(new Error("Parent provider unavailable"));
+  await clock.advance(1);
   await until(() => state.delivery.prompts.length === 2);
   expect(state.delivery.prompts[1]).toBe(state.delivery.prompts[0]);
   expect(state.observation.waits).toHaveLength(1);
@@ -547,49 +603,17 @@ test("failed removal after dispatch acknowledgment retries only storage, preserv
   await until(() => state.observation.waits.length === 1);
   state.observation.waits[0]!.result.resolve(outcome("idle"));
   await until(() => state.delivery.prompts.length === 1);
-  const retries = [Promise.withResolvers<number>(), Promise.withResolvers<number>()];
-  let nextRetry = 0;
-  const pause = vi.spyOn(timers, "setTimeout").mockImplementation((delay, value, options) => {
-    const result = new Promise<typeof value>((resolve, reject) => {
-      const signal = options?.signal;
-      signal?.throwIfAborted();
-      const abort = () => {
-        clearTimeout(timer);
-        reject(signal?.reason);
-      };
-      const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", abort);
-        resolve(value);
-      }, delay);
-      signal?.addEventListener("abort", abort, { once: true });
-    });
-    retries[nextRetry++]?.resolve(delay!);
-    return result;
-  });
-
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    state.delivery.acknowledgments[0]!.resolve("steered");
-    for (const [index, retry] of retries.entries()) {
-      const delay = 1_000 * 2 ** index;
-      expect(await retry.promise).toBe(delay);
-      await vi.advanceTimersByTimeAsync(delay - 1);
+  const clock = useSubscriptionClock();
+  state.delivery.acknowledgments[0]!.resolve("steered");
+  for (const delay of [1_000, 2_000]) {
+    await clock.advance(delay, async () => {
       expect(await state.store.list()).toHaveLength(1);
-      expect(nextRetry).toBe(index + 1);
-      await vi.advanceTimersByTimeAsync(1);
-    }
-    await expectSettled(state);
-    expect(state.delivery.prompts).toHaveLength(1);
-    expect(state.delivery.prompts[0]).toContain("finished.");
-    expect(state.observation.waits).toHaveLength(1);
-  } finally {
-    try {
-      await state.service.close();
-    } finally {
-      pause.mockRestore();
-      vi.useRealTimers();
-    }
+    });
   }
+  await expectSettled(state);
+  expect(state.delivery.prompts).toHaveLength(1);
+  expect(state.delivery.prompts[0]).toContain("finished.");
+  expect(state.observation.waits).toHaveLength(1);
 });
 
 test("shutdown during observation setup owns rejection of the already-canceled next result", async () => {
@@ -944,7 +968,9 @@ describe("a child that ends its turn with work pending", () => {
 
   test("at the follow limit the caller gets a final finished with the child's last reply", async () => {
     const state = await scenario(undefined, 0, 1, 50);
+    const clock = useSubscriptionClock();
     await following(state);
+    await clock.advance(50, () => expect(state.delivery.prompts).toHaveLength(1));
     await until(() => state.delivery.prompts.length === 2);
     expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
     expect(state.delivery.prompts[1]).toContain("Waiting for the build");
