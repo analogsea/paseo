@@ -36,8 +36,10 @@ const originalMaxProcessesPerSecond = process.env.PASEO_GIT_MAX_PROCESSES_PER_SE
 let daemon: TestPaseoDaemon | null = null;
 let client: DaemonClient | null = null;
 const cleanupPaths: string[] = [];
+let releaseHydration: (() => void) | undefined;
 
 afterEach(async () => {
+  releaseHydration?.();
   await client?.close().catch(() => undefined);
   await daemon?.close().catch(() => undefined);
   client = null;
@@ -687,12 +689,16 @@ function holdBackgroundGit() {
       options,
     ) as Promise<T>;
   });
+  const finish = () => {
+    if (releaseHydration !== finish) return;
+    releaseHydration = undefined;
+    release.resolve();
+    gate.mockRestore();
+  };
+  releaseHydration = finish;
   return {
     waitForWork: () => expect.poll(() => running).toBe(true),
-    release() {
-      release.resolve();
-      gate.mockRestore();
-    },
+    release: finish,
   };
 }
 
