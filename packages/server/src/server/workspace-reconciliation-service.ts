@@ -700,13 +700,14 @@ export class WorkspaceReconciliationService {
   }
 
   private async retryRepository(rootPath: string, retry: RepositoryRetry): Promise<void> {
-    // Count the look when it happens: a pass can replace a retry before it runs.
-    retry.attempts += 1;
     const isCurrent = () => this.repositoryRetries.get(rootPath) === retry;
     // Read only this root. A pass also reads every checkout sharing its Git data.
-    const checkout = await this.checkoutReadLimit(async () =>
-      isCurrent() ? this.readCheckout(rootPath, new CheckoutReadSession()) : null,
-    ).catch(() => null);
+    const checkout = await this.checkoutReadLimit(async () => {
+      if (!isCurrent()) return null;
+      // Count the look when it happens: a pass can replace a retry before it runs.
+      retry.attempts += 1;
+      return this.readCheckout(rootPath, new CheckoutReadSession());
+    }).catch(() => null);
     if (!isCurrent()) return;
     const state = await this.repositoryState(rootPath, checkout?.worktreeRoot ?? null);
     if (!isCurrent()) return;
