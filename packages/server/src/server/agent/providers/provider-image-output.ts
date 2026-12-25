@@ -104,54 +104,92 @@ function getImageExtension(mimeType: string): string {
 export const MAX_PROVIDER_IMAGE_BYTES = 128 * 1024 * 1024;
 const BASE64_CHUNK_CHARACTERS = 1024 * 1024; // Multiple of four; decode units stay aligned.
 const DECODE_SLICE_MS = 10;
-let decodeBudgetMs = DECODE_SLICE_MS;
-let pendingDecodeYield: Promise<void> | undefined;
+export function createProviderImageMaterializer({
+  now = () => performance.now(),
+  yieldToEventLoop = setImmediate,
+}: {
+  now?: () => number;
+  yieldToEventLoop?: () => Promise<void>;
+} = {}): (image: MaterializeProviderImageInput) => Promise<MaterializedProviderImage> {
+  let decodeBudgetMs = DECODE_SLICE_MS;
+  let pendingDecodeYield: Promise<void> | undefined;
 
-async function refillDecodeBudget(): Promise<void> {
-  await setImmediate();
-  decodeBudgetMs = DECODE_SLICE_MS;
-  pendingDecodeYield = undefined;
-}
+  async function refillDecodeBudget(): Promise<void> {
+    await yieldToEventLoop();
+    decodeBudgetMs = DECODE_SLICE_MS;
+    pendingDecodeYield = undefined;
+  }
 
-export async function materializeProviderImage(
-  image: MaterializeProviderImageInput,
-): Promise<MaterializedProviderImage> {
-  if (image.originalPath) {
-    const snapshot = await snapshotOriginalImage({
-      originalPath: image.originalPath,
-      observedAt: image.observedAt ?? null,
-    });
-    if (snapshot) return snapshot;
-  }
-  const maxEncodedCharacters = Math.ceil(MAX_PROVIDER_IMAGE_BYTES / 3) * 4;
-  // Check length before inspecting/copying the payload, including a bounded data URI header.
-  if (image.data.length > maxEncodedCharacters + 256) {
-    throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
-  }
-  let data = image.data;
-  let mimeType = image.mimeType ?? "image/png";
-  if (data.startsWith("data:")) {
-    const separator = data.indexOf(";base64,");
-    if (separator >= 0 && separator < 256) {
-      mimeType = data.slice(5, separator);
-      data = data.slice(separator + 8);
+  async function* decodeImage(data: string): AsyncGenerator<Buffer> {
+    let carry = "";
+    let decodedBytes = 0;
+    for (let offset = 0; offset < data.length; offset += BASE64_CHUNK_CHARACTERS) {
+      let pause = pendingDecodeYield;
+      while (pause) {
+        await pause;
+        pause = pendingDecodeYield;
+      }
+      // Charge synchronous work across decoders. File I/O and idle time leave the budget intact.
+      const startedAt = now();
+      // Buffer.from ignores non-base64 characters. Carry incomplete quartets so
+      // line-wrapped payloads decode identically across chunk boundaries.
+      const chunk =
+        carry +
+        data.slice(offset, offset + BASE64_CHUNK_CHARACTERS).replace(/[^A-Za-z0-9+/_=-]/g, "");
+      const finalChunk = offset + BASE64_CHUNK_CHARACTERS >= data.length || chunk.includes("=");
+      const end = finalChunk ? chunk.length : chunk.length - (chunk.length % 4);
+      const bytes = Buffer.from(chunk.slice(0, end), "base64");
+      decodeBudgetMs -= now() - startedAt;
+      if (decodeBudgetMs <= 0) pendingDecodeYield = refillDecodeBudget();
+      carry = chunk.slice(end);
+      decodedBytes += bytes.length;
+      if (decodedBytes > MAX_PROVIDER_IMAGE_BYTES)
+        throw new Error("Image attachment exceeds size limit");
+      yield bytes;
+      if (finalChunk) break;
     }
   }
-  if (data.length > maxEncodedCharacters) {
-    throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
-  }
-  const hash = createHash("sha256");
-  for await (const bytes of decodeImage(data)) hash.update(bytes);
-  const fileName = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
-  // Decode again only for a new hash. This bounds retained memory to one chunk
-  // and performs no writes at all for repeated content, including history replay.
-  return await writeAttachment({
-    fileName,
-    write: async (file) => {
-      for await (const bytes of decodeImage(data)) await file.writeFile(bytes);
-    },
-  });
+
+  return async (image) => {
+    if (image.originalPath) {
+      const snapshot = await snapshotOriginalImage({
+        originalPath: image.originalPath,
+        observedAt: image.observedAt ?? null,
+      });
+      if (snapshot) return snapshot;
+    }
+    const maxEncodedCharacters = Math.ceil(MAX_PROVIDER_IMAGE_BYTES / 3) * 4;
+    // Check length before inspecting/copying the payload, including a bounded data URI header.
+    if (image.data.length > maxEncodedCharacters + 256) {
+      throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
+    }
+    let data = image.data;
+    let mimeType = image.mimeType ?? "image/png";
+    if (data.startsWith("data:")) {
+      const separator = data.indexOf(";base64,");
+      if (separator >= 0 && separator < 256) {
+        mimeType = data.slice(5, separator);
+        data = data.slice(separator + 8);
+      }
+    }
+    if (data.length > maxEncodedCharacters) {
+      throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
+    }
+    const hash = createHash("sha256");
+    for await (const bytes of decodeImage(data)) hash.update(bytes);
+    const fileName = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
+    // Decode again only for a new hash. This bounds retained memory to one chunk
+    // and performs no writes at all for repeated content, including history replay.
+    return await writeAttachment({
+      fileName,
+      write: async (file) => {
+        for await (const bytes of decodeImage(data)) await file.writeFile(bytes);
+      },
+    });
+  };
 }
+
+export const materializeProviderImage = createProviderImageMaterializer();
 
 // Copies the original into the attachments dir under its content hash, so a later overwrite of
 // the original cannot change an image already in a thread. Returns null whenever the original is
@@ -297,36 +335,6 @@ async function publishImage(
       if (!isMissingPath(cleanupError)) throw cleanupError;
     });
     throw error;
-  }
-}
-
-async function* decodeImage(data: string): AsyncGenerator<Buffer> {
-  let carry = "";
-  let decodedBytes = 0;
-  for (let offset = 0; offset < data.length; offset += BASE64_CHUNK_CHARACTERS) {
-    let pause = pendingDecodeYield;
-    while (pause) {
-      await pause;
-      pause = pendingDecodeYield;
-    }
-    // Charge synchronous work across decoders. File I/O and idle time leave the budget intact.
-    const startedAt = performance.now();
-    // Buffer.from ignores non-base64 characters. Carry incomplete quartets so
-    // line-wrapped payloads decode identically across chunk boundaries.
-    const chunk =
-      carry +
-      data.slice(offset, offset + BASE64_CHUNK_CHARACTERS).replace(/[^A-Za-z0-9+/_=-]/g, "");
-    const finalChunk = offset + BASE64_CHUNK_CHARACTERS >= data.length || chunk.includes("=");
-    const end = finalChunk ? chunk.length : chunk.length - (chunk.length % 4);
-    const bytes = Buffer.from(chunk.slice(0, end), "base64");
-    decodeBudgetMs -= performance.now() - startedAt;
-    if (decodeBudgetMs <= 0) pendingDecodeYield = refillDecodeBudget();
-    carry = chunk.slice(end);
-    decodedBytes += bytes.length;
-    if (decodedBytes > MAX_PROVIDER_IMAGE_BYTES)
-      throw new Error("Image attachment exceeds size limit");
-    yield bytes;
-    if (finalChunk) break;
   }
 }
 

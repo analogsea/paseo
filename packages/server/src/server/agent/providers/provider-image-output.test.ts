@@ -16,6 +16,7 @@ import { projectTimelineRows } from "../timeline-projection.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
+  createProviderImageMaterializer,
   MAX_PROVIDER_IMAGE_BYTES,
   isProviderImageMarkdown,
   isProviderImageMessage,
@@ -331,39 +332,35 @@ test("repeated content is reused without rewriting the attachment", async () => 
 test("64 MiB materialization leaves the event loop responsive and preserves bytes", async () => {
   const bytes = Buffer.alloc(64 * 1024 * 1024, 37);
   const data = bytes.toString("base64");
-  const materializing = new AsyncLocalStorage<boolean>();
   let loopAdvanced = false;
-  let yieldedBeforeFilesystem: boolean | undefined;
-  const hook = createHook({
-    init(_id, type) {
-      // The first filesystem request follows hashing. A later turn could
-      // come from filesystem I/O even if hashing blocked the event loop.
-      if (
-        type === "FSREQPROMISE" &&
-        materializing.getStore() &&
-        yieldedBeforeFilesystem === undefined
-      ) {
-        yieldedBeforeFilesystem = loopAdvanced;
-      }
-    },
+  const observedAtDirectoryCreation = vi.fn<(loopAdvanced: boolean) => void>();
+  vi.resetModules();
+  vi.doMock("node:fs/promises", async (importOriginal) => {
+    const fs = await importOriginal<typeof import("node:fs/promises")>();
+    return {
+      ...fs,
+      mkdir: (...args: Parameters<typeof fs.mkdir>) => {
+        observedAtDirectoryCreation(loopAdvanced);
+        return fs.mkdir(...args);
+      },
+    };
   });
-  const probe = setImmediate(() => {
-    loopAdvanced = true;
-  });
-  hook.enable();
+  let probe: ReturnType<typeof setImmediate> | undefined;
+  let file: string | undefined;
   try {
-    const result = await materializing.run(true, () =>
-      materializeProviderImage({ data, mimeType: "image/png" }),
-    );
-    try {
-      expect(yieldedBeforeFilesystem).toBe(true);
-      expect(readFileSync(result.path).equals(bytes)).toBe(true);
-    } finally {
-      rmSync(result.path, { force: true });
-    }
+    const { materializeProviderImage: materialize } = await import("./provider-image-output.js");
+    probe = setImmediate(() => {
+      loopAdvanced = true;
+    });
+    const result = await materialize({ data, mimeType: "image/png" });
+    file = result.path;
+    expect(observedAtDirectoryCreation).toHaveBeenCalledExactlyOnceWith(true);
+    expect(readFileSync(file).equals(bytes)).toBe(true);
   } finally {
-    hook.disable();
-    clearImmediate(probe);
+    vi.doUnmock("node:fs/promises");
+    vi.resetModules();
+    if (probe) clearImmediate(probe);
+    if (file) rmSync(file, { force: true });
   }
 });
 
@@ -469,79 +466,46 @@ test("six concurrent 8 MiB images share the main-thread CPU budget", async () =>
     data: Buffer.alloc(8 * 1024 * 1024, index + 1).toString("base64"),
     mimeType: "image/png",
   }));
-  const threadCpuMs = () => {
-    const { user, system } = process.threadCpuUsage();
-    return (user + system) / 1000;
-  };
-  let previous = threadCpuMs();
-  let longest = 0;
-  const sampleCpu = () => {
-    const now = threadCpuMs();
-    longest = Math.max(longest, now - previous);
-    previous = now;
-  };
-  const loopCallbacks = new Set<number>();
-  const hook = createHook({
-    init(id, type) {
-      if (type === "Immediate" || type === "FSREQPROMISE") loopCallbacks.add(id);
-    },
-    before(id) {
-      if (loopCallbacks.has(id)) sampleCpu();
-    },
-    destroy(id) {
-      loopCallbacks.delete(id);
+  let cpuMs = 0;
+  const cpuAtYields: number[] = [];
+  const materialize = createProviderImageMaterializer({
+    now: () => cpuMs++,
+    async yieldToEventLoop() {
+      cpuAtYields.push(cpuMs);
+      await new Promise<void>((resolve) => setImmediate(resolve));
     },
   });
-  hook.enable();
-  try {
-    const images = await Promise.all(inputs.map(materializeProviderImage));
-    sampleCpu();
-    for (const image of images) rmSync(image.path, { force: true });
-    expect(longest).toBeLessThan(50);
-  } finally {
-    hook.disable();
+  const images = await Promise.all(inputs.map(materialize));
+  for (const image of images) rmSync(image.path, { force: true });
+
+  // Each clock pair charges one millisecond. All active decoders share every slice.
+  expect(cpuAtYields.length).toBeGreaterThan(1);
+  const boundaries = [0, ...cpuAtYields, cpuMs];
+  for (let index = 1; index < boundaries.length; index++) {
+    expect((boundaries[index]! - boundaries[index - 1]!) / 2).toBeLessThanOrEqual(10);
   }
 });
 
 test("a busy event loop does not spend the image decode budget", async () => {
-  const count = 8;
-  const materializing = new AsyncLocalStorage<boolean>();
-  let decodeYields = 0;
-  const hook = createHook({
-    init(_id, type) {
-      // Count decode budget refills. Waiting for the filesystem can take
-      // any number of event-loop turns without scheduling a refill.
-      if (type === "Immediate" && materializing.getStore()) decodeYields++;
-    },
-  });
-  let busyTurns = 0;
-  let probe = setImmediate(function tick() {
-    busyTurns++;
-    // Simulate unrelated work that exceeds a 10 ms decode slice.
-    const end = performance.now() + 20;
-    while (performance.now() < end) {
-      // Keep this event-loop turn busy.
-    }
-    probe = setImmediate(tick);
+  let cpuMs = 0;
+  const yieldToEventLoop = vi.fn(async () => {});
+  const materialize = createProviderImageMaterializer({
+    now: () => cpuMs++,
+    yieldToEventLoop,
   });
   const paths: string[] = [];
-  hook.enable();
   try {
-    for (let index = 0; index < count; index++) {
-      const data = Buffer.from(`attachment on a busy loop ${index}`).toString("base64");
-      const image = await materializing.run(true, () =>
-        materializeProviderImage({ data, mimeType: "image/png" }),
-      );
+    for (let index = 0; index < 4; index++) {
+      const data = Buffer.from("attachment on a busy loop " + index).toString("base64");
+      const image = await materialize({ data, mimeType: "image/png" });
       paths.push(image.path);
+      // Unrelated work exceeds one slice, while hashing and writing charge two ms per image.
+      cpuMs += 20;
     }
+    expect(yieldToEventLoop).not.toHaveBeenCalled();
   } finally {
-    hook.disable();
-    clearImmediate(probe);
-    for (const image of paths) rmSync(image, { force: true });
+    for (const file of paths) rmSync(file, { force: true });
   }
-  expect(busyTurns).toBeGreaterThan(0);
-  // A prior materialization can leave the shared budget nearly depleted.
-  expect(decodeYields).toBeLessThanOrEqual(1);
 });
 
 test("derives a deterministic messageId from toolCallId and imageIndex", async () => {

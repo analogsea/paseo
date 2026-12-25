@@ -1,4 +1,3 @@
-import { PiChildSessionFollower } from "./child-session.js";
 import { describe, expect, test, vi } from "vitest";
 import { mkdtemp, appendFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -50,13 +49,13 @@ describe("Pi extension host", () => {
         }),
       },
     ]);
-    const reads = vi.spyOn(PiChildSessionFollower.prototype, "readNew");
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const tickFollower = async () => {
-      const priorReads = reads.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(250);
-      await expect.poll(() => reads.mock.calls.length).toBeGreaterThan(priorReads);
-      await reads.mock.results[priorReads]!.value;
+    const call = {
+      callId: "x",
+      toolName: "child",
+      args: {},
+      status: "completed" as const,
+      result: null,
     };
     try {
       host.follow((event) => {
@@ -64,35 +63,33 @@ describe("Pi extension host", () => {
           received.push(JSON.stringify(event.event.item));
         }
       });
-      host.mapToolCall({
-        callId: "x",
-        toolName: "child",
-        args: {},
-        status: "completed",
-        result: null,
-      });
+      await host.mapToolCall(call)!.hydration;
       await appendFile(
         file,
         '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"BEGIN"}]}}\n',
       );
-      await tickFollower();
-      expect(received).toHaveLength(1);
+      await vi.advanceTimersToNextTimerAsync();
+      await expect
+        .poll(() => received, { timeout: 5_000 })
+        .toEqual([expect.stringContaining("BEGIN")]);
       await appendFile(
         file,
         '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"DO',
       );
-      await tickFollower();
+      // Hydration waits for the same serialized child reads without reaching into the follower.
+      await host.mapToolCall(call)!.hydration;
       expect(received).toHaveLength(1);
       await appendFile(file, 'NE"}]}}');
-      await tickFollower();
+      // Hydration waits for the same serialized child reads without reaching into the follower.
+      await host.mapToolCall(call)!.hydration;
       expect(received).toHaveLength(1);
       await appendFile(file, "\n");
-      await tickFollower();
-      expect(received).toHaveLength(2);
-      expect(received.join(" ")).toContain("DONE");
+      await vi.advanceTimersToNextTimerAsync();
+      await expect
+        .poll(() => received)
+        .toEqual([expect.stringContaining("BEGIN"), expect.stringContaining("DONE")]);
     } finally {
       host.close();
-      reads.mockRestore();
       vi.useRealTimers();
       await rm(dir, { recursive: true, force: true });
     }
