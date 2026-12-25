@@ -3,7 +3,7 @@ import React, { act, useCallback } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { userEvent } from "vitest/browser";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { AddHostProvider } from "@/hosts/add-host";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -102,6 +102,16 @@ function Harness({
   );
 }
 
+async function openChooser(trigger: HTMLButtonElement): Promise<void> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    act(() => trigger.click());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe("HostChooserModal combobox ARIA", () => {
   let queryClient: QueryClient;
 
@@ -130,6 +140,7 @@ describe("HostChooserModal combobox ARIA", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
     queryClient.clear();
   });
@@ -155,13 +166,11 @@ describe("HostChooserModal combobox ARIA", () => {
     );
 
     const openBtn = document.querySelector<HTMLButtonElement>('[data-testid="open-host-chooser"]')!;
-    act(() => {
-      openBtn.click();
-    });
+    await openChooser(openBtn);
 
-    // Wait for modal mount and the 0ms input focus timer.
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await nextFrame();
+    await expect
+      .poll(() => document.activeElement?.matches('[data-testid="host-chooser-search"]'))
+      .toBe(true);
 
     const searchInput = document.querySelector<HTMLInputElement>(
       '[data-testid="host-chooser-search"]',
@@ -243,11 +252,10 @@ describe("HostChooserModal combobox ARIA", () => {
     );
 
     const openBtn = document.querySelector<HTMLButtonElement>('[data-testid="open-host-chooser"]')!;
-    act(() => {
-      openBtn.click();
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await nextFrame();
+    await openChooser(openBtn);
+    await expect
+      .poll(() => document.activeElement?.matches('[data-testid="host-chooser-search"]'))
+      .toBe(true);
 
     await userEvent.keyboard("{Escape}");
     await nextFrame();
@@ -256,11 +264,10 @@ describe("HostChooserModal combobox ARIA", () => {
     expect(chosenHosts).toEqual([]);
     expect(document.querySelector('[data-testid="host-chooser-search"]')).toBeNull();
 
-    act(() => {
-      openBtn.click();
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await nextFrame();
+    await openChooser(openBtn);
+    await expect
+      .poll(() => document.activeElement?.matches('[data-testid="host-chooser-search"]'))
+      .toBe(true);
 
     await userEvent.keyboard("{Enter}");
     await nextFrame();
@@ -286,11 +293,10 @@ describe("HostChooserModal combobox ARIA", () => {
     );
 
     const openBtn = document.querySelector<HTMLButtonElement>('[data-testid="open-host-chooser"]')!;
-    act(() => {
-      openBtn.click();
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await nextFrame();
+    await openChooser(openBtn);
+    await expect
+      .poll(() => document.activeElement?.matches('[data-testid="host-chooser-search"]'))
+      .toBe(true);
 
     expect(chosenHosts).toEqual([]);
     expect(document.querySelector('[data-testid="host-chooser-row-srv_host_1"]')).not.toBeNull();

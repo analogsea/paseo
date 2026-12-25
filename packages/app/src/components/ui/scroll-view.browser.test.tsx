@@ -94,7 +94,7 @@ async function dragAcross(row: HTMLElement, direction: "left" | "right"): Promis
     await mouse("mouseMoved", fromX + ((toX - fromX) * step) / steps);
   }
   await mouse("mouseReleased", toX);
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await act(async () => {});
 }
 
 function ExplorerOpenSurface({ children }: { children: ReactNode }) {
@@ -146,11 +146,13 @@ describe("native ScrollView and FlatList beside the mobile panels", () => {
   }
 
   it("opens a panel from a swipe on content that does not scroll sideways", async () => {
-    expect(await swipeToOpenExplorer(rows.plain)).toBe(1);
+    await swipeToOpenExplorer(rows.plain);
+    await expect.poll(() => explorerOpens).toBe(1);
   });
 
   it("leaves a sideways swipe on a vertical ScrollView to the panel", async () => {
-    expect(await swipeToOpenExplorer(rows.verticalScrollView)).toBe(1);
+    await swipeToOpenExplorer(rows.verticalScrollView);
+    await expect.poll(() => explorerOpens).toBe(1);
   });
 
   it("keeps a sideways swipe on a horizontal ScrollView from opening a panel", async () => {
@@ -198,16 +200,27 @@ async function touchSwipeAcross(row: HTMLElement, direction: "left" | "right"): 
   await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   const y = row.getBoundingClientRect().top + 60;
   const [fromX, toX] = horizontalPath(direction);
-  const touch = (type: "touchStart" | "touchMove", x: number) =>
-    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toPage(x, y)] });
-  await touch("touchStart", fromX);
+  const started = Date.now() / 1000;
+  const touch = (type: "touchStart" | "touchMove", x: number, step: number) =>
+    session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: [toPage(x, y)],
+      timestamp: started + step * 0.016,
+    });
   const steps = 12;
-  for (let step = 1; step <= steps; step += 1) {
-    await touch("touchMove", fromX + ((toX - fromX) * step) / steps);
-    await new Promise((resolve) => setTimeout(resolve, 16));
+  try {
+    await touch("touchStart", fromX, 0);
+    for (let step = 1; step <= steps; step += 1) {
+      await touch("touchMove", fromX + ((toX - fromX) * step) / steps, step);
+    }
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+      timestamp: started + (steps + 1) * 0.016,
+    });
+  } finally {
+    await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   }
-  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  await new Promise((resolve) => setTimeout(resolve, 200));
 }
 
 describe("web ScrollView beside the mobile panels", () => {
@@ -223,7 +236,7 @@ describe("web ScrollView beside the mobile panels", () => {
     );
     await touchSwipeAcross(byTestID("row"), "left");
 
-    expect(byTestID("row").scrollLeft).toBeGreaterThan(0);
+    await expect.poll(() => byTestID("row").scrollLeft).toBeGreaterThan(0);
     expect(explorerOpens).toBe(0);
   });
 });

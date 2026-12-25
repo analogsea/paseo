@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { View } from "react-native";
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type { ForgeSearchItem, ForgeSearchResponse } from "@getpaseo/protocol/messages";
 import type { UserComposerAttachment } from "@/attachments/types";
@@ -197,6 +197,7 @@ describe("ComposerGithubPicker keyboard activation", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
   });
 
@@ -207,10 +208,18 @@ describe("ComposerGithubPicker keyboard activation", () => {
       </CoreRegistriesProvider>,
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await userEvent.click(getByTestId("open-github-picker"));
-    // SearchInput uses a 50ms autoFocus timer on web desktop.
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    await nextFrame();
+    await expect
+      .poll(() => document.querySelector('[data-testid="combobox-desktop-container"] input'))
+      .not.toBeNull();
+    await vi.advanceTimersByTimeAsync(50);
+    vi.useRealTimers();
+    await expect
+      .poll(() =>
+        document.activeElement?.matches('[data-testid="combobox-desktop-container"] input'),
+      )
+      .toBe(true);
 
     const searchInput = document.querySelector<HTMLInputElement>(
       '[data-testid="combobox-desktop-container"] input',
@@ -260,8 +269,18 @@ describe("ComposerGithubPicker keyboard activation", () => {
       </QueryClientProvider>,
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await userEvent.click(getByTestId("open-github-picker"));
-    await new Promise((resolve) => setTimeout(resolve, 75));
+    await expect
+      .poll(() => document.querySelector('[data-testid="combobox-desktop-container"] input'))
+      .not.toBeNull();
+    await vi.advanceTimersByTimeAsync(50);
+    vi.useRealTimers();
+    await expect
+      .poll(() =>
+        document.activeElement?.matches('[data-testid="combobox-desktop-container"] input'),
+      )
+      .toBe(true);
     await expect.poll(() => controlled.hasQuery("")).toBe(true);
     controlled.resolveQuery("", [FORGE_ITEMS[0]]);
     await expect

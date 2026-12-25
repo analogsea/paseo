@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, Pressable, Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarWorkspaceContextMenu } from "@/components/sidebar/sidebar-workspace-menu";
@@ -304,10 +304,15 @@ async function slowClick(element: HTMLElement) {
     clientX: box.left + box.width / 2,
     clientY: box.top + box.height / 2,
   };
-  element.dispatchEvent(new MouseEvent("mousedown", { ...init, buttons: 1 }));
-  await new Promise((resolve) => setTimeout(resolve, 700));
-  element.dispatchEvent(new MouseEvent("mouseup", init));
-  element.dispatchEvent(new MouseEvent("click", init));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    element.dispatchEvent(new MouseEvent("mousedown", { ...init, buttons: 1 }));
+    await vi.advanceTimersByTimeAsync(700);
+    element.dispatchEvent(new MouseEvent("mouseup", init));
+    element.dispatchEvent(new MouseEvent("click", init));
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 // Cmd on macOS, Ctrl on Windows and Linux, matching the shortcut layer's `mod`.
@@ -563,6 +568,7 @@ describe("sidebar workspace row presses on the docked sidebar", () => {
     const rendersBeforeResize = rowRenderCount;
     await page.viewport(1280, 920);
     await expect.poll(() => Dimensions.get("window").height).toBe(920);
+    await act(async () => {});
     expect(rowRenderCount).toBe(rendersBeforeResize);
 
     // Still docked after vertical resize: opens on mouse-down.
@@ -574,8 +580,10 @@ describe("sidebar workspace row presses on the docked sidebar", () => {
 
     // Narrowing below 600px switches leading to overlay: row waits for mouse-up.
     navigatedKeys = [];
+    const rendersBeforeNarrowing = rowRenderCount;
     await page.viewport(480, 800);
     await expect.poll(() => Dimensions.get("window").width).toBe(480);
+    await expect.poll(() => rowRenderCount).toBeGreaterThan(rendersBeforeNarrowing);
     const compactPress = mouse(row("a"));
     act(() => compactPress.down());
     expect(navigatedKeys).toEqual([]);

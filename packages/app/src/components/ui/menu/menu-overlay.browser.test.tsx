@@ -40,6 +40,7 @@ function mount(node: ReactNode): void {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
     entry.container.remove();
@@ -56,11 +57,11 @@ const GROWS_BEFORE_CLEANUP_MS = 400;
 /** Past Reanimated's cleanup, where the surface used to keep a fixed height. */
 const GROWS_AFTER_CLEANUP_MS = 1_000;
 /** Long enough after the content grew for anything that would write to the surface to land. */
-const SETTLE_MS = 1_200;
-
-/** Plain timers, not `act`: an async `act` holds every update until it resolves. */
-function wait(ms: number): Promise<void> {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+async function readyPanel(testID = "panel"): Promise<void> {
+  await expect.poll(() => element(testID).getBoundingClientRect().x).toBeGreaterThan(-1000);
+  element(testID)
+    .getAnimations()
+    .forEach((animation) => animation.finish());
 }
 
 function element(testID: string): HTMLElement {
@@ -110,9 +111,14 @@ describe("anchored menu surface on web", () => {
   it.each([GROWS_BEFORE_CLEANUP_MS, GROWS_AFTER_CLEANUP_MS])(
     "stays on its anchor when its content grows %ims after opening",
     async (afterMs) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       mountMenuAbovePill(<GrowsAfterOpen afterMs={afterMs} from={SHORT} to={TALL} />);
 
-      await wait(afterMs + SETTLE_MS);
+      await readyPanel();
+      await act(() => vi.advanceTimersByTimeAsync(afterMs));
+      await expect.poll(() => element("panel").getBoundingClientRect().height).toBeGreaterThan(240);
+      // Exercise cleanup after the former keyframe's 750 ms cleanup deadline.
+      await act(() => vi.advanceTimersByTimeAsync(750));
 
       const pill = element("pill").getBoundingClientRect();
       const panel = element("panel").getBoundingClientRect();
@@ -134,7 +140,7 @@ describe("anchored menu surface on web", () => {
     }
     mountMenuAbovePill(<RecordsMounts />);
 
-    await wait(SETTLE_MS);
+    await readyPanel();
 
     expect(element("panel").getBoundingClientRect().bottom).toBeLessThanOrEqual(
       element("pill").getBoundingClientRect().top,
@@ -143,9 +149,15 @@ describe("anchored menu surface on web", () => {
   });
 
   it("widens when its content widens after the entering animation", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mountMenuAbovePill(<GrowsAfterOpen afterMs={GROWS_BEFORE_CLEANUP_MS} from={SHORT} to={WIDE} />);
 
-    await wait(GROWS_BEFORE_CLEANUP_MS + SETTLE_MS);
+    await readyPanel();
+    await act(() => vi.advanceTimersByTimeAsync(GROWS_BEFORE_CLEANUP_MS));
+    await expect
+      .poll(() => element("panel").getBoundingClientRect().width)
+      .toBeGreaterThan(SHORT.width);
+    await act(() => vi.advanceTimersByTimeAsync(750));
 
     const body = element("body").getBoundingClientRect();
     const panel = element("panel").getBoundingClientRect();
@@ -206,10 +218,13 @@ describe("submenu flyout on a touch screen", () => {
     );
     act(() => element("pill").click());
 
+    await readyPanel();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     tap(element("show-row"));
-    await wait(HOVER_CLOSE_SETTLED_MS);
+    await act(() => vi.advanceTimersByTimeAsync(HOVER_CLOSE_SETTLED_MS));
+    await readyPanel("panel-show");
     tap(element("show-option"));
-    await wait(HOVER_CLOSE_SETTLED_MS);
+    await act(() => vi.advanceTimersByTimeAsync(HOVER_CLOSE_SETTLED_MS));
 
     expect(document.querySelector('[data-testid="show-option"]')).not.toBeNull();
   });
@@ -246,13 +261,14 @@ describe("submenu hover cut short by closing the menu", () => {
       </MenuRoot>,
     );
     act(() => element("pill").click());
-    await wait(FLYOUT_PLACED_MS);
+    await readyPanel();
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     hover(element("show-row"));
     act(() => element("panel-backdrop").click());
-    await wait(HOVER_OPEN_SETTLED_MS);
+    await act(() => vi.advanceTimersByTimeAsync(HOVER_OPEN_SETTLED_MS));
     act(() => element("pill").click());
-    await wait(FLYOUT_PLACED_MS);
+    await readyPanel();
 
     expect(document.querySelector('[data-testid="show-row"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="panel-show"]')).toBeNull();
@@ -265,7 +281,6 @@ describe("submenu hover cut short by closing the menu", () => {
  */
 const MAX_OVERLAP = 12;
 /** Past the hover-open delay and the surface's first placement. */
-const FLYOUT_PLACED_MS = 400;
 
 const AT_RIGHT_EDGE = { position: "absolute", top: 40, right: 8 } as const;
 const AWAY_FROM_EDGE = { position: "absolute", top: 40, left: 40 } as const;
@@ -295,9 +310,9 @@ describe("submenu flyout side", () => {
 
   it("opens to the left of a menu at the right edge instead of covering it", async () => {
     mountSubmenuAt(AT_RIGHT_EDGE);
-    await wait(FLYOUT_PLACED_MS);
+    await readyPanel();
     act(() => element("show-row").click());
-    await wait(FLYOUT_PLACED_MS);
+    await readyPanel("panel-show");
 
     const panel = element("panel").getBoundingClientRect();
     const flyout = element("panel-show").getBoundingClientRect();
@@ -307,9 +322,9 @@ describe("submenu flyout side", () => {
 
   it("opens to the right when there is room", async () => {
     mountSubmenuAt(AWAY_FROM_EDGE);
-    await wait(FLYOUT_PLACED_MS);
+    await readyPanel();
     act(() => element("show-row").click());
-    await wait(FLYOUT_PLACED_MS);
+    await readyPanel("panel-show");
 
     const panel = element("panel").getBoundingClientRect();
     const flyout = element("panel-show").getBoundingClientRect();
