@@ -1,7 +1,7 @@
 import type { TerminalReplayOptions } from "./terminal-replay.js";
 import type { TerminalRestoreOptions } from "./terminal-restore.js";
 import type { TerminalReplayMetadata } from "./terminal-replay.js";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import pino from "pino";
 
 import type { SessionInboundMessage, SessionOutboundMessage } from "../server/messages.js";
@@ -1163,8 +1163,15 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
   };
 }
 
+function useTestClock(options?: Parameters<typeof vi.useFakeTimers>[0]): void {
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.useFakeTimers(options);
+}
+
 test("drains live terminal output to the session within one controller flush window", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  useTestClock({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const fixture = exitFixture(async () => terminalReplay("snapshot", 0));
   try {
     const { slot } = await fixture.subscribe({}, false, "live-output");
@@ -1196,7 +1203,6 @@ test("drains live terminal output to the session within one controller flush win
     ]);
   } finally {
     await fixture.delivery.close();
-    vi.useRealTimers();
   }
 });
 
@@ -1204,7 +1210,7 @@ describe("terminal output before natural exit", () => {
   test.each([true, false])(
     "flushes each observer's final bytes before exit (modern=%s)",
     async (modern) => {
-      vi.useFakeTimers();
+      useTestClock();
       const f = exitFixture(async () => terminalReplay("snapshot", 0));
       try {
         const source = {};
@@ -1240,13 +1246,12 @@ describe("terminal output before natural exit", () => {
         expect(f.outputs.size + f.exits.size).toBe(0);
       } finally {
         await f.delivery.close();
-        vi.useRealTimers();
       }
     },
   );
 
   test("waits for bootstrap snapshot and flushes buffered bytes without starting backpressure work", async () => {
-    vi.useFakeTimers();
+    useTestClock();
     const snapshot = deferred<ReplayFixture | null>();
     let reads = 0;
     const f = exitFixture(() => {
@@ -1275,14 +1280,13 @@ describe("terminal output before natural exit", () => {
     } finally {
       snapshot.resolve(null);
       await f.delivery.close();
-      vi.useRealTimers();
     }
   });
 
   test.each([true, false, "rejected"])(
     "finishes an in-flight backpressure snapshot (available=%s)",
     async (available) => {
-      vi.useFakeTimers();
+      useTestClock();
       const snapshot = deferred<ReplayFixture | null>();
       let reads = 0;
       const f = exitFixture(
@@ -1313,13 +1317,12 @@ describe("terminal output before natural exit", () => {
       } finally {
         snapshot.resolve(null);
         await f.delivery.close();
-        vi.useRealTimers();
       }
     },
   );
 
   test("release during exit's pending snapshot suppresses late delivery", async () => {
-    vi.useFakeTimers();
+    useTestClock();
     const snapshot = deferred<ReplayFixture | null>();
     const f = exitFixture(() => snapshot.promise);
     const source = {};
@@ -1342,12 +1345,11 @@ describe("terminal output before natural exit", () => {
     } finally {
       snapshot.resolve(null);
       await f.delivery.close();
-      vi.useRealTimers();
     }
   });
 
   test("explicit release discards only that observer's trailing output", async () => {
-    vi.useFakeTimers();
+    useTestClock();
     const f = exitFixture(async () => terminalReplay("snapshot", 0));
     const source = {};
     try {
@@ -1383,7 +1385,6 @@ describe("terminal output before natural exit", () => {
       expect(f.delivery.registrationCount).toBe(0);
     } finally {
       await f.delivery.close();
-      vi.useRealTimers();
     }
   });
 });
@@ -1392,7 +1393,7 @@ describe("terminal snapshot failure", () => {
   test.each(["initial", "backpressure"])(
     "releases only the failed observer after %s rejection",
     async (phase) => {
-      vi.useFakeTimers();
+      useTestClock();
       let reads = 0;
       const f = exitFixture(async () => {
         if (++reads === (phase === "backpressure" ? 2 : 1))
@@ -1450,7 +1451,6 @@ describe("terminal snapshot failure", () => {
         expect(f.outputs.size + f.exits.size).toBe(0);
       } finally {
         await f.delivery.close();
-        vi.useRealTimers();
       }
     },
   );
@@ -1484,7 +1484,7 @@ describe("terminal snapshot failure", () => {
 test.each([false, true])(
   "legacy snapshot failure retries without reporting a live PTY exited (backpressure=%s)",
   async (backpressure) => {
-    vi.useFakeTimers();
+    useTestClock();
     let reads = 0;
     const f = exitFixture(async () => {
       if (++reads === (backpressure ? 2 : 1)) throw new Error("Snapshot unavailable");
@@ -1518,13 +1518,12 @@ test.each([false, true])(
       expect(f.outputs.size + f.exits.size).toBe(0);
     } finally {
       await f.delivery.close();
-      vi.useRealTimers();
     }
   },
 );
 
 test("bounds a capturing viewer tail without ending a healthy viewer", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  useTestClock({ toFake: ["setTimeout", "clearTimeout"] });
   const pending = deferred<ReplayFixture | null>();
   let reads = 0;
   const f = exitFixture(() =>
@@ -1569,7 +1568,6 @@ test("bounds a capturing viewer tail without ending a healthy viewer", async () 
   } finally {
     pending.resolve(null);
     await f.delivery.close();
-    vi.useRealTimers();
   }
 });
 
