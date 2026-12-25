@@ -410,7 +410,7 @@ async function startCliControlFixture() {
 }
 
 test("real CLI controls a held queue, steers, stops individual work, and switches the same chat", async () => {
-  const { client, agent, cli, send, wait, switchedPrompt, setProviderTasks, stoppedTasks } =
+  const { client, daemon, agent, cli, send, wait, switchedPrompt, setProviderTasks, stoppedTasks } =
     await startCliControlFixture();
   await send("hold a running shell tool call for 60000ms");
   await expect
@@ -478,12 +478,33 @@ test("real CLI controls a held queue, steers, stops individual work, and switche
   expect((await client.fetchAgent({ agentId: agent.id }))?.agent.provider).toBe("mock");
   await expect(cli("agent", "stop", agent.id)).resolves.toMatchObject({ success: true });
   expect((await wait()).status).toBe("idle");
+  const imagePath = join(daemon.workDir, "switch.png");
+  await writeFile(
+    imagePath,
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/oWsAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  );
   await expect(
-    cli("agent", "switch-provider", agent.id, "codex", "say 'state saved'"),
+    cli(
+      "agent",
+      "switch-provider",
+      agent.id,
+      "codex",
+      "say 'state saved'",
+      "--attach",
+      "text:attached context",
+      "--image",
+      imagePath,
+    ),
   ).resolves.toMatchObject({ agentId: agent.id, provider: "codex", status: "switched" });
   const final = await wait();
   expect(final.final).toMatchObject({ id: agent.id, provider: "codex" });
-  expect(JSON.stringify(await switchedPrompt.promise)).toContain("state saved");
+  const switched = JSON.stringify(await switchedPrompt.promise);
+  expect(switched).toContain("state saved");
+  expect(switched).toContain("attached context");
+  expect(switched).toContain('"mimeType":"image/png"');
 }, 60_000);
 
 test("real CLI answers a question and approves one plan by request and action ID", async () => {

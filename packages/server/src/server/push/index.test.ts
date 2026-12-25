@@ -51,6 +51,37 @@ describe("push notifications", () => {
     expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ subscriptions: [] });
   });
 
+  test("a device test skips devices that turned notifications off and shortens tokens", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
+    homes.push(home);
+    const delivered: string[] = [];
+    const pushNotifications = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      deliverOne: async (token) => {
+        delivered.push(token);
+        return token.includes("stale")
+          ? { outcome: "failed", error: "DeviceNotRegistered" }
+          : { outcome: "accepted" };
+      },
+    });
+    pushNotifications.renew("ExponentPushToken[on-aaaaaa]");
+    pushNotifications.renew("ExponentPushToken[stale-bbbbbb]");
+    pushNotifications.renew("ExponentPushToken[off-cccccc]", null, {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      enabled: false,
+    });
+
+    await expect(
+      pushNotifications.sendTestToDevices({ title: "Paseo", body: "Test" }),
+    ).resolves.toEqual([
+      { tokenSuffix: "aaaaaa", outcome: "accepted" },
+      { tokenSuffix: "bbbbbb", outcome: "failed", error: "DeviceNotRegistered" },
+      { tokenSuffix: "cccccc", outcome: "disabled" },
+    ]);
+    expect(delivered).toEqual(["ExponentPushToken[on-aaaaaa]", "ExponentPushToken[stale-bbbbbb]"]);
+  });
+
   test("online revocation stops notifications immediately", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
     homes.push(home);

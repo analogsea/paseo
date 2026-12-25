@@ -214,11 +214,13 @@ paseo project delete <project-id>
 
 `--reset` restores the name derived from the project directory. Deleting a project archives its active workspaces and removes the project from Paseo. It does not delete the project directory.
 
-Upload an image from the machine running the CLI or restore the automatic icon.
-Both operations preserve the project name.
+Upload an image from the machine running the CLI, import one from a URL, or restore
+the automatic icon. The project name stays the same. `--url` downloads on the CLI
+machine and accepts an image or a website, whose declared icon is used.
 
 ```bash
 paseo project icon <project-id> --file ./logo.png
+paseo project icon <project-id> --url https://example.com
 paseo project icon <project-id> --reset
 ```
 
@@ -378,7 +380,12 @@ paseo workspace ls --json
 paseo daemon notifications rules get --json
 paseo daemon notifications rules set '<reply-rules-json-array>'
 paseo daemon notifications rules clear
+paseo daemon notifications test
 ```
+
+`notifications test` sends a push to every device registered with the host and prints one
+result per device. `accepted` means the push service took it, not that the phone showed it.
+`disabled` means that device turned notifications off. The command exits 1 if any push fails.
 
 Create a workspace with the desired policy before `run --workspace`; `run` has no notification-policy flag. Listing reports workspace policy. Host reply-rule reads and mutations require daemon read/manage authority respectively; caller identity does not grant host authority.
 
@@ -525,6 +532,12 @@ Leave `--behavior` out unless the message cannot wait. The defaults depend on wh
 
 If the recipient's provider cannot steer, `steer` interrupts the running turn instead. With `--no-wait`, the output says what happened to an agent's message and how to deliver a queued message now.
 
+Switch an existing chat to another provider and send the first message in one step. Attachments use the same options as `send`:
+
+```bash
+paseo agent switch-provider <id> codex "Review this mockup" --image mockup.png --attach file:notes.txt
+```
+
 ## Viewing logs
 
 ```bash
@@ -607,6 +620,27 @@ paseo provider inspect <provider> --model <model> --mode <mode> --thinking <thin
 `provider modes <provider>` is an alias for `provider inspect <provider>` and returns the same modes and capabilities.
 
 Read profile notes before delegation. There is no `run --profile` flag: copy `provider`, `model`, `modeId`, `thinkingOptionId`, and `featureValues` into `--provider`, `--model`, `--mode`, `--thinking`, and `--features-json`. Omit absent values. `provider inspect` accepts draft settings and reports capabilities/features; `provider diagnostic` checks installation. `--full --json` on provider/model discovery preserves canonical records rather than the display projection.
+
+### Update a provider
+
+```bash
+paseo provider update <provider> --check   # Installed version and available update
+paseo provider update <provider>           # Run the provider's own updater on the host
+```
+
+The command follows the update until it finishes and prints the updater's output. Running agents keep the old version until restarted.
+
+### Cursor SDK account
+
+```bash
+paseo provider cursor-account status
+paseo provider cursor-account sign-in            # Print a link and wait until it is used
+paseo provider cursor-account sign-in --no-wait  # Return the link immediately
+paseo provider cursor-account cancel
+paseo provider cursor-account sign-out
+```
+
+Open the link in any browser. The host stores the account and ends an unused sign-in after five minutes.
 
 ## Agent runtime settings
 
@@ -694,6 +728,21 @@ before retrying. This command restarts running work even when an idle upgrade is
 `status` separates local supervisor state, its published endpoint, the configured address, and RPC reachability. A stopped home is never probed at its configured address. An unbound live supervisor is **not ready**. If an authenticated local connection remains open but status details time out, the result stays `reachable` with a note explaining the unavailable details. Worker and provider fields are omitted. An explicit `--host` query still fails when its status request fails.
 
 `reload` validates the file, applies runtime-safe changes, and reports `appliedPaths`, `restartRequiredPaths`, and `overrideControlledPaths`. It never implicitly restarts. Use `--json` or `--format yaml` for structured results. An older host lacking the capability reports that it needs an update.
+
+`update` installs the latest release with npm on the selected host, restarts its worker, and confirms that the new version is running. Terminals stay open. Hosts managed by Paseo Desktop update through the desktop app instead.
+
+```bash
+paseo daemon update --host devbox:6767
+```
+
+`clients` lists the devices and sessions connected now. `tailscale` shows or changes whether the daemon also accepts Tailscale connections. Turning it off over Tailscale disconnects the CLI, so that requires `--yes`.
+
+```bash
+paseo daemon clients
+paseo daemon tailscale status
+paseo daemon tailscale on
+paseo daemon tailscale off
+```
 
 The root aliases `start`, `status`, `restart`, `reload`, and `pair` use the same commands as `daemon`. Root `run` and `stop` remain agent operations.
 

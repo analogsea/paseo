@@ -48,6 +48,15 @@ export interface PushNotifications {
   send(payload: PushPayload, signal?: AbortSignal, kind?: NotificationKind): Promise<void>;
   /** Send to one registered device and report Expo's answer. */
   sendTest(token: string, payload: PushPayload): Promise<PushDeliveryOutcome>;
+  /** Send to every registered device that has notifications on, and report each answer. */
+  sendTestToDevices(payload: PushPayload): Promise<PushDeviceTestResult[]>;
+}
+
+export interface PushDeviceTestResult {
+  /** The last characters of the push token, so the token itself stays on the host. */
+  tokenSuffix: string;
+  outcome: PushDeliveryOutcome["outcome"] | "disabled";
+  error?: string;
 }
 
 export type PushNotificationSender = Pick<PushNotifications, "send">;
@@ -125,6 +134,20 @@ export function createPushNotifications(options: {
     },
     sendTest(token, payload) {
       return deliverOne(token, payload);
+    },
+    sendTestToDevices(payload) {
+      return Promise.all(
+        store.getActiveSubscriptions().map(async ({ token, preferences }) => {
+          const tokenSuffix = token.replace(/\]$/, "").slice(-6);
+          // A real notification would never reach this device, so a test must not either.
+          if (preferences && !normalizeNotificationPreferences(preferences).enabled)
+            return { tokenSuffix, outcome: "disabled" as const };
+          const result = await deliverOne(token, payload);
+          return result.outcome === "failed"
+            ? { tokenSuffix, outcome: result.outcome, error: result.error }
+            : { tokenSuffix, outcome: result.outcome };
+        }),
+      );
     },
   };
 }

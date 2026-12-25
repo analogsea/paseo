@@ -4071,6 +4071,29 @@ export const PushSendTestResponseSchema = z.object({
   }),
 });
 
+/** Send a test notification to every device registered with the host. Requires `daemon.manage`. */
+export const PushDevicesSendTestRequestSchema = z.object({
+  type: z.literal("push.devices.send_test.request"),
+  requestId: z.string(),
+});
+
+export const PushDevicesSendTestResponseSchema = z.object({
+  type: z.literal("push.devices.send_test.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** One entry per registered device; the full push token never leaves the host. */
+    devices: z.array(
+      z.object({
+        /** The last characters of the device's push token, enough to tell devices apart. */
+        tokenSuffix: z.string(),
+        /** `accepted`, `failed` or `disabled` (the device turned notifications off). */
+        outcome: z.string(),
+        error: z.string().optional(),
+      }),
+    ),
+  }),
+});
+
 // ============================================================================
 // Terminal Messages
 // ============================================================================
@@ -4653,6 +4676,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   PushLifecycleSyncRequestSchema,
   PushUnregisterRequestSchema,
   PushSendTestRequestSchema,
+  PushDevicesSendTestRequestSchema,
   ListTerminalsRequestSchema,
   SubscribeTerminalsRequestSchema,
   UnsubscribeTerminalsRequestSchema,
@@ -4970,6 +4994,8 @@ export const ServerInfoStatusPayloadSchema = z
         tailscale: z.boolean().optional(),
         // COMPAT(connectedClients): added in v0.19.0, remove gate after 2027-06-01.
         connectedClients: z.boolean().optional(),
+        // COMPAT(pushDevicesTest): added in v0.49.0, remove gate after 2027-06-24.
+        pushDevicesTest: z.boolean().optional(),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: z.boolean().optional(),
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
@@ -9225,6 +9251,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PushUnregisterResponseSchema,
   PushLifecycleSyncResponseSchema,
   PushSendTestResponseSchema,
+  PushDevicesSendTestResponseSchema,
   RpcErrorMessageSchema,
   ArtifactMessageSchema,
   AgentUpdateMessageSchema,

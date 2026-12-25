@@ -151,6 +151,14 @@ paseo project delete <project-id>
 
 `--reset` 恢复由项目目录推导出的名称。删除项目会归档它的活动工作区，并把项目从 Paseo 中移除。它不会删除项目目录。
 
+从运行 CLI 的机器上传图片、从 URL 导入图标，或恢复自动图标。项目名称保持不变。`--url` 在 CLI 所在机器上下载，接受图片或网站地址；对于网站，会使用它声明的图标。
+
+```bash
+paseo project icon <project-id> --file ./logo.png
+paseo project icon <project-id> --url https://example.com
+paseo project icon <project-id> --reset
+```
+
 对于本地 daemon，`paseo project create [path]` 默认使用当前目录，并在 CLI 所在机器上解析相对路径。当你使用全局的 `--host` 选项或 `PASEO_HOST` 时，请提供目标 daemon 能访问的路径：
 
 ```bash
@@ -235,7 +243,10 @@ paseo workspace ls --json
 paseo daemon notifications rules get --json
 paseo daemon notifications rules set '<reply-rules-json-array>'
 paseo daemon notifications rules clear
+paseo daemon notifications test
 ```
+
+`notifications test` 向在主机上注册的每台设备发送一条推送，并为每台设备输出一条结果。`accepted` 表示推送服务已接收，不代表手机已显示。`disabled` 表示该设备关闭了通知。只要有推送失败，命令就以 1 退出。
 
 请在 `run --workspace` 之前用所需的策略创建工作区；`run` 没有通知策略参数。列表会报告工作区的策略。读取和修改主机的回复规则分别需要 daemon 的读取和管理权限；调用方身份不会授予主机权限。
 
@@ -357,6 +368,12 @@ paseo send <id> --behavior interrupt "stop and do this instead"
 
 如果接收方的 Provider 无法引导，`steer` 会改为中断正在进行的轮次。使用 `--no-wait` 时，输出会说明 Agent 发送的消息发生了什么，以及如何立即送达排队中的消息。
 
+一步完成切换现有聊天的 Provider 并发送第一条消息。附件选项与 `send` 相同：
+
+```bash
+paseo agent switch-provider <id> codex "Review this mockup" --image mockup.png --attach file:notes.txt
+```
+
 ## 查看日志 {#viewing-logs}
 
 ```bash
@@ -434,6 +451,27 @@ paseo provider inspect <provider> --model <model> --mode <mode> --thinking <thin
 
 委派之前请先阅读配置的备注。没有 `run --profile` 参数：请把 `provider`、`model`、`modeId`、`thinkingOptionId` 和 `featureValues` 复制到 `--provider`、`--model`、`--mode`、`--thinking` 和 `--features-json` 中，缺失的值直接省略。`provider inspect` 接受草稿设置并报告能力和功能；`provider diagnostic` 检查安装情况。在 Provider 和模型发现中使用 `--full --json` 会保留规范记录，而不是展示用的投影。
 
+### 更新 Provider {#update-a-provider}
+
+```bash
+paseo provider update <provider> --check   # Installed version and available update
+paseo provider update <provider>           # Run the provider's own updater on the host
+```
+
+命令会跟随更新直到结束，并输出更新程序的内容。正在运行的 Agent 在重启之前继续使用旧版本。
+
+### Cursor SDK 账号 {#cursor-sdk-account}
+
+```bash
+paseo provider cursor-account status
+paseo provider cursor-account sign-in            # Print a link and wait until it is used
+paseo provider cursor-account sign-in --no-wait  # Return the link immediately
+paseo provider cursor-account cancel
+paseo provider cursor-account sign-out
+```
+
+可以在任意浏览器中打开该链接。账号保存在主机上；未使用的登录会在五分钟后结束。
+
 ## Agent 运行时设置 {#agent-runtime-settings}
 
 ```bash
@@ -509,6 +547,21 @@ paseo daemon stop --home ~/paseo-test
 `status` 分别显示本地进程管理器的状态、它发布的端点、配置的地址和 RPC 可达性。已停止的主目录从不会在其配置的地址上被探测。未绑定但仍在运行的进程管理器显示为 **not ready**。如果经过身份验证的本地连接仍然打开，但状态详情超时，结果仍为 `reachable`，并附带一条说明详情不可用的备注。worker 和 Provider 字段会被省略。显式的 `--host` 查询在其状态请求失败时仍然会失败。
 
 `reload` 校验文件、应用运行时安全的更改，并报告 `appliedPaths`、`restartRequiredPaths` 和 `overrideControlledPaths`。它从不会隐式重启。使用 `--json` 或 `--format yaml` 获得结构化结果。缺少这项能力的较旧主机会报告需要更新。
+
+`update` 在所选主机上用 npm 安装最新版本，重启它的 worker，并确认新版本正在运行。终端保持打开。由 Paseo Desktop 管理的主机请通过桌面应用更新。
+
+```bash
+paseo daemon update --host devbox:6767
+```
+
+`clients` 列出当前已连接的设备和会话。`tailscale` 显示或更改 daemon 是否同时接受 Tailscale 连接。通过 Tailscale 关闭它会断开 CLI 的连接，因此需要 `--yes`。
+
+```bash
+paseo daemon clients
+paseo daemon tailscale status
+paseo daemon tailscale on
+paseo daemon tailscale off
+```
 
 根级别名 `start`、`status`、`restart`、`reload` 和 `pair` 与 `daemon` 下的命令相同。根级的 `run` 和 `stop` 仍然是 Agent 操作。
 

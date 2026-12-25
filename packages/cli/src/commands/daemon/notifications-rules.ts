@@ -2,12 +2,16 @@ import { Command } from "commander";
 import { ReplyRuleSchema, type ReplyRule } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectToDaemon } from "../../utils/client.js";
+import { requireFeature } from "../git/run.js";
 import {
   withOutput,
   type AnyCommandResult,
   type CommandError,
   type CommandOptions,
+  type ListResult,
+  type OutputSchema,
   type OutputOptions,
   type SingleResult,
 } from "../../output/index.js";
@@ -66,6 +70,38 @@ export async function runClearNotificationRulesCommand(
   return result(response.replyRules);
 }
 
+type DeviceTest = Awaited<ReturnType<DaemonClient["sendTestPushToDevices"]>>[number];
+
+const deviceTestSchema: OutputSchema<DeviceTest> = {
+  idField: "tokenSuffix",
+  columns: [
+    { header: "DEVICE TOKEN", field: (row) => `…${row.tokenSuffix}` },
+    { header: "OUTCOME", field: "outcome" },
+    { header: "ERROR", field: (row) => row.error ?? "-" },
+  ],
+};
+
+/** `accepted` means the push service took it, which does not prove the device showed it. */
+export async function runTestNotificationCommand(
+  options: CommandOptions,
+): Promise<ListResult<DeviceTest>> {
+  const client = await connectToDaemon({ target: options.daemonTarget });
+  try {
+    requireFeature(client, "pushDevicesTest");
+    const devices = await client.sendTestPushToDevices();
+    if (devices.length === 0)
+      throw {
+        code: "NO_PUSH_DEVICES",
+        message:
+          "No device is registered for push notifications. Open Paseo on the phone and connect it to this host.",
+      } satisfies CommandError;
+    if (devices.some((device) => device.outcome === "failed")) process.exitCode = 1;
+    return { type: "list", data: devices, schema: deviceTestSchema };
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
 function parseReplyRules(raw: string): ReplyRule[] {
   let value: unknown;
   try {
@@ -112,7 +148,14 @@ async function withDaemon<T>(
 
 export function daemonNotificationRulesCommand(): Command {
   const notifications = new Command("notifications").description(
-    "Manage daemon-wide reply notification rules",
+    "Manage daemon-wide reply notification rules and test push delivery",
+  );
+  addJsonAndDaemonHostOptions(
+    notifications
+      .command("test")
+      .description("Send a test push notification to every device registered with the host"),
+  ).action(
+    withOutput((options: CommandOptions, _command: Command) => runTestNotificationCommand(options)),
   );
   const rules = notifications.command("rules").description("Manage reply filtering rules");
 

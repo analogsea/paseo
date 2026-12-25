@@ -3287,6 +3287,19 @@ export class DaemonClientCore {
     return { outcome: payload.outcome, error: payload.error };
   }
 
+  /** Push a test notification to every device registered with the daemon. */
+  async sendTestPushToDevices() {
+    if (this.getLastServerInfoMessage()?.features?.pushDevicesTest !== true) {
+      throw new Error("Update the host to test push notifications on its devices.");
+    }
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "push.devices.send_test.request" },
+      responseType: "push.devices.send_test.response",
+      timeout: PUSH_TEST_TIMEOUT_MS,
+    });
+    return payload.devices;
+  }
+
   async ping(params?: { requestId?: string; timeoutMs?: number }): Promise<{
     requestId: string;
     clientSentAt: number;

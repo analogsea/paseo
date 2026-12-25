@@ -982,6 +982,12 @@ const pendingAgentRefreshes = new WeakMap<
   >
 >();
 
+const TEST_PUSH = {
+  title: "Paseo",
+  body: "Test notification from this host",
+  data: { kind: PUSH_TEST_NOTIFICATION_KIND },
+};
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -4919,6 +4925,15 @@ export class Session {
       case "push.send_test.request":
         await this.handlePushSendTestRequest(msg.requestId);
         return;
+      case "push.devices.send_test.request":
+        this.emit({
+          type: "push.devices.send_test.response",
+          payload: {
+            requestId: msg.requestId,
+            devices: await this.pushNotifications.sendTestToDevices(TEST_PUSH),
+          },
+        });
+        return;
     }
   }
 
@@ -4926,11 +4941,7 @@ export class Session {
   private async handlePushSendTestRequest(requestId: string): Promise<void> {
     const token = this.currentClientMetadata().pushToken?.trim();
     const result = token
-      ? await this.pushNotifications.sendTest(token, {
-          title: "Paseo",
-          body: "Test notification from this host",
-          data: { kind: PUSH_TEST_NOTIFICATION_KIND },
-        })
+      ? await this.pushNotifications.sendTest(token, TEST_PUSH)
       : { outcome: "no_token" as const };
     this.emit({ type: "push.send_test.response", payload: { requestId, ...result } });
   }

@@ -103,7 +103,7 @@ export function addSendOptions(cmd: Command): Command {
 /**
  * Read image files and convert them to base64 data URIs
  */
-async function readImageFiles(
+export async function readImageFiles(
   imagePaths: string[],
 ): Promise<Array<{ data: string; mimeType: string }>> {
   return Promise.all(
@@ -315,7 +315,7 @@ export async function runSendCommand(
   }
 }
 
-async function resolveSendAttachments(
+export async function resolveSendAttachments(
   client: Awaited<ReturnType<typeof connectToDaemon>>,
   prepared: Awaited<ReturnType<typeof prepareAttachments>>,
   agentId: string,

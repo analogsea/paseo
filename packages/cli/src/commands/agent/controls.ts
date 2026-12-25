@@ -4,9 +4,11 @@ import { Command, Option } from "commander";
 import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client";
 import { withOutput, type CommandOptions, type SingleResult } from "../../output/index.js";
 import { resolveAgentTarget } from "../../utils/agent-target.js";
-import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
+import { addJsonAndDaemonHostOptions, collectMultiple } from "../../utils/command-options.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { resolvePromptInput } from "../../utils/prompt-input.js";
+import { collectAttachment, prepareAttachments } from "../../utils/agent-attachments.js";
+import { readImageFiles, resolveSendAttachments } from "./send.js";
 
 type Client = Awaited<ReturnType<typeof connectToDaemon>>;
 
@@ -182,6 +184,8 @@ interface SwitchOptions extends CommandOptions {
   mode?: string;
   thinking?: string;
   queue?: boolean;
+  image?: string[];
+  attach?: string[];
 }
 
 export function createAgentSwitchProviderCommand(): Command {
@@ -196,6 +200,13 @@ export function createAgentSwitchProviderCommand(): Command {
       .option("--model <id>", "Target model ID")
       .option("--mode <id>", "Target mode ID")
       .option("--thinking <id>", "Target thinking option ID")
+      .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
+      .option(
+        "--attach <kind:value>",
+        "Attach text:<text>, file:<local-path>, github-issue:<url>, github-pr:<url>, or forge-item:<json-file> (repeatable)",
+        collectAttachment,
+        [],
+      )
       .option("--queue", "Queue the switch and prompt behind the current turn"),
   ).action(
     withOutput(
@@ -211,13 +222,18 @@ export function createAgentSwitchProviderCommand(): Command {
           promptOption: options.prompt,
           promptFile: options.promptFile,
         });
+        const images = options.image?.length ? await readImageFiles(options.image) : undefined;
+        const prepared = await prepareAttachments(options.attach);
         return withAgent(target, options, async (client, agentId) => {
+          const attachments = await resolveSendAttachments(client, prepared, agentId);
           const messageId = randomUUID();
           try {
             const result = await client.switchAgentProvider(agentId, {
               provider,
               text,
               messageId,
+              images,
+              attachments,
               model: options.model,
               modeId: options.mode,
               thinkingOptionId: options.thinking,

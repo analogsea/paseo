@@ -214,6 +214,8 @@ const INBOUND_PERMISSION = {
   "push.lifecycle.sync.request": "workspace.read",
   "push.unregister.request": "workspace.read",
   "push.send_test.request": "workspace.read",
+  // Notifies devices other than the caller's own.
+  "push.devices.send_test.request": "daemon.manage",
   read_project_config_request: "workspace.read",
   refresh_agent_request: "workspace.write",
   refresh_providers_snapshot_request: ["daemon.read", "hub.execute"],
@@ -534,6 +536,7 @@ const OUTBOUND_PERMISSION = {
   "push.lifecycle.sync.response": "workspace.read",
   "push.unregister.response": "workspace.read",
   "push.send_test.response": "workspace.read",
+  "push.devices.send_test.response": "daemon.manage",
   read_project_config_response: "workspace.read",
   refresh_providers_snapshot_response: ["daemon.read", "hub.execute"],
   rpc_error: null,
