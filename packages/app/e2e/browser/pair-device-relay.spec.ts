@@ -1,3 +1,4 @@
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { createHostClient } from "@getpaseo/client/node";
 import { expect } from "@playwright/test";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
@@ -23,7 +24,6 @@ import {
   observeDaemonStatusPolling,
   openSetupMobileStep,
   refreshTailscaleAvailability,
-  slowConnectionToHost,
   expectTailscaleUpdateRequired,
   expectCompletePairingQr,
   expectConnectedClientRow,
@@ -119,6 +119,11 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
   test.setTimeout(180_000);
   if (!baseURL) throw new Error("Expected the app base URL");
   const daemon = await startTailscaleTestDaemon(baseURL);
+  const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+  async function releaseResponse(type: string): Promise<void> {
+    await gate.waitForHeldServerMessage(type);
+    gate.releaseHeldServerMessage(type);
+  }
   try {
     await preparePairingHost(page, daemon);
     await enableTailscale(page);
@@ -128,14 +133,20 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
     await test.step("While its status loads, the row never shows Tailscale off", async () => {
       const address = daemon.tailscaleAddress;
       await expectTailscaleRowLoadsOn(page, address, () => openSetupMobileStep(page, daemon));
-      const restoreSpeed = await slowConnectionToHost(page, daemon.port, 150);
-      await expectTailscaleRowLoadsOn(page, address, () => preparePairingHost(page, daemon));
-      await test.step("Turning Tailscale off and back on settles over a slow connection", async () => {
-        await disableTailscale(page, address);
-        await enableTailscale(page);
+      const status = "daemon.get_status.response";
+      gate.holdNextServerMessage(status);
+      await Promise.all([
+        expectTailscaleRowLoadsOn(page, address, () => preparePairingHost(page, daemon)),
+        releaseResponse(status),
+      ]);
+      await test.step("Turning Tailscale off and back on settles after held responses", async () => {
+        const change = "daemon.tailscale.set.response";
+        gate.holdNextServerMessage(change);
+        await Promise.all([disableTailscale(page, address), releaseResponse(change)]);
+        gate.holdNextServerMessage(change);
+        await Promise.all([enableTailscale(page), releaseResponse(change)]);
         await expectTailscaleAddress(page, address);
       });
-      restoreSpeed();
     });
 
     await disableTailscale(page, daemon.tailscaleAddress);
@@ -161,19 +172,21 @@ test("refreshes Tailscale availability in place after Tailscale starts", async (
   test.setTimeout(120_000);
   if (!baseURL) throw new Error("Expected the app base URL");
   const daemon = await startTailscaleTestDaemon(baseURL, { initialAvailable: false });
+  await page.clock.install();
+  const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
   const statusPolling = observeDaemonStatusPolling(page, daemon.port);
   try {
     await preparePairingHost(page, daemon);
     await expectTailscaleUnavailable(page);
 
     await test.step("Refreshing while still unavailable shows progress and stays unavailable", async () => {
-      const restoreSpeed = await slowConnectionToHost(page, daemon.port, 250);
-      await preparePairingHost(page, daemon);
-      await expectTailscaleUnavailable(page);
+      const status = "daemon.get_status.response";
+      gate.holdNextServerMessage(status);
       await refreshTailscaleAvailability(page);
-      await page.getByRole("button", { name: "Refreshing...", exact: true }).waitFor();
+      await gate.waitForHeldServerMessage(status);
+      await expect(page.getByRole("button", { name: "Refreshing...", exact: true })).toBeVisible();
+      gate.releaseHeldServerMessage(status);
       await expectTailscaleUnavailable(page);
-      restoreSpeed();
     });
 
     await test.step("Refreshing after Tailscale starts enables the switch in place", async () => {
