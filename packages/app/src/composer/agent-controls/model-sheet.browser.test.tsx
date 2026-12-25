@@ -464,7 +464,8 @@ describe("CompactModelSheet trigger in a composer toolbar", () => {
   it("paints no labels until the row is measured", async () => {
     await page.viewport(820, 1180);
     mountInRow(null);
-    for (let paint = 0; paint < 5; paint += 1) await nextPaint();
+    // Without the row width to wait for, the labels would paint at about the sixth frame.
+    for (let paint = 0; paint < 30; paint += 1) await nextPaint();
     expect(queryTestId("combined-model-selector-model-label")).not.toBeNull();
     expect(labelsArePainted()).toBe(false);
   });
