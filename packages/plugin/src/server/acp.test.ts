@@ -100,6 +100,21 @@ async function waitForEvent(
   return events.find(predicate)!;
 }
 
+/** Closing waits for the open, so a failed test must first release its clock and setImmediate hold. */
+async function closeDuringReplay(
+  connection: { close(): Promise<void> },
+  events: ProviderEvent[],
+  quietPeriodMs: number,
+  continueReading: (() => void) | undefined,
+): Promise<void> {
+  vi.restoreAllMocks();
+  await waitForEvent(events, (event) => event.type === "session.opened", 10_000);
+  const closing = connection.close();
+  continueReading?.();
+  await vi.advanceTimersByTimeAsync(quietPeriodMs);
+  await closing;
+}
+
 interface ModelThinking {
   id: string;
   thinkingOptions?: readonly { id: string }[];
@@ -493,14 +508,16 @@ describe("runAcpProvider", () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "performance"],
     });
+    let continueReading: (() => void) | undefined;
     try {
       await connection.send({
         ...openInput(),
         history: "replay",
         persistence: { version: 1, data: { sessionId } },
       });
+      // Opening arms the quiet period, which the clock steps below depend on.
+      await waitForEvent(events, (event) => event.type === "session.opened");
       await vi.advanceTimersByTimeAsync(1);
-      let continueReading: (() => void) | undefined;
       const scheduleImmediate = setImmediate;
       const noop = () => {};
       const recheck = vi.spyOn(globalThis, "setImmediate");
@@ -523,7 +540,7 @@ describe("runAcpProvider", () => {
         expect.objectContaining({ text: "unread during the stall" }),
       ]);
     } finally {
-      await connection.close();
+      await closeDuringReplay(connection, events, 100, continueReading);
     }
   });
 
@@ -758,6 +775,7 @@ describe("runAcpProvider", () => {
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    let continueReading: (() => void) | undefined;
     try {
       await connection.send({
         ...openInput(),
@@ -768,8 +786,9 @@ describe("runAcpProvider", () => {
         events,
         (event) => event.type === "timeline.item" && event.item.type === "assistant_message",
       );
+      // Opening arms the quiet period, which the clock steps below depend on.
+      await waitForEvent(events, (event) => event.type === "session.opened");
       await vi.advanceTimersByTimeAsync(1);
-      let continueReading: (() => void) | undefined;
       const scheduleImmediate = setImmediate;
       const noop = () => {};
       // Hold the quiet recheck while input becomes readable, as when the event loop
@@ -805,7 +824,7 @@ describe("runAcpProvider", () => {
     } finally {
       await writeFile(first, "");
       await writeFile(last, "");
-      await connection.close();
+      await closeDuringReplay(connection, events, 200, continueReading);
       await rm(dir, { recursive: true, force: true });
     }
   });

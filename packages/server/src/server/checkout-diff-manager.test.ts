@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, rename, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import pino from "pino";
@@ -59,6 +59,13 @@ async function withCheckout(
   }
 }
 
+/** writeFile truncates first, so a refresh already running could diff an empty file. */
+async function replaceFile(cwd: string, name: string, content: string): Promise<void> {
+  const staged = join(cwd, ".git", "staged-replacement");
+  await writeFile(staged, content);
+  await rename(staged, join(cwd, name));
+}
+
 test("legacy callers share one live comparison, receive edits, and release it", async () => {
   await withCheckout(async ({ cwd, manager, advanceRefresh }) => {
     await mkdir(join(cwd, "sub"));
@@ -80,7 +87,7 @@ test("legacy callers share one live comparison, receive edits, and release it", 
       checkoutDiffTargetCount: 1,
       checkoutDiffSubscriptionCount: 2,
     });
-    await writeFile(join(cwd, "x.ts"), "const value = 2;\n");
+    await replaceFile(cwd, "x.ts", "const value = 2;\n");
     await advanceRefresh();
     await expect.poll(() => first.length, { timeout: 10000 }).toBeGreaterThan(0);
     expect(first.at(-1)?.files).toEqual(second.at(-1)?.files);
@@ -167,13 +174,13 @@ test("legacy subscribers are not re-sent a snapshot that did not change", async 
       await waitForSubscriberCount(manager, 2);
       const before = revisions;
       await writeFile(join(cwd, "app.log"), "ignored\n");
-      await writeFile(join(cwd, "README"), "base\n");
-      await writeFile(join(cwd, "x.ts"), "const value = 1;\n");
+      await replaceFile(cwd, "README", "base\n");
+      await replaceFile(cwd, "x.ts", "const value = 1;\n");
       await manager.scheduleRefreshForCwd(cwd);
       await advanceRefresh();
       await expect.poll(() => revisions, { timeout: 10_000 }).toBeGreaterThan(before);
       expect(updates).toHaveLength(0);
-      await writeFile(join(cwd, "x.ts"), "const value = 2;\n");
+      await replaceFile(cwd, "x.ts", "const value = 2;\n");
       await advanceRefresh();
       await expect.poll(() => updates.length, { timeout: 10_000 }).toBe(1);
       expect(updates[0].files[1].hunks[0].lines).toContainEqual(
