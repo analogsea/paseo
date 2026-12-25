@@ -408,9 +408,10 @@ async function waitForCapturedLog(
     const process = relayProcess;
     relayProcess = null;
     if (process.exitCode !== null || process.signalCode !== null) return;
-    const exited = once(process, "exit");
+    // "close" follows the last of its output; "exit" can come first.
+    const closed = once(process, "close");
     process.kill("SIGTERM");
-    await withTimeout(exited, 10000, "Local relay did not stop");
+    await withTimeout(closed, 10000, "Local relay did not stop");
   };
 
   // Needs to stop and restart the relay, which only the spawned wrangler relay allows.
