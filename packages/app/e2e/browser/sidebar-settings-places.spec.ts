@@ -73,9 +73,12 @@ async function installPlugins(ids: (keyof typeof PLUGINS)[]) {
 async function qaScreenshot(page: Page, name: string) {
   const directory = process.env.PASEO_QA_SCREENSHOT_DIR;
   if (!directory) return;
-  await page.waitForTimeout(600);
   await page.addStyleTag({ content: ".__expo_fast_refresh { display: none !important; }" });
-  await page.screenshot({ path: path.join(directory, `${name}.png`), fullPage: true });
+  await page.screenshot({
+    animations: "disabled",
+    path: path.join(directory, `${name}.png`),
+    fullPage: true,
+  });
 }
 
 async function openSidebarSettings(page: Page) {

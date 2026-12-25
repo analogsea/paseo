@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, test } from "../support/fixtures";
@@ -202,14 +203,17 @@ test.describe("Settings toggle tab regression", () => {
       expect(baselineHeight).toBeDefined();
 
       await startComposerFrameCapture(page);
-      await pressSettingsToggleShortcut(page);
-      await expect(page).toHaveURL(/\/settings\/general$/);
-      await pressSettingsToggleShortcut(page);
-      await expect(page).not.toHaveURL(/\/settings(\/|$)/);
-      await expect(input).toHaveValue("Keep this short draft in the composer");
-      await page.waitForTimeout(250);
-
-      const frames = await stopComposerFrameCapture(page);
+      let frames: ComposerFrame[];
+      try {
+        await pressSettingsToggleShortcut(page);
+        await expect(page).toHaveURL(/\/settings\/general$/);
+        await pressSettingsToggleShortcut(page);
+        await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+        await expect(input).toHaveValue("Keep this short draft in the composer");
+        await waitForBrowserPaint(page);
+      } finally {
+        frames = await stopComposerFrameCapture(page);
+      }
       const visibleFrames = frames.filter((frame) => frame.visible);
       expect(visibleFrames.length, "Capture must observe the visible composer").toBeGreaterThan(0);
       const tallestIndex = visibleFrames.reduce(
@@ -332,9 +336,10 @@ test("send shortcut selection persists and controls the composer", async ({ page
       ).toBeVisible();
       await page.getByRole("button", { name: "Send shortcut: Enter", exact: true }).click();
       await expect(page.getByRole("menuitem")).toHaveText(["Enter", `${modifierLabel}+Enter`]);
-      // Let the menu opening animation settle for visual QA.
-      await page.waitForTimeout(300);
-      await page.screenshot({ path: testInfo.outputPath("send-shortcut-selector.png") });
+      await page.screenshot({
+        animations: "disabled",
+        path: testInfo.outputPath("send-shortcut-selector.png"),
+      });
       await page.getByRole("menuitem", { name: `${modifierLabel}+Enter`, exact: true }).click();
       await page.reload();
       await expect(

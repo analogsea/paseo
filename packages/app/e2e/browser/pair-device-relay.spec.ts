@@ -1,3 +1,5 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { createHostClient } from "@getpaseo/client/node";
 import { expect } from "@playwright/test";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
@@ -23,7 +25,6 @@ import {
   observeDaemonStatusPolling,
   openSetupMobileStep,
   refreshTailscaleAvailability,
-  slowConnectionToHost,
   expectTailscaleUpdateRequired,
   expectCompletePairingQr,
   expectConnectedClientRow,
@@ -110,6 +111,20 @@ test("asks for a host update when Tailscale controls are unavailable", async ({ 
   }
 });
 
+async function expectPendingTailscaleStatus(page: import("@playwright/test").Page) {
+  await expect(page.getByText("Tailscale", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("devices-tailscale-address")).toHaveCount(0);
+}
+
+async function expectPendingTailscaleToggle(
+  toggle: import("@playwright/test").Locator,
+  checked: boolean,
+) {
+  await expect(toggle).toBeChecked({ checked });
+  await expect(toggle).toBeDisabled();
+}
+
 test("turns Tailscale on and off from Devices, asking first over Tailscale", async ({
   page,
   baseURL,
@@ -118,8 +133,22 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
   // The journey opens Devices or the setup six times, two of them over a slowed connection.
   test.setTimeout(180_000);
   if (!baseURL) throw new Error("Expected the app base URL");
+  await page.clock.install();
   const daemon = await startTailscaleTestDaemon(baseURL);
   try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    const statusPolling = observeDaemonStatusPolling(page, daemon.port);
+    async function holdThroughPaint(type: string, pending: () => Promise<void>): Promise<void> {
+      await gate.waitForHeldServerMessage(type);
+      try {
+        await pending();
+        await page.clock.runFor(500);
+        await waitForBrowserPaint(page);
+        await pending();
+      } finally {
+        gate.releaseHeldServerMessage(type);
+      }
+    }
     await preparePairingHost(page, daemon);
     await enableTailscale(page);
     await expectTailscaleAddress(page, daemon.tailscaleAddress);
@@ -128,14 +157,23 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
     await test.step("While its status loads, the row never shows Tailscale off", async () => {
       const address = daemon.tailscaleAddress;
       await expectTailscaleRowLoadsOn(page, address, () => openSetupMobileStep(page, daemon));
-      const restoreSpeed = await slowConnectionToHost(page, daemon.port, 150);
-      await expectTailscaleRowLoadsOn(page, address, () => preparePairingHost(page, daemon));
-      await test.step("Turning Tailscale off and back on settles over a slow connection", async () => {
-        await disableTailscale(page, address);
-        await enableTailscale(page);
+      const status = "daemon.get_status.response";
+      gate.holdNextServerMessage(status);
+      await expectTailscaleRowLoadsOn(page, address, async () => {
+        await preparePairingHost(page, daemon);
+        await holdThroughPaint(status, expectPendingTailscaleStatus.bind(null, page));
+      });
+      await test.step("Turning Tailscale off and back on settles after held responses", async () => {
+        const change = "daemon.tailscale.set.response";
+        const toggle = page.getByRole("switch", { name: "Tailscale", exact: true });
+        const pendingToggle = (checked: boolean) =>
+          holdThroughPaint(change, expectPendingTailscaleToggle.bind(null, toggle, checked));
+        gate.holdNextServerMessage(change);
+        await Promise.all([disableTailscale(page, address), pendingToggle(false)]);
+        gate.holdNextServerMessage(change);
+        await Promise.all([enableTailscale(page), pendingToggle(true)]);
         await expectTailscaleAddress(page, address);
       });
-      restoreSpeed();
     });
 
     await disableTailscale(page, daemon.tailscaleAddress);
@@ -143,7 +181,7 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
     await test.step("Over Tailscale, turning it off asks first and Cancel changes nothing", async () => {
       await enableTailscale(page);
       await connectThroughTailscale(page, daemon);
-      await cancelTailscaleTurnOff(page, daemon.tailscaleAddress);
+      await cancelTailscaleTurnOff(page, daemon.tailscaleAddress, statusPolling.waitForNextPoll);
     });
     await test.step("Confirming turns it off and cuts this connection", async () => {
       await confirmTailscaleTurnOff(page, daemon.tailscaleAddress);
@@ -160,20 +198,29 @@ test("refreshes Tailscale availability in place after Tailscale starts", async (
   test.skip(process.platform !== "linux", "Uses a second IPv4 loopback address");
   test.setTimeout(120_000);
   if (!baseURL) throw new Error("Expected the app base URL");
+  await page.clock.install();
   const daemon = await startTailscaleTestDaemon(baseURL, { initialAvailable: false });
-  const statusPolling = observeDaemonStatusPolling(page, daemon.port);
   try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    const statusPolling = observeDaemonStatusPolling(page, daemon.port);
     await preparePairingHost(page, daemon);
     await expectTailscaleUnavailable(page);
 
     await test.step("Refreshing while still unavailable shows progress and stays unavailable", async () => {
-      const restoreSpeed = await slowConnectionToHost(page, daemon.port, 250);
-      await preparePairingHost(page, daemon);
-      await expectTailscaleUnavailable(page);
+      const status = "daemon.get_status.response";
+      gate.holdNextServerMessage(status);
       await refreshTailscaleAvailability(page);
-      await page.getByRole("button", { name: "Refreshing...", exact: true }).waitFor();
+      await gate.waitForHeldServerMessage(status);
+      try {
+        const refreshing = page.getByRole("button", { name: "Refreshing...", exact: true });
+        await expect(refreshing).toBeVisible();
+        await page.clock.runFor(500);
+        await waitForBrowserPaint(page);
+        await expect(refreshing).toBeVisible();
+      } finally {
+        gate.releaseHeldServerMessage(status);
+      }
       await expectTailscaleUnavailable(page);
-      restoreSpeed();
     });
 
     await test.step("Refreshing after Tailscale starts enables the switch in place", async () => {

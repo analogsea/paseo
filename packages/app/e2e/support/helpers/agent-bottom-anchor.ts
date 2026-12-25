@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 const NEAR_BOTTOM_THRESHOLD_PX = 72;
@@ -10,8 +11,10 @@ export interface ScrollMetrics {
   distanceFromBottom: number;
 }
 
+const CHAT_SCROLL_SELECTOR = '[data-testid="agent-chat-scroll"]';
+
 function getVisibleChatScroll(page: Page) {
-  return page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  return page.locator(CHAT_SCROLL_SELECTOR).filter({ visible: true }).first();
 }
 
 interface PositionedToolCall {
@@ -41,22 +44,7 @@ function closestToolCallToY(toolCalls: PositionedToolCall[], targetY: number) {
 
 export async function readScrollMetrics(page: Page): Promise<ScrollMetrics> {
   return getVisibleChatScroll(page).evaluate((root: Element) => {
-    const candidates = [root, ...Array.from(root.querySelectorAll("*"))]
-      .filter((element): element is HTMLElement => element instanceof HTMLElement)
-      .filter((element) => {
-        const tagName = element.tagName.toLowerCase();
-        const isEditable =
-          tagName === "textarea" ||
-          tagName === "input" ||
-          element.getAttribute("contenteditable") === "true";
-        return !isEditable && element.scrollHeight - element.clientHeight > 1;
-      });
-    const scrollElement =
-      candidates.sort(
-        (left, right) =>
-          right.scrollHeight - right.clientHeight - (left.scrollHeight - left.clientHeight),
-      )[0] ?? (root as HTMLElement);
-
+    const scrollElement = root as HTMLElement;
     const offsetY = Math.max(0, scrollElement.scrollTop);
     const contentHeight = Math.max(0, scrollElement.scrollHeight);
     const viewportHeight = Math.max(0, scrollElement.clientHeight);
@@ -138,44 +126,17 @@ export async function scrollChatAwayFromBottom(
   if (!box) {
     throw new Error("Agent chat scroll container is not visible");
   }
-  // Letting the scroll animation stop before measuring is an optimization, so it must never be
-  // the thing that decides the test — the assertion below is. The old wait could not say that:
-  // it resolved only from a `requestAnimationFrame` sampler started by a `wheel` listener, and
-  // rAF does not fire at all while the page is occluded, which is reachable on a CI runner and
-  // stalls the sampler on its first frame. A missed wheel event did the same. Either way the
-  // test hung until its own timeout with nothing to read. A timed sampler with a deadline
-  // cannot: worst case it gives up and the poll below reports what the scroll actually did.
-  const wheelSettled = scroll.evaluate((root: Element, timeoutMs: number) => {
-    const scrollElement = root as HTMLElement;
-    return new Promise<void>((resolve) => {
-      const startedAt = Date.now();
-      let sawWheel = false;
-      let previousOffset = scrollElement.scrollTop;
-      let stableSamples = 0;
-      root.addEventListener(
-        "wheel",
-        () => {
-          sawWheel = true;
-        },
-        { once: true },
-      );
-      const sample = () => {
-        const currentOffset = scrollElement.scrollTop;
-        const isStable = sawWheel && Math.abs(currentOffset - previousOffset) <= 0.5;
-        stableSamples = isStable ? stableSamples + 1 : 0;
-        previousOffset = currentOffset;
-        if (stableSamples >= 3 || Date.now() - startedAt >= timeoutMs) {
-          resolve();
-          return;
-        }
-        setTimeout(sample, 16);
-      };
-      sample();
+  await scroll.evaluate((root: Element) => {
+    root.removeAttribute("data-e2e-scroll-ended");
+    root.addEventListener("scrollend", () => root.setAttribute("data-e2e-scroll-ended", "true"), {
+      once: true,
     });
-  }, WHEEL_SETTLE_TIMEOUT_MS);
+  });
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, input.deltaY);
-  await wheelSettled;
+  await expect(scroll).toHaveAttribute("data-e2e-scroll-ended", "true", {
+    timeout: WHEEL_SETTLE_TIMEOUT_MS,
+  });
 
   await expect
     .poll(async () => {
@@ -287,27 +248,51 @@ export async function clickToolCallBesideScrollToBottomButton(page: Page): Promi
   };
 }
 
-export async function expectScrollStaysFixed(
-  page: Page,
-  baseline: ScrollMetrics,
-  input?: { durationMs?: number; sampleIntervalMs?: number; tolerancePx?: number },
-): Promise<void> {
-  const durationMs = input?.durationMs ?? 2_000;
-  const sampleIntervalMs = input?.sampleIntervalMs ?? 250;
-  const tolerancePx = input?.tolerancePx ?? DEFAULT_SCROLL_TOLERANCE_PX;
-  const samples: Array<{ elapsedMs: number; offsetY: number; contentHeight: number }> = [];
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < durationMs) {
-    await page.waitForTimeout(sampleIntervalMs);
-    const metrics = await readScrollMetrics(page);
-    samples.push({
-      elapsedMs: Date.now() - startedAt,
-      offsetY: metrics.offsetY,
-      contentHeight: metrics.contentHeight,
-    });
-    expect(
-      metrics.offsetY,
-      JSON.stringify({ baseline, samples: samples.slice(-12) }),
-    ).toBeLessThanOrEqual(baseline.offsetY + tolerancePx);
-  }
+/** Watches the visible scroll surface, including any replacement, through native paints. */
+export async function watchScrollAnchor(page: Page, baseline: ScrollMetrics) {
+  const recorder = await page.evaluateHandle(
+    ({ selector, offset }) => {
+      let greatestDrift = 0;
+      const sample = () => {
+        const scroll = Array.from(document.querySelectorAll<HTMLElement>(selector)).find((node) => {
+          const box = node.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && getComputedStyle(node).visibility === "visible";
+        });
+        if (scroll) greatestDrift = Math.max(greatestDrift, Math.abs(scroll.scrollTop - offset));
+      };
+      const observer = new MutationObserver(sample);
+      observer.observe(document, { childList: true, subtree: true, attributes: true });
+      document.addEventListener("scroll", sample, true);
+      sample();
+      return {
+        drift: () => greatestDrift,
+        stop() {
+          observer.disconnect();
+          document.removeEventListener("scroll", sample, true);
+        },
+      };
+    },
+    { selector: CHAT_SCROLL_SELECTOR, offset: baseline.offsetY },
+  );
+  return {
+    async expectFixed(): Promise<void> {
+      await waitForBrowserPaint(page);
+      const final = await readScrollMetrics(page);
+      const greatestDrift = await recorder.evaluate((state) => state.drift());
+      expect(greatestDrift, JSON.stringify({ baseline, final })).toBeLessThanOrEqual(
+        DEFAULT_SCROLL_TOLERANCE_PX,
+      );
+      expect(
+        Math.abs(final.offsetY - baseline.offsetY),
+        JSON.stringify({ baseline, final }),
+      ).toBeLessThanOrEqual(DEFAULT_SCROLL_TOLERANCE_PX);
+    },
+    async dispose(): Promise<void> {
+      try {
+        await recorder.evaluate((state) => state.stop());
+      } finally {
+        await recorder.dispose();
+      }
+    },
+  };
 }

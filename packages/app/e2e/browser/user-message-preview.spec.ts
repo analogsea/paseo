@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { expect, test } from "../support/fixtures";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -58,9 +59,10 @@ async function recordPreviewFrames(page: Page) {
 
 async function expectPaintedCollapsedFromFirstFrame(page: Page, name: string) {
   const message = page.getByTestId("user-message").filter({ hasText: `${name} line 1` });
+  await expect(message).toContainText(`${name} line 40`);
+  // The expand control is only rendered once the body has been measured.
   await expect(message.getByRole("button", { name: "Show more" })).toBeVisible();
-  // Let any late measurement land before reading the frames.
-  await page.waitForTimeout(500);
+  await waitForBrowserPaint(page);
   const frames = await page.evaluate((key) => window.__previewFrames?.[key] ?? [], name);
   expect(frames).toEqual([{ height: expect.any(Number), fade: true, control: "Show more" }]);
 }

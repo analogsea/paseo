@@ -25,6 +25,7 @@ import {
   closeCompactSidebar,
   scrollSettingsSidebarToEnd,
   revealSettingsSidebarSection,
+  readSettingsSidebarScrollOffset,
   expectSettingsSidebarScrollSettled,
   scrollSettingsSidebarUp,
   selectSettingsHostSectionsRapidly,
@@ -159,6 +160,7 @@ test.describe("Settings sidebar scroll position", () => {
   test("keeps sidebar and detail scrolling independent through section changes", async ({
     page,
   }) => {
+    await page.clock.install();
     await gotoAppShell(page);
     await openSettings(page);
 
@@ -210,8 +212,13 @@ test.describe("Settings sidebar scroll position", () => {
       await expectDiagnosticsContent(page);
       await expectSettingsSidebarScrollOffset(page, appScrollTop);
 
+      // Reveal the clipped control explicitly so the click cannot scroll it into view.
+      const shortcuts = sidebar.getByRole("button", { name: "Shortcuts", exact: true });
+      await shortcuts.scrollIntoViewIfNeeded();
+      await expect(shortcuts).toBeInViewport();
+      const shortcutsScrollTop = await readSettingsSidebarScrollOffset(page);
       await openSettingsSection(page, "shortcuts");
-      await expectSettingsSidebarScrollOffset(page, appScrollTop);
+      await expectSettingsSidebarScrollOffset(page, shortcutsScrollTop);
     });
   });
 });

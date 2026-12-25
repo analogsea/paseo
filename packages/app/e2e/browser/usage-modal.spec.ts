@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test";
 import type { UsageReport, UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { addConnectedHostAndReload } from "../support/helpers/hosts";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { openSettingsSection } from "../support/helpers/settings";
@@ -92,14 +93,13 @@ function twoHoursAgo(): string {
 async function qaScreenshot(page: Page, name: string, target: "page" | "summary" = "page") {
   const directory = process.env.PASEO_QA_SCREENSHOT_DIR;
   if (!directory) return;
-  await page.waitForTimeout(600);
   await page.addStyleTag({ content: ".__expo_fast_refresh { display: none !important; }" });
   const file = path.join(directory, `${name}.png`);
   if (target === "summary") {
-    await usageItem(page).screenshot({ path: file });
+    await usageItem(page).screenshot({ animations: "disabled", path: file });
     return;
   }
-  await page.screenshot({ path: file });
+  await page.screenshot({ animations: "disabled", path: file });
 }
 
 function weeklyReport(sourceId: string, usedPct: number): UsageReportEntry {
@@ -243,8 +243,20 @@ test.describe("usage modal", () => {
       ],
     });
     await gotoAppShell(page);
-    // Three Weekly labels overflow the summary, so it falls back to compact shorthands.
-    await expectPinnedUsage(page, ["31% wk", "20% wk", "12% wk"]);
+    // Reports replace the skeleton once the summary has measured its label variants.
+    const sidebarUsage = usageItem(page);
+    const values = sidebarUsage.getByTestId("sidebar-usage-pinned-value");
+    await expect(sidebarUsage.getByTestId("sidebar-usage-skeleton")).toHaveCount(0);
+    await expect(values).toHaveText(["31% Weekly", "20% Weekly", "12% Weekly"]);
+    await waitForBrowserPaint(page);
+    await expect(values).toHaveText(["31% Weekly", "20% Weekly", "12% Weekly"]);
+    for (const value of await values.all()) {
+      await expect(value).toBeInViewport({ ratio: 1 });
+      const textFits = await value.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      );
+      expect(textFits, "the full pinned value should fit within its label").toBe(true);
+    }
     await openUsageFromItem(page);
     await expectUsageCardOrder(page, ["alpha:a", "beta:home", "beta:work"]);
 

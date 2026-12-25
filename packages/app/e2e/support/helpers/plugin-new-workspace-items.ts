@@ -87,15 +87,25 @@ type Client = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
 
 /** The daemon fills in the git runtime after it creates the workspace, so wait for the branch. */
 async function readCreatedWorkspace(client: Client, workspaceId: string) {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const { entries } = await client.fetchWorkspaces();
-    const workspace = entries.find((entry) => entry.id === workspaceId);
-    const branch = workspace?.gitRuntime?.currentBranch ?? null;
-    if (workspace && branch) return { branch, metadata: workspace.metadata };
-    if (Date.now() > deadline) throw new Error(`Workspace ${workspaceId} never reported a branch`);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
+  let result:
+    | {
+        branch: string;
+        metadata: Awaited<ReturnType<Client["fetchWorkspaces"]>>["entries"][number]["metadata"];
+      }
+    | undefined;
+  await expect
+    .poll(
+      async () => {
+        const { entries } = await client.fetchWorkspaces();
+        const workspace = entries.find((entry) => entry.id === workspaceId);
+        const branch = workspace?.gitRuntime?.currentBranch;
+        result = workspace && branch ? { branch, metadata: workspace.metadata } : undefined;
+        return result;
+      },
+      { message: `Workspace ${workspaceId} never reported a branch`, timeout: 30_000 },
+    )
+    .toBeDefined();
+  return result!;
 }
 
 const PLUGIN_ID = "new-workspace-issues-example";

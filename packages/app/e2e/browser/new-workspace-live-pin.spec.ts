@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
@@ -90,8 +91,12 @@ test.describe("New workspace live pin", () => {
       await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable({
         timeout: 30_000,
       });
-      // Leave time for the released response to be merged and rendered.
-      await page.waitForTimeout(1_000);
+      // The new agent tab opens from the released response. Keep observing Pinned
+      // until that UI has painted.
+      await expect(page.getByTestId(/^workspace-tab-agent_/).filter({ visible: true })).toHaveCount(
+        1,
+      );
+      await waitForBrowserPaint(page);
 
       expect(await stopWatching()).toBe(0);
       await expect(pinnedRow).toBeVisible();

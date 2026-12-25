@@ -1,21 +1,27 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
+import { observeBrowserSessionMessages } from "../support/helpers/ws-frames";
 import { test, expect } from "../support/fixtures";
 import {
   awaitAssistantMessage,
   expectAgentIdle,
+  expectAgentReadyToInterrupt,
   expectInlineWorkingIndicator,
   expectRunningAgentChrome,
   expectTurnCopyButton,
   expectScrollFollowsNewContent,
 } from "../support/helpers/agent-stream";
 import {
-  expectScrollStaysFixed,
+  watchScrollAnchor,
   clickToolCallBesideScrollToBottomButton,
   readScrollMetrics,
   scrollAgentChatToBottom,
   scrollChatAwayFromBottom,
   waitForScrollableChat,
 } from "../support/helpers/agent-bottom-anchor";
-import { delayCreatedAgentInitialTailResponse } from "../support/helpers/agent-timeline-gate";
+import {
+  delayCreatedAgentInitialTailResponse,
+  holdAssistantStream,
+} from "../support/helpers/agent-timeline-gate";
 import { selectModel } from "../support/helpers/app";
 import { clickNewChat } from "../support/helpers/launcher";
 import { expectComposerVisible, startRunningMockAgent } from "../support/helpers/composer";
@@ -144,36 +150,64 @@ test.describe("Agent stream UI", () => {
 
   test("keeps the viewport fixed after the user scrolls away during a stream", async ({ page }) => {
     test.setTimeout(120_000);
+    const response = Array.from(
+      { length: 48 },
+      (_, index) => "## Reader section " + index + "\n\nMore",
+    ).join("\n\n");
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "stream-scroll-away-",
       title: "Scroll-away anchor",
-      model: "five-minute-stream",
-      initialPrompt: "emit 120 agent stream updates for scroll-away setup.",
+      featureValues: { mockStreamingAssistantResponse: response },
     });
     try {
-      await agent.client.waitForFinish(agent.agentId, 30_000);
-      await openAgentRoute(page, {
-        workspaceId: agent.workspaceId,
-        agentId: agent.agentId,
-      });
-      await expectComposerVisible(page);
-      await agent.client.sendAgentMessage(agent.agentId, "Stream for scroll-away anchor test.");
-      await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible({
-        timeout: 30_000,
-      });
-      await awaitAssistantMessage(page);
-      await waitForScrollableChat(page, {
-        minScrollableDistance: SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE,
-        timeout: 30_000,
-      });
-      const baseline = await scrollChatAwayFromBottom(page, {
-        deltaY: -900,
-        minDistanceFromBottom: 300,
-      });
-      await expectScrollStaysFixed(page, baseline, { durationMs: 30_000 });
+      const gate = await holdAssistantStream(page, agent.agentId);
+      try {
+        await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+        await expectComposerVisible(page);
+        await gate.waitForInitialTimeline();
+        await expectAgentIdle(page);
+        await agent.client.sendAgentMessage(agent.agentId, "Stream the scroll anchor response.");
+        const heading = (index: number) =>
+          page.getByRole("heading", {
+            name: "Reader section " + index,
+            exact: true,
+          });
+        const show = async (index: number) => {
+          await gate.showUntil("Reader section " + index + "\n");
+          await expect(heading(index)).toBeAttached();
+          await waitForBrowserPaint(page);
+        };
 
-      const finalMetrics = await readScrollMetrics(page);
-      expect(finalMetrics.contentHeight).toBeGreaterThan(baseline.contentHeight);
+        await show(26);
+        await expectAgentReadyToInterrupt(page);
+        expect(await heading(33).count()).toBe(0);
+        await waitForScrollableChat(page, {
+          minScrollableDistance: SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE,
+          timeout: 30_000,
+        });
+        const baseline = await scrollChatAwayFromBottom(page, {
+          deltaY: -900,
+          minDistanceFromBottom: 300,
+        });
+        const anchor = await watchScrollAnchor(page, baseline);
+        try {
+          await show(33);
+          expect(await heading(40).count()).toBe(0);
+          await show(40);
+          expect(await heading(47).count()).toBe(0);
+          await show(47);
+          gate.release();
+          await expectAgentIdle(page);
+          await anchor.expectFixed();
+          expect((await readScrollMetrics(page)).contentHeight).toBeGreaterThan(
+            baseline.contentHeight,
+          );
+        } finally {
+          await anchor.dispose();
+        }
+      } finally {
+        gate.release();
+      }
     } finally {
       await agent.cleanup();
     }
@@ -184,47 +218,73 @@ test.describe("Agent stream UI", () => {
     withWorkspace,
   }) => {
     test.setTimeout(180_000);
-    const timelineGate = await delayCreatedAgentInitialTailResponse(page);
-    const workspace = await withWorkspace({
-      prefix: "stream-scroll-away-delayed-history-",
+    await page.clock.install();
+    const historyReceived = Promise.withResolvers<void>();
+    let createdAgentId: string | undefined;
+    const stopObservingHistory = observeBrowserSessionMessages<{
+      type?: string;
+      payload?: { agentId?: string; direction?: string };
+    }>(page, (message) => {
+      if (
+        createdAgentId &&
+        message.type === "fetch_agent_timeline_response" &&
+        message.payload?.agentId === createdAgentId &&
+        message.payload.direction === "tail"
+      )
+        historyReceived.resolve();
     });
-    await workspace.navigateTo();
-    await clickNewChat(page);
-    await page.getByText("Model defaults are still loading").waitFor({
-      state: "hidden",
-      timeout: 30_000,
-    });
-    await expectComposerVisible(page);
-    await selectModel(page, "Five minute stream");
+    try {
+      const timelineGate = await delayCreatedAgentInitialTailResponse(page);
+      const workspace = await withWorkspace({
+        prefix: "stream-scroll-away-delayed-history-",
+      });
+      await workspace.navigateTo();
+      await clickNewChat(page);
+      await page.getByText("Model defaults are still loading").waitFor({
+        state: "hidden",
+        timeout: 30_000,
+      });
+      await expectComposerVisible(page);
+      await selectModel(page, "Five minute stream");
 
-    const prompt = "Stream for delayed authoritative history scroll-away test.";
-    const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
-    await composer.fill(prompt);
-    await page.getByRole("button", { name: "Send message" }).click();
-    await page.getByText(prompt, { exact: true }).first().waitFor({
-      state: "visible",
-      timeout: 30_000,
-    });
-    await timelineGate.waitForCreatedAgent();
-    await timelineGate.waitForDelayedResponse();
-    await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible({
-      timeout: 30_000,
-    });
-    // Reasoning rows collapse when the mock starts its next assistant response. Wait past
-    // that transition so their temporary height cannot satisfy the scroll-away setup.
-    await awaitAssistantMessage(page, "Now I have a clearer picture.");
-    await waitForScrollableChat(page, {
-      minScrollableDistance: SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE,
-      timeout: 45_000,
-    });
-    const baseline = await scrollChatAwayFromBottom(page, {
-      deltaY: -900,
-      minDistanceFromBottom: 300,
-    });
+      const prompt = "Stream for delayed authoritative history scroll-away test.";
+      const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
+      await composer.fill(prompt);
+      await page.getByRole("button", { name: "Send message" }).click();
+      await page.getByText(prompt, { exact: true }).first().waitFor({
+        state: "visible",
+        timeout: 30_000,
+      });
+      createdAgentId = await timelineGate.waitForCreatedAgent();
+      await timelineGate.waitForDelayedResponse();
+      await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible({
+        timeout: 30_000,
+      });
+      // Reasoning rows collapse when the mock starts its next assistant response. Wait past
+      // that transition so their temporary height cannot satisfy the scroll-away setup.
+      await awaitAssistantMessage(page, "Now I have a clearer picture.");
+      await waitForScrollableChat(page, {
+        minScrollableDistance: SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE,
+        timeout: 45_000,
+      });
+      const baseline = await scrollChatAwayFromBottom(page, {
+        deltaY: -900,
+        minDistanceFromBottom: 300,
+      });
 
-    timelineGate.release();
-    await timelineGate.waitForForwardedResponse();
-    await expectScrollStaysFixed(page, baseline);
+      const anchor = await watchScrollAnchor(page, baseline);
+      try {
+        timelineGate.release();
+        await historyReceived.promise;
+        await waitForBrowserPaint(page);
+        await page.clock.runFor(2_000);
+        await anchor.expectFixed();
+      } finally {
+        await anchor.dispose();
+      }
+    } finally {
+      stopObservingHistory();
+    }
   });
 
   test("keeps tool calls clickable beside the scroll-to-bottom button", async ({ page }) => {

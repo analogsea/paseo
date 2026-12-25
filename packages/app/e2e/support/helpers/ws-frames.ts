@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { inflateRawSync } from "node:zlib";
 
 const FRAME_OPCODE = 0x31;
@@ -177,4 +178,40 @@ export function sendWsFrames(
     return;
   }
   target.send(frames as string | Buffer);
+}
+
+/**
+ * Observes session messages, including compressed and split frames. Subscribe
+ * before navigation or any action that opens the WebSocket. The returned
+ * callback detaches this observer from the page and all of its sockets.
+ */
+export function observeBrowserSessionMessages<Message>(
+  page: Page,
+  receive: (message: Message) => void,
+): () => void {
+  const detachSockets = new Set<() => void>();
+  const onSocket = (socket: import("@playwright/test").WebSocket) => {
+    const assemble = createWsFrameAssembler();
+    const onFrame = ({ payload }: { payload: string | Buffer }) => {
+      const frame = assemble(payload);
+      if (frame?.text == null) return;
+      const envelope = parseWsJsonFrame<{ type?: string; message?: Message }>(frame.text);
+      if (envelope?.type === "session" && envelope.message !== undefined) {
+        receive(envelope.message);
+      }
+    };
+    const detach = () => {
+      socket.off("framereceived", onFrame);
+      socket.off("close", detach);
+      detachSockets.delete(detach);
+    };
+    detachSockets.add(detach);
+    socket.on("framereceived", onFrame);
+    socket.on("close", detach);
+  };
+  page.on("websocket", onSocket);
+  return () => {
+    page.off("websocket", onSocket);
+    for (const detach of detachSockets) detach();
+  };
 }

@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -184,12 +185,12 @@ async function startVersionedHostDaemon(
 
 // A replacement daemon can only bind the port the stopped daemon just released.
 async function waitForPortReleased(port: number, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await isPortAvailable(port)) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(`Port ${port} was not released within ${timeoutMs}ms`);
+  await expect
+    .poll(() => isPortAvailable(port), {
+      message: `Port ${port} was not released`,
+      timeout: timeoutMs,
+    })
+    .toBe(true);
 }
 
 function isReadyMessage(message: unknown): message is { port: number; serverId: string } {

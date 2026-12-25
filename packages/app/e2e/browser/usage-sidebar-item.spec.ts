@@ -77,17 +77,15 @@ type ScreenshotArea = { kind: "page" } | { kind: "footer" } | { kind: "element";
 async function qaScreenshot(page: Page, name: string, area: ScreenshotArea = { kind: "page" }) {
   const directory = process.env.PASEO_QA_SCREENSHOT_DIR;
   if (!directory) return;
-  // Let sheet and drawer animations settle so the image shows the final state.
-  await page.waitForTimeout(600);
   // Expo's fast-refresh indicator sits over the footer's Hosts icon.
   await page.addStyleTag({ content: ".__expo_fast_refresh { display: none !important; }" });
   const file = path.join(directory, `${name}.png`);
   if (area.kind === "element") {
-    await area.locator.screenshot({ path: file });
+    await area.locator.screenshot({ animations: "disabled", path: file });
     return;
   }
   const clip = area.kind === "footer" ? await footerClip(page) : undefined;
-  await page.screenshot({ path: file, clip });
+  await page.screenshot({ animations: "disabled", path: file, clip });
 }
 
 /** Includes summary rows above the fixed icon row. */
@@ -240,7 +238,11 @@ test.describe("Usage item", () => {
 
     await test.step("with summary off, More's Usage row opens a sheet without leaving the current screen", async () => {
       await openUsageFromPhoneMore(page);
-      await expect(usageModal(page).getByText("Claude", { exact: true })).toBeVisible();
+      await expect(
+        usageModal(page)
+          .getByTestId("usage-report-claude:default")
+          .getByText("Claude", { exact: true }),
+      ).toBeVisible();
       await expect(page).toHaveURL(startingUrl);
       await qaScreenshot(page, "compact-usage-icon-sheet");
       await setSummaryInSidebar(page, true);
@@ -261,7 +263,11 @@ test.describe("Usage item", () => {
         .first()
         .click({ position: { x: 12, y: 12 } });
       await openUsageFromItem(page);
-      await expect(usageModal(page).getByText("Codex", { exact: true })).toBeVisible();
+      await expect(
+        usageModal(page)
+          .getByTestId("usage-report-codex:default")
+          .getByText("Codex", { exact: true }),
+      ).toBeVisible();
       await expect(page).toHaveURL(startingUrl);
       await qaScreenshot(page, "compact-usage-summary-sheet");
       await closeUsageFromBackdrop(page);

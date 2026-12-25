@@ -2,11 +2,13 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, expect, type Page } from "../support/fixtures";
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
 async function readFileLinkTooltip(page: Page): Promise<void> {
   const link = page.getByRole("link", { name: "the guide", exact: true });
   await link.hover();
+  await page.clock.runFor(500);
   await expect(page.getByRole("tooltip")).toContainText("guide.md");
 }
 
@@ -18,6 +20,7 @@ async function expectLinkTooltipOnHover(
   const link = page.getByRole("link", { name: linkName, exact: true });
   await expect(link).not.toHaveAttribute("title");
   await link.hover();
+  await page.clock.runFor(500);
   const tooltip = page.getByRole("tooltip");
   for (const text of expectedText) {
     await expect(tooltip).toContainText(text);
@@ -64,6 +67,7 @@ async function switchToFileTab(page: Page): Promise<void> {
 test("opening an assistant file link dismisses its tooltip over the file tab", async ({
   page,
 }, testInfo) => {
+  await page.clock.install();
   testInfo.setTimeout(120_000);
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "tooltip-5811-",
@@ -151,6 +155,7 @@ test("assistant directory paths find nested files and preserve exact workspace p
 test("chat Markdown links show destination and title tooltips on hover and keyboard focus", async ({
   page,
 }, testInfo) => {
+  await page.clock.install();
   testInfo.setTimeout(120_000);
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "markdown-link-tooltips-",
@@ -193,10 +198,13 @@ test("chat Markdown links show destination and title tooltips on hover and keybo
 
     await test.step("bare autolink skips redundant tooltip on hover and keyboard focus", async () => {
       await page.getByRole("link", { name: "https://example.com", exact: true }).hover();
-      await page.waitForTimeout(500);
+      await page.clock.runFor(500);
+      await waitForBrowserPaint(page);
       await expect(page.getByRole("tooltip")).toHaveCount(0);
 
       await tabToLink(page, "https://example.com");
+      await page.clock.runFor(500);
+      await waitForBrowserPaint(page);
       await expect(page.getByRole("tooltip")).toHaveCount(0);
     });
 

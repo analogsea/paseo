@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "../../../src/utils/host-routes";
 import { createTempGitRepo } from "./workspace";
@@ -149,50 +150,47 @@ export async function measureTileTransition(
   return Date.now() - start;
 }
 
-/**
- * Sample tab IDs at high frequency across a transition to detect blank/intermediate states.
- * Returns all unique snapshots observed.
- */
+/** Records the painted tab track from before the action until the replacement tab is visible. */
 export async function sampleTabsDuringTransition(
   page: Page,
   action: () => Promise<void>,
-  durationMs = 2_000,
+  replacement: Locator,
 ): Promise<Array<Array<{ id: string; width: number }>>> {
-  await page.evaluate((duration) => {
-    const scope = globalThis as typeof globalThis & {
-      __paseoTabTrackFrames?: Array<Array<{ id: string; width: number }>>;
-    };
-    scope.__paseoTabTrackFrames = [];
-    const startedAt = performance.now();
+  const recorder = await page.evaluateHandle(() => {
+    const frames: Array<Array<{ id: string; width: number }>> = [];
+    let running = true;
     function sample() {
+      if (!running) return;
       const tabs = Array.from(
         document.querySelectorAll<HTMLElement>(
           '[data-testid^="workspace-tab-"][role="button"][aria-selected]',
         ),
       ).filter((element) => element.getClientRects().length > 0);
-      scope.__paseoTabTrackFrames?.push(
+      frames.push(
         tabs.map((element) => ({
           id: element.getAttribute("data-testid") ?? "",
           width: Math.round(element.getBoundingClientRect().width),
         })),
       );
-      if (performance.now() - startedAt < duration) {
-        requestAnimationFrame(sample);
-      }
+      requestAnimationFrame(sample);
     }
-    // Establish the known-good pre-action state synchronously. Starting on the
-    // next animation frame lets the action race the first sample, which can
-    // misclassify a not-yet-painted test harness frame as a transition blank.
     sample();
-  }, durationMs);
-  await action();
-  await page.waitForTimeout(durationMs + 100);
-  return page.evaluate(() => {
-    const scope = globalThis as typeof globalThis & {
-      __paseoTabTrackFrames?: Array<Array<{ id: string; width: number }>>;
+    return {
+      stop() {
+        running = false;
+        return frames;
+      },
     };
-    return scope.__paseoTabTrackFrames ?? [];
   });
+  try {
+    await action();
+    await expect(replacement).toBeVisible();
+    await waitForBrowserPaint(page);
+    return await recorder.evaluate((state) => state.stop());
+  } finally {
+    await recorder.evaluate((state) => state.stop()).catch(() => undefined);
+    await recorder.dispose();
+  }
 }
 
 export async function expectTabTitleFits(

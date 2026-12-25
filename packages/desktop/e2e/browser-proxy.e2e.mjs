@@ -8,8 +8,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
@@ -17,6 +16,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { exportPublicKey, generateKeyPair, openDaemonSecureChannel } from "@getpaseo/relay/e2ee";
+import { stopElectronTestGroup, stopElectronTestProcess } from "./appearance-theme.electron.mjs";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -27,6 +27,18 @@ const timeoutMs = 90_000;
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+function forwardWebSocketClose(socket, code, reason) {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  // These codes describe a local close event and cannot appear in a close frame.
+  if (code === 1006 || code === 1015) {
+    socket.terminate();
+  } else if (code === 1005) {
+    socket.close();
+  } else {
+    socket.close(code, reason.toString());
+  }
 }
 
 async function reservePort() {
@@ -48,32 +60,44 @@ async function reservePort() {
 }
 
 async function waitForPort(port, label, processInfo) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (
-      processInfo &&
-      (processInfo.child.exitCode !== null || processInfo.child.signalCode !== null)
-    ) {
-      throw new Error(
-        `${label} process exited before opening its port; see ${processInfo.logPath}`,
-      );
-    }
-    const connected = await new Promise((resolve) => {
-      const socket = net.createConnection({ host: "127.0.0.1", port });
-      socket.setTimeout(500);
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve(true);
-      });
-      socket.once("timeout", () => {
-        socket.destroy();
-        resolve(false);
-      });
-      socket.once("error", () => resolve(false));
-    });
-    if (connected) return;
-    await delay(200);
-  }
+  const matched = await expect
+    .poll(
+      async () => {
+        if (
+          processInfo &&
+          (processInfo.child.exitCode !== null || processInfo.child.signalCode !== null)
+        ) {
+          throw new Error(
+            `${label} process exited before opening its port; see ${processInfo.logPath}`,
+          );
+        }
+        const connected = await new Promise((resolve) => {
+          const socket = net.createConnection({ host: "127.0.0.1", port });
+          socket.setTimeout(500);
+          socket.once("connect", () => {
+            socket.destroy();
+            resolve(true);
+          });
+          socket.once("timeout", () => {
+            socket.destroy();
+            resolve(false);
+          });
+          socket.once("error", () => resolve(false));
+        });
+        if (connected) return true;
+        return false;
+      },
+      { timeout: timeoutMs, intervals: [200] },
+    )
+    .toBe(true)
+    .then(
+      () => true,
+      (error) => {
+        if (error && typeof error === "object" && "matcherResult" in error) return false;
+        throw error;
+      },
+    );
+  if (matched) return;
   throw new Error(`Timed out waiting for ${label} on port ${port}`);
 }
 
@@ -156,16 +180,6 @@ function spawnLogged(name, command, args, options, logDir) {
   child.stdout.once("end", closeLogStream);
   child.stderr.once("end", closeLogStream);
   return { child, logPath };
-}
-
-function stopProcess(child) {
-  if (!child?.pid || child.exitCode !== null) return;
-  try {
-    if (process.platform === "win32") child.kill("SIGTERM");
-    else process.kill(-child.pid, "SIGTERM");
-  } catch {
-    // ignore
-  }
 }
 
 async function startTargetHttpAndWsServer() {
@@ -321,10 +335,10 @@ async function startLocalRelayBridge() {
         }
       });
       clientWs.on("close", (code, reason) => {
-        if (ws.readyState === WebSocket.OPEN) ws.close(code, reason.toString());
+        forwardWebSocketClose(ws, code, reason);
       });
       ws.on("close", (code, reason) => {
-        if (clientWs.readyState === WebSocket.OPEN) clientWs.close(code, reason.toString());
+        forwardWebSocketClose(clientWs, code, reason);
       });
     }
   });
@@ -547,22 +561,34 @@ function hostBrowserProxyPartition(serverId) {
  */
 async function connectWhenReady({ daemonPort, password }) {
   // The port opens before the daemon admits sessions; it answers 503 until then.
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const client = createHostClient(`127.0.0.1:${daemonPort}`, {
-      clientId: "browser-proxy-e2e-host-registration",
-      reconnect: { enabled: false },
-      password,
-    });
-    try {
-      await client.connect();
-      return client;
-    } catch (error) {
-      await client.close().catch(() => undefined);
-      if (Date.now() > deadline) throw error;
-      await delay(500);
-    }
+  let connected;
+  let lastError;
+  try {
+    await expect
+      .poll(
+        async () => {
+          const client = createHostClient("127.0.0.1:" + daemonPort, {
+            clientId: "browser-proxy-e2e-host-registration",
+            reconnect: { enabled: false },
+            password,
+          });
+          try {
+            await client.connect();
+            connected = client;
+            return true;
+          } catch (error) {
+            lastError = error;
+            await client.close().catch(() => undefined);
+            return false;
+          }
+        },
+        { timeout: timeoutMs, intervals: [500] },
+      )
+      .toBe(true);
+  } catch (error) {
+    throw lastError ?? error;
   }
+  return connected;
 }
 
 async function registerRoutedHost({ daemonPort, password, connection, label }) {
@@ -817,7 +843,7 @@ async function verifyBrowserRoutingCli({
     "aria-label",
     "Switch browser routing from Local to Remote Proxy Host",
   );
-  await expect.poll(guestPartition).toBe("persist:paseo-browser");
+  await expect.poll(guestPartition, { timeout: 20_000 }).toBe("persist:paseo-browser");
   expect((await run("route", browserId, "host")).result).toMatchObject({
     command: "route",
     browserId,
@@ -825,11 +851,11 @@ async function verifyBrowserRoutingCli({
   });
   await stillHost();
 
-  await expect.poll(guestPartition).toBe(hostPartition);
+  await expect.poll(guestPartition, { timeout: 20_000 }).toBe(hostPartition);
 
   const url = await page.getByLabel("Browser URL").filter({ visible: true }).first().inputValue();
   await openNewBrowserTabAndNavigate(page, url);
-  await expect.poll(id).not.toBe(browserId);
+  await expect.poll(id, { timeout: 20_000 }).not.toBe(browserId);
   const secondId = await id();
   assert(secondId, "Expected a second browser tab sharing the host route");
   expect((await run("retry-proxy", secondId)).error.message).toContain("shared");
@@ -1076,48 +1102,84 @@ async function verifyHostProxiedProfiles({
 }
 
 async function waitForAppPage(browser, expoPort) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    for (const context of browser.contexts()) {
-      for (const page of context.pages()) {
-        if (page.url().includes(`localhost:${expoPort}`)) return page;
-      }
-    }
-    await delay(250);
-  }
+  let result;
+  const matched = await expect
+    .poll(
+      async () => {
+        for (const context of browser.contexts()) {
+          for (const page of context.pages()) {
+            if (page.url().includes(`localhost:${expoPort}`)) {
+              result = page;
+              return true;
+            }
+          }
+        }
+        return false;
+      },
+      { timeout: timeoutMs, intervals: [250] },
+    )
+    .toBe(true)
+    .then(
+      () => true,
+      (error) => {
+        if (error && typeof error === "object" && "matcherResult" in error) return false;
+        throw error;
+      },
+    );
+  if (matched) return result;
   throw new Error("Timed out waiting for Electron app renderer");
 }
 
 async function waitForDesktopStatus(page) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const status = await page.evaluate(async () => {
-        if (typeof window.paseoDesktop?.invoke !== "function") return null;
-        return await window.paseoDesktop.invoke("desktop_daemon_status");
-      });
-      if (typeof status?.serverId === "string") return status;
-    } catch {
-      // retry
-    }
-    await delay(250);
-  }
+  let result;
+  const matched = await expect
+    .poll(
+      async () => {
+        try {
+          const status = await page.evaluate(async () => {
+            if (typeof window.paseoDesktop?.invoke !== "function") return null;
+            return await window.paseoDesktop.invoke("desktop_daemon_status");
+          });
+          if (typeof status?.serverId === "string") {
+            result = status;
+            return true;
+          }
+        } catch {
+          // retry
+        }
+        return false;
+      },
+      { timeout: timeoutMs, intervals: [250] },
+    )
+    .toBe(true)
+    .then(
+      () => true,
+      (error) => {
+        if (error && typeof error === "object" && "matcherResult" in error) return false;
+        throw error;
+      },
+    );
+  if (matched) return result;
   throw new Error("Timed out waiting for Electron desktop bridge");
 }
 
 async function waitForFileJson(filePath) {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    if (fs.existsSync(filePath)) {
-      try {
-        return JSON.parse(fs.readFileSync(filePath, "utf8"));
-      } catch {
-        // file may still be flushing
-      }
-    }
-    await delay(200);
-  }
-  throw new Error(`Timed out waiting for ${filePath}`);
+  let result;
+  await expect
+    .poll(
+      () => {
+        try {
+          result = JSON.parse(fs.readFileSync(filePath, "utf8"));
+          return true;
+        } catch (error) {
+          if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+          return false;
+        }
+      },
+      { timeout: 30_000, message: "Timed out waiting for " + filePath },
+    )
+    .toBe(true);
+  return result;
 }
 
 async function readGuestState(page, filter) {
@@ -1341,6 +1403,91 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   }
 }
 
+function trackDetachedMetro(runtimeDir, metroPidFile) {
+  const preloadPath = path.join(runtimeDir, "track-metro.mjs");
+  // Record the group leader while the runner still owns it. It may be reparented by teardown.
+  fs.writeFileSync(
+    preloadPath,
+    `
+      import childProcess from "node:child_process";
+      import { writeFileSync } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const spawn = childProcess.spawn;
+      childProcess.spawn = function (command, args, options) {
+        const child = spawn(command, args, options);
+        if (command === "npx" && args[0] === "expo" && args[1] === "start" &&
+            options.detached && child.pid) {
+          try {
+            writeFileSync(${JSON.stringify(metroPidFile)}, String(child.pid));
+          } catch (error) {
+            process.kill(process.platform === "win32" ? child.pid : -child.pid, "SIGKILL");
+            throw error;
+          }
+        }
+        return child;
+      };
+      syncBuiltinESMExports();
+    `,
+  );
+  return ["--import", pathToFileURL(preloadPath).href];
+}
+
+async function stopDetachedMetro(metroPidFile) {
+  const recordedPid = await fs.promises.readFile(metroPidFile, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (recordedPid === null) return;
+  const pid = Number(recordedPid);
+  assert(Number.isSafeInteger(pid) && pid > 0, "Invalid Metro group ID in " + metroPidFile);
+  if (process.platform !== "win32") {
+    await stopElectronTestGroup(pid);
+    return;
+  }
+  try {
+    await execFileAsync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { timeout: 5_000 });
+  } catch (error) {
+    try {
+      process.kill(pid, 0);
+    } catch (probeError) {
+      if (probeError.code === "ESRCH") return;
+      throw probeError;
+    }
+    throw error;
+  }
+}
+
+async function stopBrowserProxyFixture({
+  browser,
+  legacyAdapter,
+  children,
+  metroPidFile,
+  relayBridge,
+  targetServer,
+  runtimeDir,
+}) {
+  const errors = [];
+  const connections = await Promise.allSettled([
+    browser?.close(),
+    Promise.resolve().then(() => legacyAdapter?.close()),
+  ]);
+  const stopped = await Promise.allSettled(children.toReversed().map(stopElectronTestProcess));
+  const [metro, ...servers] = await Promise.allSettled([
+    stopDetachedMetro(metroPidFile),
+    relayBridge?.close(),
+    targetServer?.close(),
+  ]);
+  for (const result of [...connections, ...stopped, metro, ...servers]) {
+    if (result.status === "rejected") errors.push(result.reason);
+  }
+  if (metro.status === "fulfilled" && stopped.every((result) => result.status === "fulfilled")) {
+    await fs.promises.rm(runtimeDir, { recursive: true, force: true }).catch((error) => {
+      errors.push(error);
+    });
+  }
+  return errors;
+}
+
 async function main() {
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_PROXY_E2E_ARTIFACT_DIR ??
@@ -1354,6 +1501,7 @@ async function main() {
   const routedHome = path.join(runtimeDir, "routed-home");
   const userData = path.join(runtimeDir, "electron-user-data");
   const workspaceRoot = path.join(runtimeDir, "workspaces");
+  const metroPidFile = path.join(runtimeDir, "metro.pid");
 
   const [
     localDaemonPort,
@@ -1376,14 +1524,18 @@ async function main() {
   // tunnel can only authenticate to it with the desktop-managed local credential.
   const localDaemonPassword = "browser-proxy-e2e-local-password";
 
-  const targetServer = await startTargetHttpAndWsServer();
-  const relayBridge = await startLocalRelayBridge();
+  let targetServer;
+  let relayBridge;
   const children = [];
   let legacyAdapter = null;
   let browser = null;
   let appPage = null;
+  const errors = [];
+  let summary;
 
   try {
+    targetServer = await startTargetHttpAndWsServer();
+    relayBridge = await startLocalRelayBridge();
     const sharedWorkspaceId = "wks-shared-scope";
     seedPaseoHome({
       paseoHome: localHome,
@@ -1542,6 +1694,7 @@ async function main() {
 
     const desktopArgs = [
       process.execPath,
+      ...trackDetachedMetro(runtimeDir, metroPidFile),
       devRunner,
       `--inspect=127.0.0.1:${inspectorPort}`,
       ...(process.platform === "linux" ? ["--no-sandbox"] : []),
@@ -1924,47 +2077,47 @@ async function main() {
       runtimeDir,
     });
 
-    console.log(
-      JSON.stringify(
-        {
-          status: "PASS",
-          hostPartition: hostGuest.partition,
-          remoteRelayConnections: remoteRelayStats.clientConnections,
-          secondaryTunnelBytes: {
-            clientToServer: secondaryTunnelConn.clientToServerBytes,
-            serverToClient: secondaryTunnelConn.serverToClientBytes,
-            binaryFrames: secondaryTunnelConn.binaryFrames,
-          },
-          togglePartitionIsolation: "passed",
-          hostProfiles,
-          oldDaemonFailClosedAndBrowseLocally: "passed",
-          routedHost,
-          routingCli,
-          crossHostBoundary,
-          artifactDir,
+    summary = JSON.stringify(
+      {
+        status: "PASS",
+        hostPartition: hostGuest.partition,
+        remoteRelayConnections: remoteRelayStats.clientConnections,
+        secondaryTunnelBytes: {
+          clientToServer: secondaryTunnelConn.clientToServerBytes,
+          serverToClient: secondaryTunnelConn.serverToClientBytes,
+          binaryFrames: secondaryTunnelConn.binaryFrames,
         },
-        null,
-        2,
-      ),
+        togglePartitionIsolation: "passed",
+        hostProfiles,
+        oldDaemonFailClosedAndBrowseLocally: "passed",
+        routedHost,
+        routingCli,
+        crossHostBoundary,
+        artifactDir,
+      },
+      null,
+      2,
     );
   } catch (error) {
+    errors.push(error);
     await appPage
       ?.screenshot({ path: path.join(artifactDir, "failure.png") })
       .catch(() => undefined);
-    throw error;
   } finally {
-    await browser?.close().catch(() => undefined);
-    legacyAdapter?.close();
-    for (const child of children.toReversed()) stopProcess(child);
-    await relayBridge.close().catch(() => undefined);
-    await targetServer.close().catch(() => undefined);
-    await delay(500);
-    try {
-      fs.rmSync(runtimeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    } catch {
-      // ignore
-    }
+    errors.push(
+      ...(await stopBrowserProxyFixture({
+        browser,
+        legacyAdapter,
+        children,
+        metroPidFile,
+        relayBridge,
+        targetServer,
+        runtimeDir,
+      })),
+    );
   }
+  if (errors.length > 0) throw new AggregateError(errors, "Browser proxy test or cleanup failed");
+  console.log(summary);
 }
 
 await main();

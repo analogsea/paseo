@@ -6,6 +6,7 @@
  */
 
 import assert from "node:assert";
+import { once } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,10 +21,6 @@ const testEnv = {
   PASEO_VOICE_MODE_ENABLED: process.env.PASEO_VOICE_MODE_ENABLED ?? "0",
 };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function isProcessRunning(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false;
@@ -35,19 +32,6 @@ function isProcessRunning(pid: number): boolean {
   } catch {
     return false;
   }
-}
-
-async function waitForRunning(pid: number, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  async function poll(): Promise<void> {
-    if (isProcessRunning(pid)) return;
-    if (Date.now() >= deadline) {
-      throw new Error(`Process ${pid} did not become running in time`);
-    }
-    await sleep(50);
-    return poll();
-  }
-  return poll();
 }
 
 console.log("=== Daemon Stop Ownership Regression ===\n");
@@ -75,11 +59,11 @@ try {
       detached: process.platform !== "win32",
     },
   );
-  decoyProcess.unref();
+  await once(decoyProcess, "spawn");
 
   const decoyPid = decoyProcess.pid;
   assert(Number.isInteger(decoyPid) && (decoyPid ?? 0) > 0, "decoy pid should exist");
-  await waitForRunning(decoyPid!, 5000);
+  assert(isProcessRunning(decoyPid!), "decoy must be running before stop");
   console.log(`✓ decoy process started (${decoyPid})\n`);
 
   console.log("Test 2: daemon stop should report not_running and leave decoy untouched");
@@ -99,18 +83,13 @@ try {
   console.log("✓ stop is ownership-driven and does not kill decoy process\n");
 } finally {
   if (decoyProcess?.pid && isProcessRunning(decoyProcess.pid)) {
+    const exited = once(decoyProcess, "exit");
+    const forceKill = setTimeout(() => decoyProcess?.kill("SIGKILL"), 5000);
     try {
-      process.kill(decoyProcess.pid, "SIGTERM");
-    } catch {
-      // ignore
-    }
-    await sleep(100);
-    if (isProcessRunning(decoyProcess.pid)) {
-      try {
-        process.kill(decoyProcess.pid, "SIGKILL");
-      } catch {
-        // ignore
-      }
+      decoyProcess.kill("SIGTERM");
+      await exited;
+    } finally {
+      clearTimeout(forceKill);
     }
   }
 

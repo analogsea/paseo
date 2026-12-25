@@ -79,6 +79,7 @@ test("Command Center preserves manual scrolling through live updates and resumes
 test("live search updates render only the changed row and keep workspaces virtualized", async ({
   page,
 }) => {
+  await page.clock.install();
   test.setTimeout(120_000);
   const seeded = await seedSearchableCommandCenter();
   const agentWorkspaceRowId = `workspace:${getServerId()}:${seeded.workspaceId}`;

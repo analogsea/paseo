@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
 import { buildHostWorkspaceRoute } from "../../../src/utils/host-routes";
@@ -48,15 +49,12 @@ export async function waitForTerminalContent(
   predicate: (text: string) => boolean,
   timeout: number,
 ): Promise<void> {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    const text = await getTerminalBufferText(page);
-    if (predicate(text)) {
-      return;
-    }
-    await page.waitForTimeout(50);
-  }
-  throw new Error(`Terminal content did not match predicate within ${timeout}ms`);
+  await expect
+    .poll(async () => predicate(await getTerminalBufferText(page)), {
+      message: "Terminal content should match predicate",
+      timeout,
+    })
+    .toBe(true);
 }
 
 export async function navigateToTerminal(
@@ -107,11 +105,8 @@ export async function setupDeterministicPrompt(page: Page, sentinel?: string): P
   const tag = sentinel ?? `READY_${Date.now()}`;
   const terminal = page.locator('[data-testid="terminal-surface"]');
 
-  await terminal.pressSequentially(`echo ${tag}\n`, { delay: 0 });
-  await waitForTerminalContent(page, (text) => text.includes(tag), 10_000);
-
-  await terminal.pressSequentially("export PS1='$ '\n", { delay: 0 });
-  await page.waitForTimeout(300);
+  await terminal.pressSequentially(`export PS1='$ '; echo ${tag}\n`, { delay: 0 });
+  await waitForTerminalContent(page, (text) => text.split("\n").includes(tag), 10_000);
 }
 
 export interface LatencySample {
@@ -213,7 +208,7 @@ export async function expectTerminalCursor(
   page: Page,
   expected: { shape: "bar" | "underline"; blinking: boolean },
 ): Promise<void> {
-  const observed = await page.evaluate(async () => {
+  const sample = await page.evaluateHandle(() => {
     const terminal = (window as Window & { __paseoTerminal?: Terminal }).__paseoTerminal;
     if (!terminal) throw new Error("Terminal did not mount");
     const source = Array.from(document.querySelectorAll(".xterm-screen canvas")).find(
@@ -225,9 +220,6 @@ export async function expectTerminalCursor(
     const context = copy.getContext("2d");
     if (!context) throw new Error("Cursor pixel capture is unavailable");
     terminal.focus();
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
     if (!terminal.element?.contains(document.activeElement))
       throw new Error("Terminal did not focus");
     const started = performance.now();
@@ -270,28 +262,37 @@ export async function expectTerminalCursor(
         height: maxY < 0 ? 0 : (maxY - minY + 1) / cellHeight,
       });
     });
-    try {
-      const refresh = setInterval(() => terminal.refresh(0, terminal.rows - 1), 40);
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 1800));
-      } finally {
-        clearInterval(refresh);
-      }
-    } finally {
-      rendered.dispose();
-    }
     return {
-      frames,
-      focused: terminal.element?.contains(document.activeElement),
-      samples: frames.length,
-      width: Math.max(...frames.map((frame) => frame.width)),
-      height: Math.max(...frames.map((frame) => frame.height)),
-      blinking:
-        frames.filter(
-          (frame, index) => index > 0 && (frame.width === 0) !== (frames[index - 1]!.width === 0),
-        ).length >= 2,
+      refresh: () => terminal.refresh(0, terminal.rows - 1),
+      stop: () => rendered.dispose(),
+      read: () => ({
+        frames,
+        samples: frames.length,
+        width: Math.max(...frames.map((frame) => frame.width)),
+        height: Math.max(...frames.map((frame) => frame.height)),
+        blinking:
+          frames.filter(
+            (frame, index) => index > 0 && (frame.width === 0) !== (frames[index - 1]!.width === 0),
+          ).length >= 2,
+      }),
     };
   });
+  let observed;
+  try {
+    // Drive three 600ms xterm blink phases and sample the actual WebGL drawing buffer.
+    for (let elapsed = 0; elapsed < 1_800; elapsed += 200) {
+      await sample.evaluate((state) => state.refresh());
+      await page.clock.runFor(200);
+      await waitForBrowserPaint(page);
+    }
+    observed = await sample.evaluate((state) => state.read());
+  } finally {
+    try {
+      await sample.evaluate((state) => state.stop());
+    } finally {
+      await sample.dispose();
+    }
+  }
   expect(observed.samples).toBeGreaterThan(5);
   expect(observed.blinking, JSON.stringify(observed)).toBe(expected.blinking);
   if (expected.shape === "bar") {

@@ -6,6 +6,7 @@
  * throwaway home; every process it starts is stopped in `finally`.
  */
 
+import { waitForState } from "./helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -50,13 +51,7 @@ async function waitFor<T>(
   message: string,
   timeoutMs = 30_000,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await probe();
-    if (value) return value;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(message);
+  return waitForState(async () => (await probe()) || undefined, timeoutMs, message);
 }
 
 async function paseo(args: string[], expectSuccess = true) {

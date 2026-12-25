@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { mkdirSync } from "node:fs";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { createMockIdleAgent } from "./archive-tab";
@@ -53,23 +54,23 @@ export async function warmCommandCenterRows(page: Page) {
   // and a slow runner can still be mounting rows long after it. Start counting only
   // once a quiet period passes with no row render.
   await expect
-    .poll(() => page.evaluate(countRowRendersOverQuietPeriod), {
-      intervals: [0],
-      timeout: 15_000,
-    })
+    .poll(
+      async () => {
+        await page.evaluate(() => {
+          globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
+        });
+        await page.clock.runFor(300);
+        await waitForBrowserPaint(page);
+        return page.evaluate(
+          () =>
+            Object.keys(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {}).filter((id) =>
+              id.startsWith("CommandCenterResultRow:"),
+            ).length,
+        );
+      },
+      { timeout: 15_000 },
+    )
     .toBe(0);
-}
-
-// Runs in the page: resets the render profile and counts row renders over two frames and 300ms.
-async function countRowRendersOverQuietPeriod() {
-  globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
-  await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  return Object.keys(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {}).filter((id) =>
-    id.startsWith("CommandCenterResultRow:"),
-  ).length;
 }
 
 export async function expectOnlyCommandCenterRowRendered(page: Page, resultId: string) {

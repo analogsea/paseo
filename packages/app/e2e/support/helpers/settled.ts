@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Locator } from "@playwright/test";
 
 interface SettledOptions {
@@ -30,18 +31,19 @@ async function collectSamples(locator: Locator, options?: SettledOptions): Promi
   const durationMs = options?.durationMs ?? DEFAULT_DURATION_MS;
   const intervalMs = options?.intervalMs ?? DEFAULT_INTERVAL_MS;
   const samples: Sample[] = [];
-  const deadline = Date.now() + durationMs;
-
-  while (Date.now() <= deadline || samples.length < 2) {
+  const intervalCount = Math.max(1, Math.ceil(durationMs / intervalMs));
+  for (let index = 0; index <= intervalCount; index += 1) {
+    if (index > 0) {
+      await locator.page().clock.runFor(intervalMs);
+      await waitForBrowserPaint(locator.page());
+    }
     samples.push(await sample(locator));
-    await locator.page().waitForTimeout(intervalMs);
   }
 
   return samples;
 }
 
-function assertStableHeight(samples: Sample[], tolerance: number): void {
-  const heights = samples.map((entry) => entry.height);
+function assertStableHeight(heights: number[], tolerance: number): void {
   const minHeight = Math.min(...heights);
   const maxHeight = Math.max(...heights);
   expect(maxHeight - minHeight, `height changed by more than ${tolerance}px`).toBeLessThanOrEqual(
@@ -74,7 +76,10 @@ function assertSettledText(samples: Sample[]): void {
 export async function expectSettled(locator: Locator, options?: SettledOptions): Promise<void> {
   const samples = await collectSamples(locator, options);
   assertSettledText(samples);
-  assertStableHeight(samples, options?.heightTolerance ?? DEFAULT_HEIGHT_TOLERANCE);
+  assertStableHeight(
+    samples.map((entry) => entry.height),
+    options?.heightTolerance ?? DEFAULT_HEIGHT_TOLERANCE,
+  );
 }
 
 export async function expectStableHeight(
@@ -82,5 +87,58 @@ export async function expectStableHeight(
   options?: SettledOptions,
 ): Promise<void> {
   const samples = await collectSamples(locator, options);
-  assertStableHeight(samples, options?.heightTolerance ?? DEFAULT_HEIGHT_TOLERANCE);
+  assertStableHeight(
+    samples.map((entry) => entry.height),
+    options?.heightTolerance ?? DEFAULT_HEIGHT_TOLERANCE,
+  );
+}
+
+/** Starts before the sheet mounts and measures its current node through hydration and paint. */
+export async function expectSheetHeightStableThrough(
+  sheet: Locator,
+  hydrate: () => Promise<void>,
+): Promise<void> {
+  const page = sheet.page();
+  const recorder = await page.evaluateHandle(() => {
+    const heights = new Set<number>();
+    let observed: HTMLElement | null = null;
+    const resize = new ResizeObserver((entries) => {
+      for (const { target } of entries) {
+        const height = (target as HTMLElement).offsetHeight;
+        if (height > 0) heights.add(height);
+      }
+    });
+    const trackForm = () => {
+      const form = document.querySelector<HTMLElement>('[data-testid="schedule-form-sheet"]');
+      if (form === observed) return;
+      if (observed) resize.unobserve(observed);
+      observed = form;
+      if (form) resize.observe(form);
+    };
+    const mount = new MutationObserver(trackForm);
+    mount.observe(document, { childList: true, subtree: true });
+    trackForm();
+    return {
+      heights: () => Array.from(heights),
+      stop() {
+        mount.disconnect();
+        resize.disconnect();
+      },
+    };
+  });
+  try {
+    await hydrate();
+    await expectStableHeight(sheet);
+    const heights = await recorder.evaluate((state) => state.heights());
+    expect(heights.length, "Should observe the schedule sheet on a native frame").toBeGreaterThan(
+      0,
+    );
+    assertStableHeight(heights, DEFAULT_HEIGHT_TOLERANCE);
+  } finally {
+    try {
+      await recorder.evaluate((state) => state.stop());
+    } finally {
+      await recorder.dispose();
+    }
+  }
 }

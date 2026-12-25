@@ -8,6 +8,8 @@ import { expect, test as base, type Page } from "../fixtures";
 import appPackage from "../../../package.json";
 import { gotoAppShell, openSettings } from "./app";
 import { addConnectedHostAndReload } from "./hosts";
+import { waitForBrowserPaint } from "./browser-paint";
+import { observeBrowserSessionMessages } from "./ws-frames";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
@@ -36,8 +38,7 @@ export const test = base.extend<{
   directoryHost: {
     serverId: string;
     port: number;
-    setDetailDelayMs: (ms: number) => void;
-    waitForDetailServed: (listingId: string) => Promise<void>;
+    holdListingDetail: () => () => void;
   };
 }>({
   directoryHost: async ({ e2eWorker }, provide) => {
@@ -53,8 +54,7 @@ export const test = base.extend<{
         await provide({
           serverId: host.serverId,
           port: host.port,
-          setDetailDelayMs: registry.setDetailDelayMs,
-          waitForDetailServed: registry.waitForDetailServed,
+          holdListingDetail: registry.holdListingDetail,
         });
       } finally {
         await host.dispose();
@@ -328,21 +328,8 @@ async function startRegistry(listing: Record<string, unknown>) {
       readme: `# ${item.name}\n\n${item.description}`,
     };
   }
-  let detailDelayMs = 0;
-  const servedDetails = new Set<string>();
-  const detailWaiters = new Map<string, Array<() => void>>();
-  const markDetailServed = (requestUrl: string | undefined) => {
-    const match = requestUrl ? /^\/plugins\/(.+)\.json$/.exec(requestUrl) : null;
-    if (!match) return;
-    const id = match[1]!;
-    servedDetails.add(id);
-    const waiters = detailWaiters.get(id);
-    if (waiters) {
-      detailWaiters.delete(id);
-      for (const resolve of waiters) resolve();
-    }
-  };
-  const server = createServer((request, response) => {
+  let listingDetailGate: Promise<void> | undefined;
+  const server = createServer(async (request, response) => {
     if (request.url === "/media/en.png" || request.url === "/media/zh-CN.png") {
       response.writeHead(200, { "Content-Type": "image/png" }).end(PNG_1X1);
       return;
@@ -352,15 +339,11 @@ async function startRegistry(listing: Record<string, unknown>) {
       response.writeHead(404).end();
       return;
     }
-    const respond = () => {
-      response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify(document), () => markDetailServed(request.url));
-    };
-    if (detailDelayMs > 0 && request.url?.startsWith("/plugins/")) {
-      setTimeout(respond, detailDelayMs);
-    } else {
-      respond();
+    if (request.url === `/plugins/${LISTING.id}.json`) {
+      await listingDetailGate;
     }
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(document));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -375,16 +358,10 @@ async function startRegistry(listing: Record<string, unknown>) {
     prRadar.translations;
   return {
     url: origin,
-    setDetailDelayMs: (ms: number) => {
-      detailDelayMs = ms;
-    },
-    waitForDetailServed: (listingId: string) => {
-      if (servedDetails.has(listingId)) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const list = detailWaiters.get(listingId) ?? [];
-        list.push(resolve);
-        detailWaiters.set(listingId, list);
-      });
+    holdListingDetail: () => {
+      const gate = Promise.withResolvers<void>();
+      listingDetailGate = gate.promise;
+      return gate.resolve;
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
@@ -586,10 +563,15 @@ function assertOverviewNeverCollapsed(
 }
 
 /** Opens the example listing without hovering first and verifies zero collapse or layout shift. */
-export async function expectStableUncachedListingOpen(page: Page) {
+export async function expectStableUncachedListingOpen(page: Page, releaseDetail: () => void) {
   const frames = await sampleFramesDuring(page, {
     action: async () => {
       await listingRow(page).getByText(LISTING.name, { exact: true }).click();
+      await expect(
+        page.getByTestId("plugin-overview-skeleton").filter({ visible: true }),
+      ).toBeVisible();
+      await waitForBrowserPaint(page);
+      releaseDetail();
     },
     waitUntilSettled: async () => {
       await expect(page.getByText(LISTING.overview, { exact: true })).toBeVisible();
@@ -612,16 +594,31 @@ export async function expectStableUncachedListingOpen(page: Page) {
   expect(relatedPositions.size).toBe(1);
 }
 
+export function waitForBrowserListingDetail(page: Page, listingId: string): Promise<void> {
+  const received = Promise.withResolvers<void>();
+  observeBrowserSessionMessages<{
+    type?: string;
+    payload?: { plugin?: { id?: string } };
+  }>(page, (message) => {
+    if (
+      message.type === "plugin.registry.get.response" &&
+      message.payload?.plugin?.id === listingId
+    ) {
+      received.resolve();
+    }
+  });
+  return received.promise;
+}
+
 /** Hovers a related plugin to prefetch it, clicks it, and asserts Markdown lands on frame 1. */
 export async function expectInstantPrefetchedRelatedOpen(
   page: Page,
-  { waitForDetailServed }: { waitForDetailServed: (listingId: string) => Promise<void> },
+  prefetchedDetail: Promise<void>,
 ) {
   const relatedCard = page.getByTestId("plugin-related-acme/pr-radar").filter({ visible: true });
   await relatedCard.hover();
-  await waitForDetailServed("acme/pr-radar");
-  // Allow the local daemon WebSocket response to reach the browser query cache.
-  await page.waitForTimeout(200);
+  await prefetchedDetail;
+  await waitForBrowserPaint(page);
   const frames = await sampleFramesDuring(page, {
     action: async () => {
       await relatedCard.click();

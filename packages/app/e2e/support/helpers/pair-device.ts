@@ -9,7 +9,6 @@ import {
   selectSettingsHost,
 } from "./settings";
 import { expectAppRoute } from "./route-assertions";
-import { wsRoutePatternForPort } from "./daemon-port";
 import { decodeWsTextFrame } from "./ws-frames";
 import { goToSetupStep, showSetupAgainFromSettings } from "./onboarding";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
@@ -218,12 +217,16 @@ const TURN_OFF_QUESTION =
  * commits from the tap to after Cancel must still show Tailscale on with its address: nothing
  * changes until the user confirms.
  */
-export async function cancelTailscaleTurnOff(page: Page, address: string): Promise<void> {
+export async function cancelTailscaleTurnOff(
+  page: Page,
+  address: string,
+  waitForStatusPoll: () => Promise<void>,
+): Promise<void> {
   const row = await recordTailscaleRow(page);
   const question = answerNextDialog(page, "dismiss");
   await page.getByRole("switch", { name: "Tailscale", exact: true }).click();
   expect(await question).toBe(TURN_OFF_QUESTION);
-  await page.waitForTimeout(500);
+  await waitForStatusPoll();
   expect(new Set((await row()).map((state) => `${state.value} ${state.address}`))).toEqual(
     new Set(["on true"]),
   );
@@ -362,70 +365,6 @@ export async function expectTailscaleRowLoadsOn(
   expect(states.at(-1)).toMatchObject({ value: "on", address: true });
 }
 
-/**
- * Holds every message between the app and the host on `port` for `ms` in each direction, as on a
- * slow network. The returned function brings the connection back to full speed and flushes any
- * queued messages.
- */
-export async function slowConnectionToHost(
-  page: Page,
-  port: number,
-  ms: number,
-): Promise<() => void> {
-  let delay = ms;
-  const flushers = new Set<() => void>();
-  await page.routeWebSocket(wsRoutePatternForPort(String(port)), (app) => {
-    const host = app.connectToServer();
-    const appToHost = deliverInOrderAfter(
-      () => delay,
-      (message) => host.send(message),
-    );
-    const hostToApp = deliverInOrderAfter(
-      () => delay,
-      (message) => app.send(message),
-    );
-    flushers.add(appToHost.flushNow);
-    flushers.add(hostToApp.flushNow);
-    app.onMessage(appToHost.enqueue);
-    host.onMessage(hostToApp.enqueue);
-  });
-  return () => {
-    delay = 0;
-    for (const flushNow of flushers) flushNow();
-  };
-}
-
-function deliverInOrderAfter(delay: () => number, deliver: (message: string | Buffer) => void) {
-  const queue: { at: number; message: string | Buffer }[] = [];
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const flush = () => {
-    timer = null;
-    while (queue[0] && queue[0].at <= Date.now()) deliver(queue.shift()!.message);
-    if (queue[0]) timer = setTimeout(flush, queue[0].at - Date.now());
-  };
-  return {
-    enqueue: (message: string | Buffer) => {
-      queue.push({ at: Math.max(Date.now() + delay(), queue.at(-1)?.at ?? 0), message });
-      if (!timer) flush();
-    },
-    flushNow: () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      while (queue[0]) {
-        const next = queue.shift()!;
-        try {
-          deliver(next.message);
-        } catch {
-          queue.length = 0;
-          break;
-        }
-      }
-    },
-  };
-}
-
 export async function expectTailscaleUpdateRequired(page: Page): Promise<void> {
   await ensurePairDeviceWaysSheetOpen(page);
   const sheet = page.getByTestId("devices-pair-sheet");
@@ -488,19 +427,23 @@ export function observeDaemonStatusPolling(page: Page, port: number) {
     });
   });
 
+  async function waitForNextPoll(): Promise<void> {
+    const nextResponse = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waitingForResponse = null;
+        reject(new Error("Timed out waiting for daemon status poll"));
+      }, 5_000);
+      waitingForResponse = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    await Promise.all([nextResponse, page.clock.runFor(2_000)]);
+  }
   return {
+    waitForNextPoll,
     async waitForFreshPollWindow(): Promise<void> {
-      if (Date.now() - lastResponseAt < 250) return;
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          waitingForResponse = null;
-          reject(new Error("Timed out waiting for daemon status poll"));
-        }, 5_000);
-        waitingForResponse = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
+      if (Date.now() - lastResponseAt >= 250) await waitForNextPoll();
     },
     waitForStatusRequest(timeoutMs = 1_000): Promise<void> {
       return new Promise<void>((resolve, reject) => {

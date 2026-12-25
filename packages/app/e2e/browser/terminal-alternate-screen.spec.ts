@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { test, expect } from "../support/fixtures";
 import { TerminalE2EHarness, withTerminalInApp } from "../support/helpers/terminal-dsl";
 import { getTabTestIds } from "../support/helpers/launcher";
@@ -71,7 +72,7 @@ async function waitForAlternateScreenExit(page: Page, afterAlt: string, timeout:
           return (
             lastProbe.altEnterWrites > 0 &&
             lastProbe.altExitWrites > 0 &&
-            lastBufferText.includes(afterAlt)
+            lastBufferText.split("\n").includes(afterAlt)
           );
         },
         {
@@ -100,6 +101,21 @@ async function waitForAlternateScreenExit(page: Page, afterAlt: string, timeout:
   return lastProbe;
 }
 
+async function expectRenderedVimScreen(page: Page): Promise<void> {
+  await expect
+    .poll(() => readTerminalRenderProbe(page).then((probe) => probe.altEnterWrites))
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() => page.evaluate(() => window.__paseoTerminal?.buffer.active.type))
+    .toBe("alternate");
+  await waitForTerminalContent(
+    page,
+    (text) => text.split("\n").includes("VIM_LAYOUT_RENDERED"),
+    10_000,
+  );
+  await waitForBrowserPaint(page);
+}
+
 test.describe("Terminal alternate-screen transitions", () => {
   test.describe.configure({ timeout: 120_000 });
 
@@ -118,37 +134,47 @@ test.describe("Terminal alternate-screen transitions", () => {
   }, testInfo) => {
     test.setTimeout(60_000);
 
+    await page.clock.install();
     await installTerminalRenderProbe(page);
 
     await withTerminalInApp(page, harness, { name: "alternate-screen" }, async () => {
       await harness.setupPrompt(page);
 
       const terminal = harness.terminalSurface(page);
-      const historyReady = `HISTORY_READY_${Date.now()}`;
+      const historyReady = "HISTORY_READY_ALT_SCREEN";
       await terminal.pressSequentially(
-        `for i in $(seq 1 80); do echo HISTORY_$i; done; echo ${historyReady}\n`,
+        "for i in $(seq 1 80); do echo HISTORY_$i; done; printf '%s%s\\n' HISTORY_READY_ ALT_SCREEN\n",
         { delay: 0 },
       );
       function hasHistoryReady(text: string): boolean {
-        return text.includes(historyReady);
+        const lines = text.trimEnd().split("\n");
+        return lines.includes(historyReady) && lines.includes("HISTORY_80") && lines.at(-1) === "$";
       }
       await waitForTerminalContent(page, hasHistoryReady, 10_000);
 
       await resetTerminalRenderProbe(page);
-      await page.waitForTimeout(500);
+      await page.clock.runFor(500);
+      await waitForBrowserPaint(page);
       const settledProbe = await readTerminalRenderProbe(page);
       expect(settledProbe.resetWrites, "terminal should be idle before alternate-screen act").toBe(
         0,
       );
       await resetTerminalRenderProbe(page);
 
-      const afterAlt = `AFTER_ALT_${Date.now()}`;
+      const afterAlt = "AFTER_ALT_NORMAL_SCREEN";
       await startTerminalFrameSampling(page);
       await terminal.pressSequentially(
-        `printf '\\033[?1049h\\033[2J\\033[HALT_SCREEN_TOP\\n'; sleep 0.25; printf '\\033[?1049l'; echo ${afterAlt}\n`,
+        `printf '\\033[?1049h\\033[2J\\033[HALT_SCREEN_TOP\\n'; read -r hold; printf '\\033[?1049l'; printf '%s%s\\n' AFTER_ALT_ NORMAL_SCREEN\n`,
         { delay: 0 },
       );
-      const probe = await waitForAlternateScreenExit(page, afterAlt, 10_000);
+      function showsAlternateScreen(text: string): boolean {
+        return text.split("\n").includes("ALT_SCREEN_TOP");
+      }
+      await waitForTerminalContent(page, showsAlternateScreen, 10_000);
+      await terminal.press("Enter");
+      await waitForAlternateScreenExit(page, afterAlt, 10_000);
+      await waitForBrowserPaint(page);
+      const probe = await readTerminalRenderProbe(page);
       const probeSummary = summarizeTerminalRenderProbe(probe);
 
       await testInfo.attach("alternate-screen-probe", {
@@ -204,14 +230,16 @@ test.describe("Terminal alternate-screen transitions", () => {
       const beforeVim = await readTerminalLayoutMetrics(page);
 
       await startTerminalFrameSampling(page, 2_000);
-      await terminalSurface.pressSequentially("vim -Nu NONE -n\n", { delay: 0 });
-      await page.waitForTimeout(1_500);
+      // Write a known row in Vim so its locale and welcome-screen rules do not affect the gate.
+      const vimCommand = 'vim -Nu NONE -n -c \'call setline(1, "VIM_LAYOUT_" . "RENDERED")\'';
+      await terminalSurface.pressSequentially(vimCommand + "\n", { delay: 0 });
+      await expectRenderedVimScreen(page);
 
       const probe = await readTerminalRenderProbe(page);
       const samples: TerminalLayoutMetrics[] = [];
       for (let index = 0; index < 12; index += 1) {
+        await waitForBrowserPaint(page);
         samples.push(await readTerminalLayoutMetrics(page));
-        await page.waitForTimeout(50);
       }
 
       await testInfo.attach("reused-terminal-layout-metrics", {

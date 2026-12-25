@@ -536,6 +536,24 @@ setInterval(() => {}, 1000);
   };
 }
 
+function createOutputChunkOptions(): { command: string; args: string[] } {
+  return {
+    command: process.execPath,
+    args: [
+      "-e",
+      `
+let chunk = 0;
+process.stdin.setRawMode(true);
+process.stdin.on("data", () => {
+  chunk += 1;
+  process.stdout.write("A".repeat(1024 * 1024) + "\\r\\nCHUNK-" + chunk + ".\\r\\n");
+});
+process.stdout.write("CHUNKS-READY\\r\\n");
+`,
+    ],
+  };
+}
+
 async function expectRepeatedKeysStream(cwd: string): Promise<void> {
   writeFileSync(
     path.join(cwd, "repeat.cjs"),
@@ -1088,7 +1106,10 @@ test("reconnected terminal streams do not replay input modes before they are ena
 
 test("fast output to a slow websocket client falls back to a snapshot", async () => {
   const cwd = tmpCwd();
-  const created = await createTerminalInWorkspace(ctx.client, { cwd });
+  const created = await createTerminalInWorkspace(ctx.client, {
+    cwd,
+    options: createOutputChunkOptions(),
+  });
   const terminalId = created.terminal!.id;
   const ws = await connectRawWebSocket(ctx.daemon.port);
 
@@ -1104,19 +1125,19 @@ test("fast output to a slow websocket client falls back to a snapshot", async ()
       ._socket;
     expect(rawSocket).toBeDefined();
 
+    await waitForCapturedText(ctx.client, terminalId, "CHUNKS-READY");
     const replay = vi.spyOn(ctx.daemon.daemon.terminalManager!, "replayTerminal");
     rawSocket!.pause();
     try {
-      ctx.client.sendTerminalInput(terminalId, {
-        type: "input",
-        data: `node -e 'process.stdout.write("A".repeat(${8 * 1024 * 1024}))'\r`,
-      });
-
-      await expect
-        .poll(() => replay.mock.calls.some(([id]) => id === terminalId), {
-          timeout: 15_000,
-        })
-        .toBe(true);
+      // The kernel absorbs an unpredictable share of the output before the daemon's
+      // own queue grows, so keep producing until the daemon sees the backlog. One
+      // chunk at a time keeps the output behind the snapshot within its live-tail limit.
+      const fellBack = () => replay.mock.calls.some(([id]) => id === terminalId);
+      for (let chunk = 1; chunk <= 48 && !fellBack(); chunk += 1) {
+        ctx.client.sendTerminalInput(terminalId, { type: "input", data: "x" });
+        await waitForCapturedText(ctx.client, terminalId, `CHUNK-${chunk}.`);
+      }
+      expect(fellBack()).toBe(true);
       const catchUpFrame = waitForRawBinaryFrame(
         ws,
         (frame) => frame.opcode === TerminalStreamOpcode.Restore,

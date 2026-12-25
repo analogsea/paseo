@@ -194,39 +194,27 @@ async function getAvailablePort(): Promise<number> {
 }
 
 async function waitForServer(port: number, child: ChildProcess): Promise<void> {
-  const startedAt = Date.now();
-  let lastConnectionError: unknown = null;
-  while (Date.now() - startedAt < 90_000) {
+  let exited: Error | undefined;
+  await expect(async () => {
     if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
+      exited = new Error(
         `Restart test daemon exited before listening (code ${String(child.exitCode)}, signal ${String(child.signalCode)}).`,
       );
-    }
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const socket = net.connect(port, "127.0.0.1", () => {
-          socket.end();
-          resolve();
-        });
-        socket.setTimeout(1000, () => {
-          socket.destroy();
-          reject(new Error(`Connection timed out to daemon port ${port}`));
-        });
-        socket.on("error", reject);
-      });
       return;
-    } catch (error) {
-      lastConnectionError = error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-  }
-  throw new Error(
-    `Restart test daemon did not listen on ${port}. Last error: ${
-      lastConnectionError instanceof Error
-        ? lastConnectionError.message
-        : String(lastConnectionError)
-    }`,
-  );
+    await new Promise<void>((resolve, reject) => {
+      const socket = net.connect(port, "127.0.0.1", () => {
+        socket.end();
+        resolve();
+      });
+      socket.setTimeout(1_000, () => {
+        socket.destroy();
+        reject(new Error(`Connection timed out to daemon port ${port}`));
+      });
+      socket.on("error", reject);
+    });
+  }).toPass({ timeout: 90_000 });
+  if (exited) throw exited;
 }
 
 async function startRestartDaemon(input: {
@@ -414,11 +402,13 @@ test.describe("Workspace model restart regressions", () => {
     const origin = new URL(
       baseURL ?? getE2EWebBaseURL(Number(process.env.E2E_METRO_PORT ?? "8081")),
     ).origin;
-    const daemon = await startRestartDaemon({ paseoHome: seeded.paseoHome, origin });
-    const serverId = SERVER_ID;
-    const client = await connectRestartDaemonClient(daemon.port);
-
+    let daemon: StartedDaemon | undefined;
+    let clientToClose: RestartDaemonClient | undefined;
     try {
+      daemon = await startRestartDaemon({ paseoHome: seeded.paseoHome, origin });
+      const serverId = SERVER_ID;
+      const client = await connectRestartDaemonClient(daemon.port);
+      clientToClose = client;
       await seedBrowserForDaemon(page, { serverId, port: daemon.port });
 
       await expect
@@ -513,9 +503,12 @@ test.describe("Workspace model restart regressions", () => {
         .poll(() => getVisibleWorkspaceAgentTabIds(page), { timeout: 30_000 })
         .toContain(`workspace-tab-agent_${LEGACY_AGENT_ID}`);
     } finally {
-      await client.close().catch(() => undefined);
-      await daemon.close();
-      seeded.cleanup();
+      try {
+        await clientToClose?.close().catch(() => undefined);
+        await daemon?.close();
+      } finally {
+        seeded.cleanup();
+      }
     }
   });
 });

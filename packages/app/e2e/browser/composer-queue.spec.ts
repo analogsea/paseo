@@ -372,8 +372,7 @@ test.describe("Composer queue", () => {
         await expect(queuePausedNotice(page)).toBeVisible();
 
         const recorder = await startQueuedHandoffRecorder(page, promoted);
-        await sendQueuedMessageNow(page, promoted);
-        const frames = await recorder.finish();
+        const frames = await recorder.finish(sendQueuedMessageNow.bind(null, page, promoted));
         expectAtomicQueuedHandoff(frames, { startedPaused: true, expectMonotonicUp: true });
         await cancelAgent(page);
         await expectAgentIdle(page);
@@ -414,8 +413,7 @@ test.describe("Composer queue", () => {
         await expect(page.getByTestId("scroll-to-bottom-button")).toBeVisible();
 
         const recorder = await startQueuedHandoffRecorder(page, scrolledPrompt);
-        await sendQueuedMessageNow(page, scrolledPrompt);
-        const frames = await recorder.finish();
+        const frames = await recorder.finish(sendQueuedMessageNow.bind(null, page, scrolledPrompt));
         expectAtomicQueuedHandoff(frames, { startedPaused: true, expectPinnedOnLanding: true });
         await expect(
           page.getByTestId("user-message").filter({ hasText: scrolledPrompt }),

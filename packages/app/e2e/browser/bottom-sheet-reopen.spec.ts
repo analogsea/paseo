@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { expect, test, type Page } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -9,18 +10,21 @@ async function openMockAgentAtMobileBreakpoint(page: Page) {
   const session = await seedMockAgentWorkspace({
     repoPrefix: "bottom-sheet-reopen-",
     title: "Bottom sheet reopen e2e",
-    initialPrompt: "Prepare a bottom sheet reopen test agent.",
-    model: "ten-second-stream",
   });
-  await openAgentRoute(page, session);
-  await expect(page.getByTestId("workspace-tab-switcher-trigger")).toBeVisible({
-    timeout: 30_000,
-  });
-  await expectComposerVisible(page);
-  await expect(page.getByRole("button", { name: /Select model/ })).toBeVisible({
-    timeout: 30_000,
-  });
-  return session;
+  try {
+    await openAgentRoute(page, session);
+    await expect(page.getByTestId("workspace-tab-switcher-trigger")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expectComposerVisible(page);
+    await expect(page.getByRole("button", { name: /Select model/ })).toBeVisible({
+      timeout: 30_000,
+    });
+    return session;
+  } catch (error) {
+    await session.cleanup();
+    throw error;
+  }
 }
 
 function bottomSheetBackdrop(page: Page) {
@@ -53,7 +57,7 @@ async function closeBottomSheetWithBackdrop(page: Page) {
     if (box) {
       await page.mouse.click(box.x + box.width / 2, box.y + 24);
     }
-    await page.waitForTimeout(150);
+    await page.clock.runFor(150);
     if (await backdrop.isVisible()) {
       const handleBox = await handle.boundingBox();
       if (handleBox) {
@@ -67,8 +71,11 @@ async function closeBottomSheetWithBackdrop(page: Page) {
     }
     await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
+  // The handle disappearing proves the dismissal released its modal surface.
+  await expect(handle).toHaveCount(0);
   // Guard against the regression where the sheet starts dismissing, then re-presents.
-  await page.waitForTimeout(500);
+  await page.clock.runFor(500);
+  await waitForBrowserPaint(page);
   await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
 }
 
@@ -97,6 +104,7 @@ async function returnHomeWithBack(page: Page) {
 
 async function openAndCloseTabSwitcherTwice(page: Page) {
   await openTabSwitcher(page);
+  await waitForBrowserPaint(page);
   await closeBottomSheetWithBackdrop(page);
   await openTabSwitcher(page);
   await closeBottomSheetWithBackdrop(page);
@@ -111,6 +119,7 @@ async function openAndCloseModelSelectorTwice(page: Page) {
 
 test.describe("mobile bottom sheet reopen", () => {
   test("sheets reopen and a model pick returns to Home", async ({ page }) => {
+    await page.clock.install();
     const session = await openMockAgentAtMobileBreakpoint(page);
     try {
       await test.step("tab switcher opens, closes, and reopens", async () => {

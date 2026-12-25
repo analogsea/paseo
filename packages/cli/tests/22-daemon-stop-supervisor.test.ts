@@ -5,6 +5,7 @@
  * without allowing the supervisor entrypoint to respawn a new worker process.
  */
 
+import { waitForState } from "./helpers/wait-for.ts";
 import assert from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -15,16 +16,11 @@ import { getAvailablePort } from "./helpers/network.ts";
 
 $.verbose = false;
 
-const pollIntervalMs = 100;
 const testEnv = {
   PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: process.env.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD ?? "0",
   PASEO_DICTATION_ENABLED: process.env.PASEO_DICTATION_ENABLED ?? "0",
   PASEO_VOICE_MODE_ENABLED: process.env.PASEO_VOICE_MODE_ENABLED ?? "0",
 };
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function isProcessRunning(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -94,16 +90,7 @@ async function waitFor(
   timeoutMs: number,
   message: string,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-
-  async function poll(): Promise<void> {
-    if (await check()) return;
-    if (Date.now() >= deadline) throw new Error(message);
-    await sleep(pollIntervalMs);
-    return poll();
-  }
-
-  return poll();
+  await waitForState(async () => ((await check()) ? true : undefined), timeoutMs, message);
 }
 
 console.log("=== Daemon Stop (supervisor regression) ===\n");
@@ -195,7 +182,7 @@ try {
     );
   }
 
-  await sleep(1000);
+  // The supervisor has exited, so it can no longer schedule another worker.
 
   const pidAfterStop = await readPidLockState(paseoHome);
   const respawned = pidAfterStop.pid !== null && isProcessRunning(pidAfterStop.pid);

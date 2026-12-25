@@ -809,13 +809,16 @@ test("renders branded sponsor buttons for single and stacked funding platforms",
   await expect(singleSponsor.locator('[data-funding-platform="github"]')).toHaveCount(1);
 
   if (captureDir) {
-    await page.waitForTimeout(250);
     await page.screenshot({
+      animations: "disabled",
       path: `${captureDir}/website-single-github-sponsor.png`,
       fullPage: true,
     });
     const authorCard = singleSponsor.locator("xpath=ancestor::div[contains(@class,'bg-card')][1]");
-    await authorCard.screenshot({ path: `${captureDir}/website-single-author-card.png` });
+    await authorCard.screenshot({
+      animations: "disabled",
+      path: `${captureDir}/website-single-author-card.png`,
+    });
   }
 
   await page.goto("/plugins/dorasto/sayr");
@@ -837,11 +840,17 @@ test("renders branded sponsor buttons for single and stacked funding platforms",
   }
 
   if (captureDir) {
-    await page.waitForTimeout(250);
-    await page.screenshot({ path: `${captureDir}/website-stacked-sponsors.png`, fullPage: true });
+    await page.screenshot({
+      animations: "disabled",
+      path: `${captureDir}/website-stacked-sponsors.png`,
+      fullPage: true,
+    });
     const stackedCard = stackedSidebar
       .getByRole("link", { name: "Sponsor on GitHub", exact: true })
       .locator("xpath=ancestor::div[contains(@class,'bg-card')][1]");
-    await stackedCard.screenshot({ path: `${captureDir}/website-stacked-author-card.png` });
+    await stackedCard.screenshot({
+      animations: "disabled",
+      path: `${captureDir}/website-stacked-author-card.png`,
+    });
   }
 });

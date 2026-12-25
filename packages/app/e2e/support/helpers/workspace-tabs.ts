@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 export async function getWorkspaceTabTestIds(page: Page): Promise<string[]> {
@@ -28,9 +29,11 @@ async function waitForSetupToReachWorkspace(page: Page): Promise<void> {
 export async function expectSetupTabNotSeeded(page: Page, workspaceId: string): Promise<void> {
   await waitForSetupToReachWorkspace(page);
   const tab = page.getByTestId(setupTabTestId(workspaceId));
+  await expect(tab).toHaveCount(0);
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    await expect(tab).toHaveCount(0);
-    await page.waitForTimeout(100);
+    await page.clock.runFor(100);
+    await waitForBrowserPaint(page);
+    expect(await tab.count()).toBe(0);
   }
 }
 
@@ -269,21 +272,6 @@ export async function expectTerminalTabOpen(
   await expect(
     page.locator('[data-testid^="workspace-tab-terminal_"]').filter({ visible: true }).first(),
   ).toBeVisible({ timeout: options?.timeout ?? 30_000 });
-}
-
-export async function sampleWorkspaceTabIds(
-  page: Page,
-  options: { durationMs?: number; intervalMs?: number } = {},
-): Promise<string[][]> {
-  const durationMs = options.durationMs ?? 2_500;
-  const intervalMs = options.intervalMs ?? 50;
-  const snapshots: string[][] = [];
-  const start = Date.now();
-  while (Date.now() - start <= durationMs) {
-    snapshots.push(await getWorkspaceTabTestIds(page));
-    await page.waitForTimeout(intervalMs);
-  }
-  return snapshots;
 }
 
 export function terminalTab(page: Page, terminalId: string) {

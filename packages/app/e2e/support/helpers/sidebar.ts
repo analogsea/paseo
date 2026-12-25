@@ -95,7 +95,7 @@ export async function expectWorkspaceHoverCardOpen(page: Page): Promise<void> {
 
 export async function expectWorkspaceHoverCardStaysOpen(page: Page): Promise<void> {
   // Longer than the hover card's close grace period.
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   await expectWorkspaceHoverCardOpen(page);
 }
 

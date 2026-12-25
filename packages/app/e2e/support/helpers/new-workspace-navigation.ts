@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "../fixtures";
+import { waitForBrowserPaint } from "./browser-paint";
 import { readFile } from "node:fs/promises";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { gotoAppShell } from "./app";
@@ -45,7 +46,7 @@ const PROFILE: TerminalProfile = {
   id: "e2e-nav-guard-echo",
   name: "Nav Guard Echo",
   command: "/bin/sh",
-  args: ["-c", 'echo captured: "$0"; sleep 120', "{{{prompt}}}"],
+  args: ["-c", 'echo captured: "$0"; read -r hold', "{{{prompt}}}"],
 };
 
 export async function verifyDelayedWorkspaceCreation(
@@ -54,6 +55,7 @@ export async function verifyDelayedWorkspaceCreation(
   destination: "leave" | "stay" | "new-draft",
   isolation: "local" | "worktree" = "local",
 ): Promise<void> {
+  await page.clock.install();
   const client = await connectNewWorkspaceDaemonClient();
   const repo = await createTempGitRepo("workspace-focus-");
   const profileSeed = await seedTerminalProfiles([PROFILE]);
@@ -98,12 +100,12 @@ export async function verifyDelayedWorkspaceCreation(
         const url = new URL(page.url());
         newDraftRoute = url.pathname + url.search;
       }
-      // Recording pacing only; the response is held deterministically above.
       if (process.env.E2E_RECORD_VIDEO === "1") {
         await page.mouse.move(1100, 80);
-        await page.waitForTimeout(1500);
       }
+      await delay.waitForCreateResponse();
       delay.release();
+      await delay.waitForBrowserCreateResponse();
     });
 
     const created = await waitForCreatedWorkspace(client, knownIds);
@@ -117,7 +119,9 @@ export async function verifyDelayedWorkspaceCreation(
         .poll(() => countWorkspaceTerminals(client, created.id))
         .toBe(launch === "terminal" ? 1 : 0);
       // A negative navigation assertion needs an observation window after completion.
-      await page.waitForTimeout(5000);
+      await waitForBrowserPaint(page);
+      await page.clock.runFor(5_000);
+      await waitForBrowserPaint(page);
       const expectedRoute =
         destination === "new-draft"
           ? newDraftRoute
@@ -184,7 +188,6 @@ export async function verifyDelayedWorkspaceCreation(
       }
       if (process.env.E2E_RECORD_VIDEO === "1") {
         await page.mouse.move(1100, 80);
-        await page.waitForTimeout(1500);
       }
     });
   } catch (error) {

@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Browser, type Locator, type Page } from "@playwright/test";
 import { hideDeveloperToasts } from "../developer-ui.mjs";
 import {
@@ -159,7 +160,7 @@ export interface QueuedHandoffSample {
 export async function startQueuedHandoffRecorder(
   page: Page,
   promptText: string,
-): Promise<{ finish: () => Promise<QueuedHandoffSample[]> }> {
+): Promise<{ finish: (send?: () => Promise<void>) => Promise<QueuedHandoffSample[]> }> {
   await page.evaluate((text) => {
     const isVisible = (el: Element | null | undefined) => Boolean(el?.checkVisibility());
     const samples: QueuedHandoffSample[] = [];
@@ -217,10 +218,11 @@ export async function startQueuedHandoffRecorder(
   }, promptText);
 
   return {
-    finish: async () => {
+    finish: async (send) => {
       try {
+        await send?.();
         await expectDeliveredOnce(page, promptText);
-        await page.waitForTimeout(150);
+        await waitForBrowserPaint(page);
       } finally {
         await page.evaluate(() => {
           const controller = (window as unknown as Record<string, { active?: boolean } | undefined>)

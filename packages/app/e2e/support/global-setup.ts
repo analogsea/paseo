@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { warmMetro } from "./metro-warmup.mjs";
 import { getE2EWebBaseURL } from "./web-url";
 export { warmMetro } from "./metro-warmup.mjs";
@@ -84,32 +85,33 @@ async function waitForServer(
   probe: ServerProbe = connectToServer,
 ): Promise<void> {
   const { host = "127.0.0.1", timeoutMs = 15_000, label, childProcess, getRecentOutput } = options;
-  const deadline = Date.now() + timeoutMs;
-  let lastConnectionError: unknown = null;
-
-  while (Date.now() < deadline) {
-    if (childProcess?.exitCode !== null && childProcess?.exitCode !== undefined) {
-      const signal = childProcess.signalCode ? `, signal ${childProcess.signalCode}` : "";
-      throw new Error(
-        `${label} exited before listening on ${host}:${port} (exit code ${childProcess.exitCode}${signal}).${formatRecentOutput(getRecentOutput)}`,
+  let exited: Error | undefined;
+  let lastAttempt: Promise<unknown> | undefined;
+  try {
+    await expect(async () => {
+      if (childProcess && (childProcess.exitCode !== null || childProcess.signalCode !== null)) {
+        exited = new Error(
+          `${label} exited before listening on ${host}:${port} (exit code ${childProcess.exitCode}, signal ${childProcess.signalCode}).${formatRecentOutput(getRecentOutput)}`,
+        );
+        return;
+      }
+      const attempt = probe(host, port);
+      lastAttempt = attempt.then(
+        () => null,
+        (error: unknown) => error,
       );
-    }
-    try {
-      await probe(host, port);
-      return;
-    } catch (error) {
-      lastConnectionError = error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+      await attempt;
+    }).toPass({ timeout: timeoutMs });
+  } catch (error) {
+    // The deadline can pass while a probe is in flight; wait for it so the message has the reason.
+    const lastError = await lastAttempt;
+    const reason = lastError instanceof Error ? ` Last connection error: ${lastError.message}` : "";
+    throw new Error(
+      `${label} did not start on ${host}:${port} within ${timeoutMs}ms.${reason}${formatRecentOutput(getRecentOutput)}`,
+      { cause: error },
+    );
   }
-
-  const reason =
-    lastConnectionError instanceof Error
-      ? ` Last connection error: ${lastConnectionError.message}`
-      : "";
-  throw new Error(
-    `${label} did not start on ${host}:${port} within ${timeoutMs}ms.${reason}${formatRecentOutput(getRecentOutput)}`,
-  );
+  if (exited) throw exited;
 }
 
 async function probeMetro(host: string, port: number): Promise<void> {

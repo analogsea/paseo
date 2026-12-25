@@ -548,6 +548,7 @@ test.describe("Sidebar workspace list", () => {
   });
 
   test("workspace hover card follows keyboard focus on a row", async ({ page }) => {
+    await page.clock.install();
     const workspace = await seedWorkspace({ repoPrefix: "sidebar-hover-keyboard-" });
 
     try {

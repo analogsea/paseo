@@ -1,5 +1,7 @@
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
+import { observeBrowserSessionMessages } from "../support/helpers/ws-frames";
 import {
   clearRecordedBrowserNotifications,
   clickRecordedBrowserNotification,
@@ -59,6 +61,15 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
     page,
   }) => {
     await installBrowserNotificationRecorder(page);
+    const receivedAttention = new Set<string>();
+    observeBrowserSessionMessages<{ type?: string; payload?: { agentId?: string } }>(
+      page,
+      (message) => {
+        if (message.type === "agent_attention_required" && message.payload?.agentId) {
+          receivedAttention.add(message.payload.agentId);
+        }
+      },
+    );
     const seeded = await seedWorkspace({ repoPrefix: "notification-settings-" });
     const pluginExample = await copyPluginExample("notifications");
     let installedPlugin = false;
@@ -151,7 +162,7 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
 
         await clearRecordedBrowserNotifications(page);
 
-        await runMockAgentTurn(seeded.client, {
+        const pausedError = await runMockAgentTurn(seeded.client, {
           cwd: seeded.repoPath,
           workspaceId: seeded.workspaceId,
           title: "Paused error agent",
@@ -159,7 +170,7 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
           waitForStatus: "error",
         });
 
-        await runMockAgentTurn(seeded.client, {
+        const pausedFinished = await runMockAgentTurn(seeded.client, {
           cwd: seeded.repoPath,
           workspaceId: seeded.workspaceId,
           title: "Paused finished agent",
@@ -167,8 +178,11 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
           waitForStatus: "idle",
         });
 
-        // Give any in-flight event delivery a chance to settle and verify none fired.
-        await page.waitForTimeout(300);
+        function receivedBothEvents(): boolean {
+          return receivedAttention.has(pausedError) && receivedAttention.has(pausedFinished);
+        }
+        await expect.poll(receivedBothEvents).toBe(true);
+        await waitForBrowserPaint(page);
         expect(await readRecordedBrowserNotifications(page)).toEqual([]);
       });
 

@@ -6,6 +6,7 @@
  * child stays linked by PPID but would survive a process-group-only kill.
  */
 
+import { waitForState } from "./helpers/wait-for.ts";
 import assert from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -20,10 +21,6 @@ const testEnv = {
   PASEO_DICTATION_ENABLED: process.env.PASEO_DICTATION_ENABLED ?? "0",
   PASEO_VOICE_MODE_ENABLED: process.env.PASEO_VOICE_MODE_ENABLED ?? "0",
 };
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function isProcessRunning(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -43,14 +40,7 @@ async function waitFor(
   timeoutMs: number,
   message: string,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  async function poll(): Promise<void> {
-    if (await check()) return;
-    if (Date.now() >= deadline) throw new Error(message);
-    await sleep(50);
-    return poll();
-  }
-  return poll();
+  await waitForState(async () => ((await check()) ? true : undefined), timeoutMs, message);
 }
 
 async function readPidFileNumber(filePath: string): Promise<number | null> {

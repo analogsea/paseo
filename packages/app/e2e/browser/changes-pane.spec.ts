@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
@@ -1113,6 +1114,7 @@ async function editAndSaveChangedFile(page: Page, workspace: DirtyWorkspace): Pr
 test("canvas file headers select without toggling for context menu and long press", async ({
   page,
 }) => {
+  await page.clock.install();
   const workspace = await createWorkspaceWithMountedTabDiff({ includeDeletedFile: true });
   await useUnwrappedDiffLines(page);
   await openWorkspaceChanges(page, workspace);
@@ -1170,7 +1172,8 @@ test("horizontal body scrolling never moves or repaints the canvas header", asyn
   const beforeBounds = await header.boundingBox();
 
   await horizontallyScrollFirstFile(page, 320);
-  await page.waitForTimeout(50);
+  // Read the header after the browser has painted the new horizontal offset.
+  await waitForBrowserPaint(page);
 
   expect(await headerCanvasPixel(headerCanvas, header, 10)).toBe(beforePixel);
   expect(await header.boundingBox()).toEqual(beforeBounds);
@@ -3549,7 +3552,7 @@ async function longPressFileHeader(page: Page, header: Locator): Promise<void> {
   if (!bounds) throw new Error("File header has no bounds");
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.down();
-  await page.waitForTimeout(600);
+  await page.clock.runFor(600);
   await page.mouse.up();
 }
 
