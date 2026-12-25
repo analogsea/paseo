@@ -4,7 +4,6 @@
   "src/server/daemon-e2e/claude-history-other-project-dir.e2e.test.ts": "Needs the claude CLI, which routine runners do not have.",
   "src/server/daemon-e2e/claude-provider-config-dir-history.e2e.test.ts": "Needs the claude CLI, which routine runners do not have.",
   "src/server/daemon-e2e/relay-transport.e2e.test.ts": "Skips itself on Node 25 and later; with FORCE_RELAY_E2E=1 one large-message test fails.",
-  "src/server/daemon-e2e/terminal-worker-lifecycle.e2e.test.ts": "Waits in real time for shutdown deadlines inside child processes.",
   "src/server/plugins/agent-configuration.e2e.test.ts": "Needs the claude CLI, which routine runners do not have.",
   "src/server/plugins/plugin-subscriptions.perf.e2e.test.ts": "Measures throughput in wall-clock time; needs an idle machine.",
   "src/server/relay-transport.latency.e2e.test.ts": "Measures latency; runs only with RUN_RELAY_LATENCY_E2E=1.",

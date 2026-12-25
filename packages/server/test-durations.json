@@ -55,6 +55,7 @@
   "src/server/daemon-e2e/persisted-creation-caller.e2e.test.ts": 3.6,
   "src/server/daemon-e2e/project-becomes-git.e2e.test.ts": 2.1,
   "src/server/daemon-e2e/saved-questions.e2e.test.ts": 14.8,
+  "src/server/daemon-e2e/terminal-worker-lifecycle.e2e.test.ts": 62,
   "src/server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts": 13.2,
   "src/server/daemon-e2e/terminal.e2e.test.ts": 38.8,
   "src/server/daemon-e2e/timeline-window.e2e.test.ts": 9.9,
