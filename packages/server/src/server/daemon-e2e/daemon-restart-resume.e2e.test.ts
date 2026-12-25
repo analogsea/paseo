@@ -183,14 +183,7 @@ test.each([false, true])(
       // Kill only after the running snapshot commits, so this exercises bootstrap repair
       // rather than recovery of the earlier idle snapshot while its write is pending.
       await expect
-        .poll(
-          async () =>
-            (
-              await new AgentStorage(path.join(first.paseoHome, "agents"), createTestLogger()).get(
-                childId,
-              )
-            )?.lastStatus,
-        )
+        .poll(async () => (await readStoredAgent(first.paseoHome, childId))?.lastStatus)
         .toBe("running");
       expect(
         JSON.parse(await readFile(path.join(first.paseoHome, "finish-subscriptions.json"), "utf8")),
@@ -282,19 +275,9 @@ test.each([undefined, false, true])(
       });
       await client.sendMessage(working.id, "HOLD_CHILD");
       await expect
-        .poll(
-          async () =>
-            (
-              await new AgentStorage(path.join(first.paseoHome, "agents"), createTestLogger()).get(
-                working.id,
-              )
-            )?.lastStatus,
-        )
+        .poll(async () => (await readStoredAgent(first.paseoHome, working.id))?.lastStatus)
         .toBe("running");
-      const original = await new AgentStorage(
-        path.join(first.paseoHome, "agents"),
-        createTestLogger(),
-      ).get(working.id);
+      const original = await readStoredAgent(first.paseoHome, working.id);
       await client.close();
       client = undefined;
       await stopFixture(first.child, false);
@@ -302,9 +285,10 @@ test.each([undefined, false, true])(
       processes.push(second.child);
       client = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws`, appVersion: "0.13.0" });
       await client.connect();
-      const storage = new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger());
       // Resume runs in the background; it is done once the saved intent is consumed.
-      await expect.poll(async () => (await storage.get(working.id))?.resumeOnStartup).toBe(false);
+      await expect
+        .poll(async () => (await readStoredAgent(second.paseoHome, working.id))?.resumeOnStartup)
+        .toBe(false);
       const resumePrompts = async () =>
         (await readFile(path.join(root, "all-prompts.jsonl"), "utf8"))
           .trim()
@@ -313,7 +297,7 @@ test.each([undefined, false, true])(
           .filter((entry) => entry.prompt === settings.resumePrompt);
       await expect.poll(resumePrompts).toHaveLength(enabled ? 1 : 0);
       expect((await client.fetchAgent(idle.id))?.agent.status).toBe("closed");
-      const restored = await storage.get(working.id);
+      const restored = await readStoredAgent(second.paseoHome, working.id);
       expect(restored?.persistence?.sessionId).toBe(original?.persistence?.sessionId);
     } finally {
       await client?.close();
@@ -340,14 +324,7 @@ test("a provider that is slow to reopen does not hold daemon startup", async () 
     });
     await client.sendMessage(working.id, "HOLD_CHILD");
     await expect
-      .poll(
-        async () =>
-          (
-            await new AgentStorage(path.join(first.paseoHome, "agents"), createTestLogger()).get(
-              working.id,
-            )
-          )?.lastStatus,
-      )
+      .poll(async () => (await readStoredAgent(first.paseoHome, working.id))?.lastStatus)
       .toBe("running");
     await client.close();
     client = undefined;
@@ -409,12 +386,17 @@ async function readAllPrompts(root: string): Promise<string[]> {
 async function promptsContaining(root: string, text: string): Promise<string[]> {
   return (await readAllPrompts(root)).filter((prompt) => prompt.includes(text));
 }
+// AgentStorage reads the disk once and then answers from memory, so each look needs a new one.
+async function readStoredAgent(paseoHome: string, agentId: string) {
+  return new AgentStorage(path.join(paseoHome, "agents"), createTestLogger()).get(agentId);
+}
 /** An agent whose turn stays open until the daemon process goes away. */
 async function createBusyAgent(client: DaemonClient, paseoHome: string, cwd: string) {
   const agent = await client.createAgent({ provider: "claude", cwd, modeId: "full-access" });
   await client.sendMessage(agent.id, "HOLD_CHILD");
-  const storage = new AgentStorage(path.join(paseoHome, "agents"), createTestLogger());
-  await expect.poll(async () => (await storage.get(agent.id))?.lastStatus, SETTLE).toBe("running");
+  await expect
+    .poll(async () => (await readStoredAgent(paseoHome, agent.id))?.lastStatus, SETTLE)
+    .toBe("running");
   return agent.id;
 }
 async function withDaemons(
