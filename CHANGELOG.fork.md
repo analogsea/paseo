@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.48.4](https://github.com/analogsea/paseo/compare/paseo-v0.48.3...paseo-v0.48.4) (2026-12-25)
+
+
+### Bug Fixes
+
+* **app:** stop the crash when two sidebar lists change at once ([#787](https://github.com/analogsea/paseo/issues/787)) ([5f59b35](https://github.com/analogsea/paseo/commit/5f59b3519310700fadef621b6cd65d61c468f037))
+* **desktop:** reopen the app with a clean environment after an update ([#785](https://github.com/analogsea/paseo/issues/785)) ([3f50d4a](https://github.com/analogsea/paseo/commit/3f50d4aa8dde26c1b2efdedb8a2d66474f90e0b3))
+
 ## [0.48.3](https://github.com/analogsea/paseo/compare/paseo-v0.48.2...paseo-v0.48.3) (2026-12-24)
 
 
