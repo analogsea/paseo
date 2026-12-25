@@ -80,13 +80,11 @@ The app compiles against API 37.2 and native libraries use the base API 37.0. Th
 
 ## Local build + install
 
-The locked `expo-modules-core@57.0.23` needs the patch installed by `npm install`.
-It backports
-[Expo's Activity-result launcher fix](https://github.com/expo/expo/pull/49634): changing
-font size or another unhandled configuration can otherwise disable image selection
-until the app process restarts. Rebuild the native app after changing this patch;
-a Metro reload cannot update it. Remove the patch when the installed
-`expo-modules-core` includes the fix.
+The locked `expo-modules-core@58.2.0` needs the patch installed by `npm install`.
+It keeps the waiting image-picker call when Android recreates the Activity while the
+picker is open, such as after a font size change. Without it the selection is lost and
+Add image does nothing until the app process restarts. Rebuild the native app after
+changing this patch; a Metro reload cannot update it.
 
 Run its native regression tests from `packages/app/android` after prebuild:
 

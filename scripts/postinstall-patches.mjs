@@ -32,7 +32,8 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/expo-dev-launcher",
     patchPrefix: "expo-dev-launcher+",
   },
-  // Retain the Activity recreation regression test for Expo’s upstream fix.
+  // Keep in-flight picker callbacks across same-process Activity recreation, with regression
+  // tests for that and for Expo's own launcher fix. Remove when Expo keeps in-flight callbacks.
   {
     nodeModulesPath: "node_modules/expo-modules-core",
     patchPrefix: "expo-modules-core+",
