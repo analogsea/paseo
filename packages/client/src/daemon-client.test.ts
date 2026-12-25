@@ -6827,6 +6827,7 @@ test.each([
   expect(codec.parseShutdownStatus(requested)).toEqual(requested);
   expect(codec.parseShutdownStatus(declined)).toEqual(declined);
   expect(codec.parseShutdownStatus({ ...requested, status: "restart_requested" })).toBeNull();
+  expect(codec.parseShutdownStatus({ ...requested, status: "shutdown_declined" })).toBeNull();
 });
 
 test("restartServer remains restart-only and sends restart_server_request", async () => {

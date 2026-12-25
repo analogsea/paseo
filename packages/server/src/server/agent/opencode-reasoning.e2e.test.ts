@@ -20,7 +20,7 @@ describe("OpenCode reasoning events (e2e)", () => {
     await rm(agentCwd, { recursive: true, force: true });
   }, 60_000);
 
-  test("gpt-5 nano emits reasoning events through daemon", async () => {
+  test("delivers a provider's reasoning events through the daemon once each", async () => {
     const allEvents: Array<{
       event: AgentStreamEventPayload;
       timestamp: string;
@@ -54,49 +54,11 @@ describe("OpenCode reasoning events (e2e)", () => {
     // Wait for agent to complete
     const finalState = await ctx.client.waitForFinish(agent.id, 120_000);
 
-    // Group by type
-    const byType = new Map<string, number>();
-    for (const { event } of allEvents) {
-      byType.set(event.type, (byType.get(event.type) ?? 0) + 1);
-    }
-
-    // Check timeline events breakdown
-    const timelineEvents = allEvents.filter(({ event }) => event.type === "timeline");
-    const itemTypes = new Map<string, number>();
-    for (const { event } of timelineEvents) {
-      if (event.type === "timeline") {
-        itemTypes.set(event.item.type, (itemTypes.get(event.item.type) ?? 0) + 1);
-      }
-    }
-
-    // Find reasoning events
-    const reasoningEvents = timelineEvents.filter(
-      ({ event }) => event.type === "timeline" && event.item.type === "reasoning",
-    );
-
-    for (const { event } of reasoningEvents.slice(0, 5)) {
-      if (event.type === "timeline") {
-      }
-    }
-
-    // Check for duplicate consecutive events
-
-    let duplicateCount = 0;
-    for (let i = 1; i < allEvents.length; i++) {
-      const prev = allEvents[i - 1];
-      const curr = allEvents[i];
-      if (JSON.stringify(prev.event) === JSON.stringify(curr.event)) {
-        duplicateCount++;
-        if (duplicateCount <= 5) {
-        }
-      }
-    }
-
-    // HARD ASSERT: Agent completed
     expect(finalState.status).toBe("idle");
-
-    // HARD ASSERT: Got events
-    expect(allEvents.length).toBeGreaterThan(0);
+    const reasoning = allEvents.flatMap(({ event }) =>
+      event.type === "timeline" && event.item.type === "reasoning" ? [event.item.text] : [],
+    );
+    expect(reasoning).toEqual(["Two and two make four."]);
 
     // Delete the agent
     await ctx.client.deleteAgent(agent.id);

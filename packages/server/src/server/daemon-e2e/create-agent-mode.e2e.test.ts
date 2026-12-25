@@ -172,6 +172,10 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
       }),
     ]);
     expect(availableModes?.find((mode) => mode.id === "auto")?.colorTier).toBeUndefined();
+    // Clients get the same modes without the tiers.
+    expect((await ctx.client.fetchAgent(agentId))?.agent.availableModes).toEqual(
+      availableModes?.map(({ permissionTier: _tier, ...mode }) => mode),
+    );
   } finally {
     await ctx.cleanup();
     await rm(root, { recursive: true, force: true });

@@ -136,14 +136,15 @@ describe("daemon E2E (claude live usage)", () => {
     const logger = pino({ level: "silent" });
     const cwd = mkdtempSync(path.join(tmpdir(), "paseo-claude-live-usage-"));
     const resultGate = deferred();
+    const claude = new ClaudeAgentClient({
+      logger,
+      queryFactory: createControlledClaudeQueryFactory(resultGate.promise),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    // The query is scripted, so the claude CLI does not have to be installed.
+    claude.isAvailable = async () => true;
     const daemon = await createTestPaseoDaemon({
-      agentClients: {
-        claude: new ClaudeAgentClient({
-          logger,
-          queryFactory: createControlledClaudeQueryFactory(resultGate.promise),
-          resolveBinary: async () => "/test/claude/bin",
-        }),
-      },
+      agentClients: { claude },
       logger,
     });
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });

@@ -18,15 +18,16 @@ test("an RPC-only plugin receives no agent, project or provider data", async () 
     `
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+// At module scope, so it also sees what arrives while the plugin connects.
+const counts = {};
+const observe = message => {
+  if (message.type !== "paseo_frame" || typeof message.data !== "string") return;
+  const frame = JSON.parse(message.data);
+  const type = frame.message?.type;
+  if (type) counts[type] = (counts[type] ?? 0) + 1;
+};
+process.on("message", observe);
 export default function contribute(server) {
-  const counts = {};
-  const observe = message => {
-    if (message.type !== "paseo_frame" || typeof message.data !== "string") return;
-    const frame = JSON.parse(message.data);
-    const type = frame.message?.type;
-    if (type) counts[type] = (counts[type] ?? 0) + 1;
-  };
-  process.on("message", observe);
   server.handle(defineRpc({name:"counts", input:z.object({}), output:z.record(z.string(),z.number())}), () => counts);
   return () => process.off("message", observe);
 }`,
@@ -70,8 +71,8 @@ export default function contribute(server) {
     await client.waitForFinish(agent.id);
     await client.refreshProvidersSnapshot({ cwd: directory });
     const counts = await client.invokePluginRpc("quiet", "counts", {});
-    // It never uses the Paseo API, so the daemon opens no session for it at all.
-    expect(counts).toEqual({});
+    // Only the handshake: its status message shows the observer was listening.
+    expect(counts).toEqual({ status: 1 });
     await legacy.getDaemonConfig();
     expect(legacyTypes).toEqual(
       expect.arrayContaining(["project.update", "providers_snapshot_update", "agent_stream"]),

@@ -1220,10 +1220,15 @@ test("handles session actions", async () => {
     },
   });
 
-  // The test daemon has no speech models, so it must say why voice cannot start.
-  await expect(ctx.client.setVoiceMode(true, created.id)).rejects.toThrow(
-    "Realtime voice is unavailable",
-  );
+  // Turning voice on needs speech models or a key, which most machines do not have.
+  if (resolveSpeechConfig()) {
+    await expect(ctx.client.setVoiceMode(true, created.id)).resolves.toMatchObject({
+      enabled: true,
+      agentId: created.id,
+      accepted: true,
+      error: null,
+    });
+  }
   await expect(ctx.client.setVoiceMode(false)).resolves.toMatchObject({
     enabled: false,
     agentId: null,
@@ -1233,6 +1238,22 @@ test("handles session actions", async () => {
 
   await ctx.client.deleteAgent(randomUUID());
   rmSync(cwd, { recursive: true, force: true });
+}, 30000);
+
+test("voice mode says why it cannot start on a daemon without speech", async () => {
+  const cwd = tmpCwd();
+  const noSpeech = await createDaemonTestContext();
+  try {
+    const created = await noSpeech.client.createAgent({
+      config: { ...getFullAccessConfig("codex"), cwd },
+    });
+    await expect(noSpeech.client.setVoiceMode(true, created.id)).rejects.toThrow(
+      "Realtime voice is unavailable",
+    );
+  } finally {
+    await noSpeech.cleanup();
+    rmSync(cwd, { recursive: true, force: true });
+  }
 }, 30000);
 
 test("archives agents and excludes them from default listings", async () => {

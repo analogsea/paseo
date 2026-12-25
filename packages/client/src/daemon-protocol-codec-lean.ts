@@ -198,7 +198,8 @@ function parseRestartRequestedStatus(payload: unknown): RestartRequestedStatusPa
 function parseShutdownStatus(payload: unknown): ShutdownStatusPayload | null {
   if (
     !isRecord(payload) ||
-    (payload.status !== "shutdown_requested" && payload.status !== "shutdown_declined") ||
+    (payload.status !== "shutdown_requested" &&
+      !(payload.status === "shutdown_declined" && payload.reason === "busy")) ||
     typeof payload.clientId !== "string" ||
     typeof payload.requestId !== "string"
   ) {
