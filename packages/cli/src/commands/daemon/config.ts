@@ -1,4 +1,9 @@
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
+import {
+  BUILTIN_TOOL_GROUPS,
+  DEFAULT_DAEMON_TOOL_GROUPS,
+  type MutableDaemonConfigPatch,
+} from "@getpaseo/protocol/messages";
 import { Command } from "commander";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import {
@@ -148,17 +153,69 @@ export function daemonConfigCommand(): Command {
   return config;
 }
 
+interface HostSwitch {
+  fallback: boolean;
+  patch: (enabled: boolean) => MutableDaemonConfigPatch;
+}
+
+const toolGroupSwitch = (group: (typeof BUILTIN_TOOL_GROUPS)[number]): HostSwitch => ({
+  fallback: DEFAULT_DAEMON_TOOL_GROUPS[group],
+  patch: (enabled) => ({ tools: { groups: { [group]: enabled } } }),
+});
+
+// These switches go through the same patch as the app's settings screen. It updates the live tool
+// settings together with their older aliases; a raw path edit would save one and leave the other.
+const HOST_SWITCHES = new Map<string, HostSwitch>([
+  ["relay.keepAwake", { fallback: false, patch: (enabled) => ({ relay: { keepAwake: enabled } }) }],
+  ["tools.enabled", { fallback: true, patch: (enabled) => ({ tools: { enabled } }) }],
+  ...BUILTIN_TOOL_GROUPS.map((group) => [`tools.groups.${group}`, toolGroupSwitch(group)] as const),
+  // The alias older hosts understand; current hosts apply it to tools.groups.browser too.
+  [
+    "browserTools.enabled",
+    {
+      fallback: DEFAULT_DAEMON_TOOL_GROUPS.browser,
+      patch: (enabled) => ({ browserTools: { enabled } }),
+    },
+  ],
+]);
+const HOST_SWITCH_ROOTS = new Set(["relay", "tools", "browserTools"]);
+
+function hostSwitchPatch(
+  path: string,
+  edit: { value?: unknown; unset?: boolean },
+): MutableDaemonConfigPatch | null {
+  const root = path.split(".")[0]!;
+  if (!HOST_SWITCH_ROOTS.has(root)) return null;
+  const setting = HOST_SWITCHES.get(path);
+  if (!setting) {
+    const paths = [...HOST_SWITCHES.keys()].filter((key) => key.startsWith(`${root}.`));
+    throw new Error(`Cannot edit ${path} on a remote host. Edit one of: ${paths.join(", ")}`);
+  }
+  const value = edit.unset ? setting.fallback : edit.value;
+  if (typeof value !== "boolean") throw new Error(`${path} must be true or false`);
+  return setting.patch(value);
+}
+
 export async function remoteConfigEdit(
   path: string,
   edit: { value?: unknown; unset?: boolean },
   options: CommandOptions,
 ) {
+  const patch = hostSwitchPatch(path, edit);
   const client = await connectToDaemon({ target: options.daemonTarget });
   try {
     // COMPAT(daemonConfigEdit): added in v0.27.0, remove gate after 2027-05-14 once daemon floor supports edits.
-    if (client.getLastServerInfoMessage()?.features?.daemonConfigEdit !== true)
+    const features = client.getLastServerInfoMessage()?.features;
+    if (features?.daemonConfigEdit !== true)
       throw new Error("Update the host to edit remote configuration");
-    const { config } = await client.editDaemonConfig(path, edit);
+    if (path === "relay.keepAwake" && features.relayKeepAwake !== true)
+      throw new Error("This host cannot stay awake for the relay; only macOS hosts can");
+    // COMPAT(daemonToolsConfig): older hosts ignore a tools patch and still report success.
+    if (path.startsWith("tools.") && features.daemonToolsConfig !== true)
+      throw new Error("Update the host to edit its tool settings");
+    const { config } = patch
+      ? await client.patchDaemonConfig(patch)
+      : await client.editDaemonConfig(path, edit);
     const value = path
       .split(".")
       .reduce<unknown>(

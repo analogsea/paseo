@@ -23,7 +23,7 @@ and fork cannot use a profile. agent update <id> --profile <id> applies the bund
 in one request; provider failures can leave earlier settings applied.\n`,
   config: `Configuration: daemon config get/set/unset --home uses persisted local paths.
 With --host it uses effective config paths (usage.enabled, providers.<id>, etc.).
-Remote edits exclude agentTools, envOverrides, hostnames, cors, trustedProxies and relay.
+Remote edits exclude agentTools, envOverrides, hostnames, cors, trustedProxies and relay, except relay.keepAwake on macOS hosts. Agent tool switches are tools.enabled and tools.groups.<group>.
 Unset removes the saved value and restores the host default. provider enable/disable,
 provider add <id> [JSON] (ACP catalog by default), provider rm, and usage on/off
 use the connected host. JSON edit output reports the path and operation.

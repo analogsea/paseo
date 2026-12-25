@@ -879,15 +879,7 @@ export class DaemonConfigStore {
 
     const configChanged = !isEqualValue(this.current, next);
 
-    // A replaced API key leaves the speech view unchanged, so a speech patch always persists.
-    // Profiles held folded in memory may still be on disk with `featureValues`; saving them writes `options`.
-    const profilesStaleOnDisk = this.hasStalePersistedProfiles(patch);
-    if (
-      !configChanged &&
-      removedProviders.length === 0 &&
-      speechPatch === undefined &&
-      !profilesStaleOnDisk
-    ) {
+    if (!configChanged && removedProviders.length === 0 && !this.mustPersistUnchanged(patch)) {
       return this.current;
     }
 
@@ -910,7 +902,13 @@ export class DaemonConfigStore {
     return this.current;
   }
 
-  private hasStalePersistedProfiles(patch: SupportedMutableConfigPatch): boolean {
+  /** Whether a patch that leaves the live settings as they are can still change config.json. */
+  private mustPersistUnchanged(patch: SupportedMutableConfigPatch): boolean {
+    // A replaced API key leaves the speech view unchanged, so a speech patch always persists.
+    if (patch.features !== undefined) return true;
+    // The file may hold a switch edit that was never reloaded; setting the switch replaces it.
+    if (patch.tools || patch.browserTools || patch.relay?.keepAwake !== undefined) return true;
+    // Profiles held folded in memory may still be on disk with `featureValues`; saving them writes `options`.
     return (
       patch.agentProfiles !== undefined &&
       !isEqualValue(patch.agentProfiles, this.lastKnownPersisted.daemon?.agentProfiles)

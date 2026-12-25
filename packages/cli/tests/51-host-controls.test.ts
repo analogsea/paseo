@@ -157,6 +157,34 @@ try {
   assert.equal((await local("daemon", "tailscale", "status")).state, "waiting");
   assert.equal((await local("daemon", "tailscale", "off")).state, "off");
 
+  // settings-01: tool switches change the running daemon and its file; this older alias agrees.
+  const remoteConfig = (...args: string[]) =>
+    cli(["daemon", "config", ...args, "--host", endpoint]);
+  const toolGroups = async () => (await remoteConfig("get", "tools.groups")).value;
+  assert.equal((await remoteConfig("set", "tools.groups.browser", "false")).value, false);
+  assert.equal((await remoteConfig("set", "browserTools.enabled", "true")).value, true);
+  assert.equal((await remoteConfig("set", "tools.groups.schedules", "false")).value, false);
+  assert.deepEqual(await toolGroups(), {
+    orchestration: true,
+    schedules: false,
+    changeRequests: true,
+    browser: true,
+  });
+  const saved = JSON.parse(await readFile(join(home, "config.json"), "utf8"));
+  assert.deepEqual(saved.daemon.tools.groups, { browser: true, schedules: false });
+  await remoteConfig("unset", "tools.groups.schedules");
+  assert.equal((await toolGroups()).schedules, true);
+  // An edit to the file that was never reloaded does not survive setting the same switch.
+  await remoteConfig("set", "tools.groups.browser", "false");
+  const configFile = join(home, "config.json");
+  const drifted = JSON.parse(await readFile(configFile, "utf8"));
+  drifted.daemon.tools.groups.browser = true;
+  await writeFile(configFile, JSON.stringify(drifted));
+  await remoteConfig("unset", "tools.groups.browser");
+  const kept = JSON.parse(await readFile(configFile, "utf8"));
+  assert.equal(kept.daemon.tools.groups.browser, false);
+  await fails("Edit one of", ["daemon", "config", "set", "tools", "{}", "--host", endpoint]);
+
   // settings-03: a failed update reports the updater's output, then a good one changes the version.
   await writeFile(piBroken, "");
   await assert.rejects(
