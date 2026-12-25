@@ -293,7 +293,6 @@ async function measureFetchScenario(
     beforeFetch();
 
     const snapshotBaseline = new Map(snapshotCounts);
-    const fetchCycleStartedAt = Date.now();
     startGitCommandMetrics();
     releaseFetch.resolve();
     await duringFetch?.();
@@ -315,7 +314,6 @@ async function measureFetchScenario(
         siblingCount: SIBLING_COUNT,
         remoteRefCount: REMOTE_REF_COUNT,
         fetchCount,
-        durationMs: Date.now() - fetchCycleStartedAt,
         gitCommands: postFetch.submitted,
         maxConcurrentGitCommands: postFetch.maxConcurrent,
         operations,
@@ -383,7 +381,6 @@ async function measureExternalFetchScenario(
 
     const snapshotBaseline = new Map(snapshotCounts);
     beforeFetch();
-    const fetchCycleStartedAt = Date.now();
     startGitCommandMetrics();
     await gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]);
     const postFetch = await finishMeasuredFetch(service, watcher);
@@ -402,7 +399,6 @@ async function measureExternalFetchScenario(
         scenario: name,
         siblingCount: SIBLING_COUNT,
         remoteRefCount: REMOTE_REF_COUNT,
-        durationMs: Date.now() - fetchCycleStartedAt,
         gitCommands: postFetch.submitted,
         maxConcurrentGitCommands: postFetch.maxConcurrent,
         operations,
