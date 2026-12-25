@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { SessionAttachments } from "./session-attachments.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import {
   createTestAgentClient,
@@ -1009,9 +1010,29 @@ test("a later plugin rerun by an earlier plugin's edit keeps its own tool, and t
   }
 }, 60_000);
 
+// Install the watcher before publishing readiness, so a gate release cannot be missed.
+const fileGate = (entered: string, gate: string) => `
+const entered = ${JSON.stringify(entered)};
+const gate = ${JSON.stringify(gate)};
+await new Promise((resolve, reject) => {
+  const watcher = watch(dirname(gate), () => {
+    if (!existsSync(gate)) return;
+    watcher.close();
+    resolve();
+  });
+  watcher.on("error", reject);
+  writeFileSync(entered, "");
+  if (existsSync(gate)) {
+    watcher.close();
+    resolve();
+  }
+});
+`;
+
 // The tool waits for the gate file while it answers the first hint.
 const slowHintReaderSource = (entered: string, gate: string) => `
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, watch, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { z } from "zod";
 import { defineAgentTool } from "@getpaseo/plugin/server";
 export default function contribute(server) {
@@ -1022,8 +1043,7 @@ export default function contribute(server) {
       input: z.object({}),
       async execute() {
         if (hint === "red") {
-          writeFileSync(${JSON.stringify(entered)}, "");
-          while (!existsSync(${JSON.stringify(gate)})) await new Promise((r) => setTimeout(r, 20));
+          ${fileGate(entered, gate)}
         }
         return { text: String(hint) };
       },
@@ -1066,12 +1086,15 @@ test("a refresh that reruns a plugin lets that plugin's running tool call finish
 const gatedStartSource = (arm: string, entered: string, gate: string) =>
   openCounterSource.replace(
     'import { z } from "zod";',
-    `import { existsSync, writeFileSync } from "node:fs";
+    `import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { z } from "zod";
 if (existsSync(${JSON.stringify(arm)})) {
-  writeFileSync(${JSON.stringify(entered)}, "");
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  while (!existsSync(${JSON.stringify(gate)})) Atomics.wait(pause, 0, 0, 20);
+  execFileSync(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(
+    'import { existsSync, watch, writeFileSync } from "node:fs";\n' +
+      'import { dirname } from "node:path";\n' +
+      fileGate(entered, gate),
+  )}]);
 }`,
   );
 
@@ -1089,12 +1112,25 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
     const reloading = h.client.reloadPlugin("tools-test");
     held = reloading;
     await expect.poll(() => existsSync(entered)).toBe(true);
+    const manager = h.daemon.daemon.agentManager;
+    const refreshing = Promise.withResolvers<void>();
+    const refreshPluginTools = manager.refreshPluginTools.bind(manager);
+    const requestRefresh = vi.spyOn(manager, "refreshPluginTools").mockImplementationOnce((id) => {
+      const result = refreshPluginTools(id);
+      refreshing.resolve();
+      return result;
+    });
+    const refreshAttachments = vi.spyOn(SessionAttachments.prototype, "refresh");
     const prompting = sendAndFinish(h, a.id, "during restart");
-    // Room for a prompt that does not wait for the restart to reopen the session first.
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await writeFile(gate, "");
-    await reloading;
-    await prompting;
+    try {
+      await refreshing.promise;
+      expect(refreshAttachments).not.toHaveBeenCalled();
+    } finally {
+      requestRefresh.mockRestore();
+      refreshAttachments.mockRestore();
+      await writeFile(gate, "");
+      await Promise.all([reloading, prompting]);
+    }
     expect(h.launches).toHaveLength(1);
     expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
     expect(
@@ -1163,7 +1199,8 @@ test("a native tool request while a plugin is stopped keeps its tools eligible f
 // Each open names its tool after its count. Once armed, a process's first open marks that it started and waits
 // for the gate file.
 const gatedOpenSource = (arm: string, entered: string, gate: string) => `
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, watch, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { z } from "zod";
 import { defineAgentTool } from "@getpaseo/plugin/server";
 let opens = 0;
@@ -1171,8 +1208,7 @@ export default function contribute(server) {
   server.addHook("agent.open.before", async ({ request }) => {
     const open = ++opens;
     if (open === 1 && existsSync(${JSON.stringify(arm)})) {
-      writeFileSync(${JSON.stringify(entered)}, "");
-      while (!existsSync(${JSON.stringify(gate)})) await new Promise((r) => setTimeout(r, 20));
+      ${fileGate(entered, gate)}
     }
     const tool = defineAgentTool({
       name: "which_open", description: "open " + open,
@@ -1201,10 +1237,26 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
     held = replaying;
     await expect.poll(() => existsSync(entered)).toBe(true);
     // The restarted plugin attaches the same definition, so only an explicit reload reopens the session here.
+    const opening = Promise.withResolvers<ReturnType<typeof vi.spyOn>>();
+    const open = SessionAttachments.prototype.open;
+    const spy = vi.spyOn(SessionAttachments.prototype, "open").mockImplementation(function (
+      this: SessionAttachments,
+      request,
+    ) {
+      const detach = vi.spyOn(this["plugins"], "detachEverywhere");
+      const result = open.call(this, request);
+      opening.resolve(detach);
+      return result;
+    });
     const reopening = h.daemon.daemon.agentManager.reloadAgentSession(a.id);
-    // Room for an unguarded reopen to reach the plugin first. A guarded one waits, so this cannot change the result.
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await writeFile(gate, "");
+    const detach = await opening.promise;
+    try {
+      expect(detach).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      detach.mockRestore();
+      await writeFile(gate, "");
+    }
     await replaying;
     await reopening;
     expect(h.launches).toHaveLength(2);
