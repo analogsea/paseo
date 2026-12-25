@@ -1494,6 +1494,8 @@ test("a parent lookup that finishes during a refresh keeps its answer", async ()
   const second = service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
   await statusLoadStarted.promise;
 
+  // A watched checkout answers from its snapshot while a refresh runs.
+  service.registerWorkspace({ cwd: repo }, () => {});
   // The first refresh's lookup finishes while the second refresh is still loading the PR status.
   releaseLookup.resolve();
   await expectForgeWebEventually(service, repo, {

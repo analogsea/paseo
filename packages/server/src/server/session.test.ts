@@ -3536,7 +3536,12 @@ describe("session checkout merge handling", () => {
       requestId: "request-1",
     });
 
-    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree");
+    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
+      force: true,
+      afterInFlight: true,
+      includeForge: false,
+      reason: "merge-to-base-preflight",
+    });
     expect(checkoutGitMocks.getCheckoutStatus).not.toHaveBeenCalled();
     expect(checkoutGitMocks.mergeToBase).toHaveBeenCalledWith(
       "/tmp/request-worktree",
@@ -3564,18 +3569,13 @@ describe("session checkout merge handling", () => {
     });
   });
 
-  test("uses snapshot dirty state for merge-from-base clean target preflight", async () => {
+  test("leaves the merge-from-base clean target check to the merge, which asks Git", async () => {
     const messages: unknown[] = [];
-    const workspaceGitService = {
-      getSnapshot: vi.fn().mockResolvedValue(
-        createWorkspaceGitSnapshot("/tmp/request-worktree", {
-          git: {
-            isDirty: true,
-          },
-        }),
-      ),
-    };
+    const workspaceGitService = { getSnapshot: vi.fn() };
     const session = createSessionForTest({ workspaceGitService, messages });
+    checkoutGitMocks.mergeFromBase.mockRejectedValueOnce(
+      new Error("Working directory has uncommitted changes."),
+    );
 
     await session.handleMessage({
       type: "checkout_merge_from_base_request",
@@ -3585,7 +3585,12 @@ describe("session checkout merge handling", () => {
       requestId: "request-merge-from-base",
     });
 
-    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree");
+    expect(checkoutGitMocks.mergeFromBase).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { baseRef: "main", requireCleanTarget: true },
+      { paseoHome: "/tmp/paseo-home" },
+    );
+    expect(workspaceGitService.getSnapshot).not.toHaveBeenCalled();
     expect(messages).toContainEqual({
       type: "checkout_merge_from_base_response",
       payload: {
