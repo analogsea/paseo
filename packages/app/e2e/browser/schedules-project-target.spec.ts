@@ -1,6 +1,7 @@
 import { createServer, type Socket } from "node:net";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { addScheduleHostAndReload, createScheduleHost } from "../support/helpers/schedule-host";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -129,6 +130,7 @@ async function expectScheduleSheetClosedAndStable(page: Page): Promise<void> {
   const formSheet = page.getByTestId("schedule-form-sheet");
   await expect(formSheet).toHaveCount(0, { timeout: 30_000 });
   await page.clock.runFor(500);
+  await waitForBrowserPaint(page);
   await expect(formSheet).toHaveCount(0, { timeout: 1_000 });
 }
 
