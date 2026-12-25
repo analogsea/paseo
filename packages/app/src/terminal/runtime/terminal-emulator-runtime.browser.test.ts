@@ -104,8 +104,16 @@ async function waitFor(input: { predicate: () => boolean; timeoutMs?: number }):
   }
 }
 
-function settleMountRefits(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 2_600));
+async function mountWithCompletedRefits(input: CreateTerminalHostInput) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const mounted = createTerminalHost(input);
+    await document.fonts.ready;
+    await vi.advanceTimersByTimeAsync(2_000);
+    return mounted;
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 interface CreateTerminalHostInput {
@@ -349,10 +357,7 @@ describe("terminal emulator runtime in a real browser", () => {
 
   it("does not claim PTY ownership from passive mount refits", async () => {
     await page.viewport(900, 600);
-    const mounted = createTerminalHost({ width: 720, height: 360 });
-
-    await waitFor({ predicate: () => mounted.sizes.length > 0 });
-    await settleMountRefits();
+    const mounted = await mountWithCompletedRefits({ width: 720, height: 360 });
 
     expect(mounted.sizes.length).toBeGreaterThan(1);
     expect(mounted.sizes.filter((size) => size.shouldClaim)).toEqual([]);
@@ -392,10 +397,7 @@ describe("terminal emulator runtime in a real browser", () => {
 
   it("keeps passive container measurements local after another client can claim", async () => {
     await page.viewport(900, 600);
-    const mounted = createTerminalHost({ width: 360, height: 180 });
-
-    await waitFor({ predicate: () => mounted.sizes.length > 0 });
-    await settleMountRefits();
+    const mounted = await mountWithCompletedRefits({ width: 360, height: 180 });
     const initialSize = latestSize(mounted.sizes);
     mounted.sizes.length = 0;
 
@@ -412,10 +414,7 @@ describe("terminal emulator runtime in a real browser", () => {
 
   it("keeps visual viewport keyboard refits passive", async () => {
     await page.viewport(900, 600);
-    const mounted = createTerminalHost({ width: 360, height: 180 });
-
-    await waitFor({ predicate: () => mounted.sizes.length > 0 });
-    await settleMountRefits();
+    const mounted = await mountWithCompletedRefits({ width: 360, height: 180 });
     mounted.sizes.length = 0;
 
     mounted.root.style.width = "720px";
@@ -429,10 +428,7 @@ describe("terminal emulator runtime in a real browser", () => {
 
   it("keeps browser window refits passive", async () => {
     await page.viewport(900, 600);
-    const mounted = createTerminalHost({ width: 360, height: 180 });
-
-    await waitFor({ predicate: () => mounted.sizes.length > 0 });
-    await settleMountRefits();
+    const mounted = await mountWithCompletedRefits({ width: 360, height: 180 });
     mounted.sizes.length = 0;
 
     mounted.root.style.width = "720px";
@@ -1030,8 +1026,7 @@ describe("incremental replay lifecycle", () => {
 });
 
 it("restores fitted web geometry after replay before live output", async () => {
-  const mounted = createTerminalHost({ width: 720, height: 360 });
-  await settleMountRefits();
+  const mounted = await mountWithCompletedRefits({ width: 720, height: 360 });
   const local = latestSize(mounted.sizes);
   mounted.runtime.replay({ type: "begin", rows: 30, cols: 120 });
   mounted.runtime.replay({ type: "data", data: terminalOutput("x".repeat(100)) });
@@ -1047,8 +1042,7 @@ it("restores fitted web geometry after replay before live output", async () => {
 });
 
 it("defers layout fit until all replay chunks commit", async () => {
-  const mounted = createTerminalHost({ width: 720, height: 360 });
-  await settleMountRefits();
+  const mounted = await mountWithCompletedRefits({ width: 720, height: 360 });
   mounted.runtime.replay({ type: "begin", rows: 30, cols: 120 });
   await new Promise<void>((resolve) =>
     mounted.runtime.write({

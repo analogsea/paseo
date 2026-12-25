@@ -1,5 +1,5 @@
 import "@xterm/xterm/css/xterm.css";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import {
   TerminalEmulatorRuntime,
   encodeTerminalOutput,
@@ -10,6 +10,7 @@ let runtime: TerminalEmulatorRuntime;
 let root: HTMLDivElement;
 afterEach(() => {
   runtime?.unmount();
+  vi.useRealTimers();
   root?.remove();
 });
 function mount(options?: { isMac: boolean }) {
@@ -36,17 +37,27 @@ function mount(options?: { isMac: boolean }) {
   });
   return results;
 }
-function write(text: string) {
-  return new Promise<void>((resolve) =>
+async function mountWithCompletedRefits() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const results = mount();
+    await document.fonts.ready;
+    await vi.advanceTimersByTimeAsync(2_000);
+    return results;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+async function write(text: string) {
+  const committed = new Promise<void>((resolve) =>
     runtime.write({ data: encodeTerminalOutput(text), onCommitted: resolve }),
   );
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+  await committed;
 }
 
 test("uses xterm's literal matching across wrapped cells and keeps selection when Find closes", async () => {
-  const results = mount();
-  // Initial font measurement schedules refits through 2 seconds. Settle them
-  // before choosing an exact column boundary for the wrapped text fixture.
-  await new Promise((resolve) => setTimeout(resolve, 2600));
+  const results = await mountWithCompletedRefits();
   await write("first [a.b] 界\r\n" + "padding\r\n".repeat(30) + "last [A.B] 界");
   runtime.find.search("[a.b] 界");
   expect(results.at(-1)).toMatchObject({ resultCount: 2, resultIndex: 1, limited: false });
@@ -102,7 +113,8 @@ test("keeps the inspected bottom viewport fixed when output arrives", async () =
 });
 
 test("searches the active alternate buffer without moving the restored normal viewport", async () => {
-  const results = mount();
+  const results = await mountWithCompletedRefits();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await write("normal needle\r\n" + "padding\r\n".repeat(30));
   const normalViewport = window.__paseoTerminal!.buffer.active.viewportY;
   await write("\x1b[?1049hAlt needle\r\nAlt NEEDLE");
@@ -114,12 +126,12 @@ test("searches the active alternate buffer without moving the restored normal vi
   await write("\x1b[?1049l");
   await expect.poll(() => window.__paseoTerminal!.buffer.active.viewportY).toBe(normalViewport);
   runtime.find.search("needle");
-  await expect.poll(() => results.at(-1)).toMatchObject({ resultCount: 1, resultIndex: 0 });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(results.at(-1)).toMatchObject({ resultCount: 1, resultIndex: 0 });
 });
 
 test("keeps Find at the top unless its measured frame covers the active match", async () => {
-  const results = mount();
-  await new Promise((resolve) => setTimeout(resolve, 2600));
+  const results = await mountWithCompletedRefits();
   runtime.find.setWidgetSize({ width: 356, height: 58 });
   const cols = window.__paseoTerminal!.cols;
   await write("left-needle\r\n" + " ".repeat(cols - 12) + "right-needle");
@@ -130,32 +142,34 @@ test("keeps Find at the top unless its measured frame covers the active match", 
 });
 
 test("closing Find cancels pending refreshes without clearing old or new selections", async () => {
-  mount();
+  await mountWithCompletedRefits();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await write("first needle\r\n" + "padding\r\n".repeat(30) + "last needle");
   const term = window.__paseoTerminal!;
   for (const freshSelection of [false, true]) {
     runtime.find.search("needle");
     await write("\r\nnew output");
     // onWriteParsed schedules the addon's refresh after the write callback.
-    await new Promise<void>((resolve) => {
+    const parsed = new Promise<void>((resolve) => {
       const subscription = term.onWriteParsed(() => {
         subscription.dispose();
         resolve();
       });
       runtime.write({ data: encodeTerminalOutput("\rprogress") });
     });
+    await vi.advanceTimersByTimeAsync(0);
+    await parsed;
     runtime.find.clear();
     if (freshSelection) term.select(0, 0, 5);
     const selection = term.getSelection();
     expect(selection).toBe(freshSelection ? "first" : "needle");
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await vi.advanceTimersByTimeAsync(350);
     expect(term.getSelection()).toBe(selection);
   }
 });
 
 test("preserves inspection through multiple real parser turns of queued output", async () => {
-  mount();
-  await new Promise((resolve) => setTimeout(resolve, 2600));
+  await mountWithCompletedRefits();
   await write("padding\r\n".repeat(30) + "needle\r\nprogress");
   runtime.find.search("needle");
   const term = window.__paseoTerminal!;
