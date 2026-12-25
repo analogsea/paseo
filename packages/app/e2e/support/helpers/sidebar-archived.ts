@@ -3,7 +3,7 @@ import { createMockIdleAgent } from "./archive-tab";
 import { daemonWsRoutePattern } from "./daemon-port";
 import { seedWorkspace, type SeedDaemonClient, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { parseWsJsonFrame } from "./ws-frames";
+import { observeBrowserSessionMessages, parseWsJsonFrame } from "./ws-frames";
 
 export interface SeededRepo extends SeededWorkspace {
   /** Another workspace in the same project, optionally with an agent that has finished. */
@@ -188,8 +188,8 @@ export async function refuseFirstUnarchiveAndHoldSecond(page: Page): Promise<() 
 export interface HeldArchiveAnswers {
   /** Holds every following request until `release`. */
   hold(): void;
-  /** Sends the held requests on, and answers the rest at once again. */
-  release(): void;
+  /** Sends the held requests on and resolves after the browser receives their responses. */
+  release(): Promise<void>;
 }
 
 /**
@@ -202,6 +202,10 @@ export async function holdArchivedListAnswers(
   list: "archived-agents" | "archived-workspaces",
 ): Promise<HeldArchiveAnswers> {
   let holding = false;
+  const pending = new Set<string>();
+  observeBrowserSessionMessages<{ payload?: { requestId?: string } }>(page, (message) => {
+    if (message.payload?.requestId) pending.delete(message.payload.requestId);
+  });
   const asks = (request: HostRequest) =>
     list === "archived-agents"
       ? request.type === "agent.archive.sync.request" ||
@@ -212,16 +216,27 @@ export async function holdArchivedListAnswers(
           !request.workspaceId);
   const releaseHeld = await routeHostRequests(
     page,
-    (request) => (holding && asks(request) ? "hold" : "answer"),
+    (request) => {
+      if (!holding || !asks(request)) return "answer";
+      if (!request.requestId) throw new Error("Archive list request missing its ID");
+      pending.add(request.requestId);
+      return "hold";
+    },
     "Held archive list answers do not fail.",
   );
   return {
     hold: () => {
       holding = true;
     },
-    release: () => {
+    release: async () => {
+      await expect
+        .poll(() => pending.size, { message: `${list} request reached the hold` })
+        .toBeGreaterThan(0);
       holding = false;
       releaseHeld();
+      await expect
+        .poll(() => pending.size, { message: `${list} responses reached the browser` })
+        .toBe(0);
     },
   };
 }
