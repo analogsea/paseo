@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { vi } from "vitest";
+import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
 
 /** A real OpenCode v2 binary; local end-to-end tests run against whatever this resolves to. */
 export const OPENCODE_V2_COMMAND = process.env.PASEO_OPENCODE_V2_BIN ?? "opencode";
@@ -33,6 +34,8 @@ export function scriptedCall(tool: string, input: Record<string, unknown> = {}):
 }
 
 interface StartOptions {
+  /** Launches a substitute service in an owned process group for fixture tests. */
+  spawnService?: (root: string) => ChildProcess;
   /** Installs Paseo's plugin before the service starts, as a user does for an explicit server. */
   beforeStart?: (paths: { configDirectory: string }) => Promise<void>;
   /** The user's own OpenCode MCP servers, in OpenCode's `mcp.servers` configuration shape. */
@@ -58,7 +61,6 @@ export class ScriptedOpenCodeService {
   static async start(options: StartOptions = {}): Promise<ScriptedOpenCodeService> {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-v2-service-"));
     const configDirectory = path.join(root, "config");
-    await mkdir(configDirectory, { recursive: true });
     const requests: ScriptedRequest[] = [];
     const llm = createServer((request, response) => {
       void (async () => {
@@ -99,6 +101,7 @@ export class ScriptedOpenCodeService {
     }
     let child: ChildProcess | undefined;
     try {
+      await mkdir(configDirectory, { recursive: true });
       await new Promise<void>((resolve) => llm.listen(0, "127.0.0.1", resolve));
       const llmUrl = `http://127.0.0.1:${(llm.address() as AddressInfo).port}/v1`;
       await writeFile(
@@ -110,36 +113,43 @@ export class ScriptedOpenCodeService {
         }),
       );
       await options.beforeStart?.({ configDirectory });
-      const spawned = spawn(
-        OPENCODE_V2_COMMAND,
-        ["serve", "--service", "--hostname", "127.0.0.1", "--port", "0"],
-        {
-          cwd: root,
-          detached: process.platform !== "win32",
-          stdio: ["ignore", "pipe", "pipe"],
-          env: { ...process.env, ...isolatedEnvironment(root) },
-        },
-      );
+      const spawned = (options.spawnService ?? spawnOpenCode)(root);
       child = spawned;
+      let spawnError: Error | undefined;
+      spawned.on("error", (error) => {
+        spawnError = error;
+      });
       spawned.stdout?.on("data", () => undefined);
       spawned.stderr?.on("data", () => undefined);
       const registration = path.join(root, "state", "opencode", "service.json");
       const service = await vi.waitFor(
         async () => {
+          if (spawnError) return { error: spawnError };
           if (spawned.exitCode !== null || spawned.signalCode !== null) return null;
           const content = await readFile(registration, "utf8").catch(() => "");
           const parsed = content
             ? (JSON.parse(content) as { url: string; password: string })
             : null;
-          // The service registers before it serves requests.
-          if (parsed && (await isReady(parsed.url, parsed.password))) {
-            return parsed;
+          // The file can be partially written, but a complete registration must supply a usable URL.
+          if (parsed) {
+            let url: URL;
+            try {
+              url = new URL(parsed.url);
+              if (url.protocol !== "http:" && url.protocol !== "https:") {
+                throw new Error("OpenCode v2 registration URL must use HTTP");
+              }
+            } catch (error) {
+              return { error };
+            }
+            // The service registers before it serves requests.
+            if (await isReady(url, parsed.password)) return parsed;
           }
           throw new Error("OpenCode v2 service is not ready");
         },
         { timeout: 30_000 },
       );
       if (!service) throw new Error("OpenCode v2 fixture exited");
+      if ("error" in service) throw service.error;
       return new ScriptedOpenCodeService(
         requests,
         root,
@@ -149,9 +159,7 @@ export class ScriptedOpenCodeService {
         llm,
       );
     } catch (error) {
-      child?.kill();
-      llm.close();
-      await rm(root, { recursive: true, force: true });
+      await stopFixture(root, llm, child);
       throw new Error(`OpenCode v2 service did not register (exit ${child?.exitCode})`, {
         cause: error,
       });
@@ -195,33 +203,43 @@ export class ScriptedOpenCodeService {
   }
 
   async stop(): Promise<void> {
-    const exited = new Promise<void>((resolve) => {
-      if (this.process.exitCode !== null || this.process.signalCode !== null) resolve();
-      else this.process.once("exit", () => resolve());
-    });
-    if (this.process.pid && process.platform !== "win32") {
-      try {
-        process.kill(-this.process.pid, "SIGTERM");
-      } catch {
-        this.process.kill("SIGTERM");
-      }
-    } else this.process.kill("SIGTERM");
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
-    try {
-      watchdog = setTimeout(() => {
-        if (this.process.exitCode === null && this.process.signalCode === null)
-          this.process.kill("SIGKILL");
-      }, 10_000);
-      await exited;
-    } finally {
-      clearTimeout(watchdog);
-    }
-    await new Promise<void>((resolve) => this.llm.close(() => resolve()));
-    await rm(this.root, { recursive: true, force: true });
+    await stopFixture(this.root, this.llm, this.process);
   }
 }
 
-async function isReady(url: string, password: string): Promise<boolean> {
+function spawnOpenCode(root: string): ChildProcess {
+  return spawn(
+    OPENCODE_V2_COMMAND,
+    ["serve", "--service", "--hostname", "127.0.0.1", "--port", "0"],
+    {
+      cwd: root,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, ...isolatedEnvironment(root) },
+    },
+  );
+}
+
+async function stopFixture(root: string, llm: Server, child?: ChildProcess): Promise<void> {
+  try {
+    if (child?.pid !== undefined) {
+      const result = await terminateWithTreeKill(child, {
+        ownsProcessGroup: process.platform !== "win32",
+        processGroupOnly: true,
+        gracefulTimeoutMs: 10_000,
+        forceTimeoutMs: 2_000,
+      });
+      if (result === "kill-timeout") {
+        throw new Error("OpenCode v2 fixture process tree did not exit");
+      }
+    }
+  } finally {
+    await new Promise<void>((resolve) => llm.close(() => resolve()));
+  }
+  await rm(root, { recursive: true, force: true });
+}
+
+async function isReady(url: URL, password: string): Promise<boolean> {
   const response = await fetch(new URL("/api/info", url), {
     headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` },
     signal: AbortSignal.timeout(2_000),

@@ -1,10 +1,12 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer, Server } from "node:http";
-import { access } from "node:fs/promises";
+import { access, rm } from "node:fs/promises";
 import type { FormInfo, ModelInfo, SessionInfo, SessionMessageInfo } from "@opencode/client";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
+import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../timeline/index.js";
@@ -2312,6 +2314,75 @@ describe("OpenCode v2 session lifecycle", () => {
       listen.mockRestore();
     }
   });
+
+  test.skipIf(process.platform === "win32")(
+    "waits for the scripted service process group on invalid registration",
+    async () => {
+      let child: ChildProcess | undefined;
+      let root: string | undefined;
+      const serviceReady = Promise.withResolvers<ChildProcess>();
+      const serviceScript = `
+        const { spawn } = require("node:child_process");
+        const { mkdirSync, writeFileSync } = require("node:fs");
+        const childSource =
+          'process.on("SIGTERM", () => process.exit(0)); process.send("ready"); process.on("message", () => {});';
+        const descendant = spawn(process.execPath, ["-e", childSource], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+        // Reap the descendant before exiting. Success also proves the fixture root still exists.
+        process.on("SIGTERM", () => {});
+        descendant.once("exit", () => {
+          writeFileSync("shutdown-complete", "");
+          process.exit(0);
+        });
+        descendant.once("message", () => {
+          process.once("message", () => {
+            mkdirSync("state/opencode", { recursive: true });
+            writeFileSync("state/opencode/service.json", JSON.stringify({ url: "file:///invalid" }));
+          });
+          process.send("ready");
+        });
+      `;
+      try {
+        const starting = ScriptedOpenCodeService.start({
+          spawnService(directory) {
+            root = directory;
+            const launched = spawn(process.execPath, ["-e", serviceScript], {
+              cwd: directory,
+              detached: true,
+              stdio: ["ignore", "ignore", "ignore", "ipc"],
+            });
+            child = launched;
+            launched.once("message", () => serviceReady.resolve(launched));
+            return launched;
+          },
+        });
+        const rejected = expect(starting).rejects.toMatchObject({
+          cause: { message: "OpenCode v2 registration URL must use HTTP" },
+        });
+        const launched = await serviceReady.promise;
+        const exited = once(launched, "exit");
+        // Keep registration and process exit real. Control the process-group recheck after exit.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        launched.send("register");
+        await Promise.race([exited, rejected]);
+        await vi.advanceTimersToNextTimerAsync();
+        await rejected;
+        expect(launched.exitCode).toBe(0);
+        expect(() => process.kill(-launched.pid!, 0)).toThrow();
+        await expect(access(root!)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        vi.useRealTimers();
+        if (child?.pid) {
+          await terminateWithTreeKill(child, {
+            ownsProcessGroup: true,
+            processGroupOnly: true,
+            gracefulTimeoutMs: 2_000,
+            forceTimeoutMs: 2_000,
+          });
+        }
+        if (root) await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("multi-subagent burst over real V2Runtime HTTP avoids MaxListenersExceededWarning and HTTP polling storms", async () => {
     const warnings: Error[] = [];

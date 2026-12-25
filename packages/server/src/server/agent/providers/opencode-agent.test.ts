@@ -940,8 +940,10 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
 
   test("limits concurrent OpenCode metadata requests across clients", async () => {
     const runtime = new TestOpenCodeHarness();
-    let activeProviderListCalls = 0;
-    let maxActiveProviderListCalls = 0;
+    let activeCalls = 0;
+    let maxActiveCalls = 0;
+    const calls = { "provider.list": 0, "app.agents": 0 };
+    const clientCount = 12;
     const response = {
       data: {
         connected: ["opencode"],
@@ -961,17 +963,27 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     };
 
     const releaseRequests = createTestDeferred<void>();
-    const firstBatchStarted = createTestDeferred<void>();
-    for (let index = 0; index < 12; index += 1) {
+    const submitted = { "provider.list": 0, "app.agents": 0 };
+    const context = {
+      signal: new AbortController().signal,
+      runActivity<T>(name: string, operation: () => Promise<T>): Promise<T> {
+        const result = operation();
+        if (name === "provider.list" || name === "app.agents") submitted[name] += 1;
+        return result;
+      },
+    };
+    async function hold<T>(method: keyof typeof calls, result: T): Promise<T> {
+      calls[method] += 1;
+      activeCalls += 1;
+      maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
+      await releaseRequests.promise;
+      activeCalls -= 1;
+      return result;
+    }
+    for (let index = 0; index < clientCount; index += 1) {
       const openCodeClient = new TestOpenCodeClient();
-      openCodeClient.providerListImplementation = async () => {
-        activeProviderListCalls += 1;
-        maxActiveProviderListCalls = Math.max(maxActiveProviderListCalls, activeProviderListCalls);
-        if (activeProviderListCalls === 4) firstBatchStarted.resolve();
-        await releaseRequests.promise;
-        activeProviderListCalls -= 1;
-        return response;
-      };
+      openCodeClient.providerListImplementation = () => hold("provider.list", response);
+      openCodeClient.appAgentsImplementation = () => hold("app.agents", { data: [] });
       runtime.enqueueClient(openCodeClient);
     }
 
@@ -980,19 +992,35 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
       createClient: runtime.createClient,
     });
     const requests = Promise.all(
-      Array.from({ length: 12 }, (_, index) =>
-        client.fetchCatalog({
-          scope: "workspace",
-          cwd: path.join(os.tmpdir(), `opencode-cwd-${index}`),
-          force: false,
-        }),
+      Array.from({ length: clientCount }, (_, index) =>
+        client.fetchCatalog(
+          {
+            scope: "workspace",
+            cwd: path.join(os.tmpdir(), `opencode-cwd-${index}`),
+            force: false,
+          },
+          context,
+        ),
       ),
     );
 
-    await firstBatchStarted.promise;
-    releaseRequests.resolve();
-    await requests;
-    expect(maxActiveProviderListCalls).toBeLessThanOrEqual(4);
+    try {
+      await expect
+        .poll(() => ({ ...submitted }))
+        .toEqual({
+          "provider.list": clientCount,
+          "app.agents": clientCount,
+        });
+      // Every operation has entered the limiter. Let its queued microtasks run with all SDK calls held.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(activeCalls).toBeGreaterThan(0);
+      expect(activeCalls).toBeLessThanOrEqual(4);
+    } finally {
+      releaseRequests.resolve();
+      await requests;
+    }
+    expect(maxActiveCalls).toBeLessThanOrEqual(4);
+    expect(calls).toEqual({ "provider.list": clientCount, "app.agents": clientCount });
   });
 
   test("available modes reflect the agents OpenCode discovers", async () => {
