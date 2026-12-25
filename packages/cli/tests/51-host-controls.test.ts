@@ -45,7 +45,8 @@ await fakeCommand(
   "pi",
   `const fs = require("node:fs");
 const args = process.argv.slice(2).join(" ");
-if (args === "--version") process.stdout.write(fs.readFileSync(${JSON.stringify(piVersion)}));
+if (args === "--version" && fs.existsSync(${JSON.stringify(piBroken)})) process.exit(1);
+else if (args === "--version") process.stdout.write(fs.readFileSync(${JSON.stringify(piVersion)}));
 else if (args !== "update --self") process.exit(1);
 else if (fs.existsSync(${JSON.stringify(piBroken)})) {
   console.error("registry unreachable");
@@ -158,6 +159,14 @@ try {
 
   // settings-03: a failed update reports the updater's output, then a good one changes the version.
   await writeFile(piBroken, "");
+  await assert.rejects(
+    local("provider", "update", "pi", "--check"),
+    (error: { code: number; stdout: string }) => {
+      assert.equal(error.code, 1);
+      assert.equal(JSON.parse(error.stdout).installation.inspection.status, "error");
+      return true;
+    },
+  );
   await fails("PROVIDER_UPDATE_FAILED", ["provider", "update", "pi", "--home", home]);
   await rm(piBroken);
   const updated = await local("provider", "update", "pi");

@@ -5,6 +5,7 @@ const running = { status: "running" as const, id: "op-1", startedAt: "2026-12-25
 const installed = { status: "installed", version: "1.0.0" };
 let ready = Promise.withResolvers<void>();
 let connection: (status: { status: string }) => void = () => undefined;
+let progress: (message: { type: string; payload: unknown }) => void = () => undefined;
 const inspectProviderInstallation = vi.fn();
 const checkProviderUpdates = vi.fn();
 const updateProvider = vi.fn();
@@ -17,7 +18,10 @@ vi.mock("../../utils/client.js", () => ({
     checkProviderUpdates,
     updateProvider,
     observeProviderUpdates: () => ({
-      subscribe: () => () => undefined,
+      subscribe: (listener: { update: typeof progress }) => {
+        progress = listener.update;
+        return () => undefined;
+      },
       ready: ready.promise,
       // A host that never answers the subscription never settles its release either.
       release: () => new Promise<void>(() => undefined),
@@ -46,7 +50,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
-  process.exitCode = undefined;
 });
 
 describe("provider update", () => {
@@ -70,16 +73,35 @@ describe("provider update", () => {
     expect(updateProvider).not.toHaveBeenCalled();
   });
 
+  it("returns its own result when another client starts the next update first", async () => {
+    const report = (operation: object, text: string) =>
+      progress({
+        type: "provider.installation.update.progress",
+        payload: { operation, output: [{ type: "stdout", text }] },
+      });
+    const finished = { ...running, status: "succeeded", finishedAt: "2026-12-25T00:00:01Z" };
+    updateProvider.mockImplementation(async () => {
+      report(finished, "first done");
+      report({ ...running, id: "op-2" }, "second started");
+      return { update: { operation: running, output: [] }, error: null };
+    });
+    ready.resolve();
+    expect((await run()).data.update).toEqual({
+      operation: finished,
+      output: [{ type: "stdout", text: "first done" }],
+    });
+  });
+
   it("exits 1 when the provider could not check for updates", async () => {
     const updateCheck = { status: "error", message: "timed out" };
     checkProviderUpdates.mockResolvedValue({ updateCheck, error: null });
-    expect((await run({ check: true })).data.updateCheck).toEqual(updateCheck);
-    expect(process.exitCode).toBe(1);
+    const result = await run({ check: true });
+    expect(result.data.updateCheck).toEqual(updateCheck);
+    expect(result.exitCode).toBe(1);
   });
 
   it("keeps a completed check successful", async () => {
     checkProviderUpdates.mockResolvedValue({ updateCheck: { status: "current" }, error: null });
-    await run({ check: true });
-    expect(process.exitCode).toBeUndefined();
+    expect((await run({ check: true })).exitCode).toBeUndefined();
   });
 });

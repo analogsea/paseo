@@ -95,8 +95,13 @@ export async function runTestNotificationCommand(
         message:
           "No device is registered for push notifications. Open Paseo on the phone and connect it to this host.",
       } satisfies CommandError;
-    if (devices.some((device) => device.outcome === "failed")) process.exitCode = 1;
-    return { type: "list", data: devices, schema: deviceTestSchema };
+    const failed = devices.some((device) => device.outcome === "failed");
+    return {
+      type: "list",
+      data: devices,
+      schema: deviceTestSchema,
+      ...(failed ? { exitCode: 1 as const } : {}),
+    };
   } finally {
     await client.close().catch(() => undefined);
   }

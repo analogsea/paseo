@@ -70,9 +70,9 @@ export async function runProviderUpdateCommand(
           : null;
       if (checked?.error) throw new Error(checked.error);
       const data = { provider, installation, updateCheck: checked?.updateCheck ?? null };
-      if (installation?.inspection?.status === "error" || data.updateCheck?.status === "error")
-        process.exitCode = 1;
-      return { type: "single", data, schema };
+      const failed =
+        installation?.inspection?.status === "error" || data.updateCheck?.status === "error";
+      return { type: "single", data, schema, ...(failed ? { exitCode: 1 as const } : {}) };
     }
     if (!installation?.canUpdate)
       throw {
@@ -110,9 +110,9 @@ async function runUpdate(
   provider: string,
   timeoutMs: number,
 ): Promise<ProviderInstallationUpdate> {
-  const seen: { latest: ProviderInstallationUpdate | null; operationId?: string } = {
-    latest: null,
-  };
+  // Keyed by operation: another client can start the next update before ours is matched.
+  const seen = new Map<string, ProviderInstallationUpdate>();
+  let operationId: string | undefined;
   let resolve!: (update: ProviderInstallationUpdate) => void;
   let reject!: (error: unknown) => void;
   const settled = new Promise<ProviderInstallationUpdate>((onResolve, onReject) => {
@@ -122,22 +122,25 @@ async function runUpdate(
   // A rejection can arrive while the start request is still pending.
   settled.catch(() => undefined);
   const settle = () => {
-    const { latest, operationId } = seen;
-    if (latest && latest.operation.id === operationId && latest.operation.status !== "running")
-      resolve(latest);
+    const update = operationId === undefined ? undefined : seen.get(operationId);
+    if (update && update.operation.status !== "running") resolve(update);
   };
   // Observe before starting so a fast update cannot finish unseen.
   const observation = client.observeProviderUpdates(provider);
   const detach = observation.subscribe({
     snapshot: (response) => {
-      seen.latest = response.update;
+      if (response.update) seen.set(response.update.operation.id, response.update);
       settle();
     },
     update: (message) => {
       if (message.type !== "provider.installation.update.progress") return;
       const { operation, output } = message.payload;
-      const earlier = seen.latest?.operation.id === operation.id ? seen.latest : undefined;
-      seen.latest = { ...earlier, operation, output: [...(earlier?.output ?? []), ...output] };
+      const earlier = seen.get(operation.id);
+      seen.set(operation.id, {
+        ...earlier,
+        operation,
+        output: [...(earlier?.output ?? []), ...output],
+      });
       settle();
     },
     error: (error) => reject(error),
@@ -165,8 +168,8 @@ async function runUpdate(
     const started = await client.updateProvider(provider);
     if (started.error || !started.update)
       throw new Error(started.error ?? `The host did not start updating ${provider}.`);
-    seen.operationId = started.update.operation.id;
-    if (seen.latest?.operation.id !== seen.operationId) seen.latest = started.update;
+    operationId = started.update.operation.id;
+    if (!seen.has(operationId)) seen.set(operationId, started.update);
     settle();
     return settled;
   };

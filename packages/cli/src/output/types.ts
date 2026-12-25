@@ -48,6 +48,8 @@ export interface OutputSchema<T> {
 
 /** Result type for commands returning a single item */
 export interface SingleResult<T> {
+  /** Set after rendering a complete result that reports a failure. */
+  exitCode?: 1;
   type: "single";
   /** The structured data to render */
   data: T;
