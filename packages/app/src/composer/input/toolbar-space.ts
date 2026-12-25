@@ -2,6 +2,13 @@ import { createContext, useCallback, useContext, useState } from "react";
 import type { LayoutChangeEvent } from "react-native";
 import type { ControlSizing } from "@/components/ui/control-geometry";
 import { composerToolbarGeometry } from "@/composer/agent-controls/layout";
+import { readMeasuredWidth } from "@/hooks/use-container-width";
+
+/**
+ * Touch-sized the plus is all thin arms, so beside the picker's glyph the same gap reads wider.
+ * Its highlight can overlap the picker's: only one control is ever pressed.
+ */
+export const ATTACH_BUTTON_MARGIN_RIGHT = { touch: -2, pointer: 0 } as const;
 
 /**
  * Width the composer toolbar's left controls have to spare. It reaches 0 once the right side
@@ -35,14 +42,18 @@ export function useToolbarControlsWidth(): number | null {
  */
 export function useToolbarMeasure(input: { showsAttach: boolean; sizing: ControlSizing }) {
   const { controlSize, controlGap } = composerToolbarGeometry(input.sizing);
-  const attachWidth = input.showsAttach ? controlSize + controlGap : 0;
+  const attachWidth = input.showsAttach
+    ? controlSize + ATTACH_BUTTON_MARGIN_RIGHT[input.sizing] + controlGap
+    : 0;
   const [groupWidth, setGroupWidth] = useState<number | null>(null);
   const [contentWidth, setContentWidth] = useState<number | null>(null);
   const onGroupLayout = useCallback((event: LayoutChangeEvent) => {
-    setGroupWidth(event.nativeEvent.layout.width);
+    const width = readMeasuredWidth(event);
+    if (width !== null) setGroupWidth(width);
   }, []);
   const onContentLayout = useCallback((event: LayoutChangeEvent) => {
-    setContentWidth(event.nativeEvent.layout.width);
+    const width = readMeasuredWidth(event);
+    if (width !== null) setContentWidth(width);
   }, []);
   const spareWidth =
     groupWidth !== null && contentWidth !== null ? Math.max(0, groupWidth - contentWidth) : null;

@@ -107,6 +107,7 @@ import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
 import { ComposerInputPresentation } from "./presentation";
 import {
+  ATTACH_BUTTON_MARGIN_RIGHT,
   ToolbarControlsWidthProvider,
   ToolbarSpareWidthProvider,
   useToolbarMeasure,
@@ -2715,11 +2716,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
   trailingDisc: {
     marginLeft: bySizing({ touch: theme.spacing[1.5], pointer: 0 }),
   },
-  // Touch-sized the plus is all thin arms, so beside the picker's glyph the same gap reads wider.
-  // Its highlight can overlap the picker's: only one control is ever pressed.
   attachButton: {
     ...toolbarSlot(),
-    marginRight: bySizing({ touch: -2, pointer: 0 }),
+    marginRight: bySizing(ATTACH_BUTTON_MARGIN_RIGHT),
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
