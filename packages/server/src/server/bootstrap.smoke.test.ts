@@ -2017,8 +2017,41 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       .then(() => "replaying");
     expect(await Promise.race([timelineRequest, replayStarted])).toBe("replaying");
 
-    await handle.daemon.stop();
-    stopped = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const scheduled = vi.spyOn(globalThis, "setTimeout");
+    const canceled = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const stopping = handle.daemon.stop();
+      void stopping.catch(() => {});
+      await expect
+        .poll(
+          () => {
+            // The first 5 s guard is for draining messages. The next live guard belongs
+            // to closing agents or flushing the reopen that is still blocked by replay.
+            const guards = scheduled.mock.calls.flatMap(([, delay], index) =>
+              delay === 5_000 ? [scheduled.mock.results[index]?.value] : [],
+            );
+            const cleared = new Set(canceled.mock.calls.map(([timer]) => timer));
+            return guards.length > 1 && guards.some((timer) => !cleared.has(timer));
+          },
+          { interval: 0 },
+        )
+        .toBe(true);
+      let shutdownFinished = false;
+      void stopping.then(
+        () => (shutdownFinished = true),
+        () => {},
+      );
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(shutdownFinished).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await stopping;
+      stopped = true;
+    } finally {
+      canceled.mockRestore();
+      scheduled.mockRestore();
+      vi.useRealTimers();
+    }
     await expect(timelineRequest).resolves.toMatchObject({ status: "rejected" });
     // The ACP child process must be terminated when provider shutdown cancels replay.
     await expect

@@ -6,7 +6,8 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PASEO_ENTRIES = /^(supervisor-entrypoint|daemon-worker|terminal-worker-process)\.[jt]s$/;
+const PASEO_ENTRIES =
+  /^(supervisor-entrypoint|daemon-worker|terminal-worker-process|finish-subscription-daemon)\.[jt]s$/;
 
 // Programs started by these processes inherit NODE_OPTIONS too. They keep the real clock.
 if (PASEO_ENTRIES.test(path.basename(process.argv[1] ?? ""))) await installClock();

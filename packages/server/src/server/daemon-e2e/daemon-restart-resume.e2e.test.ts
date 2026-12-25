@@ -1,6 +1,6 @@
 import { AgentStorage } from "../agent/agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -79,20 +79,31 @@ import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import type { PaseoToolResult } from "../agent/tools/types.js";
+import { createProcessClock } from "../test-utils/process-clock.js";
 
 async function restartFixture(
   root: string,
   settings: { resumeOnStartup?: boolean; resumePrompt?: string } = {},
   fixture: { holdResume?: boolean } = {},
 ) {
-  const child = fork(
-    fileURLToPath(new URL("../test-utils/finish-subscription-daemon.ts", import.meta.url)),
-    [root, JSON.stringify(settings), JSON.stringify(fixture)],
-    {
-      execArgv: ["--conditions=source", "--import", "tsx"],
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
-  );
+  const clock = process.platform === "win32" ? null : createProcessClock();
+  let child: ChildProcess;
+  try {
+    child = fork(
+      fileURLToPath(new URL("../test-utils/finish-subscription-daemon.ts", import.meta.url)),
+      [root, JSON.stringify(settings), JSON.stringify(fixture)],
+      {
+        execArgv: ["--conditions=source", "--import", "tsx", ...(clock ? [clock.nodeOptions] : [])],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      },
+    );
+  } catch (error) {
+    clock?.dispose();
+    throw error;
+  }
+  child.once("exit", () => clock?.dispose());
+  child.once("error", () => clock?.dispose());
+  onTestFinished(() => stopFixture(child, true));
   let output = "";
   child.stdout?.on("data", (data) => {
     output += data;
@@ -100,16 +111,33 @@ async function restartFixture(
   child.stderr?.on("data", (data) => {
     output += data;
   });
-  const ready = await Promise.race([
-    once(child, "message").then(
-      ([message]) => message as { port: number; paseoHome: string; cwd: string },
-    ),
-    once(child, "exit").then(([code]) => {
-      throw new Error(`Fixture exited ${code}: ${output}`);
-    }),
-  ]);
-  return { child, ...ready };
+  const controller = new AbortController();
+  try {
+    const ready = await Promise.race([
+      once(child, "message", { signal: controller.signal }).then(
+        ([message]) => message as { port: number; paseoHome: string; cwd: string },
+      ),
+      once(child, "exit", { signal: controller.signal }).then(([code]) => {
+        throw new Error(`Fixture exited ${code}: ${output}`);
+      }),
+    ]);
+    return { child, clock, ...ready };
+  } catch (error) {
+    await stopFixture(child, true);
+    throw error;
+  } finally {
+    controller.abort();
+  }
 }
+async function expireFixtureDeadline(
+  fixture: Awaited<ReturnType<typeof restartFixture>>,
+  owner: "agent-messages/delivery." | "agent-manager.",
+): Promise<void> {
+  // As in the terminal-worker lifecycle harness, the clock waits on its IPC socket
+  // until the isolated child has armed this deadline. Provider I/O stays real.
+  await fixture.clock?.expireTimer(fixture.child.pid!, owner, 2_000);
+}
+
 async function callFixtureTool(
   child: ChildProcess,
   callerAgentId: string,
@@ -132,7 +160,7 @@ async function callFixtureTool(
 }
 
 async function stopFixture(child: ChildProcess, abrupt: boolean) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, "exit");
   if (abrupt) child.kill("SIGKILL");
   else child.send("stop");
@@ -193,6 +221,7 @@ test.each([false, true])(
       await stopFixture(first.child, abrupt);
       const second = await restartFixture(root, { resumeOnStartup: true });
       processes.push(second.child);
+      await expireFixtureDeadline(second, "agent-messages/delivery.");
       await expect.poll(() => readPrompts(root), { timeout: 15000 }).toHaveLength(1);
       const prompts = await readPrompts(root);
       expect(prompts[0]).toContain(`Agent ${childId}`);
@@ -233,10 +262,19 @@ test.each([false, true])(
       await stopFixture(second.child, false);
       const third = await restartFixture(root, { resumeOnStartup: true });
       processes.push(third.child);
+      const restarted = await connectClient(third.port);
+      try {
+        expect((await restarted.listAgentQueue(parent.id)).items).toEqual([]);
+        expect(
+          JSON.parse(
+            await readFile(path.join(third.paseoHome, "finish-subscriptions.json"), "utf8"),
+          ),
+        ).toEqual([]);
+      } finally {
+        await restarted.close();
+      }
+      await stopFixture(third.child, false);
       expect(await readPrompts(root)).toHaveLength(1);
-      expect(
-        JSON.parse(await readFile(path.join(third.paseoHome, "finish-subscriptions.json"), "utf8")),
-      ).toEqual([]);
     } catch (error) {
       console.error(
         await readFile(path.join(root, "fixture.log"), "utf8").catch(() => "No fixture log"),
@@ -458,7 +496,8 @@ test.each([false, true])(
       await client.close();
       await stopFixture(first.child, abrupt);
 
-      await start();
+      const second = await start();
+      await expireFixtureDeadline(second, "agent-messages/delivery.");
       await expect.poll(() => readPrompts(root), SETTLE).toHaveLength(1);
 
       const prompts = await readAllPrompts(root);
@@ -489,7 +528,10 @@ test("Stop holds the queue and its finish notice across a restart until the next
       name: "send_agent_prompt",
       arguments: { agentId, prompt: "HELD_NOTE", notifyOnFinish: true },
     });
-    await client.cancelAgent(agentId);
+    await Promise.all([
+      client.cancelAgent(agentId),
+      expireFixtureDeadline(first, "agent-manager."),
+    ]);
     await expect
       .poll(() => readSavedQueue(first.paseoHome, agentId), SETTLE)
       .toMatchObject([{ text: "HELD_NOTE", held: true }]);
@@ -501,6 +543,7 @@ test("Stop holds the queue and its finish notice across a restart until the next
     expect(await readSavedQueue(second.paseoHome, agentId)).toMatchObject([{ held: true }]);
     await restarted.sendMessage(agentId, "NEXT_PROMPT respond with exactly: FOLLOW_UP_DONE");
 
+    await expireFixtureDeadline(second, "agent-messages/delivery.");
     // The next prompt runs by itself and reopens the queue. Only the held message asked for a notice.
     await expect.poll(() => readPrompts(root), SETTLE).toHaveLength(1);
     await expect.poll(() => readSavedQueue(second.paseoHome, agentId), SETTLE).toEqual([]);
@@ -524,7 +567,10 @@ test("archive and delete drop a recipient's queue, and shutdown keeps it", async
     for (const agentId of [archived, deleted, kept])
       await client.sendMessage(agentId, `NOTE_FOR_${agentId}`, { activeTurnBehavior: "queue" });
 
-    await client.archiveAgent(archived);
+    await Promise.all([
+      client.archiveAgent(archived),
+      expireFixtureDeadline(first, "agent-manager."),
+    ]);
     await client.deleteAgent(deleted);
 
     await expect.poll(() => readSavedQueue(first.paseoHome, archived), SETTLE).toEqual([]);
