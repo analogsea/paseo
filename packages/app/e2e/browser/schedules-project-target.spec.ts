@@ -128,7 +128,7 @@ async function dismissScheduleSheetWithBackdrop(page: Page): Promise<void> {
 async function expectScheduleSheetClosedAndStable(page: Page): Promise<void> {
   const formSheet = page.getByTestId("schedule-form-sheet");
   await expect(formSheet).toHaveCount(0, { timeout: 30_000 });
-  await page.waitForTimeout(500);
+  await page.clock.runFor(500);
   await expect(formSheet).toHaveCount(0, { timeout: 1_000 });
 }
 
@@ -203,6 +203,10 @@ async function expectScheduleCreationAvailable(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByTestId("schedule-form-sheet")).toHaveCount(0);
 }
+
+test.beforeEach(async ({ page }) => {
+  await page.clock.install();
+});
 
 test.describe("Schedules project target", () => {
   const cleanupTasks: Array<() => Promise<void>> = [];

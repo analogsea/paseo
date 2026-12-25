@@ -30,11 +30,10 @@ async function collectSamples(locator: Locator, options?: SettledOptions): Promi
   const durationMs = options?.durationMs ?? DEFAULT_DURATION_MS;
   const intervalMs = options?.intervalMs ?? DEFAULT_INTERVAL_MS;
   const samples: Sample[] = [];
-  const deadline = Date.now() + durationMs;
-
-  while (Date.now() <= deadline || samples.length < 2) {
+  const intervalCount = Math.max(1, Math.ceil(durationMs / intervalMs));
+  for (let index = 0; index <= intervalCount; index += 1) {
+    if (index > 0) await locator.page().clock.runFor(intervalMs);
     samples.push(await sample(locator));
-    await locator.page().waitForTimeout(intervalMs);
   }
 
   return samples;
