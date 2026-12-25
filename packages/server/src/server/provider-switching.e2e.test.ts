@@ -23,7 +23,7 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "./agent/agent-sdk-types.js";
-import { Session } from "./session.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 import { renderProviderPromptText } from "./agent/provider-switch/index.js";
 
 const CAPS = {
@@ -863,45 +863,45 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
       text: "Switch to Codex",
       messageId: "msg-ws-sw",
     });
-    await codexCreateStarted;
-
-    // During target startup, the source session is NOT yet blocked from normal turns/rewinds,
-    // while Client 2's waitForFinish must wait for the switch instead of returning "claude reply 1".
-    expect(daemon.daemon.agentManager.hasInFlightRun(agent.id)).toBe(false);
-    const manager = daemon.daemon.agentManager;
-    const receive = vi.spyOn(Session.prototype, "handleMessage");
-    const waitForTurn = vi.spyOn(manager, "waitForAgentEvent");
-    let waitSettled = false;
-    const waitDuringStartup = client2.client.waitForFinish(agent.id, 15_000).then((res) => {
-      waitSettled = true;
-      return res;
-    });
+    void switchPromise.catch(() => {});
+    let clock: ReturnType<typeof installTimeoutClock> | undefined;
+    let waitDuringStartup: ReturnType<typeof client2.client.waitForFinish> | undefined;
     try {
-      await vi.waitFor(() =>
-        expect(receive).toHaveBeenCalledWith(
-          expect.objectContaining({ type: "wait_for_finish_request", agentId: agent.id }),
-          expect.anything(),
-        ),
-      );
-      expect(waitSettled).toBe(false);
+      await codexCreateStarted;
 
-      // Let Codex finish opening and start turn 1; waitForFinish must still stay attached.
+      // During target startup, the source session is NOT yet blocked from normal turns/rewinds,
+      // while Client 2's waitForFinish must wait for the switch instead of returning "claude reply 1".
+      expect(daemon.daemon.agentManager.hasInFlightRun(agent.id)).toBe(false);
+      const deadlines = installTimeoutClock([15_000, 50]);
+      clock = deadlines;
+      let waitSettled = false;
+      waitDuringStartup = client2.client.waitForFinish(agent.id, 15_000).then((result) => {
+        waitSettled = true;
+        return result;
+      });
+      void waitDuringStartup.catch(() => {});
+      const expectStillWaiting = async () => {
+        const probe = client2.client.waitForFinish(agent.id, 50);
+        void probe.catch(() => {});
+        await deadlines.advance(50);
+        expect((await probe).status).toBe("timeout");
+        expect(waitSettled).toBe(false);
+      };
+      // Only the server arms this deadline. Its client-side transport guard adds a margin.
+      await expect
+        .poll(() => deadlines.pendingCount(15_000), { interval: 0, timeout: 14_000 })
+        .toBeGreaterThan(0);
+      await expectStillWaiting();
+
       resolveCodexCreate();
       await codexTurnStarted;
-      await vi.waitFor(() =>
-        expect(waitForTurn).toHaveBeenCalledWith(
-          agent.id,
-          expect.objectContaining({ waitForActive: true }),
-        ),
-      );
-      expect(waitSettled).toBe(false);
-
-      // Finish Codex's first turn and confirm Client 2 receives Codex's reply, not Claude's.
+      await expectStillWaiting();
     } finally {
       resolveCodexCreate();
       resolveCodexTurn();
+      clock?.restore();
     }
-    const [switched, finish] = await Promise.all([switchPromise, waitDuringStartup]);
+    const [switched, finish] = await Promise.all([switchPromise, waitDuringStartup!]);
     expect(switched.agent?.provider).toBe("codex");
     expect(finish.status).toBe("idle");
     expect(finish.final?.provider).toBe("codex");
@@ -1006,7 +1006,10 @@ describe("Provider switching with the daemon message queue", () => {
       codex.turnCompletionGate = null;
       firstTurn.resolve();
 
-      await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+      await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), {
+        interval: 0,
+        timeout: 10_000,
+      });
       expect(promptsOn(codex)[1]).toContain("Report M2");
       expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
     } finally {
@@ -1028,11 +1031,11 @@ describe("Provider switching with the daemon message queue", () => {
     await client.cancelAgent(agentId);
     await vi.waitFor(
       async () => expect(await client.listAgentQueue(agentId)).toMatchObject({ held: true }),
-      { timeout: 10_000 },
+      { interval: 0, timeout: 10_000 },
     );
     await vi.waitFor(
       () => expect(daemon!.daemon.agentManager.hasInFlightRun(agentId)).toBe(false),
-      { timeout: 10_000 },
+      { interval: 0, timeout: 10_000 },
     );
 
     await client.switchAgentProvider(agentId, {
@@ -1041,7 +1044,10 @@ describe("Provider switching with the daemon message queue", () => {
       messageId: "msg-carry",
     });
 
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), {
+      interval: 0,
+      timeout: 10_000,
+    });
     expect(promptsOn(codex)).toHaveLength(1);
     expect(promptsOn(codex)[0]).toContain("Carry on here");
     // The held message was meant for Claude, so the switch queues behind it.
@@ -1072,7 +1078,10 @@ describe("Provider switching with the daemon message queue", () => {
     await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(1), { timeout: 10_000 });
     expect(promptsOn(codex)[0]).toContain("Do Z");
     expect(promptsOn(claude).join("\n")).not.toContain("Do Z");
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), {
+      interval: 0,
+      timeout: 10_000,
+    });
     const timeline = await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 50 });
     expect(timeline.entries.filter((e) => e.item.type === "provider_switch")).toHaveLength(1);
   });
@@ -1095,11 +1104,17 @@ describe("Provider switching with the daemon message queue", () => {
 
     await client.promoteAgentQueueItem(agentId, "msg-now", "interrupt");
 
-    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), {
+      interval: 0,
+      timeout: 10_000,
+    });
     expect(promptsOn(codex)[0]).toContain("Do Z now");
     expect(promptsOn(codex)[1]).toContain("And then this");
     expect(promptsOn(claude).join("\n")).not.toContain("Do Z now");
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), {
+      interval: 0,
+      timeout: 10_000,
+    });
   });
 
   it("sends a queued switch as a plain prompt when the chat already moved to the target", async () => {
@@ -1123,11 +1138,17 @@ describe("Provider switching with the daemon message queue", () => {
 
     await client.promoteAgentQueueItem(agentId, "msg-a", "interrupt");
 
-    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), {
+      interval: 0,
+      timeout: 10_000,
+    });
     expect(promptsOn(codex)[1]).toContain("Second for Codex");
     expect(codex.sessions).toHaveLength(1);
     expect(codex.sessions[0]?.setModelCalls).toEqual(["codex-large"]);
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), {
+      interval: 0,
+      timeout: 10_000,
+    });
   });
 
   it("holds a queued switch whose target fails to open, and keeps the chat on its provider", async () => {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { SessionAttachments } from "./session-attachments.js";
+import { spawnPluginChild } from "./runtime.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import {
   createTestAgentClient,
@@ -96,6 +97,7 @@ async function setup(
   source = pluginSource,
   policy?: { enabled?: boolean; disabledTools?: string[] },
   providerOptions?: TestAgentClientOptions,
+  startPluginChild?: () => ReturnType<typeof spawnPluginChild>,
 ) {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-agent-tools-"));
   const recorder = recordingProvider(native, providerOptions);
@@ -104,6 +106,7 @@ async function setup(
     agentClients: { codex: recorder.provider },
     agentToolsEnabled: true,
     providerOverrides: { codex: { paseoTools: policy } },
+    spawnPluginChild: startPluginChild,
   });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -1114,16 +1117,26 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
     void reloading.catch(() => {});
     await expect.poll(() => existsSync(entered)).toBe(true);
     const manager = h.daemon.daemon.agentManager;
-    const requestRefresh = vi.spyOn(manager, "refreshPluginTools");
-    const refreshAttachments = vi.spyOn(SessionAttachments.prototype, "refresh");
+    let refreshSettled = false;
+    const refresh = manager.refreshPluginTools.bind(manager);
+    const requestRefresh = vi
+      .spyOn(manager, "refreshPluginTools")
+      .mockImplementation(async (id) => {
+        try {
+          return await refresh(id);
+        } finally {
+          refreshSettled = true;
+        }
+      });
     const prompting = sendAndFinish(h, a.id, "during restart");
     void prompting.catch(() => {});
     try {
       await expect.poll(() => requestRefresh.mock.calls.length).toBeGreaterThan(0);
-      expect(refreshAttachments).not.toHaveBeenCalled();
+      await h.client.ping();
+      expect(refreshSettled).toBe(false);
+      expect(h.turns).toHaveLength(1);
     } finally {
       requestRefresh.mockRestore();
-      refreshAttachments.mockRestore();
       await writeFile(gate, "");
       await Promise.all([reloading, prompting]);
     }
@@ -1218,7 +1231,16 @@ export default function contribute(server) {
 `;
 
 test("a reopen during a tool replay keeps the reopen's tool definitions in the plugin", async () => {
-  const h = await setup();
+  const detached: string[] = [];
+  const h = await setup(false, pluginSource, undefined, undefined, () => {
+    const child = spawnPluginChild();
+    const send = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type === "tools.detach") detached.push(message.agentId);
+      return send(message, callback);
+    };
+    return child;
+  });
   const arm = path.join(h.directory, "replay-arm");
   const entered = path.join(h.directory, "replay-entered");
   const gate = path.join(h.directory, "replay-gate");
@@ -1234,23 +1256,18 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
     void replaying.catch(() => {});
     await expect.poll(() => existsSync(entered)).toBe(true);
     // The restarted plugin attaches the same definition, so only an explicit reload reopens the session here.
-    let detach: ReturnType<typeof vi.spyOn> | undefined;
-    const open = SessionAttachments.prototype.open;
-    const spy = vi.spyOn(SessionAttachments.prototype, "open").mockImplementation(function (
-      this: SessionAttachments,
-      request,
-    ) {
-      detach = vi.spyOn(this["plugins"], "detachEverywhere");
-      return open.call(this, request);
-    });
+    detached.length = 0;
+    const open = vi.spyOn(SessionAttachments.prototype, "open");
     const reopening = h.daemon.daemon.agentManager.reloadAgentSession(a.id);
     void reopening.catch(() => {});
     try {
-      await expect.poll(() => detach).toBeDefined();
-      expect(detach).not.toHaveBeenCalled();
+      await expect
+        .poll(() => open.mock.calls.some(([request]) => request.agentId === a.id))
+        .toBe(true);
+      await h.client.ping();
+      expect(detached).toEqual([]);
     } finally {
-      spy.mockRestore();
-      detach?.mockRestore();
+      open.mockRestore();
       await writeFile(gate, "");
       await Promise.all([replaying, reopening]);
     }

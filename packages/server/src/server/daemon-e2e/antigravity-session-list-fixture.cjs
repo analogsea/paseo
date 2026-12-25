@@ -37,8 +37,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         return;
       }
       const marker = path.join(controlDir, "first-page");
+      let released = false;
       const gate = watch(controlDir, () => {
-        if (!existsSync(path.join(controlDir, "release-first-page"))) return;
+        if (released || !existsSync(path.join(controlDir, "release-first-page"))) return;
+        released = true;
         gate.close();
         process.stdout.write(
           JSON.stringify({
@@ -48,6 +50,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
           }) + "\n",
         );
       });
+      gate.on("error", (error) => process.stderr.write(String(error)));
       process.stdin.once("end", () => gate.close());
       writeFileSync(marker + ".tmp", String(process.pid));
       renameSync(marker + ".tmp", marker);

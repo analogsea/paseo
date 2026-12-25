@@ -130,7 +130,7 @@ async function online(paseo: ReturnType<typeof createPaseoApi>): Promise<HostDir
         directory = await paseo.hosts.list();
         return directory.hosts[0]?.status;
       },
-      { timeout: 15000 },
+      { timeout: 15000, interval: vi.isFakeTimers() ? 0 : 50 },
     )
     .toBe("online");
   return directory;
@@ -230,7 +230,7 @@ test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origi
           return -1;
         }
       },
-      { timeout: 20000 },
+      { timeout: 20000, interval: 0 },
     )
     .toBe(0);
   expect(wire.connections()).toBe(2);
@@ -617,7 +617,6 @@ test("server plugins use ordinary remote SDK operations and retain qualified sou
     `
 import { defineRpc } from "@getpaseo/plugin";
 import { randomBytes } from "node:crypto";
-import * as promiseTimers from "node:timers/promises";
 import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 const operate = defineRpc({ name: "operate", input: z.object({ serverId: z.string(), path: z.string() }), output: z.object({ workspaceId: z.string(), registrationId: z.string(), sourceId: z.string() }) });
@@ -761,9 +760,11 @@ test("resuming an A session with narrower grants terminates existing routes and 
   const retry = vi.spyOn(globalThis, "setTimeout");
   await restricted.connect();
   cleanup.push(() => restricted.close());
-  await expect.poll(() => retry.mock.calls.some(([, delay]) => delay === 1_500)).toBe(true);
+  await expect
+    .poll(() => retry.mock.calls.some(([, delay]) => delay === 1_500), { interval: 0 })
+    .toBe(true);
   await vi.advanceTimersByTimeAsync(1_500);
-  await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(2);
+  await expect.poll(() => snapshots.length, { timeout: 15000, interval: 0 }).toBe(2);
   await expect(
     remote.workspaces.create({ source: { kind: "directory", path: b.workDir } }),
   ).rejects.toMatchObject({ code: "access_denied" });
@@ -911,7 +912,7 @@ async function capabilityRetry(paseo: ReturnType<typeof createPaseoApi>): Promis
         retryAt = row?.nextRetryAt ?? "";
         return row;
       },
-      { timeout: 5000 },
+      { timeout: 5000, interval: 0 },
     )
     .toMatchObject({
       status: "offline",
@@ -931,7 +932,7 @@ test("a destination updated past unsupported_capability keeps its guidance while
   destination.hold();
   await vi.advanceTimersByTimeAsync(retryAt - Date.now());
   await expect
-    .poll(async () => (await paseo.hosts.list()).hosts[0], { timeout: 5000 })
+    .poll(async () => (await paseo.hosts.list()).hosts[0], { timeout: 5000, interval: 0 })
     .toMatchObject({ status: "connecting", error: { code: "unsupported_capability" } });
   await expect(paseo.hosts.client("srv_updated")).rejects.toMatchObject({
     code: "unsupported_capability",
@@ -945,7 +946,7 @@ test("a destination updated past unsupported_capability keeps its guidance while
   });
   await paseo.hosts.add({ connection: `ws://127.0.0.1:${destination.port}/ws` });
   await expect
-    .poll(async () => (await paseo.hosts.list()).hosts[1], { timeout: 5000 })
+    .poll(async () => (await paseo.hosts.list()).hosts[1], { timeout: 5000, interval: 0 })
     .toMatchObject({ status: "error", nextRetryAt: null, error: { code: "duplicate_host" } });
 });
 
@@ -954,19 +955,16 @@ test("disabling or removing a host cancels its pending capability retry", async 
   const a = await daemon();
   const { paseo } = await api(a);
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  const hosts = ConnectedHosts.prototype as unknown as {
-    scheduleAcceptanceRetry: ConnectedHosts["scheduleAcceptanceRetry"];
-  };
-  const schedule = vi.spyOn(hosts, "scheduleAcceptanceRetry");
+  const schedule = vi.spyOn(globalThis, "setTimeout");
   const cancel = vi.spyOn(globalThis, "clearTimeout");
-  const scheduledRetry = () => {
-    const result = schedule.mock.results.at(-1);
-    expect(result?.type).toBe("return");
-    return result!.value;
+  const scheduledRetry = (retryAt: number) => {
+    const index = schedule.mock.calls.findLastIndex(([, delay]) => delay === retryAt - Date.now());
+    expect(index).toBeGreaterThanOrEqual(0);
+    return schedule.mock.results[index]?.value;
   };
   const host = await paseo.hosts.add({ connection: `127.0.0.1:${destination.port}` });
   let retryAt = await capabilityRetry(paseo);
-  let retry = scheduledRetry();
+  let retry = scheduledRetry(retryAt);
   let connections = destination.connections();
   await paseo.hosts.update(host.registrationId, { enabled: false });
   expect(cancel).toHaveBeenCalledWith(retry);
@@ -974,7 +972,7 @@ test("disabling or removing a host cancels its pending capability retry", async 
   expect(destination.connections()).toBe(connections);
   await paseo.hosts.update(host.registrationId, { enabled: true });
   retryAt = await capabilityRetry(paseo);
-  retry = scheduledRetry();
+  retry = scheduledRetry(retryAt);
   connections = destination.connections();
   await paseo.hosts.remove(host.registrationId);
   expect(cancel).toHaveBeenCalledWith(retry);
@@ -1067,9 +1065,9 @@ test("a capability retry over a relay keeps the protected endpoint security it n
   });
   const retryAt = await capabilityRetry(paseo);
   await vi.advanceTimersByTimeAsync(retryAt - Date.now());
-  await expect.poll(() => connections).toBe(2);
+  await expect.poll(() => connections, { interval: 0 }).toBe(2);
   await vi.advanceTimersByTimeAsync(10_000);
-  await expect.poll(() => retryClosed).toBe(true);
+  await expect.poll(() => retryClosed, { interval: 0 }).toBe(true);
   expect(legacyReceived).toEqual([]);
 });
 
@@ -1084,7 +1082,9 @@ test("an unreachable saved target becomes online after its daemon starts without
   const { paseo } = await api(a);
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const host = await paseo.hosts.add({ connection: `127.0.0.1:${address.port}` });
-  await expect.poll(async () => (await paseo.hosts.list()).hosts[0]!.status).toBe("offline");
+  await expect
+    .poll(async () => (await paseo.hosts.list()).hosts[0]!.status, { interval: 0 })
+    .toBe("offline");
   const b = await createTestPaseoDaemon({ listenPort: address.port });
   cleanup.push(() => b.close());
   const retryAt = (await paseo.hosts.list()).hosts[0]?.nextRetryAt;
@@ -1211,9 +1211,9 @@ test("disposing an origin during routed handshake settles acquisition and closes
     serverId: "srv_pending",
     message: expect.stringContaining("Host handshake timed out"),
   });
-  await expect.poll(() => routeHello).toBe(true);
+  await expect.poll(() => routeHello, { interval: 0 }).toBe(true);
   await vi.advanceTimersByTimeAsync(15_000);
-  await expect.poll(() => routeClosed).toBe(true);
+  await expect.poll(() => routeClosed, { interval: 0 }).toBe(true);
   await rejected;
   expect(ws.clients.size).toBe(1);
   expect(connections).toBe(1);
@@ -1360,9 +1360,9 @@ test("a resumed physical link re-admits every logical session under its current 
   const retry = vi.spyOn(globalThis, "setTimeout");
   await narrowed.connect();
   const nextRetry = () => retry.mock.calls.some(([, delay]) => delay === 1_500);
-  await expect.poll(nextRetry).toBe(true);
+  await expect.poll(nextRetry, { interval: 0 }).toBe(true);
   await vi.advanceTimersByTimeAsync(1_500);
-  await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(2);
+  await expect.poll(() => snapshots.length, { timeout: 15000, interval: 0 }).toBe(2);
   expect(logical.getLastServerInfoMessage()?.permissions).toEqual([
     "daemon.read",
     "workspace.read",
@@ -1377,16 +1377,16 @@ test("a resumed physical link re-admits every logical session under its current 
   cleanup.push(() => restored.close());
   retry.mockClear();
   await restored.connect();
-  await expect.poll(nextRetry).toBe(true);
+  await expect.poll(nextRetry, { interval: 0 }).toBe(true);
   await vi.advanceTimersByTimeAsync(1_500);
-  await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(3);
+  await expect.poll(() => snapshots.length, { timeout: 15000, interval: 0 }).toBe(3);
   expect(logical.getLastServerInfoMessage()?.permissions).toContain("workspace.write");
   expect(recoveryCalls.length).toBeGreaterThanOrEqual(2);
   for (const call of recoveryCalls) expect(await call).toMatchObject({ entries: [] });
   await scoped.workspaces.create({ source: { kind: "directory", path: b.workDir } });
 });
 
-import { ConnectedHosts, DaemonLinkEndpoint, VirtualHostSocket } from "./index.js";
+import { DaemonLinkEndpoint, VirtualHostSocket } from "./index.js";
 import { SessionDelivery } from "../session/owned-subscriptions/index.js";
 import { sendBoundedPhysicalFrameAndWait } from "../websocket/physical-socket.js";
 
@@ -1528,7 +1528,9 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     const host = await paseo.hosts.add({
       connection: `ssh://${userInfo().username}@127.0.0.1:${address.port}?daemonPort=${b.port}&password=ssh-password`,
     });
-    await expect.poll(async () => (await paseo.hosts.list()).hosts[0]?.status).toBe("offline");
+    await expect
+      .poll(async () => (await paseo.hosts.list()).hosts[0]?.status, { interval: 0 })
+      .toBe("offline");
     const sshd = spawn("/usr/sbin/sshd", [
       "-D",
       "-f",
@@ -1541,6 +1543,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     });
     await expect
       .poll(() => readFile(join(root, "sshd.log"), "utf8").catch(() => ""), {
+        interval: 0,
         timeout: 5_000,
       })
       .toContain("Server listening");
@@ -1566,7 +1569,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     const stream = await RoutePeer.open(client, b.daemon.getServerId());
     await stream.subscribeTerminal(terminal.id);
     stream.input("SSH_BINARY_BEFORE\n");
-    await expect.poll(() => stream.output()).toContain("SSH_BINARY_BEFORE");
+    await expect.poll(() => stream.output(), { interval: 0 }).toContain("SSH_BINARY_BEFORE");
     await stream.close();
     expect(await attempts()).toBe(before);
 
@@ -1583,14 +1586,14 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
             return -1;
           }
         },
-        { timeout: 15000 },
+        { timeout: 15000, interval: 0 },
       )
       .toBe(1);
     expect(await attempts()).toBe(before + 1);
     const resumed = await RoutePeer.open(client, b.daemon.getServerId());
     await resumed.subscribeTerminal(terminal.id);
     resumed.input("SSH_BINARY_AFTER\n");
-    await expect.poll(() => resumed.output()).toContain("SSH_BINARY_AFTER");
+    await expect.poll(() => resumed.output(), { interval: 0 }).toContain("SSH_BINARY_AFTER");
     await resumed.close();
     await terminal.kill();
     expect(await attempts()).toBe(before + 1);
@@ -1599,7 +1602,10 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     await writeFile(join(root, "authorized_keys"), "");
     await paseo.hosts.update(host.registrationId, { enabled: true });
     await expect
-      .poll(async () => (await paseo.hosts.list()).hosts[0]?.error?.code, { timeout: 15000 })
+      .poll(async () => (await paseo.hosts.list()).hosts[0]?.error?.code, {
+        timeout: 15000,
+        interval: 0,
+      })
       .toBe("authentication_failed");
     expect((await paseo.hosts.list()).hosts[0]?.nextRetryAt).toBeNull();
     await writeFile(join(root, "authorized_keys"), authorized);
@@ -1760,13 +1766,15 @@ test(
       "paseo.parent-agent-id": parent.id,
       "paseo.parent-server-id": directory.self.serverId,
     });
-    await expect.poll(async () => (await aClient.listAgentQueue(parent.id)).items).toHaveLength(2);
+    await expect
+      .poll(async () => (await aClient.listAgentQueue(parent.id)).items, { interval: 0 })
+      .toHaveLength(2);
     await vi.advanceTimersByTimeAsync(2_000);
     await expect
-      .poll(() => parentPrompts.join("\n"), { timeout: 10000 })
+      .poll(() => parentPrompts.join("\n"), { timeout: 10000, interval: 0 })
       .toContain(`Agent ${self.agentId}`);
     await expect
-      .poll(() => parentPrompts.join("\n"), { timeout: 10000 })
+      .poll(() => parentPrompts.join("\n"), { timeout: 10000, interval: 0 })
       .toContain(`Agent ${remote.agentId}`);
     expect(parentPrompts.join("\n")).toContain(`Server: ${serverId}`);
     expect(parentPrompts.join("\n")).toContain(`Server: ${directory.self.serverId}`);
@@ -1827,7 +1835,7 @@ test(
     await expect
       .poll(
         () => parentPrompts.filter((prompt) => prompt.includes(`Agent ${remote.agentId}`)).length,
-        { timeout: 10000 },
+        { timeout: 10000, interval: 0 },
       )
       .toBe(2);
     expect(
@@ -1875,7 +1883,7 @@ test(
       await expect
         .poll(
           () => parentPrompts.filter((prompt) => prompt.includes(`Agent ${self.agentId}`)).length,
-          { timeout: 10000 },
+          { timeout: 10000, interval: 0 },
         )
         .toBe(previous + 1);
     }
@@ -2019,8 +2027,12 @@ test(
     });
     // An idle recipient must not report old idle as completion of its queued task.
     const timers = vi.spyOn(globalThis, "setTimeout");
+    const requestedAt = Date.now();
     const waiting = destination.client.waitForFinish(child.id, 50);
-    await expect.poll(() => timers.mock.calls.some(([, delay]) => delay === 50)).toBe(true);
+    await expect
+      .poll(() => timers.mock.calls.some(([, delay]) => delay === 50), { interval: 0 })
+      .toBe(true);
+    expect(Date.now()).toBe(requestedAt);
     await vi.advanceTimersByTimeAsync(50);
     expect((await waiting).status).toBe("timeout");
     timers.mockRestore();
@@ -2038,7 +2050,7 @@ test(
     expect(report.isError).not.toBe(true);
     expect(report.structuredContent).toMatchObject({ deliveryStatus: "queued", serverId: aId });
     await elapseAgentMessageWindow(origin.client, parent.id);
-    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
+    await expect.poll(() => parentPrompts, { timeout: 10000, interval: 0 }).toHaveLength(1);
     expect(parentPrompts[0]).toMatch(/^REMOTE_REPORT <ready>\n\n<paseo-message /);
 
     const cli = await promisify(execFile)(
@@ -2063,7 +2075,7 @@ test(
     );
     expect(JSON.parse(cli.stdout)).toMatchObject({ status: "queued" });
     await vi.advanceTimersByTimeAsync(2_000);
-    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
+    await expect.poll(() => parentPrompts, { timeout: 10000, interval: 0 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain("LOCAL_CLI_REPORT");
     const receiptStates = async () => {
       const directory = join(a.paseoHome, "agent-requests");
@@ -2084,11 +2096,13 @@ test(
     // queue a duplicate `finished` notice.
     await expect
       .poll(async () => (await destination.client.fetchAgent(child.id))?.agent?.status, {
+        interval: 0,
         timeout: 10000,
       })
       .toBe("idle");
     await expect
       .poll(receiptStates, {
+        interval: 0,
         timeout: 10000,
         message: "Parent accepted the batch; waiting for durable receipt commits",
       })
@@ -2103,7 +2117,7 @@ test(
     expect(followUp.isError).not.toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
     await elapseAgentMessageWindow(origin.client, parent.id);
-    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(3);
+    await expect.poll(() => parentPrompts, { timeout: 10000, interval: 0 }).toHaveLength(3);
     expect(parentPrompts[2]).toContain('event="finished"');
     expect(parentPrompts[2]).toContain(`source-agent-id="${child.id}"`);
     const timeline = await origin.client.fetchAgentTimeline(parent.id);
@@ -2291,11 +2305,13 @@ test(
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     finish.resolve();
     await elapseAgentMessageWindow(recovered.client, parent.id);
-    await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
+    await expect.poll(() => parentPrompts, { timeout: 15000, interval: 0 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain(`Agent ${childId}`);
     expect(parentPrompts[0]).toContain(`Server: ${remoteId}`);
     expect(parentPrompts[0]).toContain('event="finished"');
-    await expect.poll(() => records(restarted.paseoHome), { timeout: 5000 }).toEqual([]);
+    await expect
+      .poll(() => records(restarted.paseoHome), { timeout: 5000, interval: 0 })
+      .toEqual([]);
   },
 );
 
@@ -2454,7 +2470,7 @@ test(
     expect(response.isError).not.toBe(true);
     const childId = (response.structuredContent as { agentId: string }).agentId;
     await elapseAgentMessageWindow(origin.client, parent.id);
-    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
+    await expect.poll(() => parentPrompts, { timeout: 10000, interval: 0 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain('event="permission-required"');
     expect(parentPrompts[0]).toContain("--host DAEMON_ENDPOINT permit allow");
     expect(parentPrompts[0]).toContain(childId);
@@ -2470,7 +2486,7 @@ test(
     expect((await destination.client.fetchAgent(childId))?.agent.status).toBe("running");
     finish.resolve();
     await elapseAgentMessageWindow(origin.client, parent.id);
-    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
+    await expect.poll(() => parentPrompts, { timeout: 10000, interval: 0 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain('event="finished"');
     await expect
       // Provider start precedes dispatch acknowledgment and the durable removal commit.
@@ -2478,6 +2494,7 @@ test(
         async () =>
           JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
         {
+          interval: 0,
           timeout: 10000,
           message: "Parent accepted completion; waiting for durable intent removal",
         },
@@ -2605,7 +2622,7 @@ test.each(["removed", "disabled"] as const)(
         await backoffs.advance(2_000);
       }
       await elapseAgentMessageWindow(origin.client, parent.id);
-      await expect.poll(() => parentPrompts, { timeout: 15_000 }).toHaveLength(1);
+      await expect.poll(() => parentPrompts, { timeout: 15_000, interval: 0 }).toHaveLength(1);
     } finally {
       backoffs.restore();
     }
@@ -2622,7 +2639,7 @@ test.each(["removed", "disabled"] as const)(
       .poll(
         async () =>
           JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
-        { timeout: 10000 },
+        { timeout: 10000, interval: 0 },
       )
       .toEqual([]);
     if (availability === "removed")
@@ -2946,7 +2963,7 @@ test.each([false, true])(
     expect((await origin.client.listAgentQueue(parent.id)).items).toEqual([]);
     finish.resolve();
     await elapseAgentMessageWindow(origin.client, parent.id);
-    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
+    await expect.poll(() => parentPrompts, { timeout: 10000, interval: 0 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain('event="finished"');
     expect(parentPrompts[0]).not.toContain('event="closed"');
     expect((await destination.client.fetchAgent(child.id))?.agent).toMatchObject({
@@ -2954,8 +2971,10 @@ test.each([false, true])(
       archivedAt: null,
     });
     await expect
-      .poll(async () =>
-        JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
+      .poll(
+        async () =>
+          JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
+        { interval: 0 },
       )
       .toEqual([]);
   },
@@ -2989,7 +3008,7 @@ async function openRoutedTunnel(
     transport.onError(reject);
   });
   transport.send(JSON.stringify({ type: "tunnel_hello", ticket }));
-  await expect.poll(() => texts.length, { timeout: 10000 }).toBeGreaterThan(0);
+  await expect.poll(() => texts.length, { timeout: 10000, interval: 0 }).toBeGreaterThan(0);
   return {
     handshake: texts[0],
     texts,
@@ -3005,7 +3024,7 @@ async function openRoutedTunnel(
                 (frame.type === "half_close" || frame.type === "close") &&
                 frame.streamId === streamId,
             ),
-          { timeout: 10000 },
+          { timeout: 10000, interval: 0 },
         )
         .toBe(true);
       return Buffer.concat(
@@ -3153,7 +3172,7 @@ test("dropping the physical A to B link tears down B's active routed tunnel sess
   expect(target.closed()).toBe(0);
 
   wire.drop();
-  await expect.poll(() => target.closed(), { timeout: 10000 }).toBe(1);
+  await expect.poll(() => target.closed(), { timeout: 10000, interval: 0 }).toBe(1);
   await tunnel.closed;
 });
 
@@ -3229,7 +3248,7 @@ test(
     });
 
     await elapseAgentMessageWindow(client, parent.id);
-    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
+    await expect.poll(() => parentPrompts, { timeout: 10000, interval: 0 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain('event="finished"');
     expect(parentPrompts[0]).toContain(`source-agent-id="${child.id}"`);
     expect(parentPrompts[0]).toContain(serverId);

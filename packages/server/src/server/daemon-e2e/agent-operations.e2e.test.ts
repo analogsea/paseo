@@ -1,3 +1,4 @@
+import { withinVirtualDeadline } from "../test-utils/virtual-deadline.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -174,8 +175,10 @@ describe("cancelAgent", () => {
       30000,
     );
 
-    await ctx.client.cancelAgent(agent.id);
-    const afterCancel = await ctx.client.waitForFinish(agent.id, 10_000);
+    const afterCancel = await withinVirtualDeadline(3_000, async () => {
+      await ctx.client.cancelAgent(agent.id);
+      return ctx.client.waitForFinish(agent.id, 10_000);
+    });
     expect(["idle", "error"]).toContain(afterCancel.status);
     expect(interrupts).toBe(1);
 

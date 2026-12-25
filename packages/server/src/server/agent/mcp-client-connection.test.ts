@@ -17,9 +17,11 @@ test("closing finishes when an HTTP MCP server never answers the session termina
       env: {},
       clientName: "paseo-test",
     });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const requestedAt = Date.now();
     const closing = connection.close();
-    await expect.poll(() => server.heldTerminations).toBe(1);
+    await expect.poll(() => server.heldTerminations, { interval: 0 }).toBe(1);
+    expect(Date.now()).toBe(requestedAt);
     await vi.advanceTimersByTimeAsync(2_000);
     await closing;
     await expect(connection.callTool("marker", {})).rejects.toThrow("after its connection closed");
@@ -60,7 +62,8 @@ test("connecting fails when an HTTP MCP server never answers the end of the hand
     holdInitialized: true,
   });
   try {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const requestedAt = Date.now();
     const connecting = connectMcpServer({
       config: { type: "http", url: server.url, headers: { Authorization: "Bearer token" } },
       cwd: tmpdir(),
@@ -70,7 +73,8 @@ test("connecting fails when an HTTP MCP server never answers the end of the hand
     const rejected = expect(connecting).rejects.toThrow(
       "MCP server did not connect within 10 seconds",
     );
-    await expect.poll(() => server.heldInitialized).toBe(1);
+    await expect.poll(() => server.heldInitialized, { interval: 0 }).toBe(1);
+    expect(Date.now()).toBe(requestedAt);
     await vi.advanceTimersByTimeAsync(10_000);
     await rejected;
   } finally {

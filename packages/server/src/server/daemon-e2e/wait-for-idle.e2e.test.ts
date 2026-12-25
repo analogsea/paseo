@@ -188,12 +188,16 @@ test("waitForFinish stays blocked when sendMessage transactionally replaces a ru
   await ctx.cleanup();
   const first = Promise.withResolvers<void>();
   const second = Promise.withResolvers<void>();
+  const secondStarted = Promise.withResolvers<void>();
   const firstPrompt = "Respond with exactly: first";
   const secondPrompt = "Respond with exactly: second";
   ctx = await createDaemonTestContext({
     agentClients: createTestAgentClients({
       beforeTurnComplete: (prompt) => (prompt === firstPrompt ? first.promise : second.promise),
       onInterrupt: () => first.resolve(),
+      onStartTurn: (prompt) => {
+        if (prompt === secondPrompt) secondStarted.resolve();
+      },
     }),
   });
   const cwd = tmpCwd();
@@ -210,7 +214,7 @@ test("waitForFinish stays blocked when sendMessage transactionally replaces a ru
     await secondary.fetchAgents({ subscribe: {} });
 
     await ctx.client.sendMessage(agent.id, firstPrompt);
-    await ctx.client.waitForAgentUpsert(
+    const firstRunning = await ctx.client.waitForAgentUpsert(
       agent.id,
       (snapshot) => snapshot.status === "running",
       5_000,
@@ -222,18 +226,38 @@ test("waitForFinish stays blocked when sendMessage transactionally replaces a ru
       settled = true;
       return result;
     });
-    await vi.waitFor(() => expect(waiting).toHaveBeenCalledWith(agent.id, expect.anything()));
-    waiting.mockRestore();
+    void waitPromise.catch(() => {});
+    try {
+      await vi.waitFor(() => expect(waiting).toHaveBeenCalledWith(agent.id, expect.anything()), {
+        timeout: 5_000,
+      });
+    } finally {
+      waiting.mockRestore();
+    }
 
-    await secondary.sendMessage(agent.id, secondPrompt);
-    await secondary.waitForAgentUpsert(
-      agent.id,
-      (snapshot) => snapshot.status === "running",
-      5_000,
-    );
-
-    await ctx.client.ping();
-    expect(settled).toBe(false);
+    const replacementStatuses: string[] = [];
+    const unsubscribe = ctx.client.on("agent_update", ({ payload }) => {
+      if (payload.kind === "upsert" && payload.agent.id === agent.id) {
+        replacementStatuses.push(payload.agent.status);
+      }
+    });
+    try {
+      await secondary.sendMessage(agent.id, secondPrompt);
+      await secondStarted.promise;
+      await ctx.client.waitForAgentUpsert(
+        agent.id,
+        (snapshot) =>
+          snapshot.status === "running" &&
+          Boolean(
+            snapshot.activeTurn && snapshot.activeTurn.turnId !== firstRunning.activeTurn?.turnId,
+          ),
+        5_000,
+      );
+      expect(replacementStatuses).not.toContain("idle");
+      expect(settled).toBe(false);
+    } finally {
+      unsubscribe();
+    }
 
     second.resolve();
     const finalState = await waitPromise;

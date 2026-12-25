@@ -1,4 +1,4 @@
-import { test, expect, beforeAll, afterAll, vi } from "vitest";
+import { test, expect, beforeAll, afterAll, onTestFinished, vi } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
@@ -14,8 +14,9 @@ import {
 } from "./test-utils/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
-import { STTManager } from "./agent/stt-manager.js";
-import { VoiceSession } from "./session/voice/voice-session.js";
+import { EventEmitter } from "node:events";
+import pino from "pino";
+import { createSpeechService } from "./speech/speech-runtime.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { getFullAccessConfig, getAskModeConfig } from "./daemon-e2e/agent-configs.js";
 import { parsePcm16MonoWav, wordSimilarity } from "./test-utils/dictation-e2e.js";
@@ -2236,75 +2237,58 @@ test("exposes raw session events for reachable screens", async () => {
 }, 120000);
 
 test("does not process non-voice audio through the voice agent path", async () => {
-  await ctx.client.setVoiceMode(false);
-
-  let sawTranscriptLog = false;
-  let sawAssistantChunk = false;
-  let sawAssistantLog = false;
-
-  const transcribe = vi
-    .spyOn(STTManager.prototype, "transcribe")
-    .mockImplementationOnce(async (audio, format) => ({
-      text: "Fixture transcript",
-      byteLength: audio.length,
-      format,
-    }));
-  const handle = VoiceSession.prototype.handleAudioChunk;
-  const finished = Promise.withResolvers<void>();
-  const processing = vi
-    .spyOn(VoiceSession.prototype, "handleAudioChunk")
-    .mockImplementationOnce(async function (this: VoiceSession, message) {
-      try {
-        await handle.call(this, message);
-      } finally {
-        finished.resolve();
-      }
-    });
-  const stopListening = (() => {
-    const unsubscribeChunk = ctx.client.on("assistant_chunk", (message) => {
-      if (message.type !== "assistant_chunk") {
-        return;
-      }
-      if (message.payload.chunk.length > 0) {
-        sawAssistantChunk = true;
-      }
-    });
-
-    const unsubscribeActivity = ctx.client.on("activity_log", (message) => {
-      if (message.type !== "activity_log") {
-        return;
-      }
-      if (message.payload.type === "transcript") {
-        sawTranscriptLog = true;
-      }
-      if (message.payload.type === "assistant") {
-        sawAssistantLog = true;
-      }
-    });
-
-    return () => {
-      unsubscribeChunk();
-      unsubscribeActivity();
-    };
-  })();
-
+  const text = "Fixture transcript";
+  const appendPcm16 = vi.fn();
+  const speech = createSpeechService({ logger: pino({ enabled: false }) });
+  const voiceCtx = await createDaemonTestContext({
+    speechService: {
+      ...speech,
+      start() {},
+      resolveStt: () => ({
+        id: "fixture",
+        createSession: () => {
+          const stream = new EventEmitter();
+          return Object.assign(stream, {
+            requiredSampleRate: 16_000,
+            async connect() {},
+            appendPcm16,
+            commit() {
+              stream.emit("committed", { segmentId: "fixture", previousSegmentId: null });
+              stream.emit("transcript", { segmentId: "fixture", transcript: text, isFinal: true });
+            },
+            clear() {},
+            close() {},
+          });
+        },
+      }),
+    },
+  });
+  onTestFinished(() => voiceCtx.cleanup());
+  let transcript: string | undefined;
+  const events = voiceCtx.client.observeEvents(["activity_log"]);
+  const assistantEvents: string[] = [];
+  const stopChunk = voiceCtx.client.on("assistant_chunk", ({ payload }) => {
+    if (payload.chunk.length > 0) assistantEvents.push(payload.chunk);
+  });
+  const stopActivity = voiceCtx.client.on("activity_log", ({ payload }) => {
+    if (payload.type === "transcript") transcript = payload.content;
+    if (payload.type === "assistant") assistantEvents.push(payload.content);
+  });
   try {
+    await events.ready;
+    await voiceCtx.client.setVoiceMode(false);
     const wav = await readFixture("recording.wav");
-    await ctx.client.sendVoiceAudioChunk(wav.toString("base64"), "audio/wav", true);
-    await finished.promise;
-    await ctx.client.ping();
-    expect(transcribe).toHaveBeenCalledWith(
-      expect.any(Buffer),
-      "audio/wav",
-      expect.objectContaining({ label: "buffered" }),
-    );
-    expect(sawTranscriptLog).toBe(true);
-    expect(sawAssistantChunk).toBe(false);
-    expect(sawAssistantLog).toBe(false);
+    await voiceCtx.client.sendVoiceAudioChunk(wav.toString("base64"), "audio/wav", true);
+    await expect.poll(() => transcript, { timeout: 10_000 }).toBe(text);
+    // Follow the transcript on the same connection. The buffered audio handler
+    // has taken its voice-disabled branch before it yields back to this client.
+    await voiceCtx.client.ping();
+    expect(appendPcm16).toHaveBeenCalledWith(expect.any(Buffer));
+    expect(assistantEvents).toEqual([]);
   } finally {
-    processing.mockRestore();
-    transcribe.mockRestore();
-    stopListening();
+    stopChunk();
+    stopActivity();
+    await events.release();
   }
 }, 90000);
 

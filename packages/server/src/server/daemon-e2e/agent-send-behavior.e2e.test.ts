@@ -447,10 +447,23 @@ async function startCliControlFixture(assistantResponse?: string) {
     });
     return session;
   });
+  const clients = createTestAgentClients();
+  const openCodexSession = clients.codex!.createSession.bind(clients.codex!);
+  clients.codex!.createSession = async (...args) => {
+    const session = await openCodexSession(...args);
+    const start = session.startTurn!.bind(session);
+    session.startTurn = (prompt, options) => {
+      switchedPrompt.resolve(prompt);
+      // The handoff includes these synthetic tool logs as history. The target
+      // replies to the new prompt instead of interpreting old logs as commands.
+      return start("state saved", options);
+    };
+    return session;
+  };
   const daemon = await createTestPaseoDaemon({
     isDev: true,
     agentToolsEnabled: false,
-    agentClients: { ...createTestAgentClients({ onStartTurn: switchedPrompt.resolve }), mock },
+    agentClients: { ...clients, mock },
   });
   const endpoint = "127.0.0.1:" + daemon.port;
   const client = new DaemonClient({ url: "ws://" + endpoint + "/ws" });
@@ -580,10 +593,9 @@ test("real CLI controls a held queue, steers, stops individual work, and switche
   let switched: string | undefined;
   void switchedPrompt.promise.then((prompt) => (switched = JSON.stringify(prompt)));
   await expect.poll(() => switched).toBeDefined();
-  expect((await client.fetchAgent({ agentId: agent.id }))?.agent).toMatchObject({
-    id: agent.id,
-    provider: "codex",
-  });
+  const final = await client.waitForFinish(agent.id, 10_000);
+  expect(final.status).toBe("idle");
+  expect(final.final).toMatchObject({ id: agent.id, provider: "codex" });
   expect(switched).toContain("state saved");
   expect(switched).toContain("attached context");
   expect(switched).toContain('"mimeType":"image/png"');
