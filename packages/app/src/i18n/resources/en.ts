@@ -1625,6 +1625,8 @@ export const en = {
     back: "Back to local workspace",
     globalInstructions: "Uses the controller’s global Codex instructions.",
     workspace: "Remote Codex on {{target}}",
+    label: "Remote Codex",
+    marker: "Remote on {{target}}",
     unavailable: "Paseo’s files, terminals, and browser automation are unavailable here.",
   },
   newWorkspace: {
