@@ -603,7 +603,7 @@ PASEO_LISTEN=127.0.0.1:6799 PASEO_RELAY_ENABLED=false paseo daemon run --home ~/
 | 两个环境变量选择器都存在，且没有参数     | `TARGET_AMBIGUOUS`                   |
 | 都没有                                   | 默认的本地主目录 `~/.paseo`          |
 
-仅限本地的 `start`、`daemon run`、`config` 和 `onboard` 会拒绝显式的 `--host`，并忽略 `PASEO_HOST`。`set-password` 同样忽略 `PASEO_HOST`，但可以用 `--host` 修改该 daemon 的密码。如果它已有密码，请将 `PASEO_PASSWORD` 设为当前密码。端点操作保留 TCP、Unix 套接字、Windows 管道、SSH 和配对信息等传输方式。在宿主机上控制容器的 CLI 需要 `--host` 或 `PASEO_HOST`。
+仅限本地的 `start`、`daemon run` 和 `onboard` 会拒绝显式的 `--host`，并忽略 `PASEO_HOST`。`daemon config` 使用 `--home` 编辑本地保存的配置文件，使用 `--host` 编辑运行中 daemon 的设置。`set-password` 同样忽略 `PASEO_HOST`，但可以用 `--host` 修改该 daemon 的密码。如果它已有密码，请在 `PASEO_PASSWORD` 中提供当前密码。与所有命令一样，端点 URL 中的密码优先。端点操作保留 TCP、Unix 套接字、Windows 管道、SSH 和配对信息等传输方式。在宿主机上控制容器的 CLI 需要 `--host` 或 `PASEO_HOST`。
 
 通过中继配对时，CLI 最多等待 90 秒建立连接。
 

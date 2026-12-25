@@ -41,29 +41,47 @@ function predictor(filter: number, left: number, up: number, corner: number): nu
   return b <= c ? up : corner;
 }
 
-/** Crops the 8-bit, non-interlaced PNG that browser screenshots use. `rect` is in image pixels. */
-export function cropPng(png: Buffer, rect: PixelRect): Buffer {
+/** Reads the 8-bit, non-interlaced PNG that browser screenshots use. `raw` still has row filters. */
+function readPng(png: Buffer) {
   if (!png.subarray(0, 8).equals(SIGNATURE)) throw new Error("The screenshot is not a PNG");
   let header: Buffer | undefined;
   const compressed: Buffer[] = [];
   for (let at = 8; at + 8 <= png.length;) {
     const length = png.readUInt32BE(at);
+    if (at + length + 12 > png.length) throw new Error("The screenshot PNG is truncated");
+    if (crc32(png.subarray(at + 4, at + 8 + length)) !== png.readUInt32BE(at + 8 + length))
+      throw new Error("The screenshot PNG is corrupted");
     const type = png.toString("latin1", at + 4, at + 8);
     const data = png.subarray(at + 8, at + 8 + length);
     if (type === "IHDR") header = data;
     if (type === "IDAT") compressed.push(data);
     at += length + 12;
   }
-  const pixelBytes = header && PIXEL_BYTES.get(header.readUInt8(9));
-  if (!header || !pixelBytes || header.readUInt8(8) !== 8 || header.readUInt8(12) !== 0)
+  const pixelBytes = header?.length === 13 && PIXEL_BYTES.get(header.readUInt8(9));
+  // After the bit depth and color type: default compression, default filtering, no interlacing.
+  if (!header || !pixelBytes || header.readUInt8(8) !== 8 || header.readUIntBE(10, 3) !== 0)
     throw new Error("Unsupported screenshot PNG format");
   const width = header.readUInt32BE(0);
   const height = header.readUInt32BE(4);
   const stride = width * pixelBytes;
   const raw = inflateSync(Buffer.concat(compressed));
   if (raw.length < (stride + 1) * height) throw new Error("The screenshot PNG is truncated");
+  return { header, pixelBytes, width, height, stride, raw };
+}
 
+/** `rect` is in image pixels. */
+export function cropPng(png: Buffer, rect: PixelRect): Buffer {
+  const { header, pixelBytes, width, height, stride, raw } = readPng(png);
+  const right = rect.x + rect.width;
   const bottom = rect.y + rect.height;
+  if (
+    !Object.values(rect).every(Number.isInteger) ||
+    Math.min(rect.x, rect.y, rect.width - 1, rect.height - 1) < 0 ||
+    right > width ||
+    bottom > height
+  )
+    throw new Error("The crop is outside the screenshot");
+
   const rows: Buffer[] = [];
   let above = Buffer.alloc(stride);
   for (let y = 0; y < bottom; y++) {
@@ -76,10 +94,7 @@ export function cropPng(png: Buffer, rect: PixelRect): Buffer {
       row[i] = (row[i]! + predictor(filter, left, above[i]!, corner)) & 0xff;
     }
     if (y >= rect.y)
-      rows.push(
-        Buffer.from([0]),
-        row.subarray(rect.x * pixelBytes, (rect.x + rect.width) * pixelBytes),
-      );
+      rows.push(Buffer.from([0]), row.subarray(rect.x * pixelBytes, right * pixelBytes));
     above = row;
   }
   const croppedHeader = Buffer.from(header);

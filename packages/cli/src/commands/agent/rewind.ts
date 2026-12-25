@@ -51,6 +51,22 @@ export function addRewindOptions(command: Command): Command {
     );
 }
 
+// The daemon's limits (agent/preprocess-image.ts). It checks them only after the rewind.
+const MAX_IMAGES = 100;
+const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
+
+async function readRevisionImages(paths: string[]) {
+  if (paths.length > MAX_IMAGES)
+    throw { code: "TOO_MANY_IMAGES", message: `Attach at most ${MAX_IMAGES} images.` };
+  const images = await readImageFiles(paths);
+  const large = images.findIndex(
+    (image) => Buffer.byteLength(image.data, "base64") > MAX_IMAGE_BYTES,
+  );
+  if (large >= 0)
+    throw { code: "IMAGE_TOO_LARGE", message: `Image is larger than 64 MiB: ${paths[large]}` };
+  return images;
+}
+
 /** Reads everything the revised message needs, so a bad input fails before the rewind. */
 async function prepareRevision(options: RewindOptions) {
   if (options.prompt === undefined && options.promptFile === undefined) {
@@ -67,7 +83,7 @@ async function prepareRevision(options: RewindOptions) {
       promptOption: options.prompt,
       promptFile: options.promptFile,
     }),
-    images: options.image?.length ? await readImageFiles(options.image) : undefined,
+    images: options.image?.length ? await readRevisionImages(options.image) : undefined,
     attachments: await prepareAttachments(options.attach),
   };
 }

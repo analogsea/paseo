@@ -43,9 +43,7 @@ function sameSettings(agent: AgentSnapshotPayload) {
     modeId: agent.currentModeId ?? runtime?.modeId ?? undefined,
     model: agent.model ?? runtime?.model ?? undefined,
     thinkingOptionId: agent.thinkingOptionId ?? runtime?.thinkingOptionId ?? undefined,
-    featureValues: Object.fromEntries(
-      (agent.features ?? []).map((feature) => [feature.id, feature.value]),
-    ),
+    providerOptions: { ...agent.options },
   };
 }
 
@@ -65,17 +63,23 @@ export async function runClearCommand(
         promptFile: options.promptFile,
       })
     : undefined;
+  const agentId = id.trim();
+  if (!agentId) throw { code: "INVALID_ARGUMENT", message: "Name an agent to clear." };
   const client = await connectToDaemon({ target: options.daemonTarget });
   try {
-    const agent = (await client.fetchAgent({ agentId: id }))?.agent;
+    const agent = (await client.fetchAgent({ agentId }))?.agent;
     if (!agent) throw { code: "AGENT_NOT_FOUND", message: `No agent found matching: ${id}` };
     if (agent.archivedAt || !agent.workspaceId)
       throw { code: "AGENT_NOT_ACTIVE", message: "Choose an active agent in a workspace." };
+    const workspace = await client.fetchWorkspace(agent.workspaceId);
+    // A new agent starts at the workspace root unless told otherwise. Remote workspaces fix the directory.
+    const nested = workspace && !workspace.execution && workspace.workspaceDirectory !== agent.cwd;
     const callerAgentId = await resolveCallerAgentId(client);
     // The new agent comes first: archiving the last agent would archive the workspace too.
     const created = await client.createAgent({
       ...sameSettings(agent),
       ...(callerAgentId ? { callerAgentId, notifyOnFinish: false } : {}),
+      ...(nested ? { runtimeCwd: agent.cwd } : {}),
       relationship: "detached",
       ...(initialPrompt ? { initialPrompt } : {}),
     });

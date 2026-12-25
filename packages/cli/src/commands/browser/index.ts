@@ -294,12 +294,16 @@ type BrowserCommandSuccess = Omit<BrowserCommandExecuteResponse["payload"], "res
 type ExecuteBrowserCommand = (command: BrowserAutomationCommand) => Promise<BrowserCommandSuccess>;
 
 const ElementMeasurementSchema = z.object({
-  boundingRect: BrowserElementDescriptionSchema.shape.boundingRect,
-  viewport: z.object({ width: z.number().positive(), height: z.number().positive() }),
+  measurement: z.object({
+    boundingRect: BrowserElementDescriptionSchema.shape.boundingRect,
+    viewport: z.object({ width: z.number().positive(), height: z.number().positive() }),
+  }),
 });
 
 const SCROLL_TO_ELEMENT = `element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });`;
-const VIEWPORT = "{ width: window.innerWidth, height: window.innerHeight }";
+// Exact, unlike the rounded rectangle in an element description.
+const MEASURE_ELEMENT =
+  "(({ x, y, width, height }) => ({ boundingRect: { x, y, width, height }, viewport: { width: window.innerWidth, height: window.innerHeight } }))(element.getBoundingClientRect())";
 
 /** Runs the command. With an element ref, a screenshot is cropped to that element. */
 async function executeWithElementImage(
@@ -327,7 +331,7 @@ async function executeWithElementImage(
       args: {
         browserId: command.args.browserId,
         ref,
-        function: `function (element) { ${SCROLL_TO_ELEMENT} const { x, y, width, height } = element.getBoundingClientRect(); return { boundingRect: { x, y, width, height }, viewport: ${VIEWPORT} }; }`,
+        function: `function (element) { ${SCROLL_TO_ELEMENT} return { measurement: ${MEASURE_ELEMENT} }; }`,
       },
     }),
   );
@@ -359,13 +363,14 @@ function cropToElement(
     throw invalidBrowserCommand("The browser did not return an element image.");
   const { boundingRect, viewport } = ElementMeasurementSchema.parse(
     JSON.parse(evaluation.resultJson),
-  );
-  const scale = shot.width / viewport.width;
+  ).measurement;
+  const scaleX = shot.width / viewport.width;
+  const scaleY = shot.height / viewport.height;
   const clamp = (value: number, limit: number) => Math.min(Math.max(value, 0), limit);
-  const x = clamp(Math.floor(boundingRect.x * scale), shot.width);
-  const y = clamp(Math.floor(boundingRect.y * scale), shot.height);
-  const width = clamp(Math.ceil((boundingRect.x + boundingRect.width) * scale), shot.width) - x;
-  const height = clamp(Math.ceil((boundingRect.y + boundingRect.height) * scale), shot.height) - y;
+  const x = clamp(Math.floor(boundingRect.x * scaleX), shot.width);
+  const y = clamp(Math.floor(boundingRect.y * scaleY), shot.height);
+  const width = clamp(Math.ceil((boundingRect.x + boundingRect.width) * scaleX), shot.width) - x;
+  const height = clamp(Math.ceil((boundingRect.y + boundingRect.height) * scaleY), shot.height) - y;
   if (width <= 0 || height <= 0)
     throw invalidBrowserCommand("The element has no visible area to capture.");
   const png = cropPng(Buffer.from(shot.dataBase64, "base64"), { x, y, width, height });
@@ -649,7 +654,7 @@ function buildBrowserCommand(
         [
           positional(0, "<browser-id>"),
           options.screenshot === true
-            ? `function (element) { ${BROWSER_ELEMENT_DESCRIPTION_SCRIPT}; ${SCROLL_TO_ELEMENT} return Object.assign(describeBrowserElement(element), { viewport: ${VIEWPORT} }); }`
+            ? `function (element) { ${BROWSER_ELEMENT_DESCRIPTION_SCRIPT}; ${SCROLL_TO_ELEMENT} return Object.assign(describeBrowserElement(element), { measurement: ${MEASURE_ELEMENT} }); }`
             : `function (element) { ${BROWSER_ELEMENT_DESCRIPTION_SCRIPT}; return describeBrowserElement(element); }`,
         ],
         { ref: positional(1, "<ref>") },

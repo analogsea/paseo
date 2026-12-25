@@ -558,6 +558,22 @@ test("real CLI revises an earlier message, then clears the chat into a fresh one
   expect((await client.fetchAgent({ agentId: agent.id }))?.agent.archivedAt).toBeTruthy();
   expect((await client.fetchAgentTimeline(cleared.agentId)).entries).toEqual([]);
 
+  const nested = join(daemon.workDir, "nested");
+  await mkdir(nested);
+  const custom = await client.createAgent({
+    provider: "mock",
+    cwd: daemon.workDir,
+    workspaceId: before?.workspaceId,
+    runtimeCwd: nested,
+    providerOptions: { fixtureOption: "kept" },
+  });
+  expect(custom).toMatchObject({ cwd: nested, options: { fixtureOption: "kept" } });
+  const clearedCustom = await cli("agent", "clear", custom.id);
+  expect((await client.fetchAgent({ agentId: clearedCustom.agentId }))?.agent).toMatchObject({
+    cwd: nested,
+    options: { fixtureOption: "kept" },
+  });
+
   const prompted = await cli("agent", "clear", cleared.agentId, image("start over"));
   await client.waitForFinish(prompted.agentId, 10_000);
   expect(JSON.stringify(prompts.at(-1))).toContain(image("start over"));

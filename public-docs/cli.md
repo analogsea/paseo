@@ -788,7 +788,7 @@ Every daemon-connected CLI command accepts global `--home` or `--host`, before o
 | Both environment selectors, without a flag | `TARGET_AMBIGUOUS`                                     |
 | Neither                                    | Default local home, `~/.paseo`                         |
 
-Local-only `start`, `daemon run`, `config`, and `onboard` reject explicit `--host` and ignore `PASEO_HOST`. `set-password` also ignores `PASEO_HOST`, but `--host` changes the password on that daemon. Set `PASEO_PASSWORD` to its current password if it has one. Endpoint operations retain TCP, Unix socket, Windows pipe, SSH, and pairing-offer transports. A host-side CLI controlling a container needs `--host` or `PASEO_HOST`.
+Local-only `start`, `daemon run`, and `onboard` reject explicit `--host` and ignore `PASEO_HOST`. `daemon config` edits the local persisted file with `--home` and the running daemon's settings with `--host`. `set-password` also ignores `PASEO_HOST`, but `--host` changes the password on that daemon. If it already has a password, give the current one in `PASEO_PASSWORD`. As with every command, a password in the endpoint URL takes precedence. Endpoint operations retain TCP, Unix socket, Windows pipe, SSH, and pairing-offer transports. A host-side CLI controlling a container needs `--host` or `PASEO_HOST`.
 
 Relay pairing connections allow up to 90 seconds for the initial handshake.
 

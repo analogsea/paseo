@@ -1,4 +1,4 @@
-import { deflateSync, inflateSync } from "node:zlib";
+import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { cropPng } from "./crop-png.js";
 
@@ -7,6 +7,7 @@ function chunk(type: string, data: Buffer): Buffer {
   frame.writeUInt32BE(data.length, 0);
   frame.write(type, 4, "latin1");
   data.copy(frame, 8);
+  frame.writeUInt32BE(crc32(frame.subarray(4, 8 + data.length)), 8 + data.length);
   return frame;
 }
 
@@ -70,5 +71,12 @@ describe("cropPng", () => {
     expect(() => cropPng(Buffer.from("not a png"), rect)).toThrow("not a PNG");
     expect(() => cropPng(encode(pixels, 3), rect)).toThrow("Unsupported");
     expect(() => cropPng(encode(pixels, 2, 16), rect)).toThrow("Unsupported");
+    expect(() => cropPng(encode(pixels).subarray(0, 60), rect)).toThrow("truncated");
+    expect(() => cropPng(encode(pixels), { ...rect, width: 9 })).toThrow("outside");
+    expect(() => cropPng(encode(pixels), { ...rect, x: -1 })).toThrow("outside");
+    expect(() => cropPng(encode(pixels), { ...rect, height: 0 })).toThrow("outside");
+    const corrupted = encode(pixels);
+    corrupted.writeUInt8(9, 19);
+    expect(() => cropPng(corrupted, rect)).toThrow("corrupted");
   });
 });

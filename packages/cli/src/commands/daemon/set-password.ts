@@ -220,10 +220,8 @@ async function tryConnectLiveClient(
       connectedPassword,
     };
   }
-  const client = await connectToDaemon({
-    target,
-    timeout: 2_000,
-  });
+  // The default timeout leaves room for relay and SSH connections.
+  const client = await connectToDaemon({ target });
   return {
     client,
     connectedPassword: resolveDaemonPassword(target.host),
