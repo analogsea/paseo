@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { expect } from "playwright/test";
 
 // The standalone CLI scripts run through tsx, outside the Vitest runner.
 export async function waitForState<T>(
