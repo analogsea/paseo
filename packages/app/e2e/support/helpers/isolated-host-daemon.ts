@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { getE2EWebOrigin } from "../web-url";
 import { promisify } from "node:util";
 import { once } from "node:events";
@@ -76,33 +77,19 @@ async function waitForServer(
   identity: { serverId: string; paseoHome: string },
   published: boolean,
 ): Promise<void> {
-  const deadline = Date.now() + 90_000;
-  let lastError: unknown = null;
-
-  while (Date.now() < deadline) {
+  let exited: Error | undefined;
+  await expect(async () => {
     if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
+      exited = new Error(
         `Isolated host daemon exited before listening (code ${String(child.exitCode)}, signal ${String(child.signalCode)})`,
       );
+      return;
     }
-    try {
-      const serverId = await readServerId(port, identity.paseoHome);
-      if (serverId === identity.serverId) {
-        if (published) await checkWebSocketUpgrade(port);
-        return;
-      }
-      lastError = new Error(`Port ${port} is served by ${serverId}, not ${identity.serverId}`);
-    } catch (error) {
-      lastError = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-
-  throw new Error(
-    `Isolated host daemon did not listen on ${port}: ${
-      lastError instanceof Error ? lastError.message : String(lastError)
-    }`,
-  );
+    const serverId = await readServerId(port, identity.paseoHome);
+    expect(serverId, `Server identity on port ${port}`).toBe(identity.serverId);
+    if (published) await checkWebSocketUpgrade(port);
+  }).toPass({ timeout: 90_000 });
+  if (exited) throw exited;
 }
 
 async function checkWebSocketUpgrade(port: number): Promise<void> {
