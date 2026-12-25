@@ -122,6 +122,7 @@ export interface TerminalManager {
 
 export interface TerminalManagerOptions {
   getTerminalActivityUrl?: () => string | null;
+  waitForShellInitialization?: () => Promise<void>;
 }
 
 /** The in-process manager the terminal worker runs: it owns each PTY, so it knows its pid. */
@@ -384,22 +385,25 @@ export function createTerminalManager(
       let session: LocalTerminalSession;
       try {
         session = registerSession(
-          await createTerminal({
-            id: terminalId,
-            cwd: options.cwd,
-            workspaceId: options.workspaceId,
-            defaultColors: options.defaultColors,
-            name: options.name ?? defaultName,
-            ...(options.title ? { title: options.title } : {}),
-            ...(options.command ? { command: options.command } : {}),
-            ...(options.args ? { args: options.args } : {}),
-            ...(options.rows !== undefined ? { rows: options.rows } : {}),
-            ...(options.cols !== undefined ? { cols: options.cols } : {}),
-            ...(mergedEnv ? { env: mergedEnv } : {}),
-            ...(options.baseEnv ? { baseEnv: options.baseEnv } : {}),
-            ...(options.paseoCliPath === undefined ? {} : { paseoCliPath: options.paseoCliPath }),
-            activityEnv,
-          }),
+          await createTerminal(
+            {
+              id: terminalId,
+              cwd: options.cwd,
+              workspaceId: options.workspaceId,
+              defaultColors: options.defaultColors,
+              name: options.name ?? defaultName,
+              ...(options.title ? { title: options.title } : {}),
+              ...(options.command ? { command: options.command } : {}),
+              ...(options.args ? { args: options.args } : {}),
+              ...(options.rows !== undefined ? { rows: options.rows } : {}),
+              ...(options.cols !== undefined ? { cols: options.cols } : {}),
+              ...(mergedEnv ? { env: mergedEnv } : {}),
+              ...(options.baseEnv ? { baseEnv: options.baseEnv } : {}),
+              ...(options.paseoCliPath === undefined ? {} : { paseoCliPath: options.paseoCliPath }),
+              activityEnv,
+            },
+            managerOptions.waitForShellInitialization,
+          ),
         );
       } catch (error) {
         terminalActivityTokenById.delete(terminalId);

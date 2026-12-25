@@ -1,3 +1,4 @@
+import { withinVirtualDeadline } from "./test-utils/virtual-deadline.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { buildStoredAgentPayload } from "./agent/agent-projections.js";
 import {
@@ -4968,20 +4969,20 @@ test("open_project_response returns immediately even when the GitHub fetch is sl
   };
 
   // The response must arrive while the git snapshot remains unresolved.
-  await session.handleMessage({
-    type: "open_project_request",
-    cwd,
-    requestId: "req-slow-github",
-  });
+  try {
+    await withinVirtualDeadline(500, () =>
+      session.handleMessage({ type: "open_project_request", cwd, requestId: "req-slow-github" }),
+    );
 
-  const response = findByType(emitted, "open_project_response");
-  expect(response?.payload.error).toBeNull();
-  expect(response?.payload.workspace?.id).toMatch(/^wks_[0-9a-f]{16}$/);
-  expect(response?.payload.workspace?.workspaceDirectory).toBe(cwd);
-  expect(response?.payload.workspace?.gitRuntime).toBeUndefined();
-  expect(response?.payload.workspace?.githubRuntime).toBeUndefined();
-
-  resolveSnapshot(createWorkspaceRuntimeSnapshot(cwd));
+    const response = findByType(emitted, "open_project_response");
+    expect(response?.payload.error).toBeNull();
+    expect(response?.payload.workspace?.id).toMatch(/^wks_[0-9a-f]{16}$/);
+    expect(response?.payload.workspace?.workspaceDirectory).toBe(cwd);
+    expect(response?.payload.workspace?.gitRuntime).toBeUndefined();
+    expect(response?.payload.workspace?.githubRuntime).toBeUndefined();
+  } finally {
+    resolveSnapshot(createWorkspaceRuntimeSnapshot(cwd));
+  }
 });
 
 test("open_project_request emits a workspace_update with githubRuntime once the snapshot resolves", async () => {
@@ -9308,34 +9309,17 @@ test("workspace.title.set.request returns accepted=false when workspace is not f
   expect(response?.payload.error).toBeTruthy();
 });
 
-async function createReadyTerminal(
-  manager: TerminalManager,
-  options: Parameters<TerminalManager["createTerminal"]>[0],
-) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const timers = vi.spyOn(globalThis, "setTimeout");
-  try {
-    const terminal = manager.createTerminal(options);
-    void terminal.catch(() => {});
-    // Windows may still be waiting for the native PTY to report its PID. The 50 ms
-    // shell startup timer is only armed once that check has passed.
-    await vi.waitFor(() => expect(timers.mock.calls.some(([, delay]) => delay === 50)).toBe(true), {
-      interval: 1,
-    });
-    await vi.advanceTimersByTimeAsync(50);
-    return await terminal;
-  } finally {
-    timers.mockRestore();
-    vi.useRealTimers();
-  }
-}
-
 async function createSessionWithTerminalManager(options: {
   workspaces: PersistedWorkspaceRecord[];
   projects: PersistedProjectRecord[];
   onMessage?: (message: SessionOutboundMessage) => void;
-}): Promise<{ session: TestSession; terminalManager: TerminalManager }> {
-  const terminalManager = createTerminalManager();
+}): Promise<{
+  session: TestSession;
+  terminalManager: TerminalManager;
+  waitForShellInitialization: () => Promise<void>;
+}> {
+  const waitForShellInitialization = vi.fn(async () => {});
+  const terminalManager = createTerminalManager({ waitForShellInitialization });
   terminalManagers.push(terminalManager);
 
   const projectRegistry: SessionOptions["projectRegistry"] = {
@@ -9376,7 +9360,7 @@ async function createSessionWithTerminalManager(options: {
     subscribe: { subscriptionId: "sub-workspaces" },
   });
 
-  return { session, terminalManager };
+  return { session, terminalManager, waitForShellInitialization };
 }
 
 async function flushTerminalContributionWork(): Promise<void> {
@@ -9500,11 +9484,12 @@ test("title-only terminal change does not build workspace descriptors or emit wo
     createdAt: "2026-03-01T12:00:00.000Z",
     updatedAt: "2026-03-01T12:00:00.000Z",
   });
-  const { session, terminalManager } = await createSessionWithTerminalManager({
-    workspaces: [workspace],
-    projects: [project],
-    onMessage: (message) => emitted.push(message),
-  });
+  const { session, terminalManager, waitForShellInitialization } =
+    await createSessionWithTerminalManager({
+      workspaces: [workspace],
+      projects: [project],
+      onMessage: (message) => emitted.push(message),
+    });
   const buildDescriptorMapSpy = vi.fn(
     async () => new Map([[workspace.workspaceId, expect.any(Object)]]),
   );
@@ -9512,10 +9497,11 @@ test("title-only terminal change does not build workspace descriptors or emit wo
   const listAgentPayloadsSpy = vi.fn(async () => []);
   session.listAgentPayloads = listAgentPayloadsSpy;
 
-  const terminal = await createReadyTerminal(terminalManager, {
+  const terminal = await terminalManager.createTerminal({
     cwd,
     workspaceId: workspace.workspaceId,
   });
+  expect(waitForShellInitialization).toHaveBeenCalledOnce();
   const contribution = vi.fn();
   const unsubscribe = terminalManager.subscribeTerminalWorkspaceContributionChanged(contribution);
   try {
@@ -9555,7 +9541,7 @@ test("terminal activity contribution change updates the correct workspace", asyn
     onMessage: (message) => emitted.push(message),
   });
 
-  const terminal = await createReadyTerminal(terminalManager, {
+  const terminal = await terminalManager.createTerminal({
     cwd,
     workspaceId: workspace.workspaceId,
   });
@@ -9604,7 +9590,7 @@ async function createWorkspaceWithTerminals(name: string) {
     onMessage: (message) => emitted.push(message),
   });
   const createTerminal = () =>
-    createReadyTerminal(terminalManager, { cwd, workspaceId: workspace.workspaceId });
+    terminalManager.createTerminal({ cwd, workspaceId: workspace.workspaceId });
   return { emitted, workspace, session, terminalManager, createTerminal };
 }
 
@@ -9695,7 +9681,7 @@ test("same-cwd terminal activity updates only the workspace that owns the termin
     onMessage: (message) => emitted.push(message),
   });
 
-  const terminal = await createReadyTerminal(terminalManager, {
+  const terminal = await terminalManager.createTerminal({
     cwd,
     workspaceId: workspaceB.workspaceId,
   });
@@ -9762,7 +9748,7 @@ test("a worktree terminal updates only the workspace that owns it", async () => 
   // The terminal is stamped with the worktree workspace at creation. Its cwd is
   // a subdirectory, but ownership is the workspaceId, so only the worktree
   // workspace (never the enclosing root) reflects the activity.
-  const terminal = await createReadyTerminal(terminalManager, {
+  const terminal = await terminalManager.createTerminal({
     cwd: terminalCwd,
     workspaceId: workspaceWorktree.workspaceId,
   });
@@ -9814,7 +9800,7 @@ test("removing an idle terminal does not update workspace status", async () => {
   const buildDescriptorMapSpy = vi.fn(async () => new Map());
   session.buildWorkspaceDescriptorMap = buildDescriptorMapSpy;
 
-  const terminal = await createReadyTerminal(terminalManager, {
+  const terminal = await terminalManager.createTerminal({
     cwd,
     workspaceId: workspace.workspaceId,
   });
@@ -9857,7 +9843,7 @@ test("removing a contributing terminal clears workspace status", async () => {
     onMessage: (message) => emitted.push(message),
   });
 
-  const terminal = await createReadyTerminal(terminalManager, {
+  const terminal = await terminalManager.createTerminal({
     cwd,
     workspaceId: workspace.workspaceId,
   });

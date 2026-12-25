@@ -1,16 +1,8 @@
 // POSIX-only: worktree setup shell and terminal service fixtures
 /* eslint-disable max-nested-callbacks */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFileSync } from "child_process";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-  mkdirSync,
-} from "fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
@@ -89,12 +81,12 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
             api: {
               type: "service",
               command:
-                "node -e \"const fs=require('fs'); fs.writeFileSync('api-env.json.tmp', JSON.stringify(process.env)); fs.renameSync('api-env.json.tmp', 'api-env.json'); setTimeout(()=>{}, 30000)\"",
+                "node -e \"const fs=require('fs'); fs.writeFileSync('api-env.json.tmp', JSON.stringify(process.env)); fs.renameSync('api-env.json.tmp', 'api-env.json'); process.stdin.resume()\"",
             },
             web: {
               type: "service",
               command:
-                "node -e \"const fs=require('fs'); fs.writeFileSync('web-env.json.tmp', JSON.stringify(process.env)); fs.renameSync('web-env.json.tmp', 'web-env.json'); setTimeout(()=>{}, 30000)\"",
+                "node -e \"const fs=require('fs'); fs.writeFileSync('web-env.json.tmp', JSON.stringify(process.env)); fs.renameSync('web-env.json.tmp', 'web-env.json'); process.stdin.resume()\"",
             },
           },
         }),
@@ -110,7 +102,7 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
       );
 
       const runtimeStore = new WorkspaceScriptRuntimeStore();
-      const terminalManager = createTerminalManager();
+      const terminalManager = createTerminalManager({ waitForShellInitialization: async () => {} });
       realTerminalManagers.push(terminalManager);
 
       await Promise.all(
@@ -128,11 +120,20 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
 
       const apiEnvPath = join(repoDir, "api-env.json");
       const webEnvPath = join(repoDir, "web-env.json");
-      await expect.poll(() => existsSync(apiEnvPath), { timeout: 10_000 }).toBe(true);
-      await expect.poll(() => existsSync(webEnvPath), { timeout: 10_000 }).toBe(true);
-
-      const apiEnv = readEnvFile(apiEnvPath);
-      const webEnv = readEnvFile(webEnvPath);
+      const readCompleteEnv = (file: string) =>
+        vi.waitFor(
+          () => {
+            const env = readEnvFile(file);
+            expect(env.PASEO_SERVICE_API_PORT).toMatch(/^\d+$/);
+            expect(env.PASEO_SERVICE_WEB_PORT).toMatch(/^\d+$/);
+            return env;
+          },
+          { timeout: 10_000 },
+        );
+      const [apiEnv, webEnv] = await Promise.all([
+        readCompleteEnv(apiEnvPath),
+        readCompleteEnv(webEnvPath),
+      ]);
 
       expect(apiEnv.PASEO_SERVICE_API_PORT).toEqual(expect.stringMatching(/^\d+$/));
       expect(apiEnv.PASEO_SERVICE_WEB_PORT).toEqual(expect.stringMatching(/^\d+$/));

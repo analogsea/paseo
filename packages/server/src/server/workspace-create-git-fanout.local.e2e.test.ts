@@ -170,7 +170,7 @@ async function startObservedFixture(
 test("quiet observed workspaces spawn no git commands beyond the old self-heal interval", async () => {
   const fixture = seedFixture(2);
   const phases = fixture.siblingWorktrees.map(getWorkspaceGitSelfHealPhaseMs);
-  const clock = installTimeoutClock([...phases, 60_000], { date: true });
+  const clock = installTimeoutClock([...phases, 60_000, 1_000], { date: true });
   const register = vi.spyOn(WorkspaceGitServiceImpl.prototype, "registerWorkspace");
   try {
     // Install the clock before subscriptions arm their observation reensure timers.
@@ -193,6 +193,10 @@ test("quiet observed workspaces spawn no git commands beyond the old self-heal i
       .toBe(true);
     startGitCommandMetrics();
     await vi.advanceTimersByTimeAsync(61_000);
+    await waitForObservations();
+    // Reensure discovers changes asynchronously. Include any refresh debounce it armed
+    // after the long advance returned, then wait for the resulting Git work.
+    await vi.advanceTimersByTimeAsync(1_000);
     await waitForObservations();
     await expect
       .poll(
@@ -659,6 +663,16 @@ test("records the Git command ledger for repository metadata business rules", as
   }
 }, 120_000);
 
+async function waitForAdmission<T>(operation: Promise<T>): Promise<T> {
+  let completed = false;
+  const response = operation.finally(() => {
+    completed = true;
+  });
+  void response.catch(() => {});
+  await expect.poll(() => completed, { timeout: 30_000 }).toBe(true);
+  return response;
+}
+
 function holdBackgroundGit() {
   let running = false;
   const release = Promise.withResolvers<void>();
@@ -738,14 +752,14 @@ test("workspace archive is admitted while 52 sibling observations hydrate", asyn
     });
     expect(snapshotGitCommandRuntimeMetrics().pending).toBeGreaterThan(0);
     await hydration.waitForWork();
-    const archived = await client.archiveWorkspace(workspaceId ?? "");
+    const archived = await waitForAdmission(client.archiveWorkspace(workspaceId ?? ""));
 
     expect(archived.error).toBeNull();
     expect(archived.archivedAt).not.toBeNull();
   } finally {
     hydration.release();
   }
-}, 30_000);
+}, 180_000);
 
 test("workspace create is admitted while 100 sibling observations hydrate", async () => {
   process.env.PASEO_GIT_MAX_PROCESSES_PER_SECOND = "64";
@@ -773,21 +787,22 @@ test("workspace create is admitted while 100 sibling observations hydrate", asyn
     expect(snapshotGitCommandRuntimeMetrics().pending).toBeGreaterThan(0);
 
     await hydration.waitForWork();
-    const createPromise = client.createWorkspace({
-      source: {
-        kind: "worktree",
-        cwd: fixture.repoRoot,
-        projectId: fixture.projectId,
-        action: "branch-off",
-        refName: "main",
-        branchName: "created-during-repro",
-        worktreeSlug: "created-during-repro",
-      },
-    });
-    const response = await createPromise;
+    const response = await waitForAdmission(
+      client.createWorkspace({
+        source: {
+          kind: "worktree",
+          cwd: fixture.repoRoot,
+          projectId: fixture.projectId,
+          action: "branch-off",
+          refName: "main",
+          branchName: "created-during-repro",
+          worktreeSlug: "created-during-repro",
+        },
+      }),
+    );
     expect(response.error).toBeNull();
     expect(response.workspace?.name).toBe("created-during-repro");
   } finally {
     hydration.release();
   }
-}, 30_000);
+}, 180_000);

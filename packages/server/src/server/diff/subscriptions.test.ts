@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, writeFile, rm, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { expect, test, vi, type MockInstance } from "vitest";
+import { expect, test, vi } from "vitest";
 import { DiffOpcode, type DiffFrame } from "@getpaseo/protocol/binary-frames/index";
 import { DiffSubscriptions } from "./index.js";
 import { installTimeoutClock } from "../test-utils/timeout-clock.js";
@@ -679,6 +679,7 @@ test("stat-only changes reuse cached bodies and send no body frames", async () =
       await vi.advanceTimersByTimeAsync(150);
       await expect
         .poll(() => frames.filter((frame) => frame.opcode === DiffOpcode.End).length, {
+          interval: 0,
           timeout: 5000,
         })
         .toBeGreaterThanOrEqual(ended + 1);
@@ -1434,16 +1435,14 @@ test.each(["pinned", "HEAD"] as const)(
   30000,
 );
 
-async function advanceMetadataPoll(timers: MockInstance<typeof setTimeout>) {
+async function advanceMetadataPoll(clock: ReturnType<typeof installTimeoutClock>) {
+  await clock.advance(5_000);
+  // The next timer arms only after the metadata sample and all Git probes have
+  // settled. Then any debounce from this sample is eligible to fire together.
   await expect
-    .poll(() => timers.mock.calls.some(([, delay]) => delay === 5_000), { interval: 0 })
-    .toBe(true);
-  timers.mockClear();
-  await vi.advanceTimersByTimeAsync(5_000);
-  await expect
-    .poll(() => timers.mock.calls.some(([, delay]) => delay === 150), { interval: 0 })
-    .toBe(true);
-  await vi.advanceTimersByTimeAsync(150);
+    .poll(() => clock.pendingCount(5_000) + clock.pendingCount(10_000), { interval: 0 })
+    .toBeGreaterThan(0);
+  await clock.advance(150);
 }
 
 test.skipIf(process.platform !== "linux")(
@@ -1457,8 +1456,7 @@ test.skipIf(process.platform !== "linux")(
     };
     const selectedFrames: DiffFrame[] = [];
     const pinnedFrames: DiffFrame[] = [];
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const timers = vi.spyOn(globalThis, "setTimeout");
+    const clock = installTimeoutClock([150], { includeTimeoutsFrom: "metadata-poll." });
     try {
       const head = git("rev-parse", "HEAD");
       const selectedRef = "refs/heads/selected";
@@ -1519,12 +1517,16 @@ test.skipIf(process.platform !== "linux")(
       // Move the selected ref before the first poll. The pinned comparison shares the
       // same working tree and Git metadata, but the ref is unrelated to its inputs.
       git("update-ref", selectedRef, moved);
-      await advanceMetadataPoll(timers);
+      await advanceMetadataPoll(clock);
       await expect
-        .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.Begin))
+        .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.Begin), {
+          interval: 0,
+        })
         .toMatchObject({ revision: 2, baseSha: moved });
       await expect
-        .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.End))
+        .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+        })
         .toMatchObject({ revision: 2, error: null });
       expect(
         getGitCommandMetrics().submissions.filter((command) => command.priority === "background"),
@@ -1543,8 +1545,7 @@ test.skipIf(process.platform !== "linux")(
       try {
         await fixture.close();
       } finally {
-        timers.mockRestore();
-        vi.useRealTimers();
+        clock.restore();
         stopGitCommandMetrics();
       }
     }
@@ -1560,8 +1561,7 @@ test.skipIf(process.platform !== "linux")(
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd: fixture.cwd, encoding: "utf8" }).trim();
     const frames: DiffFrame[] = [];
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const timers = vi.spyOn(globalThis, "setTimeout");
+    const clock = installTimeoutClock([150], { includeTimeoutsFrom: "metadata-poll." });
     try {
       git("branch", "selected");
       const empty = git("hash-object", "-t", "tree", "-w", "--stdin");
@@ -1598,28 +1598,26 @@ test.skipIf(process.platform !== "linux")(
 
       await rename(overflow, join(fixture.cwd, ".git", "refs", "heads", "overflow"));
       await expect
-        .poll(() => fixture.subscriptions.getMetrics())
+        .poll(() => fixture.subscriptions.getMetrics(), { interval: 0 })
         .toMatchObject({
           metadataObservers: 0,
           fallbackTargets: 2,
         });
-      await expect
-        .poll(() => timers.mock.calls.some(([, delay]) => delay === 150), { interval: 0 })
-        .toBe(true);
-      await vi.advanceTimersByTimeAsync(150);
+      await clock.advance(150);
       // Filesystem events can trigger several refreshes while the observer falls back.
       await expect
         .poll(
           () =>
             frames.findLast((frame) => frame.opcode === DiffOpcode.End && frame.error === null)
               ?.revision,
+          { interval: 0 },
         )
         .toBeGreaterThan(1);
 
       git("update-ref", "refs/heads/selected", moved);
-      await advanceMetadataPoll(timers);
+      await advanceMetadataPoll(clock);
       await expect
-        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin))
+        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), { interval: 0 })
         .toMatchObject({
           baseSha: moved,
         });
@@ -1632,8 +1630,7 @@ test.skipIf(process.platform !== "linux")(
       try {
         await fixture.close();
       } finally {
-        timers.mockRestore();
-        vi.useRealTimers();
+        clock.restore();
       }
       await rm(overflow, { recursive: true, force: true });
     }
@@ -1650,8 +1647,7 @@ test.skipIf(process.platform !== "linux")(
       execFileSync("git", args, { cwd: fixture.cwd, encoding: "utf8" }).trim();
     const frames: DiffFrame[] = [];
     const ref = "refs/heads/selected";
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const timers = vi.spyOn(globalThis, "setTimeout");
+    const clock = installTimeoutClock([150], { includeTimeoutsFrom: "metadata-poll." });
     try {
       const head = git("rev-parse", "HEAD");
       const empty = git("hash-object", "-t", "tree", "-w", "--stdin");
@@ -1697,9 +1693,9 @@ test.skipIf(process.platform !== "linux")(
 
       git("worktree", "remove", removed);
       git("update-ref", ref, moved);
-      await advanceMetadataPoll(timers);
+      await advanceMetadataPoll(clock);
       await expect
-        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin))
+        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), { interval: 0 })
         .toMatchObject({
           revision: 2,
           headSha: moved,
@@ -1710,8 +1706,7 @@ test.skipIf(process.platform !== "linux")(
       try {
         await fixture.close();
       } finally {
-        timers.mockRestore();
-        vi.useRealTimers();
+        clock.restore();
       }
       await rm(removed, { recursive: true, force: true });
     }
