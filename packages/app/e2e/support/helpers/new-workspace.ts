@@ -94,15 +94,17 @@ async function waitForWorkspaceDescriptor(
   client: NewWorkspaceDaemonClient,
   workspaceId: string,
 ): Promise<WorkspaceDescriptor> {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const workspace = await fetchWorkspaceById(client, workspaceId);
-    if (workspace) {
-      return workspace;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  throw new Error(`Workspace descriptor not found: ${workspaceId}`);
+  let workspace: WorkspaceDescriptor | null = null;
+  await expect
+    .poll(
+      async () => {
+        workspace = await fetchWorkspaceById(client, workspaceId);
+        return workspace;
+      },
+      { message: `Workspace descriptor not found: ${workspaceId}`, timeout: 30_000 },
+    )
+    .not.toBeNull();
+  return workspace!;
 }
 
 function parseWorkspaceIdFromPageUrl(page: Page, serverId: string): string | null {
@@ -671,6 +673,7 @@ export interface WorkspaceCreatedDelayControl {
   agentRequests: readonly AgentCreationIntent[];
   release(): void;
   waitForCreateRequest(): Promise<void>;
+  waitForCreateResponse(): Promise<void>;
 }
 
 /**
@@ -691,6 +694,8 @@ export async function delayBrowserWorkspaceCreatedResponse(
   const createRequestSeen = new Promise<void>((resolve) => {
     resolveCreateRequest = resolve;
   });
+
+  const createResponse = Promise.withResolvers<void>();
 
   await page.routeWebSocket(daemonPortPattern, (ws) => {
     const server = ws.connectToServer();
@@ -714,6 +719,8 @@ export async function delayBrowserWorkspaceCreatedResponse(
           createRequestIds.has(sessionMessage.payload.requestId)) ||
         (sessionMessage?.type === "workspace.create.update" &&
           creationKeys.has(sessionMessage.payload.idempotencyKey));
+      if (isCreation && sessionMessage.type === "workspace.create.response")
+        createResponse.resolve();
       if (isCreation && !releaseRequested) {
         delayedForwards.push(() => ws.send(message));
         return;
@@ -732,6 +739,7 @@ export async function delayBrowserWorkspaceCreatedResponse(
       }
     },
     waitForCreateRequest: () => createRequestSeen,
+    waitForCreateResponse: () => createResponse.promise,
   };
 }
 

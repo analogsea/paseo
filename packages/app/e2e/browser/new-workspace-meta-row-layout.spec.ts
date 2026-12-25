@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
@@ -117,7 +118,8 @@ test.describe("New workspace starting ref popover", () => {
 
     const popover = page.getByTestId("combobox-desktop-container");
     await expect(popover).toBeVisible({ timeout: 10_000 });
-    await page.waitForTimeout(80);
+    await expect(popover).toHaveCSS("opacity", "1");
+    await waitForBrowserPaint(page);
     const loadingBox = await popover.boundingBox();
     expect(loadingBox).not.toBeNull();
 
@@ -125,7 +127,7 @@ test.describe("New workspace starting ref popover", () => {
     await expect(page.getByTestId("new-workspace-ref-picker-branch-feat/branch-12")).toBeVisible({
       timeout: 10_000,
     });
-    await page.waitForTimeout(60);
+    await waitForBrowserPaint(page);
     const settledBox = await popover.boundingBox();
     expect(settledBox).not.toBeNull();
 
@@ -153,8 +155,10 @@ test.describe("New workspace starting ref popover", () => {
     ).toBeLessThanOrEqual(1);
 
     // Switching to Pull requests keeps the same frame height.
-    await page.getByTestId("new-workspace-ref-picker-tab-pull-requests").click();
-    await page.waitForTimeout(60);
+    const prTab = page.getByTestId("new-workspace-ref-picker-tab-pull-requests");
+    await prTab.click();
+    await expect(page.getByTestId("new-workspace-ref-picker-branch-main")).toBeHidden();
+    await waitForBrowserPaint(page);
     const prBox = await popover.boundingBox();
     expect(prBox).not.toBeNull();
     expect(Math.abs(prBox!.height - settledBox!.height)).toBeLessThanOrEqual(1);
@@ -167,7 +171,7 @@ test.describe("New workspace starting ref popover", () => {
     await expect(page.getByTestId("new-workspace-ref-picker-branch-feat/branch-12")).toBeVisible({
       timeout: 10_000,
     });
-    await page.waitForTimeout(60);
+    await waitForBrowserPaint(page);
     const prefetchedSamples = await stopPopoverFrameSampler(page);
     const firstVisiblePrefetched = prefetchedSamples.find((s) => s.opacity > 0.9);
     expect(firstVisiblePrefetched).toBeDefined();
@@ -182,7 +186,7 @@ test.describe("New workspace starting ref popover", () => {
     await page.setViewportSize({ width: 1280, height: 500 });
     await openStartingRefPicker(page);
     await expect(popover).toBeVisible({ timeout: 10_000 });
-    await page.waitForTimeout(60);
+    await waitForBrowserPaint(page);
     const shortBox = await popover.boundingBox();
     expect(shortBox).not.toBeNull();
     expect(shortBox!.y + shortBox!.height).toBeLessThanOrEqual(500);
