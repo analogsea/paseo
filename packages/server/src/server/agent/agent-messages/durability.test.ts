@@ -1,3 +1,4 @@
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { MessageWorkspaceMismatchError } from "../message-workspace-binding.js";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -74,14 +75,14 @@ function trackWrites(store: AgentMessageQueueStore) {
       };
     },
   });
-  /** Done once nothing is in flight and nothing new started for a few turns of the event loop. */
+  /** Wait for writes and let their continuations submit any dependent writes. */
   async function settle(): Promise<void> {
-    for (let quiet = 0, seen = started; quiet < 5;) {
+    let observed: number;
+    do {
+      observed = started;
       await Promise.allSettled(inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 2));
-      quiet = inFlight.size === 0 && seen === started ? quiet + 1 : 0;
-      seen = started;
-    }
+      await waitForImmediate();
+    } while (inFlight.size > 0 || started !== observed);
   }
   return { store: tracked, settle };
 }
@@ -542,12 +543,13 @@ test("a message that cannot be read is dropped instead of blocking the ones behi
       },
     ],
   });
-  await queue(daemon.delivery, "fine");
+  const fine = await queue(daemon.delivery, "fine");
 
   await daemon.endTurn();
   await daemon.tick();
 
   await expect(broken.dispatched).rejects.toThrow("Uploaded image");
+  await expect(fine.dispatched).resolves.toBe("turn_started");
   expect(daemon.ids()).toEqual([["fine"]]);
   expect(await daemon.saved("parent")).toEqual([]);
   await daemon.delivery.close();

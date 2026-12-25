@@ -133,10 +133,6 @@ function waitUntilAborted(signal?: AbortSignal): Promise<boolean> {
   });
 }
 
-function waitForDelay(delayMs: number): Promise<void> {
-  return new Promise((finish) => setTimeout(finish, delayMs));
-}
-
 function waitForAbortWithCleanup(
   signal: AbortSignal,
   cleanupState: { cleanedUp: boolean },
@@ -154,7 +150,7 @@ async function runTestCatalogActivities(
   context: ProviderRefreshContext,
   cleanupState: { cleanedUp: boolean },
 ): Promise<void> {
-  const waitForAgents = () => waitForDelay(50);
+  const waitForAgents = async () => {};
   const waitForProviders = () => waitForAbortWithCleanup(context.signal, cleanupState);
   await Promise.all([
     context.runActivity("app.agents", waitForAgents),
@@ -924,19 +920,19 @@ describe("ProviderSnapshotManager public surface", () => {
 
   test("one refresh timeout covers availability and catalog discovery", async () => {
     vi.useFakeTimers();
+    const available = Promise.withResolvers<boolean>();
+    const catalogStarted = Promise.withResolvers<void>();
+    const catalog = Promise.withResolvers<{ models: []; modes: [] }>();
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
       refreshTimeoutMs: 100,
       extraClients: {
         codex: createExtraClient("codex", {
-          isAvailable: () =>
-            new Promise((settle) => {
-              setTimeout(() => settle(true), 60);
-            }),
-          fetchCatalog: () =>
-            new Promise((settle) => {
-              setTimeout(() => settle({ models: [], modes: [] }), 60);
-            }),
+          isAvailable: () => available.promise,
+          fetchCatalog: () => {
+            catalogStarted.resolve();
+            return catalog.promise;
+          },
         }),
       },
     });
@@ -948,7 +944,11 @@ describe("ProviderSnapshotManager public surface", () => {
         wait: true,
       });
 
-      await vi.advanceTimersByTimeAsync(120);
+      await vi.advanceTimersByTimeAsync(60);
+      available.resolve(true);
+      await catalogStarted.promise;
+      await vi.advanceTimersByTimeAsync(60);
+      catalog.resolve({ models: [], modes: [] });
 
       await expect(entryPromise).resolves.toMatchObject({
         provider: "codex",
@@ -1464,14 +1464,13 @@ describe("ProviderSnapshotManager public surface", () => {
       const diagnosticRequest = manager.getProviderDiagnostic("codex");
       expect(diagnosticStarted).toBe(true);
 
-      const diagnosticOrBlocked = Promise.race([
-        diagnosticRequest.then(() => ({ type: "diagnostic" as const })),
-        new Promise<{ type: "blocked" }>((finish) => {
-          setTimeout(() => finish({ type: "blocked" }), 1);
-        }),
-      ]);
+      let settled = false;
+      void diagnosticRequest.then(() => {
+        settled = true;
+        return undefined;
+      });
       await vi.advanceTimersByTimeAsync(1);
-      await expect(diagnosticOrBlocked).resolves.toEqual({ type: "blocked" });
+      expect(settled).toBe(false);
 
       await vi.advanceTimersByTimeAsync(TEST_REFRESH_TIMEOUT_MS - 1);
       const result = await diagnosticRequest;
@@ -4537,7 +4536,7 @@ test("model overrides preserve negotiated plugin capabilities and connection shu
   }
 });
 
-test("isProviderActiveForUsage rechecks on forceRefresh and enforces a real timeout deadline", async () => {
+test("isProviderActiveForUsage rechecks on forceRefresh and aborts a check at its deadline", async () => {
   let codexAvailable = false;
   let codexChecks = 0;
   let copilotSignalAborted = false;
@@ -4592,11 +4591,15 @@ test("isProviderActiveForUsage rechecks on forceRefresh and enforces a real time
     expect(codexChecks).toBeGreaterThan(checksAfterSettingsRefresh);
 
     // A hung non-abortable provider check resolves at the deadline instead of blocking callers.
-    const started = Date.now();
-    expect(await manager.isProviderActiveForUsage("copilot", { timeoutMs: 30 })).toBe(true);
-    expect(Date.now() - started).toBeLessThan(1_000);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const checking = manager.isProviderActiveForUsage("copilot", { timeoutMs: 30 });
+    await vi.advanceTimersByTimeAsync(29);
+    expect(copilotSignalAborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await checking).toBe(true);
     expect(copilotSignalAborted).toBe(true);
   } finally {
+    vi.useRealTimers();
     await manager.shutdown();
     manager.destroy();
   }

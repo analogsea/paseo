@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { createPaseoApi } from "@getpaseo/client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { OpenCodeBridge } from "../agent/providers/opencode/bridge.js";
@@ -199,7 +199,7 @@ test("paseo.agents.ref().send with activeTurnBehavior queue works while running 
     runtime.finishExecution();
     await client.waitForAgentUpsert(recipient.id, (agent) => agent.status === "idle");
 
-    const startedAt = Date.now();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const idleReceipt = await client.sendAgentMessage(recipient.id, "Immediate while idle", {
       activeTurnBehavior: "queue",
     });
@@ -208,11 +208,10 @@ test("paseo.agents.ref().send with activeTurnBehavior queue works while running 
       activeTurnBehavior: "queue",
       guidance: "The agent is idle, so your message starts a turn now.",
     });
-    await expect.poll(() => runtime.prompts.length, { timeout: 1_500 }).toBe(3);
-    // Starts immediately rather than waiting for the 2-second agent batching quiet window.
-    expect(Date.now() - startedAt).toBeLessThan(1_500);
+    await expect.poll(() => runtime.prompts.length).toBe(3);
     expect(runtime.prompts[2]).toBe("Immediate while idle");
   } finally {
+    vi.useRealTimers();
     await close();
   }
 });

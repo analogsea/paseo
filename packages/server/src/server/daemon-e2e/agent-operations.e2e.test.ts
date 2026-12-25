@@ -1,9 +1,10 @@
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
-import type { AgentSnapshotPayload, SessionOutboundMessage } from "../messages.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import type { SessionOutboundMessage } from "../messages.js";
 
 function tmpCwd(): string {
   return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
@@ -16,9 +17,22 @@ const CODEX_TEST_THINKING_OPTION_ID = "low";
 let ctx: DaemonTestContext;
 let messages: SessionOutboundMessage[] = [];
 let unsubscribe: (() => void) | null = null;
+let heldTurn: ReturnType<typeof Promise.withResolvers<void>>;
+let interrupts: number;
 
 beforeEach(async () => {
-  ctx = await createDaemonTestContext();
+  heldTurn = Promise.withResolvers<void>();
+  interrupts = 0;
+  ctx = await createDaemonTestContext({
+    agentClients: createTestAgentClients({
+      beforeTurnComplete: (prompt) =>
+        prompt === "Hold this turn" ? heldTurn.promise : Promise.resolve(),
+      onInterrupt: () => {
+        interrupts++;
+        heldTurn.resolve();
+      },
+    }),
+  });
   messages = [];
   unsubscribe = ctx.client.subscribeRawMessages((message) => {
     messages.push(message);
@@ -27,6 +41,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   unsubscribe?.();
+  heldTurn.resolve();
+  vi.useRealTimers();
   await ctx.cleanup();
 }, 60000);
 
@@ -50,8 +66,8 @@ describe("timestamp behavior", () => {
     const initialUpdatedAt = agent.updatedAt;
     expect(initialUpdatedAt).toBeTruthy();
 
-    // Wait a bit to ensure any timestamp update would be visible
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(initialUpdatedAt) + 1_500);
 
     // Clear captured messages before the "click" action
     messages.length = 0;
@@ -106,8 +122,8 @@ describe("timestamp behavior", () => {
     // Record the initial updatedAt timestamp
     const initialUpdatedAt = new Date(agent.updatedAt);
 
-    // Wait a bit to ensure timestamp difference is visible
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(initialUpdatedAt.getTime() + 1_500);
 
     // Send a message (this SHOULD update the timestamp)
     await ctx.client.sendMessage(agent.id, "Say 'test' and nothing else");
@@ -149,7 +165,7 @@ describe("cancelAgent", () => {
     messages.length = 0;
 
     // Send a prompt that triggers a long-running operation
-    await ctx.client.sendMessage(agent.id, "Run: sleep 30");
+    await ctx.client.sendMessage(agent.id, "Hold this turn");
 
     // Wait for the agent to begin running (fetch_agent RPC; no agent_update subscription race)
     await ctx.client.waitForAgentUpsert(
@@ -158,45 +174,27 @@ describe("cancelAgent", () => {
       30000,
     );
 
-    // Record timestamp before cancel
-    const cancelStart = Date.now();
-
-    // Cancel the agent
     await ctx.client.cancelAgent(agent.id);
-
-    // Wait for agent to reach idle or error state via server wait RPC
-    const afterCancel = await ctx.client.waitForFinish(agent.id, 10000);
-
-    // Calculate how long the cancel took
-    const cancelDuration = Date.now() - cancelStart;
-
-    // Verify agent stopped within reasonable time (2 seconds)
-    expect(cancelDuration).toBeLessThan(3000);
-
-    // Verify agent is now idle or error
+    const afterCancel = await ctx.client.waitForFinish(agent.id, 10_000);
     expect(["idle", "error"]).toContain(afterCancel.status);
-
-    // Verify no zombie sleep processes left (check for sleep 30)
-    const { execSync } = await import("child_process");
-    try {
-      const result = execSync("pgrep -f 'sleep 30'", {
-        encoding: "utf8",
-        timeout: 2000,
-      });
-      // If pgrep succeeds, there are zombie processes
-      if (result.trim()) {
-        // Kill them and fail the test
-        execSync("pkill -f 'sleep 30'");
-        expect.fail("Found zombie sleep processes after cancel");
-      }
-    } catch {
-      // pgrep returns non-zero when no processes found - this is expected
-    }
+    expect(interrupts).toBe(1);
 
     // Cleanup
     rmSync(cwd, { recursive: true, force: true });
   }, 60000);
 });
+
+function sawAgentMode(agentId: string, mode: string, from: number): boolean {
+  return messages
+    .slice(from)
+    .some(
+      (message) =>
+        message.type === "agent_update" &&
+        message.payload.kind === "upsert" &&
+        message.payload.agent.id === agentId &&
+        message.payload.agent.currentModeId === mode,
+    );
+}
 
 describe("setAgentMode", () => {
   test("switches agent mode and persists across messages", async () => {
@@ -229,34 +227,9 @@ describe("setAgentMode", () => {
     await ctx.client.setAgentMode(agent.id, "read-only");
 
     // Wait for agent_update upsert reflecting the new mode
-    const stateAfterModeSwitch = await new Promise<AgentSnapshotPayload>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error("Timeout waiting for mode change in agent_update"));
-      }, 10000);
-
-      const checkForModeChange = (): void => {
-        const queue = messages;
-        for (let i = startPosition; i < queue.length; i++) {
-          const msg = queue[i];
-          if (
-            msg.type === "agent_update" &&
-            msg.payload.kind === "upsert" &&
-            msg.payload.agent.id === agent.id &&
-            msg.payload.agent.currentModeId === "read-only"
-          ) {
-            clearTimeout(timeout);
-            clearInterval(interval);
-            resolve(msg.payload.agent);
-            return;
-          }
-        }
-      };
-
-      const interval = setInterval(checkForModeChange, 50);
-    });
-
-    // Verify mode changed to "read-only"
-    expect(stateAfterModeSwitch.currentModeId).toBe("read-only");
+    await expect
+      .poll(() => sawAgentMode(agent.id, "read-only", startPosition), { timeout: 10_000 })
+      .toBe(true);
 
     // Now verify the mode persists: send a message and check the mode is still "read-only"
     messages.length = 0;
@@ -277,33 +250,9 @@ describe("setAgentMode", () => {
     await ctx.client.setAgentMode(agent.id, "full-access");
 
     // Wait for agent_update upsert
-    const stateAfterFullAccess = await new Promise<AgentSnapshotPayload>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error("Timeout waiting for full-access mode change"));
-      }, 10000);
-
-      const checkForModeChange = (): void => {
-        const queue = messages;
-        for (let i = position2; i < queue.length; i++) {
-          const msg = queue[i];
-          if (
-            msg.type === "agent_update" &&
-            msg.payload.kind === "upsert" &&
-            msg.payload.agent.id === agent.id &&
-            msg.payload.agent.currentModeId === "full-access"
-          ) {
-            clearTimeout(timeout);
-            clearInterval(interval);
-            resolve(msg.payload.agent);
-            return;
-          }
-        }
-      };
-
-      const interval = setInterval(checkForModeChange, 50);
-    });
-
-    expect(stateAfterFullAccess.currentModeId).toBe("full-access");
+    await expect
+      .poll(() => sawAgentMode(agent.id, "full-access", position2), { timeout: 10_000 })
+      .toBe(true);
 
     // Cleanup
     rmSync(cwd, { recursive: true, force: true });

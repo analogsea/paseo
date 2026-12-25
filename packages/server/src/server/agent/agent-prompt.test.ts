@@ -32,9 +32,8 @@ const RUN_START_TEST_CAPABILITIES = {
 } as const;
 
 /**
- * Provider session whose turn start is held open for a configurable span, so the real
- * AgentManager run-state transition (pendingRun.started -> lifecycle "running" ->
- * agent_state) is what the run-start wait observes. `startDelayMs: null` never starts.
+ * The gate holds provider startup so the run-start wait observes the manager's
+ * actual transition through pendingRun.started and agent_state.
  */
 class SlowStartAgentSession implements AgentSession {
   readonly provider = "codex" as const;
@@ -46,8 +45,6 @@ class SlowStartAgentSession implements AgentSession {
     this.releaseStartTurn = resolve;
   });
 
-  constructor(private readonly startDelayMs: number | null) {}
-
   async run(): Promise<AgentRunResult> {
     return { sessionId: this.id, finalText: "", timeline: [] };
   }
@@ -58,17 +55,12 @@ class SlowStartAgentSession implements AgentSession {
   }
 
   async startTurn(): Promise<{ turnId: string }> {
-    await new Promise<void>((resolve) => {
-      if (this.startDelayMs !== null) {
-        setTimeout(resolve, this.startDelayMs);
-      }
-      void this.released.then(resolve);
-    });
+    await this.released;
     const turnId = "turn-1";
-    setTimeout(() => {
+    setImmediate(() => {
       this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
       this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
-    }, 0);
+    });
     return { turnId };
   }
 
@@ -121,14 +113,12 @@ class SlowStartAgentClient implements AgentClient {
   readonly capabilities = RUN_START_TEST_CAPABILITIES;
   readonly sessions: SlowStartAgentSession[] = [];
 
-  constructor(private readonly startDelayMs: number | null) {}
-
   async isAvailable(): Promise<boolean> {
     return true;
   }
 
   async createSession(): Promise<AgentSession> {
-    const session = new SlowStartAgentSession(this.startDelayMs);
+    const session = new SlowStartAgentSession();
     this.sessions.push(session);
     return session;
   }
@@ -146,14 +136,15 @@ class SlowStartAgentClient implements AgentClient {
  * Real AgentManager driving a real agent, so the run-start wait exercises the production
  * run-state and agent_state subscription path rather than a replaced method.
  */
-async function createRunStartScenario(startDelayMs: number | null): Promise<{
+async function createRunStartScenario(): Promise<{
   agentManager: AgentManager;
   agentId: string;
   startRun: () => Promise<{ started: Promise<void> }>;
+  releaseStart: () => void;
   cleanup: () => Promise<void>;
 }> {
   const workdir = mkdtempSync(join(tmpdir(), "agent-run-start-budget-"));
-  const client = new SlowStartAgentClient(startDelayMs);
+  const client = new SlowStartAgentClient();
   const agentManager = new AgentManager({
     clients: { codex: client },
     logger: createTestLogger(),
@@ -177,6 +168,7 @@ async function createRunStartScenario(startDelayMs: number | null): Promise<{
       })().catch(() => undefined);
       return { started: start.started };
     },
+    releaseStart: () => client.sessions[0]!.release(),
     cleanup: async () => {
       // Release any turn still held open, then close. The drain is deliberately not
       // awaited: depending on how far the turn got, the stream ends either from the
@@ -193,7 +185,7 @@ async function createRunStartScenario(startDelayMs: number | null): Promise<{
 
 test("waiting for a run start outlasts the slowest provider startup budget", async () => {
   // A provider is still allowed to be starting here, so the outer wait must not abort it.
-  const scenario = await createRunStartScenario(SLOWEST_PROVIDER_STARTUP_BUDGET_MS + 5_000);
+  const scenario = await createRunStartScenario();
   vi.useFakeTimers();
 
   try {
@@ -210,6 +202,7 @@ test("waiting for a run start outlasts the slowest provider startup budget", asy
     expect(scenario.agentManager.getAgent(scenario.agentId)?.lifecycle).not.toBe("running");
 
     await vi.advanceTimersByTimeAsync(5_000);
+    scenario.releaseStart();
     await expect(wait).resolves.toBeUndefined();
     expect(scenario.agentManager.getAgent(scenario.agentId)?.lifecycle).toBe("running");
   } finally {
@@ -219,7 +212,7 @@ test("waiting for a run start outlasts the slowest provider startup budget", asy
 });
 
 test("waiting for a run start still gives up at the run start budget", async () => {
-  const scenario = await createRunStartScenario(null);
+  const scenario = await createRunStartScenario();
   vi.useFakeTimers();
 
   try {

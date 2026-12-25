@@ -3,6 +3,7 @@ import { mkdtempSync, existsSync, rmSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import type { SessionOutboundMessage } from "../messages.js";
 
 function tmpCwd(): string {
@@ -16,9 +17,21 @@ const CODEX_TEST_THINKING_OPTION_ID = "low";
 let ctx: DaemonTestContext;
 let messages: SessionOutboundMessage[] = [];
 let unsubscribe: (() => void) | null = null;
+let abortableShellStarted: ReturnType<typeof Promise.withResolvers<void>>;
+let finishAbortableShell: ReturnType<typeof Promise.withResolvers<void>>;
 
 beforeEach(async () => {
-  ctx = await createDaemonTestContext();
+  abortableShellStarted = Promise.withResolvers<void>();
+  finishAbortableShell = Promise.withResolvers<void>();
+  ctx = await createDaemonTestContext({
+    agentClients: createTestAgentClients({
+      beforeShellCompletion: (prompt) => {
+        if (!prompt.includes("abort-test-file.txt")) return new Promise(() => {});
+        abortableShellStarted.resolve();
+        return finishAbortableShell.promise;
+      },
+    }),
+  });
   messages = [];
   unsubscribe = ctx.client.subscribeRawMessages((message) => {
     messages.push(message);
@@ -27,6 +40,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   unsubscribe?.();
+  finishAbortableShell.resolve();
   await ctx.cleanup();
 }, 60000);
 
@@ -251,10 +265,10 @@ describe("permission flow: Codex", () => {
       5_000,
     );
 
-    // Cancel/interrupt the agent
+    await abortableShellStarted.promise;
     await ctx.client.cancelAgent(agent.id);
-
-    await ctx.client.waitForFinish(agent.id, 5_000);
+    finishAbortableShell.resolve();
+    expect((await ctx.client.waitForFinish(agent.id, 5_000)).status).toBe("idle");
 
     // Assert the file was NOT created (proving Codex actually stopped)
     const fileExists = existsSync(filePath);

@@ -224,10 +224,11 @@ describe("generateStructuredAgentResponse", () => {
   it("bounds the whole generation, not each retry", async () => {
     vi.useFakeTimers();
     try {
-      let attempts = 0;
+      const attempts: ReturnType<typeof Promise.withResolvers<void>>[] = [];
       const { manager, closed } = createRunnerManager(async () => {
-        attempts += 1;
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        const response = Promise.withResolvers<void>();
+        attempts.push(response);
+        await response.promise;
         return { finalText: "not json" };
       });
 
@@ -240,12 +241,15 @@ describe("generateStructuredAgentResponse", () => {
         timeoutMs: 60,
       });
       const settled = expect(generation).rejects.toBeInstanceOf(StructuredAgentTimeoutError);
-      await vi.advanceTimersByTimeAsync(60);
+      for (let index = 0; index < 2; index++) {
+        await vi.advanceTimersByTimeAsync(20);
+        attempts[index]!.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(20);
       await settled;
 
-      // A per-retry bound would have let all 101 attempts through; one shared
-      // 60ms budget stops after 3 attempts and refuses any further attempt after expiry.
-      expect(attempts).toBe(3);
+      // A per-retry bound would let the third attempt continue past the shared budget.
+      expect(attempts).toHaveLength(3);
       expect(closed).toEqual(["generator"]);
     } finally {
       vi.useRealTimers();
@@ -400,7 +404,7 @@ describe("generateStructuredAgentResponseWithFallback", () => {
         timeoutMs: 50,
         runner: async (options) => {
           timeouts.push(options.timeoutMs);
-          await new Promise((resolve) => setTimeout(resolve, 30));
+          vi.setSystemTime(Date.now() + 30);
           throw new Error("failed");
         },
       });

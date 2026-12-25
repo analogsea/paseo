@@ -1,3 +1,4 @@
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { HostObservationError } from "../host-operations/index.js";
 import { randomUUID } from "node:crypto";
@@ -1334,8 +1335,8 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
           return () => pendingTimers.delete(callback);
         }
       : (_delayMs: number, callback: () => void) => {
-          const timer = setTimeout(callback, 10);
-          return () => clearTimeout(timer);
+          const pending = setImmediate(callback);
+          return () => clearImmediate(pending);
         };
 
     const client: AgentClient = {
@@ -1538,7 +1539,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       const due = Array.from(pendingTimers);
       pendingTimers.clear();
       for (const callback of due) callback();
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitForImmediate();
     }
 
     function notificationsReceived(session: ControllableSession): number {
@@ -1858,8 +1859,8 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       a.session.completeTurn("A waiting on bg");
       await until(() => daemon.notificationsReceived(b.session) >= 1);
 
-      // Give any potential feedback turns plenty of time to fire.
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await daemon.delivery.waitForDispatch(a.id, AbortSignal.timeout(5_000));
+      await daemon.delivery.waitForDispatch(b.id, AbortSignal.timeout(5_000));
       expect(daemon.notificationsReceived(a.session)).toBe(1);
       expect(daemon.notificationsReceived(b.session)).toBe(1);
       expect(await daemon.store.list()).toHaveLength(2);
@@ -1923,8 +1924,9 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       parent.session.completeTurn("Parent finished turn 1");
       await until(() => daemon.notificationsReceived(c1.session) >= 1);
 
-      // No ongoing loop while C2 continues running.
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      // Both queues drain while C2 continues running.
+      await daemon.delivery.waitForDispatch(parent.id, AbortSignal.timeout(5_000));
+      await daemon.delivery.waitForDispatch(c1.id, AbortSignal.timeout(5_000));
       expect(daemon.notificationsReceived(parent.session)).toBe(1);
       expect(daemon.notificationsReceived(c1.session)).toBe(1);
 
@@ -2412,8 +2414,8 @@ test("agents whose messages to each other keep failing do not notify in a loop",
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
     schedule: (_delay, callback) => {
-      const timer = setTimeout(callback, 0);
-      return () => clearTimeout(timer);
+      const pending = setImmediate(callback);
+      return () => clearImmediate(pending);
     },
     dispatch: async ({ sessionMode }) => {
       if (sessionMode !== "broken") return "steered";
@@ -2452,8 +2454,9 @@ test("agents whose messages to each other keep failing do not notify in a loop",
     });
   }
   await until(() => notices.length === 2);
-  // Each notice reopens the other queue once; a loop would keep failing.
-  for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setTimeout(resolve, 1));
+  // Both resulting turns must drain without triggering another failed dispatch.
+  await delivery.waitForDispatch("a", AbortSignal.timeout(5_000));
+  await delivery.waitForDispatch("b", AbortSignal.timeout(5_000));
   expect(notices.toSorted()).toEqual(["a", "b"]);
   expect(failures).toBeLessThan(6);
   await service.close();

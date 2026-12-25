@@ -25,6 +25,8 @@ export class HttpMcpFixture {
   private readonly transports = new Map<string, StreamableHTTPServerTransport>();
   /** Session DELETE requests left unanswered because of `holdTermination`. */
   heldTerminations = 0;
+  /** Initialization notifications left unanswered because of `holdInitialized`. */
+  heldInitialized = 0;
   /** Sessions that a client initialized, including expired ones. */
   initializedSessions = 0;
   private constructor(
@@ -44,7 +46,10 @@ export class HttpMcpFixture {
         return;
       }
       const body = request.method === "POST" ? await readJson(request) : undefined;
-      if (options.holdInitialized && isMethod(body, "notifications/initialized")) return;
+      if (options.holdInitialized && isMethod(body, "notifications/initialized")) {
+        fixture.heldInitialized += 1;
+        return;
+      }
       const id = request.headers["mcp-session-id"];
       if (typeof id === "string") {
         const existing = fixture.transports.get(id);

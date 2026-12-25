@@ -1,10 +1,11 @@
-import { test, expect, beforeEach, afterEach } from "vitest";
+import { test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import { DaemonClient } from "../test-utils/index.js";
 import { createMessageCollector, type MessageCollector } from "../test-utils/message-collector.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { getFullAccessConfig } from "./agent-configs.js";
 
 function tmpCwd(): string {
@@ -184,6 +185,17 @@ test("waitForFinish resolves first idle edge even if a new run starts immediatel
 }, 60000);
 
 test("waitForFinish stays blocked when sendMessage transactionally replaces a running turn", async () => {
+  await ctx.cleanup();
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const firstPrompt = "Respond with exactly: first";
+  const secondPrompt = "Respond with exactly: second";
+  ctx = await createDaemonTestContext({
+    agentClients: createTestAgentClients({
+      beforeTurnComplete: (prompt) => (prompt === firstPrompt ? first.promise : second.promise),
+      onInterrupt: () => first.resolve(),
+    }),
+  });
   const cwd = tmpCwd();
   const secondary = new DaemonClient({ url: `ws://127.0.0.1:${ctx.daemon.port}/ws` });
 
@@ -197,31 +209,39 @@ test("waitForFinish stays blocked when sendMessage transactionally replaces a ru
     await secondary.connect();
     await secondary.fetchAgents({ subscribe: {} });
 
-    await ctx.client.sendMessage(agent.id, "Run: sleep 5");
+    await ctx.client.sendMessage(agent.id, firstPrompt);
     await ctx.client.waitForAgentUpsert(
       agent.id,
       (snapshot) => snapshot.status === "running",
       5_000,
     );
 
-    const waitPromise = ctx.client.waitForFinish(agent.id, 5_000);
+    const waiting = vi.spyOn(ctx.daemon.daemon.agentManager, "waitForAgentEvent");
+    let settled = false;
+    const waitPromise = ctx.client.waitForFinish(agent.id, 5_000).then((result) => {
+      settled = true;
+      return result;
+    });
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledWith(agent.id, expect.anything()));
+    waiting.mockRestore();
 
-    await secondary.sendMessage(agent.id, "Run: sleep 5");
+    await secondary.sendMessage(agent.id, secondPrompt);
     await secondary.waitForAgentUpsert(
       agent.id,
       (snapshot) => snapshot.status === "running",
       5_000,
     );
 
-    const prematureResolution = await Promise.race([
-      waitPromise.then(() => "resolved"),
-      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 100)),
-    ]);
-    expect(prematureResolution).toBe("pending");
+    await ctx.client.ping();
+    expect(settled).toBe(false);
 
+    second.resolve();
     const finalState = await waitPromise;
     expect(finalState.status).toBe("idle");
+    expect(finalState.lastMessage).toContain("second");
   } finally {
+    first.resolve();
+    second.resolve();
     await secondary.close();
     await ctx.client.deleteAgent(agent.id);
     rmSync(cwd, { recursive: true, force: true });
