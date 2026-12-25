@@ -354,9 +354,14 @@ test.describe("Tab transitions (no flash)", () => {
 
     // Sample the single New → Agent replacement, not the separate action that
     // creates the New tab in the first place.
-    const snapshots = await sampleTabsDuringTransition(page, async () => {
-      await page.getByTestId("workspace-new-tab-agent").filter({ visible: true }).first().click();
-    });
+    const replacement = page.getByTestId(/^workspace-tab-draft_/).filter({ visible: true });
+    const snapshots = await sampleTabsDuringTransition(
+      page,
+      async () => {
+        await page.getByTestId("workspace-new-tab-agent").filter({ visible: true }).first().click();
+      },
+      replacement,
+    );
 
     // Every snapshot should have at least one tab — no blank/zero-tab frames
     for (const snapshot of snapshots) {
