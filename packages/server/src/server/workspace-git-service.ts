@@ -1124,9 +1124,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!target.latestSnapshot || !this.isWorkspaceSnapshotKeptCurrent(target)) {
       return false;
     }
-    return (
-      !request.includeForge || !target.latestGit?.isGit || target.latestForgeLoadedAtMs !== null
-    );
+    return !this.needsForgeHydration(target, request);
   }
 
   /**
@@ -1137,14 +1135,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return target.listeners.size > 0 || this.isWorkspaceObservationEstablished(target);
   }
 
-  private needsInitialForgeHydration(
+  private needsForgeHydration(
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
   ): boolean {
+    if (!request.includeForge || target.latestGit?.isGit !== true) return false;
+    if (target.latestForgeLoadedAtMs === null) return true;
+    // Forge polling stops with the last listener, even while watchers keep Git current.
     return (
-      request.includeForge &&
-      target.latestGit?.isGit === true &&
-      target.latestForgeLoadedAtMs === null
+      target.listeners.size === 0 &&
+      this.deps.now().getTime() - target.latestForgeLoadedAtMs >= WORKSPACE_GIT_INTERNAL_MIN_GAP_MS
     );
   }
 
@@ -1158,7 +1158,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestFacts?.isGit === true &&
       (this.isWorkspaceSnapshotKeptCurrent(target) ||
         this.shouldThrottleNonForcedRefresh(target)) &&
-      this.needsInitialForgeHydration(target, request)
+      this.needsForgeHydration(target, request)
     );
   }
 
@@ -3950,7 +3950,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (
       !request.force &&
       !request.queueIfBusy &&
-      !this.needsInitialForgeHydration(target, request) &&
+      !this.needsForgeHydration(target, request) &&
       this.shouldThrottleNonForcedRefresh(target)
     ) {
       return Promise.resolve(target.latestSnapshot);

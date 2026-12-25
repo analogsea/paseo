@@ -714,6 +714,33 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
+  test("pull request status is read again once the last client leaves, while Git stays warm", async () => {
+    const getCheckoutStatus = vi.fn(buildDefaultTestServiceDeps().getCheckoutStatus);
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({
+      getCheckoutStatus,
+      getPullRequestStatus,
+      now: () => new Date(),
+    });
+    try {
+      const client = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+      await service.getSnapshot(REPO_CWD);
+      await waitForObservationToSettle(service, 1);
+      client.unsubscribe();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const gitReads = getCheckoutStatus.mock.calls.length;
+      const forgeReads = getPullRequestStatus.mock.calls.length;
+
+      await service.getSnapshot(REPO_CWD, { includeForge: false });
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(forgeReads);
+      await service.getSnapshot(REPO_CWD);
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(forgeReads + 1);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(gitReads);
+    } finally {
+      await service.dispose();
+    }
+  });
+
   test("a read before forge data is loaded still reads Git again in a directory nobody watches", async () => {
     let branch = "main";
     const service = createService({
