@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { vi } from "vitest";
 
 /** A real OpenCode v2 binary; local end-to-end tests run against whatever this resolves to. */
 export const OPENCODE_V2_COMMAND = process.env.PASEO_OPENCODE_V2_BIN ?? "opencode";
@@ -121,20 +121,31 @@ export class ScriptedOpenCodeService {
     child.stdout?.on("data", () => undefined);
     child.stderr?.on("data", () => undefined);
     const registration = path.join(root, "state", "opencode", "service.json");
-    const deadline = Date.now() + 30_000;
-    while (true) {
-      const content = await readFile(registration, "utf8").catch(() => "");
-      const parsed = content ? (JSON.parse(content) as { url: string; password: string }) : null;
-      // The service registers before it serves requests.
-      if (parsed && (await isReady(parsed.url, parsed.password))) {
-        return new ScriptedOpenCodeService(requests, root, parsed.url, parsed.password, child, llm);
-      }
-      if (child.exitCode !== null || Date.now() > deadline) {
-        llm.close();
-        await rm(root, { recursive: true, force: true });
-        throw new Error(`OpenCode v2 service did not register (exit ${child.exitCode})`);
-      }
-      await delay(100);
+    try {
+      const service = await vi.waitFor(
+        async () => {
+          if (child.exitCode !== null || child.signalCode !== null) return null;
+          const content = await readFile(registration, "utf8").catch(() => "");
+          const parsed = content
+            ? (JSON.parse(content) as { url: string; password: string })
+            : null;
+          // The service registers before it serves requests.
+          if (parsed && (await isReady(parsed.url, parsed.password))) {
+            return parsed;
+          }
+          throw new Error("OpenCode v2 service is not ready");
+        },
+        { timeout: 30_000 },
+      );
+      if (!service) throw new Error("OpenCode v2 fixture exited");
+      return new ScriptedOpenCodeService(requests, root, service.url, service.password, child, llm);
+    } catch (error) {
+      child.kill();
+      llm.close();
+      await rm(root, { recursive: true, force: true });
+      throw new Error(`OpenCode v2 service did not register (exit ${child.exitCode})`, {
+        cause: error,
+      });
     }
   }
 
@@ -176,7 +187,7 @@ export class ScriptedOpenCodeService {
 
   async stop(): Promise<void> {
     const exited = new Promise<void>((resolve) => {
-      if (this.process.exitCode !== null) resolve();
+      if (this.process.exitCode !== null || this.process.signalCode !== null) resolve();
       else this.process.once("exit", () => resolve());
     });
     if (this.process.pid && process.platform !== "win32") {
@@ -186,8 +197,16 @@ export class ScriptedOpenCodeService {
         this.process.kill("SIGTERM");
       }
     } else this.process.kill("SIGTERM");
-    await Promise.race([exited, delay(10_000)]);
-    if (this.process.exitCode === null) this.process.kill("SIGKILL");
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    try {
+      watchdog = setTimeout(() => {
+        if (this.process.exitCode === null && this.process.signalCode === null)
+          this.process.kill("SIGKILL");
+      }, 10_000);
+      await exited;
+    } finally {
+      clearTimeout(watchdog);
+    }
     await new Promise<void>((resolve) => this.llm.close(() => resolve()));
     await rm(this.root, { recursive: true, force: true });
   }

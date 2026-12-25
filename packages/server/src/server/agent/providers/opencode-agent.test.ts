@@ -960,12 +960,15 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
       },
     };
 
+    const releaseRequests = createTestDeferred<void>();
+    const firstBatchStarted = createTestDeferred<void>();
     for (let index = 0; index < 12; index += 1) {
       const openCodeClient = new TestOpenCodeClient();
       openCodeClient.providerListImplementation = async () => {
         activeProviderListCalls += 1;
         maxActiveProviderListCalls = Math.max(maxActiveProviderListCalls, activeProviderListCalls);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (activeProviderListCalls === 4) firstBatchStarted.resolve();
+        await releaseRequests.promise;
         activeProviderListCalls -= 1;
         return response;
       };
@@ -976,7 +979,7 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
       serverManager: runtime,
       createClient: runtime.createClient,
     });
-    await Promise.all(
+    const requests = Promise.all(
       Array.from({ length: 12 }, (_, index) =>
         client.fetchCatalog({
           scope: "workspace",
@@ -986,6 +989,9 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
       ),
     );
 
+    await firstBatchStarted.promise;
+    releaseRequests.resolve();
+    await requests;
     expect(maxActiveProviderListCalls).toBeLessThanOrEqual(4);
   });
 
@@ -4309,20 +4315,23 @@ describe("OpenCode adapter startTurn error handling", () => {
     try {
       await session.startTurn("first");
       const interrupt = session.interrupt();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const replacement = session.startTurn("second");
-      await vi.waitFor(() => expect(openCode.calls.sessionStatus).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(openCode.calls.sessionStatus).toHaveLength(1);
 
       settleAbort.resolve();
       await interrupt;
-      await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect(openCode.calls.sessionStatus).toHaveLength(1);
 
       releaseIdle.resolve();
+      await vi.advanceTimersByTimeAsync(200);
       await expect(replacement).resolves.toEqual({ turnId: turnIdAt(events, 1) });
       expect(openCode.calls.sessionPromptAsync).toHaveLength(2);
       expect(openCode.calls.sessionStatus.length).toBeGreaterThanOrEqual(2);
     } finally {
+      vi.useRealTimers();
       settleAbort.resolve();
       releaseIdle.resolve();
       await session.close();

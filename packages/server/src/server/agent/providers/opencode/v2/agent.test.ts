@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { FormInfo, ModelInfo, SessionInfo, SessionMessageInfo } from "@opencode/client";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
@@ -114,6 +114,10 @@ describe("OpenCode v2 session lifecycle", () => {
   });
 
   test("a rejected auto_accept leaves the running session asking for permission", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const permissions = [
       { id: "approval", sessionID: "session", action: "shell", resources: ["pwd"] },
@@ -143,8 +147,8 @@ describe("OpenCode v2 session lifecycle", () => {
       permissions.push(next);
       harness.push({ id: "asked", created: 2, type: "permission.asked", data: next });
 
-      const pendingIds = () => session.getPendingPermissions().map(({ id }) => id);
-      await expect.poll(pendingIds).toContain("next");
+      await vi.advanceTimersByTimeAsync(25);
+      expect(session.getPendingPermissions().map(({ id }) => id)).toContain("next");
       expect(replies).not.toContain("next");
     } finally {
       await session.close();
@@ -173,6 +177,10 @@ describe("OpenCode v2 session lifecycle", () => {
   });
 
   test("completes from execution events without a long-lived HTTP wait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     harness.prompt = async (input) => {
       harness.prompts.push(input.text);
@@ -187,11 +195,13 @@ describe("OpenCode v2 session lifecycle", () => {
     session.subscribe((event) => events.push(event));
     try {
       await session.startTurn("long-running work");
-      await expect.poll(() => harness.prompts).toEqual(["long-running work"]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.prompts).toEqual(["long-running work"]);
       expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
       expect(events.filter((event) => event.type === "turn_completed")).toEqual([]);
       harness.finishExecution();
-      await expect.poll(() => terminalEvents(events)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(25);
+      expect(terminalEvents(events)).toHaveLength(1);
       expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
     } finally {
       await session.close();
@@ -200,6 +210,10 @@ describe("OpenCode v2 session lifecycle", () => {
   test.each(["reconnect", "watchdog"])(
     "recovers a missed completion through %s without reconnecting a quiet stream",
     async (recovery) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       const harness = new V2Harness();
       harness.autoComplete = false;
       let subscriptions = 0;
@@ -218,12 +232,19 @@ describe("OpenCode v2 session lifecycle", () => {
       session.subscribe((event) => events.push(event));
       try {
         await session.startTurn("finish while disconnected");
-        await expect.poll(() => harness.prompts).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(harness.prompts).toHaveLength(1);
         // Persisted completion without its event, as after an upstream stream gap.
         harness.finishExecution("succeeded", false);
-        if (recovery === "reconnect")
+        if (recovery === "reconnect") {
           harness.push({ id: "reconnect", created: 3, type: "server.connected", data: {} });
-        await expect.poll(() => terminalEvents(events), { timeout: 3_000 }).toHaveLength(1);
+          await vi.advanceTimersByTimeAsync(25);
+        } else {
+          await vi.advanceTimersByTimeAsync(199);
+          expect(terminalEvents(events)).toEqual([]);
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(terminalEvents(events)).toHaveLength(1);
         expect(terminalEvents(events)[0]).toMatchObject({ type: "turn_completed" });
         expect(subscriptions).toBe(1);
       } finally {
@@ -2070,6 +2091,8 @@ describe("OpenCode v2 session lifecycle", () => {
 
   test("reconnects and reconciles when a half-open SSE stream stalls without activity", async () => {
     vi.useFakeTimers();
+    const reconnectWaiting = Promise.withResolvers<void>();
+    const reconnect = Promise.withResolvers<void>();
     const harness = new V2Harness();
     harness.autoComplete = false;
     let subscriptions = 0;
@@ -2086,6 +2109,10 @@ describe("OpenCode v2 session lifecycle", () => {
       persist: true,
       requiresPaseoPlugin: false,
       streamIdleTimeoutMs: 120,
+      waitBeforeReconnect: () => {
+        reconnectWaiting.resolve();
+        return reconnect.promise;
+      },
     });
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
@@ -2102,14 +2129,18 @@ describe("OpenCode v2 session lifecycle", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(harness.prompts).toEqual(["finish on silent socket"]);
       harness.finishExecution("succeeded", false);
-      // Fire the 120ms watchdog deterministically, then let consume()'s 100ms reconnect delay run.
+      // Fire the watchdog, then let the event stream reconnect.
       await vi.advanceTimersByTimeAsync(125);
-      vi.useRealTimers();
+      await reconnectWaiting.promise;
+      expect(subscriptions).toBe(1);
+      reconnect.resolve();
+      await vi.advanceTimersByTimeAsync(25);
       await expect.poll(() => subscriptions).toBeGreaterThanOrEqual(2);
       await expect
         .poll(() => terminalEvents(events))
         .toEqual([expect.objectContaining({ type: "turn_completed" })]);
     } finally {
+      reconnect.resolve();
       vi.useRealTimers();
       await session.close();
     }
@@ -2206,6 +2237,10 @@ describe("OpenCode v2 session lifecycle", () => {
   });
 
   test("initialize does not duplicate full parent history fetch or child reconciliation", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const child = {
       ...harness.info,
@@ -2247,7 +2282,7 @@ describe("OpenCode v2 session lifecycle", () => {
     const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
     try {
       // Allow background inventory microtasks/refresh to run.
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.advanceTimersByTimeAsync(50);
       expect(parentAscMessageReads).toBe(1);
       expect(parentChildLists).toBe(1);
     } finally {
@@ -2412,6 +2447,7 @@ describe("OpenCode v2 session lifecycle", () => {
       runtime,
     });
     let session: Awaited<ReturnType<OpenCodeV2AgentClient["resumeSession"]>> | undefined;
+    const fetchCalls = vi.spyOn(globalThis, "fetch");
     try {
       session = await client.resumeSession({
         provider: "opencode",
@@ -2441,7 +2477,9 @@ describe("OpenCode v2 session lifecycle", () => {
       await expect.poll(() => sawBackground).toBe(true);
 
       // Stream 450 live deltas across 9 active subagents.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const callsBeforeDeltas = totalHttpCalls;
+      const fetchesBeforeDeltas = fetchCalls.mock.calls.length;
       for (let c = 0; c < 9; c++) {
         const sessionID = `child-${c}`;
         sseStream?.write(
@@ -2472,12 +2510,15 @@ describe("OpenCode v2 session lifecycle", () => {
         return count;
       };
       await expect.poll(completedStreamCount).toBe(9);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await vi.advanceTimersByTimeAsync(100);
 
       // Live deltas must be applied locally without triggering any HTTP polling storm.
       expect(totalHttpCalls - callsBeforeDeltas).toBe(0);
+      expect(fetchCalls.mock.calls).toHaveLength(fetchesBeforeDeltas);
       expect(warnings.filter((w) => w.name === "MaxListenersExceededWarning")).toEqual([]);
     } finally {
+      vi.useRealTimers();
+      fetchCalls.mockRestore();
       process.off("warning", onWarning);
       await session?.close();
       sseStream?.end();
@@ -2732,6 +2773,10 @@ test("reconstructs only promoted session-owned running shells and reconciles exi
 });
 
 test("an exit received during shell listing cannot restore an old row", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const harness = new V2Harness();
   harness.history.push({
     id: "assistant",
@@ -2793,7 +2838,7 @@ test("an exit received during shell listing cannot restore an old row", async ()
       type: "shell.exited",
       data: { id: "shell", status: "exited" },
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(100);
     release();
     await expect.poll(() => listCount).toBeGreaterThan(2);
     await expect
@@ -2809,6 +2854,10 @@ test("an exit received during shell listing cannot restore an old row", async ()
 });
 
 test("does not publish a shell list from a lost server generation", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const harness = new V2Harness();
   let exit!: (error: Error) => void;
   Object.assign(harness.connection, {
@@ -2874,8 +2923,12 @@ test("does not publish a shell list from a lost server generation", async () => 
     await expect
       .poll(() => events.findLast((event) => event.type === "background_work"))
       .toMatchObject({ items: null });
+    const countBeforeRelease = events.filter((event) => event.type === "background_work").length;
     release();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(events.filter((event) => event.type === "background_work")).toHaveLength(
+      countBeforeRelease,
+    );
     expect(events.filter((event) => event.type === "background_work")).not.toContainEqual(
       expect.objectContaining({ items: [expect.objectContaining({ id: "old" })] }),
     );
@@ -2886,6 +2939,10 @@ test("does not publish a shell list from a lost server generation", async () => 
 });
 
 test("polls a live shell without rereading conversation history", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const harness = new V2Harness();
   harness.history.push({
     id: "assistant",
@@ -2946,7 +3003,10 @@ test("polls a live shell without rereading conversation history", async () => {
       .toMatchObject({ items: [{ id: "live" }] });
     const initialHistoryReads = historyReads;
     const initialShellReads = shellReads;
-    await expect.poll(() => shellReads, { timeout: 7000 }).toBeGreaterThan(initialShellReads);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(shellReads).toBe(initialShellReads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shellReads).toBe(initialShellReads + 1);
     expect(historyReads).toBe(initialHistoryReads);
   } finally {
     await session.close();
@@ -2954,6 +3014,10 @@ test("polls a live shell without rereading conversation history", async () => {
 }, 12000);
 
 test("buffers tool promotion and shell events during background history bootstrap", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const harness = new V2Harness();
   let gateNextBootstrap = false;
   let bootstrapStarted = false;
@@ -3035,7 +3099,7 @@ test("buffers tool promotion and shell events during background history bootstra
         metadata: { status: "running", shellID: "promoted" },
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(100);
     expect(events.filter((event) => event.type === "background_work")).toEqual([]);
     release();
     await expect

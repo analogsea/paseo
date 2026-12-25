@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import pino from "pino";
 
+import { withTimeout } from "../../../utils/promise-timeout.js";
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import {
   canRunRealProvider,
@@ -133,18 +134,17 @@ describe("opencode agent error handling (real)", () => {
     try {
       await session.setModel("anthropic/claude-nonexistent-99");
 
-      const events: AgentStreamEvent[] = [];
-      const start = Date.now();
-      for await (const event of streamSession(session, "Say hello")) {
-        events.push(event);
-        if (isTerminalEvent(event)) break;
-      }
-      const elapsed = Date.now() - start;
-
-      const terminal = events.find(isTerminalEvent);
+      const terminal = await withTimeout(
+        (async () => {
+          for await (const event of streamSession(session, "Say hello")) {
+            if (isTerminalEvent(event)) return event;
+          }
+          return undefined;
+        })(),
+        30_000,
+        "OpenCode did not report a terminal event for the nonexistent model",
+      );
       expect(terminal).toBeDefined();
-      expect(elapsed).toBeLessThan(30_000);
-      console.log(`[nonexistent model] elapsed=${elapsed}ms terminal=${terminal!.type}`);
     } finally {
       await session.close().catch(() => undefined);
     }
