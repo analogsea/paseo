@@ -1090,3 +1090,16 @@ test("test notification responses carry outcomes a newer daemon may add, and the
   };
   expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
 });
+
+test("device push tests round-trip and carry outcomes a newer daemon may add", () => {
+  const request = { type: "push.devices.send_test.request", requestId: "devices" };
+  expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+  const response = {
+    type: "push.devices.send_test.response",
+    payload: {
+      requestId: "devices",
+      devices: [{ tokenSuffix: "aaaaaa", outcome: "some_future_outcome", error: "why" }],
+    },
+  };
+  expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+});

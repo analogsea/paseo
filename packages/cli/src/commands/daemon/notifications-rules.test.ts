@@ -5,6 +5,7 @@ import {
   daemonNotificationRulesCommand,
   runGetNotificationRulesCommand,
   runSetNotificationRulesCommand,
+  runTestNotificationCommand,
 } from "./notifications-rules.js";
 
 const getDaemonNotificationRules = vi.fn(async () => ({
@@ -17,12 +18,15 @@ const setDaemonNotificationRules = vi.fn(
     replyRules,
   }),
 );
+const sendTestPushToDevices = vi.fn();
 const close = vi.fn(async () => undefined);
 
 vi.mock("../../utils/client.js", () => ({
   connectToDaemon: vi.fn(async () => ({
     getDaemonNotificationRules,
     setDaemonNotificationRules,
+    sendTestPushToDevices,
+    getLastServerInfoMessage: () => ({ features: { pushDevicesTest: true } }),
     close,
   })),
 }));
@@ -51,6 +55,18 @@ describe("daemon notification rules CLI", () => {
     ]);
     expect(setDaemonNotificationRules).toHaveBeenNthCalledWith(2, []);
     expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it("exits 1 only when a device push fails", async () => {
+    const options = { daemonTarget: { kind: "endpoint" as const, host: "devbox:6767" } };
+    const accepted = { tokenSuffix: "aaaaaa", outcome: "accepted" };
+    sendTestPushToDevices.mockResolvedValueOnce([accepted]);
+    expect((await runTestNotificationCommand(options)).exitCode).toBeUndefined();
+    sendTestPushToDevices.mockResolvedValueOnce([
+      accepted,
+      { tokenSuffix: "bbbbbb", outcome: "failed", error: "refused" },
+    ]);
+    expect((await runTestNotificationCommand(options)).exitCode).toBe(1);
   });
 
   it("documents the shell-safe escaped-regex JSON input", () => {

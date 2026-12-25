@@ -9014,6 +9014,28 @@ test("a test notification goes to the connection's own device and reports Expo's
   ]);
 });
 
+test("a device test reaches every registered device and never returns a push token", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const devices = [
+    { tokenSuffix: "phone1", outcome: "accepted" as const },
+    { tokenSuffix: "phone2", outcome: "failed" as const, error: "DeviceNotRegistered" },
+  ];
+  const sendTestToDevices = vi.fn(async () => devices);
+  const session = createSessionForTest({
+    messages,
+    pushNotifications: asPushNotifications({ sendTestToDevices }),
+  });
+
+  await session.handleMessage({ type: "push.devices.send_test.request", requestId: "devices" });
+
+  expect(sendTestToDevices).toHaveBeenCalledWith(
+    expect.objectContaining({ data: { kind: "push_test" } }),
+  );
+  expect(messages).toEqual([
+    { type: "push.devices.send_test.response", payload: { requestId: "devices", devices } },
+  ]);
+});
+
 test("draft skill changes notify capable sources and release the watcher on disconnect", async () => {
   const messages: SessionOutboundMessage[] = [];
   const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];

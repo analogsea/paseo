@@ -3,6 +3,8 @@ import { remoteConfigEdit } from "../daemon/config.js";
 import { runProviderCommandsCommand } from "../agent/commands.js";
 import { runProviderFeaturesCommand } from "./features.js";
 import { runRefreshCommand } from "./refresh.js";
+import { runProviderUpdateCommand } from "./update.js";
+import { createCursorAccountCommand } from "./cursor-account.js";
 import { Command } from "commander";
 import { runLsCommand } from "./ls.js";
 import type { ProviderListItem, ProviderLsFullResult } from "./ls.js";
@@ -38,6 +40,16 @@ export function createProviderCommand(): Command {
       .description("Show provider installation, environment, and availability diagnostics")
       .argument("<provider>", "Provider name"),
   ).action(withOutput(runDiagnosticCommand));
+
+  addJsonAndDaemonHostOptions(
+    provider
+      .command("update")
+      .description("Update a provider's installation on the host")
+      .argument("<provider>", "Provider ID")
+      .option("--check", "Report the installed version and available update without installing")
+      .option("--timeout <seconds>", "How long to follow the update (default: 600)"),
+  ).action(withOutput(runProviderUpdateCommand));
+  provider.addCommand(createCursorAccountCommand());
 
   addProviderInspectOptions(
     addJsonAndDaemonHostOptions(

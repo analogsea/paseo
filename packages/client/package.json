@@ -39,6 +39,10 @@
       "types": "./dist/hosts/index.d.ts",
       "default": "./dist/hosts/index.js"
     },
+    "./internal/import-project-icon": {
+      "types": "./dist/import-project-icon.d.ts",
+      "default": "./dist/import-project-icon.js"
+    },
     "./internal/daemon-client-core": {
       "types": "./dist/daemon-client-core.d.ts",
       "default": "./dist/daemon-client-core.js"

@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 import type { Command } from "commander";
+import { importProjectIconFromUrl } from "@getpaseo/client/internal/import-project-icon";
 import type { CommandOptions, OutputSchema, SingleResult } from "../../output/index.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { requireFeature } from "../git/run.js";
@@ -43,21 +44,34 @@ async function readLocalIcon(path: string): Promise<ProjectIconSource> {
   }
 }
 
+async function readUrlIcon(url: string): Promise<ProjectIconSource> {
+  try {
+    return await importProjectIconFromUrl(url);
+  } catch (error) {
+    throw {
+      code: "ICON_IMPORT_FAILED",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 export async function runIconCommand(
   projectId: string,
-  options: CommandOptions & { file?: string; reset?: boolean },
+  options: CommandOptions & { file?: string; url?: string; reset?: boolean },
   _command: Command,
 ): Promise<SingleResult<IconResult>> {
-  if ((options.file !== undefined) === Boolean(options.reset) || options.file === "") {
-    throw { code: "INVALID_OPTIONS", message: "Choose exactly one of --file and --reset" };
+  const { file, url, reset } = options;
+  const chosen = [file !== undefined, url !== undefined, reset === true].filter(Boolean);
+  if (chosen.length !== 1 || file === "" || url === "") {
+    throw { code: "INVALID_OPTIONS", message: "Choose exactly one of --file, --url and --reset" };
   }
   const client = await connectToDaemon({ target: options.daemonTarget });
   try {
     // COMPAT(projectCustomIcon): added in v0.2.0, remove gate after 2027-01-20.
     requireFeature(client, "projectCustomIcon");
-    const source = options.file
-      ? await readLocalIcon(options.file)
-      : { type: "automatic" as const };
+    let source: ProjectIconSource = { type: "automatic" };
+    if (file) source = await readLocalIcon(file);
+    else if (url) source = await readUrlIcon(url);
     await client.setProjectIcon(projectId, source);
     return { type: "single", data: { projectId, mode: source.type }, schema };
   } finally {

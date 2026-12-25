@@ -10,6 +10,9 @@ import { pairCommand } from "./pair.js";
 import { daemonReloadCommand } from "./reload.js";
 import { daemonConfigCommand } from "./config.js";
 import { daemonNotificationRulesCommand } from "./notifications-rules.js";
+import { daemonUpdateCommand } from "./update.js";
+import { daemonClientsCommand } from "./clients.js";
+import { daemonTailscaleCommand } from "./tailscale.js";
 import { withOutput } from "../../output/index.js";
 import { addJsonOption, addLocalDaemonOptions } from "../../utils/command-options.js";
 
@@ -24,6 +27,9 @@ export function createDaemonCommand(): Command {
     daemonStopCommand(),
     daemonRestartCommand(),
     daemonReloadCommand(),
+    daemonUpdateCommand(),
+    daemonClientsCommand(),
+    daemonTailscaleCommand(),
     pairCommand(),
     daemonConfigCommand(),
     daemonNotificationRulesCommand(),

@@ -39,6 +39,7 @@ export function createProjectCommand(): Command {
       .description("Set or reset a project's icon")
       .argument("<project-id>", "Project id")
       .option("--file <path>", "Upload an image file from the CLI machine")
+      .option("--url <url>", "Download an image, or a website's icon, on the CLI machine")
       .option("--reset", "Restore the automatic icon")
       .allowExcessArguments(false),
   ).action(withOutput(runIconCommand));

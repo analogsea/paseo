@@ -2715,6 +2715,8 @@ export class VoiceAssistantWebSocketServer {
           : {}),
         // COMPAT(connectedClients): added in v0.19.0, remove gate after 2027-06-01.
         connectedClients: true,
+        // COMPAT(pushDevicesTest): added in v0.49.0, remove gate after 2027-06-24.
+        pushDevicesTest: true,
         daemonConfigEdit: true,
         daemonConfigCompare: true,
         // COMPAT(speechSettings): added in v0.12.0, remove gate after 2027-04-18.

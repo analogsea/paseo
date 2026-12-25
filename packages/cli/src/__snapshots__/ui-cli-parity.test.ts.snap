@@ -41,7 +41,7 @@ paseo agent status <agent-id>
 paseo agent stop [id] --all --cwd <path> --exact
 paseo agent subagents [parent]
 paseo agent subagents timeline <parent> <sub> --before <epoch:seq> --limit <n>
-paseo agent switch-provider <agent> <provider> [prompt] --mode <id> --model <id> --prompt <text> --prompt-file <path> --queue --thinking <id>
+paseo agent switch-provider <agent> <provider> [prompt] --attach <kind:value> --image <path> --mode <id> --model <id> --prompt <text> --prompt-file <path> --queue --thinking <id>
 paseo agent unarchive <id>
 paseo agent update <id> --clear-model --clear-thinking --feature <id=value> --features-json <object> --label <label> --mode <id> --model <id> --name <name> --profile <id> --thinking <id>
 paseo agent wait <id> --timeout <seconds>
@@ -76,6 +76,7 @@ paseo browser upload <browser-id> <ref> --agent <id> --file <path> --workspace <
 paseo browser wait <browser-id> --agent <id> --text <text> --timeout-ms <ms> --url <url> --workspace <id>
 paseo clone [repo] --dir <path> --protocol <protocol> --search <query> -v, --version
 paseo daemon -v, --version
+paseo daemon clients
 paseo daemon config
 paseo daemon config get [path]
 paseo daemon config set <path> <value> --string
@@ -87,6 +88,7 @@ paseo daemon notifications rules
 paseo daemon notifications rules clear
 paseo daemon notifications rules get
 paseo daemon notifications rules set <rules-json>
+paseo daemon notifications test
 paseo daemon pair --app-url <url> --relay
 paseo daemon reload
 paseo daemon restart --allowed-hosts <hosts> --expected-worker-pid <pid> --foreground --hostnames <hosts> --kill-terminals --listen <listen> --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --replace-supervisor --timeout <seconds> --web-ui
@@ -95,6 +97,11 @@ paseo daemon set-password --remove
 paseo daemon start --allowed-hosts <hosts> --foreground --hostnames <hosts> --listen <listen> --no-inject-mcp --no-mcp --no-relay --no-web-ui --port <port> --relay --relay-use-tls --timeout <seconds> --web-ui
 paseo daemon status --latency
 paseo daemon stop --force --if-idle --keep-terminals --kill-timeout <seconds> --timeout <seconds>
+paseo daemon tailscale
+paseo daemon tailscale off --yes
+paseo daemon tailscale on
+paseo daemon tailscale status
+paseo daemon update --timeout <seconds>
 paseo delete [id] --all --cwd <path> -v, --version
 paseo file -v, --version
 paseo file cat <path> --cwd <path> --workspace <id>
@@ -204,12 +211,17 @@ paseo project config set <config-json> --path <daemon-root> --project <id> --rev
 paseo project create [path] --mkdir --parent <daemon-path>
 paseo project delete <project-id>
 paseo project discover --provider <id>
-paseo project icon <project-id> --file <path> --reset
+paseo project icon <project-id> --file <path> --reset --url <url>
 paseo project ls
 paseo project rename <project-id> [name] --reset
 paseo provider -v, --version
 paseo provider add <provider> [config]
 paseo provider commands <provider> --cwd <path> --mode <id> --model <id> --thinking <id>
+paseo provider cursor-account
+paseo provider cursor-account cancel
+paseo provider cursor-account sign-in --no-wait
+paseo provider cursor-account sign-out
+paseo provider cursor-account status
 paseo provider diagnostic <provider>
 paseo provider disable <provider>
 paseo provider enable <provider>
@@ -219,6 +231,7 @@ paseo provider ls --full
 paseo provider models <provider> --full --thinking
 paseo provider refresh [provider] --cwd <path>
 paseo provider rm <provider>
+paseo provider update <provider> --check --timeout <seconds>
 paseo question -v, --version
 paseo question answer <agent> <request> --workspace <id>
 paseo question capabilities
