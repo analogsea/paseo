@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 
 import {
+  PID_LOCK_READ_RETRY_DELAY_MS,
   acquirePidLock,
   getPidLockInfo,
   isLocked,
@@ -223,15 +224,15 @@ describe("pid-lock ownership", () => {
       const timer = vi
         .spyOn(globalThis, "setTimeout")
         .mockImplementation((callback, ms, ...args) => {
-          if (ms === 50) scheduled.resolve();
+          if (ms === PID_LOCK_READ_RETRY_DELAY_MS) scheduled.resolve();
           return schedule(callback, ms, ...args);
         });
       try {
         const refresh = refreshPidLock(paseoHome, { ownerPid: process.pid });
         await Promise.race([scheduled.promise, refresh]);
-        expect(timer).toHaveBeenCalledWith(expect.any(Function), 50);
+        expect(timer).toHaveBeenCalledWith(expect.any(Function), PID_LOCK_READ_RETRY_DELAY_MS);
         await rewriteHandle.writeFile(JSON.stringify(lock));
-        await vi.advanceTimersByTimeAsync(50);
+        await vi.advanceTimersByTimeAsync(PID_LOCK_READ_RETRY_DELAY_MS);
         await refresh;
       } finally {
         timer.mockRestore();

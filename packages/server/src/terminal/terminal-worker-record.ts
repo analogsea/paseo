@@ -119,7 +119,7 @@ export async function readTerminalWorkerRecord(recordPath: string): Promise<Term
 // cleanup never block unrelated requests while another process holds the record open.
 const TRANSIENT_READ_ERRORS = new Set(["EPERM", "EBUSY", "EACCES"]);
 const TRANSIENT_READ_WINDOW_MS = 250;
-const TRANSIENT_READ_PAUSE_MS = 10;
+export const TRANSIENT_READ_PAUSE_MS = 10;
 
 async function readRecordFile(recordPath: string): Promise<string> {
   const deadline = Date.now() + TRANSIENT_READ_WINDOW_MS;

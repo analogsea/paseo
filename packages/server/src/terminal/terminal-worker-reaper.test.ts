@@ -18,6 +18,7 @@ import {
   TerminalCleanupNotConfirmedError,
 } from "./terminal-worker-reaper.js";
 import {
+  TRANSIENT_READ_PAUSE_MS,
   readTerminalWorkerRecord,
   terminalCleanupRecordPath,
   terminalWorkerDirectory,
@@ -220,6 +221,7 @@ function writeRecord(
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const child of children.splice(0)) {
     if (child.pid && isAlive(child.pid)) {
       try {
@@ -585,13 +587,14 @@ describe.skipIf(isPlatform("win32"))("terminal worker reaper", () => {
           .finally(() => {
             finished = true;
           });
-        const retryArmed = () => timeouts.mock.calls.some(([, delay]) => delay === 10);
+        const retryArmed = () =>
+          timeouts.mock.calls.some(([, delay]) => delay === TRANSIENT_READ_PAUSE_MS);
         await expect.poll(() => retryArmed() || finished, { interval: 0 }).toBe(true);
         expect(retryArmed()).toBe(true);
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(finished).toBe(false);
 
-        await vi.waitUntil(() => finished, { timeout: 5_000, interval: 10 });
+        await vi.waitUntil(() => finished, { timeout: 5_000, interval: TRANSIENT_READ_PAUSE_MS });
         expect(await status).toBeInstanceOf(TerminalCleanupNotConfirmedError);
       } finally {
         timeouts.mockRestore();
@@ -780,14 +783,24 @@ describe("terminal worker reaper without process identity", () => {
     const log = vi.fn();
     let result: Awaited<ReturnType<typeof reapTerminalWorkers>>;
     try {
-      const hello = new Promise<void>((resolve) => listener.stdout!.once("data", () => resolve()));
+      let helloReceived = false;
+      listener.stdout!.once("data", () => {
+        helloReceived = true;
+      });
       const reaping = reapTerminalWorkers({
         paseoHome: home,
         inspector: noIdentity,
         gracefulMs: 300,
         log,
       });
-      await Promise.race([hello, reaping]);
+      const completed = reaping.then(Boolean, Boolean);
+      await expect
+        .poll(() => helloReceived, {
+          interval: 0,
+          timeout: 5_000,
+          message: "Worker receives the shutdown hello",
+        })
+        .toBe(true);
       const reportedHandshakeTimeout = () =>
         log.mock.calls.some(
           ([message]) => message === "Terminal worker did not accept a shutdown request",
@@ -796,8 +809,7 @@ describe("terminal worker reaper without process identity", () => {
       expect(reportedHandshakeTimeout()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(reportedHandshakeTimeout()).toBe(true);
-      const reaped = reaping.then(() => true);
-      await vi.waitUntil(() => reaped, { timeout: 5_000 });
+      await vi.waitUntil(() => completed, { timeout: 5_000 });
       result = await reaping;
     } finally {
       vi.useRealTimers();
