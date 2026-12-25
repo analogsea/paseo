@@ -79,6 +79,8 @@ interface Admitted extends QueuedContent {
   held: boolean;
   /** True when explicitly released by Send now (`promote`) and allowed to replace a non-steering turn. */
   promoted: boolean;
+  /** The failed dispatch that holds this message, for a subscription restored after it. */
+  holdError?: { error: unknown };
   /** No automatic release, even when another message reopens the inbox. */
   uncertainSteer?: boolean;
   outOfBandDeclined: boolean;
@@ -287,6 +289,16 @@ export interface AgentMessageDelivery {
   /** A message left the queue without being delivered. */
   onWithdrawn(
     listener: (message: { recipientId: string; id: string }) => void | Promise<void>,
+  ): () => void;
+  /** The failed dispatch that currently holds a message. */
+  dispatchHoldOf(recipientId: string, messageId: string): { error: unknown } | undefined;
+  /** A failed dispatch held the queue. These messages were not delivered and stay queued. */
+  onDispatchHeld(
+    listener: (held: {
+      recipientId: string;
+      messageIds: readonly string[];
+      error: unknown;
+    }) => void,
   ): () => void;
   /**
    * Messages and dispatches that will proceed without a new prompt. Held messages do not count.
@@ -526,6 +538,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   const changeListeners = new Set<(recipientId: string) => void>();
   const enqueuedListeners = new Set<Parameters<AgentMessageDelivery["onEnqueued"]>[0]>();
   const withdrawnListeners = new Set<Parameters<AgentMessageDelivery["onWithdrawn"]>[0]>();
+  const dispatchHeldListeners = new Set<Parameters<AgentMessageDelivery["onDispatchHeld"]>[0]>();
   let closed = false;
   let closing: Promise<void> | undefined;
 
@@ -871,6 +884,27 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
   }
 
+  /** Holds everything queued here, not only the batch that failed. */
+  function holdAfterFailure(recipientId: string, error: unknown, stopped: () => boolean): void {
+    const inbox = inboxes.get(recipientId);
+    if (!inbox || closed || stopped()) return;
+    hold(recipientId, inbox);
+    // A steer awaiting its receipt may still be accepted, so it is not reported as held.
+    const undelivered = inbox.messages.filter(
+      (message) => isQueued(message) && !message.uncertainSteer,
+    );
+    // One object per failure, so a restored subscription can tell which messages it held together.
+    const holdError = { error };
+    for (const message of undelivered) message.holdError = holdError;
+    const messageIds = idsOf(undelivered);
+    for (const listener of dispatchHeldListeners)
+      try {
+        listener({ recipientId, messageIds, error });
+      } catch (listenerError) {
+        report(listenerError, recipientId, messageIds);
+      }
+  }
+
   /** Return `"retry"` to loop with remaining messages, or `"done"` once handled. */
   async function handleDispatchError(input: {
     error: unknown;
@@ -947,8 +981,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     // Transient timeouts, non-fatal RPC failures, and rejected turn starts stay queued
     // and hold until the next user prompt instead of dropping batches.
     await handBack(recipientId, messages);
-    const inbox = inboxes.get(recipientId);
-    if (inbox) hold(recipientId, inbox);
+    holdAfterFailure(recipientId, error, stopped);
     report(error, recipientId, request.messageIds);
     return "done";
   }
@@ -1847,6 +1880,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     onEnqueued(listener) {
       enqueuedListeners.add(listener);
       return () => enqueuedListeners.delete(listener);
+    },
+    dispatchHoldOf(recipientId, messageId) {
+      const message = findAdmitted(recipientId, messageId);
+      return message && isQueued(message) && message.held ? message.holdError : undefined;
+    },
+    onDispatchHeld(listener) {
+      dispatchHeldListeners.add(listener);
+      return () => dispatchHeldListeners.delete(listener);
     },
     onWithdrawn(listener) {
       withdrawnListeners.add(listener);

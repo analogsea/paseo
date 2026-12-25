@@ -10,6 +10,7 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import {
   formatFinishNotificationBody,
+  formatHeldPromptNotificationBody,
   finishNotificationEvents,
   type FinishNotificationReason,
   type FinishNotificationSurface,
@@ -65,7 +66,13 @@ export interface FinishObservationSession {
 /** What finish subscriptions need from message delivery. */
 export type FinishMessages = Pick<
   AgentMessageDelivery,
-  "dispatchOf" | "enqueue" | "hasPending" | "onEnqueued" | "waitForDispatch"
+  | "dispatchHoldOf"
+  | "dispatchOf"
+  | "enqueue"
+  | "hasPending"
+  | "onDispatchHeld"
+  | "onEnqueued"
+  | "waitForDispatch"
 >;
 export type FinishObservationReportTracker = Pick<ReportTracker, "onActivity" | "isReported">;
 export interface FinishObservation {
@@ -118,6 +125,8 @@ interface Watch {
   decision: Promise<boolean>;
   decide(accepted: boolean): void;
   pending: boolean;
+  /** Its caller was told that the prompt is held. Once per prompt, so failing agents cannot loop. */
+  heldReported?: boolean;
   finishing?: boolean;
   recheckOnStop?: Set<Watch>;
   reportTracker: ReportTracker;
@@ -139,6 +148,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   let closed = false;
   let recovering = true;
   let unsubscribeEnqueued: (() => void) | undefined;
+  let unsubscribeHeld: (() => void) | undefined;
   const registering = new Map<string, number>();
   const awaitedListeners = new Set<(callerAgentId: string) => void>();
   let mutations = Promise.resolve();
@@ -169,6 +179,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   }
   function ensureMessageSubscription(): void {
     if (unsubscribeEnqueued || closed) return;
+    unsubscribeHeld = deps.messages().onDispatchHeld(reportHeld);
     unsubscribeEnqueued = deps.messages().onEnqueued(({ recipientId, source }) => {
       if (source?.kind !== "agent-message") return;
       const group = watches.get(
@@ -243,6 +254,69 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     // Only IDs captured by this observer are eligible; newer registrations survive.
     for (const record of watch.records) await deps.store.remove(record.id);
   }
+  /** Tells each caller once that a failed dispatch held its prompts for this recipient. */
+  function reportHeld({
+    recipientId,
+    messageIds,
+    error,
+  }: Parameters<Parameters<FinishMessages["onDispatchHeld"]>[0]>[0]): void {
+    if (closed) return;
+    const held = new Set(messageIds);
+    for (const group of watches.values()) {
+      const affected = [...group].filter(({ pending, heldReported, records: [record] }) =>
+        Boolean(
+          pending &&
+          !heldReported &&
+          record?.messageId &&
+          !record.serverId &&
+          record.childAgentId === recipientId &&
+          held.has(record.messageId),
+        ),
+      );
+      if (affected.length) trackHeldNotice(affected, error);
+    }
+  }
+  function trackHeldNotice(held: Watch[], error: unknown): void {
+    for (const watch of held) watch.heldReported = true;
+    const task = sendHeldNotice(held, error);
+    tasks.add(task);
+    void task.then(() => tasks.delete(task));
+  }
+  /** Retries until the caller's queue takes the notice or none of its prompts still waits. */
+  async function sendHeldNotice(held: Watch[], error: unknown): Promise<void> {
+    const waits = (watch: Watch) => !closed && watch.pending && !watch.controller.signal.aborted;
+    for (let attempt = 0; ; attempt++) {
+      const watch = held.find(waits);
+      if (!watch) return;
+      const record = watch.records[0]!;
+      try {
+        if (await suppressed(record)) return;
+        if (!waits(watch)) continue;
+        await deps.messages().enqueue({
+          recipientId: record.callerAgentId,
+          messageId: `${record.id}:held`,
+          text: formatHeldPromptNotificationBody({
+            childAgentId: record.childAgentId,
+            serverId: deps.serverId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+          source: {
+            kind: "agent-notification",
+            agentId: record.childAgentId,
+            serverId: deps.serverId,
+            event: "errored",
+          },
+          activeTurnBehavior: "steer",
+          unarchive: false,
+        });
+        return;
+      } catch (failure) {
+        if (attempt === 0)
+          deps.logger.warn({ err: failure, subscription: record.id }, "Retrying held notice");
+        await delay(watch.controller.signal, attempt);
+      }
+    }
+  }
   /** A watch that supersedes its group's older ones once its prompt is dispatched. */
   function attachPending(record: FinishSubscription): FinishRegistration {
     const predecessors = [...(watches.get(key(record)) ?? [])];
@@ -284,6 +358,15 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           deps.logger.error({ err: error }, "Failed to remove rejected finish subscription"),
         );
     }
+    // Queues are restored first, so a dispatch may have failed before these watches existed.
+    const holds = new Map<{ error: unknown }, string[]>();
+    for (const { record } of queued) {
+      const messageId = record.messageId!;
+      const hold = deps.messages().dispatchHoldOf(record.childAgentId, messageId);
+      if (hold) holds.set(hold, [...(holds.get(hold) ?? []), messageId]);
+    }
+    for (const [{ error }, messageIds] of holds)
+      reportHeld({ recipientId: queued[0]!.record.childAgentId, messageIds, error });
   }
   async function delay(signal: AbortSignal, attempt: number): Promise<void> {
     try {
@@ -653,6 +736,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       closed = true;
       unsubscribeEnqueued?.();
       unsubscribeEnqueued = undefined;
+      unsubscribeHeld?.();
+      unsubscribeHeld = undefined;
       await mutations;
       for (const group of watches.values())
         for (const watch of group) {
