@@ -15,6 +15,9 @@ export default defineConfig({
     },
     testTimeout: 30000,
     hookTimeout: 60000,
+    // A hang guard, not a deadline: the 1 s default fails when a busy runner is slow to start a
+    // process or save a file. Shorter than testTimeout, so a failure still names the poll.
+    expect: { poll: { timeout: 20_000 } },
     globals: true,
     environment: "node",
     setupFiles: [path.resolve(__dirname, "./src/test-utils/vitest-setup.ts")],

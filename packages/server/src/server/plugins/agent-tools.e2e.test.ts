@@ -1034,9 +1034,6 @@ export default function contribute(server) {
 }
 `;
 
-// A plugin runs in its own process, which can take seconds to start on a busy machine.
-const PROCESS_START = { timeout: 30_000 };
-
 test("a refresh that reruns a plugin lets that plugin's running tool call finish", async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), "paseo-running-call-"));
   const entered = path.join(scratch, "entered");
@@ -1049,7 +1046,7 @@ test("a refresh that reruns a plugin lets that plugin's running tool call finish
     const a = await h.create();
     const running = h.nativeTools(a.id).callTool({ name: "read_tool_hint", arguments: {} });
     held = running;
-    await expect.poll(() => existsSync(entered), PROCESS_START).toBe(true);
+    await expect.poll(() => existsSync(entered)).toBe(true);
     await writePluginSource(h, "a-hint", hintSource("green"));
     await h.client.reloadPlugin("a-hint");
     expect(
@@ -1091,7 +1088,7 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
     await writeFile(arm, "");
     const reloading = h.client.reloadPlugin("tools-test");
     held = reloading;
-    await expect.poll(() => existsSync(entered), PROCESS_START).toBe(true);
+    await expect.poll(() => existsSync(entered)).toBe(true);
     const prompting = sendAndFinish(h, a.id, "during restart");
     // Room for a prompt that does not wait for the restart to reopen the session first.
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1202,7 +1199,7 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
     // The restarted process counts from zero, so its first open is the replay. Hold it at the gate.
     const replaying = h.nativeTools(a.id).listTools();
     held = replaying;
-    await expect.poll(() => existsSync(entered), PROCESS_START).toBe(true);
+    await expect.poll(() => existsSync(entered)).toBe(true);
     // The restarted plugin attaches the same definition, so only an explicit reload reopens the session here.
     const reopening = h.daemon.daemon.agentManager.reloadAgentSession(a.id);
     // Room for an unguarded reopen to reach the plugin first. A guarded one waits, so this cannot change the result.
