@@ -291,7 +291,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
     name: "heartbeat",
     args: [],
-    description: "Manage this agent's heartbeats",
+    description: "Manage agent heartbeats",
     load: async () => (await import("./commands/heartbeat/index.js")).createHeartbeatCommand(),
   },
   {

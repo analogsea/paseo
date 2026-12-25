@@ -6209,9 +6209,6 @@ export class Session {
       if (!this.supports(CLIENT_CAPS.remoteWorkspaceExecution)) {
         throw new Error("Update the client to create a remote execution workspace.");
       }
-      if (request.callerAgentId || request.callerContext) {
-        throw new Error("Choose a remote workspace from a user session.");
-      }
       if (request.agent && request.agent.config.provider !== "codex") {
         throw new Error("Remote execution workspaces require Codex.");
       }
@@ -6254,11 +6251,7 @@ export class Session {
       const agentInput = request.agent;
       const remoteExecution = request.source.kind === "remote";
       if (remoteExecution) this.assertRemoteUploadPermission(agentInput?.attachments);
-      assertCursorSkillTarget(
-        agentInput?.attachments,
-        agentInput?.config.provider,
-        request.callerAgentId,
-      );
+      assertCursorSkillTarget(agentInput?.attachments, agentInput?.config.provider);
       if (cursorSkillReferences(request.firstAgentContext?.attachments).length) {
         throw new Error(
           "Select Cursor skills on the initial agent, not in the workspace naming context.",
@@ -6539,7 +6532,7 @@ export class Session {
       attachments,
       env,
     } = msg;
-    assertCursorSkillTarget(attachments, config.provider, msg.callerAgentId);
+    assertCursorSkillTarget(attachments, config.provider);
     const { runtimeCwd, remoteExecution } = await this.prepareSessionAgentPlacement(msg);
     this.sessionLogger.info(
       { cwd: config.cwd, provider: config.provider, worktreeName },
@@ -9725,6 +9718,13 @@ export class Session {
     workspaceId: string | undefined,
   ): Promise<{ descriptor: WorkspaceDescriptorPayload }> {
     const binding = bindRemoteExecution(this.paseoHome, source.targetId, source.cwd);
+    const placement = await this.workspaceProvisioning.resolveCreationMetadata({
+      workspaceId,
+      ...(await this.workspaceBackgroundIntent(
+        request.background,
+        request.callerAgentId ?? request.callerContext?.agentId,
+      )),
+    });
     const id = workspaceId ?? generateWorkspaceId();
     // Keep the remote path out of all legacy path fields consumed by old clients.
     const cwd = join(this.paseoHome, "remote-workspaces", id);
@@ -9751,7 +9751,7 @@ export class Session {
       autoArchivedChangeRequestUrl: null,
       pinnedAt: null,
       metadata: request.metadata ?? {},
-      background: request.background ?? false,
+      ...placement,
       notifications: request.notifications ?? "on",
       createdAt: now,
       updatedAt: now,
@@ -12189,7 +12189,7 @@ export class Session {
         const skillReferences = cursorSkillReferences(msg.attachments);
         if (skillReferences.length) {
           const target = await this.resolveMessageTarget(agentId);
-          assertCursorSkillTarget(msg.attachments, target?.provider, msg.sourceAgentId);
+          assertCursorSkillTarget(msg.attachments, target?.provider);
         }
         return this.resolveMessagePrompt(agentId, msg, expectedWorkspaceId !== undefined);
       });

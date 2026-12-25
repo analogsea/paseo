@@ -3034,11 +3034,6 @@ describe("ScheduleService", () => {
     });
     expect(created.nextRunAt).toBe("2026-01-01T09:30:00.000Z");
 
-    await expect(
-      service.runOnce(created.id, "00000000-0000-0000-0000-000000000099"),
-    ).rejects.toThrow("does not belong to caller");
-    expect((await service.inspect(created.id)).runs).toEqual([]);
-
     const after = await service.runOnce(created.id);
     expect(after.nextRunAt).toBe("2026-01-01T09:30:00.000Z");
     expect(after.status).toBe("active");
@@ -3050,7 +3045,7 @@ describe("ScheduleService", () => {
     });
   });
 
-  test("returns a scoped manual run's persisted outcome when another run starts after lock release", async () => {
+  test("returns a manual run's persisted outcome when another run starts after lock release", async () => {
     const logger = createTestLogger();
     const manager = new AgentManager({
       logger,
@@ -3100,7 +3095,7 @@ describe("ScheduleService", () => {
     });
 
     try {
-      const first = await firstRequest.run(true, () => service.runOnce(created.id, agent.id));
+      const first = await firstRequest.run(true, () => service.runOnce(created.id));
       const second = await nextRun;
       expect(first.runs).toHaveLength(1);
       expect(first.runs[0]).toMatchObject({ status: "failed", error: "first run failed" });

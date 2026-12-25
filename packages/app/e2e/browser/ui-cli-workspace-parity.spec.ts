@@ -251,13 +251,6 @@ test.describe("workspace actions", () => {
         modeId: "load-test",
         title: "Other heartbeat caller",
       });
-      expect(await cliJson(subject, args, { callerAgentId: other.id, exitCode: 1 })).toMatchObject({
-        code: "schedule_request_failed",
-        message: expect.stringContaining(`does not belong to caller ${other.id}`),
-      });
-      await expect(delivered).toHaveCount(0);
-      await expectHeartbeatMessages(0);
-
       await page.getByTestId("agent-heartbeats").click();
       await page
         .getByTestId("agent-heartbeats-panel")
@@ -272,7 +265,8 @@ test.describe("workspace actions", () => {
       await expectHeartbeatMessages(1);
 
       const completed = expect.objectContaining({ agentId: subject.agentId, status: "succeeded" });
-      expect(await cliJson(subject, args, caller)).toMatchObject({
+      // Any agent can trigger the heartbeat. It still goes to its own target.
+      expect(await cliJson(subject, args, { callerAgentId: other.id })).toMatchObject({
         id: heartbeatId,
         schedule: {
           target: { type: "agent", agentId: subject.agentId },

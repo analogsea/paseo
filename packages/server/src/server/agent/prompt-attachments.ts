@@ -41,14 +41,13 @@ export function withoutCursorSkills(
 export function assertCursorSkillTarget(
   blocks: readonly AgentPromptContentBlock[] | undefined,
   provider: string | undefined,
-  callerAgentId?: string,
 ): void {
   if (
     Array.isArray(blocks) &&
     blocks.some((block) => block.type === "cursor_skill") &&
-    (provider !== "cursor-sdk" || callerAgentId)
+    provider !== "cursor-sdk"
   ) {
-    throw new Error("Selected Cursor skills require a user message to a Cursor SDK agent.");
+    throw new Error("Selected Cursor skills require a Cursor SDK agent.");
   }
 }
 

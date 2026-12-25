@@ -7231,7 +7231,7 @@ describe("create_heartbeat native tool", () => {
   });
 });
 
-describe("heartbeat ownership native tool catalog", () => {
+describe("delete_heartbeat native tool", () => {
   const logger = createTestLogger();
 
   it("deletes the caller's heartbeat", async () => {
@@ -7260,28 +7260,55 @@ describe("heartbeat ownership native tool catalog", () => {
     expect(deleteSchedule).toHaveBeenCalledWith(heartbeat.id);
   });
 
-  it("rejects another agent's heartbeat", async () => {
+  it("deletes another agent's heartbeat", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const foreignHeartbeat = createStoredSchedule({
       prompt: "foreign",
       cadence: { type: "cron", expression: "0 * * * *" },
       target: { type: "agent", agentId: "other-agent" },
     });
+    const deleteSchedule = vi.fn(async () => undefined);
     const server = await createAgentToolCatalog({
       agentManager,
       agentStorage,
       providerSnapshotManager: createOpenCodeManager().manager,
       scheduleService: {
         inspect: vi.fn(async () => foreignHeartbeat),
-        delete: vi.fn(),
+        delete: deleteSchedule,
+      } as unknown as ScheduleService,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+
+    await registeredTool(server, "delete_heartbeat").handler({ id: foreignHeartbeat.id });
+
+    expect(deleteSchedule).toHaveBeenCalledWith(foreignHeartbeat.id);
+  });
+
+  it("does not delete a new-agent schedule", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const schedule = createStoredSchedule({
+      prompt: "fresh agent",
+      cadence: { type: "cron", expression: "0 * * * *" },
+      target: { type: "new-agent", config: { provider: "claude", cwd: "/tmp" } },
+    });
+    const deleteSchedule = vi.fn();
+    const server = await createAgentToolCatalog({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: {
+        inspect: vi.fn(async () => schedule),
+        delete: deleteSchedule,
       } as unknown as ScheduleService,
       callerAgentId: "parent-agent",
       logger,
     });
 
     await expect(
-      registeredTool(server, "delete_heartbeat").handler({ id: foreignHeartbeat.id }),
-    ).rejects.toThrow("does not belong to caller");
+      registeredTool(server, "delete_heartbeat").handler({ id: schedule.id }),
+    ).rejects.toThrow("Heartbeat not found");
+    expect(deleteSchedule).not.toHaveBeenCalled();
   });
 });
 

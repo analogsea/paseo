@@ -40,7 +40,8 @@ including the active profile, before Paseo checks these conditions.
 ## Create a workspace
 
 In **New workspace**, choose **Create a remote Codex workspace**, select the
-executor, and enter its absolute working directory. To do the same from the CLI:
+executor, and enter its absolute working directory. To do the same from the CLI,
+as a user or from an agent's shell:
 
 ```sh
 paseo workspace create --target build --path /srv/project

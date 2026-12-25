@@ -84,6 +84,12 @@ export interface WorkspaceProvisioningService {
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
+  /** Background state and parent for a new workspace, inherited from the caller's workspace. */
+  resolveCreationMetadata(input?: {
+    workspaceId?: string;
+    background?: boolean;
+    callerWorkspaceId?: string;
+  }): Promise<{ background: boolean; parentWorkspaceId?: string }>;
   createWorkspaceForDirectory(
     cwd: string,
     title?: string | null,
@@ -718,6 +724,7 @@ export function createWorkspaceProvisioningService(deps: {
     runInImportWorkspace,
     findOrCreateWorkspaceForDirectory,
     resolveOrCreateWorkspaceIdForCreateAgent,
+    resolveCreationMetadata,
     createWorkspaceForDirectory,
     createWorkspaceForWorktree,
     findOrCreateProjectForDirectory,

@@ -386,16 +386,20 @@ try {
       );
       assert.equal((await cli(["heartbeat", "pause", own.id])).status, "paused");
       assert.equal((await cli(["heartbeat", "resume", own.id])).status, "active");
-      for (const rejected of [foreign.id, id]) {
-        for (const operation of ["pause", "resume"]) {
-          const result = await ctx.paseo(["heartbeat", operation, rejected, "--json"], {
-            env: { PASEO_AGENT_ID: caller.id },
-          });
-          assert.notEqual(result.exitCode, 0);
-        }
+      assert.equal((await cli(["heartbeat", "pause", foreign.id])).status, "paused");
+      assert.equal((await cli(["heartbeat", "resume", foreign.id])).status, "active");
+      const updated = await cli(["heartbeat", "update", foreign.id, "--cron", "0 0 2 1 *"]);
+      assert.match(updated.cadence, /0 0 2 1 \*/);
+      // A new-agent schedule is not a heartbeat, whoever asks.
+      for (const args of [["pause"], ["resume"], ["run-once"], ["delete"]]) {
+        const result = await ctx.paseo(["heartbeat", ...args, id, "--json"], {
+          env: { PASEO_AGENT_ID: caller.id },
+        });
+        assert.notEqual(result.exitCode, 0);
+        assert.match(result.stderr, /Heartbeat not found/);
       }
       await cli(["heartbeat", "delete", own.id]);
-      await cli(["heartbeat", "delete", foreign.id], other.id);
+      await cli(["heartbeat", "delete", foreign.id]);
       await cli(["schedule", "delete", id]);
     } finally {
       await sdk.close();

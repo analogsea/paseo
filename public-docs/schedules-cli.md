@@ -100,7 +100,7 @@ paseo heartbeat run-once <id>
 paseo heartbeat delete <id>
 ```
 
-Updating a heartbeat changes only its cron cadence and optional time zone. Its target and prompt stay fixed. Heartbeat commands require `PASEO_AGENT_ID`, which Paseo sets inside agent sessions.
+Updating a heartbeat changes only its cron cadence and optional time zone. Its target and prompt stay fixed. Heartbeat commands require `PASEO_AGENT_ID`, which Paseo sets inside agent sessions. `create` and `ls` act on the current agent. The other commands accept any agent's heartbeat ID.
 
 To replace the prompt or limits of a named heartbeat, explicitly recreate it with `--replace`:
 
@@ -108,7 +108,7 @@ To replace the prompt or limits of a named heartbeat, explicitly recreate it wit
 paseo heartbeat create --replace --name heartbeat --cron "*/10 * * * *" --max-runs 12 "Check this task and report actionable changes"
 ```
 
-Use `heartbeat run-once <id>` from a shell with the idle agent's managed caller context. Find the ID with `heartbeat ls`. A busy agent, including one executing the command in its own active turn, rejects the trigger. A manual run records its outcome and leaves the next scheduled run in place. The daemon must support caller-scoped heartbeat runs.
+Use `heartbeat run-once <id>` to send a heartbeat's prompt now. Find the ID with `heartbeat ls` in the target agent's shell. A busy target rejects the trigger, including an agent that triggers its own heartbeat during a turn. A manual run records its outcome and leaves the next scheduled run in place. The daemon must support heartbeat runs.
 
 Heartbeats require a raw `--cron` expression. The `--every` presets below are available only for new-agent schedules.
 
