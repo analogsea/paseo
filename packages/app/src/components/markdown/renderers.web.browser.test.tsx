@@ -188,6 +188,20 @@ function renderMarkdownWithProviders(
   );
 }
 
+/** Let the tooltip's visibility observer run after the hover delay or focus event. */
+async function flushTooltipVisibility(link: Element): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(400));
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      const observer = new IntersectionObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(link);
+    });
+  });
+}
+
 describe("web Markdown link tooltips", () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 
@@ -259,18 +273,19 @@ describe("web Markdown link tooltips", () => {
 
     const originLink = page.getByRole("link", { name: "https://example.com", exact: true });
     await originLink.hover();
-    await vi.advanceTimersByTimeAsync(700);
-    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+    await flushTooltipVisibility(originLink.element());
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
 
     const pathLink = page.getByRole("link", { name: "https://example.com/docs", exact: true });
     await pathLink.hover();
-    await vi.advanceTimersByTimeAsync(700);
-    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+    await flushTooltipVisibility(pathLink.element());
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
 
     await page.getByRole("button", { name: "Before" }).click();
     await userEvent.keyboard("{Tab}");
     await expect.element(originLink).toHaveFocus();
-    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+    await flushTooltipVisibility(originLink.element());
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
 
   it("preserves workspace file link tooltipPath and forge shorthand tooltips", async () => {
@@ -385,9 +400,10 @@ describe("web Markdown link tooltips", () => {
     const tooltip = page.getByRole("tooltip");
 
     for (const label of ["readme", "docker"]) {
-      await page.getByRole("link", { name: label, exact: true }).hover();
-      await vi.advanceTimersByTimeAsync(700);
-      await expect.element(tooltip).not.toBeInTheDocument();
+      const link = page.getByRole("link", { name: label, exact: true });
+      await link.hover();
+      await flushTooltipVisibility(link.element());
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
     }
 
     await page.getByRole("link", { name: "app", exact: true }).hover();

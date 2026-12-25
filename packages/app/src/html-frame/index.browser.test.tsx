@@ -231,10 +231,16 @@ describe("HtmlFrame on web", () => {
   it("does not follow link clicks", async () => {
     const messages: unknown[] = [];
     const frame = await mount({
-      html: '<a id="a" href="https://example.com/">x</a><script>document.getElementById("a").click(); requestAnimationFrame(() => window.parent.postMessage("still here","*"))</script>',
+      html: `<a id="a" href="https://example.com/">x</a>
+        <script>
+          const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+          document.getElementById("a").dispatchEvent(click);
+          window.parent.postMessage({ canceled: click.defaultPrevented }, "*");
+        </script>`,
       onMessage: (message) => messages.push(message),
     });
-    await until(() => messages.includes("still here"), "page after click");
+    await until(() => messages.length > 0, "HTML link click result");
+    expect(messages).toEqual([{ canceled: true }]);
     expect(container?.querySelector("iframe")).toBe(frame);
   });
 
@@ -280,13 +286,19 @@ describe("HtmlFrame on web", () => {
       html: `<svg width="40" height="40"><a id="svg-link" href="https://example.com/"><rect width="40" height="40"/></a></svg>
         <map name="m"><area id="area-link" shape="rect" coords="0,0,10,10" href="https://example.com/"/></map>
         <script>
-          document.getElementById("svg-link").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-          document.getElementById("area-link").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-          requestAnimationFrame(() => window.parent.postMessage("still here", "*"));
+          for (const id of ["svg-link", "area-link"]) {
+            const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+            document.getElementById(id).dispatchEvent(click);
+            window.parent.postMessage({ id, canceled: click.defaultPrevented }, "*");
+          }
         </script>`,
       onMessage: (message) => messages.push(message),
     });
-    await until(() => messages.includes("still here"), "page after svg/area click");
+    await until(() => messages.length >= 2, "SVG and area click results");
+    expect(messages).toEqual([
+      { id: "svg-link", canceled: true },
+      { id: "area-link", canceled: true },
+    ]);
     expect(container?.querySelector("iframe")).toBe(frame);
   });
 

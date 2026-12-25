@@ -1451,6 +1451,18 @@ describe("DirectorySync session readiness", () => {
         emptyProjects: [{ ...project, projectDisplayName: "Newer workspace overlay" }],
         pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
       };
+      const publishedProjectNames: (string | undefined)[] = [];
+      const publishedWorkspaceIds: string[][] = [];
+      const unsubscribe = useSessionStore.subscribe((state, previous) => {
+        const session = state.sessions[serverId];
+        const prior = previous.sessions[serverId];
+        if (session.projects !== prior.projects) {
+          publishedProjectNames.push(session.projects.get(project.projectId)?.projectDisplayName);
+        }
+        if (session.workspaces !== prior.workspaces) {
+          publishedWorkspaceIds.push([...session.workspaces.keys()]);
+        }
+      });
       const refresh = directory.refreshWorkspaces();
       try {
         await expect.poll(() => client.listProjectsCalls).toBe(1);
@@ -1467,12 +1479,10 @@ describe("DirectorySync session readiness", () => {
         releaseProjects(projects);
         releaseWorkspaces(workspaces);
         await refresh;
-        const session = useSessionStore.getState().sessions[serverId];
-        expect(session.workspaces.has("parallel-workspace")).toBe(true);
-        expect(session.projects.get(project.projectId)?.projectDisplayName).toBe(
-          "Newer workspace overlay",
-        );
+        expect(publishedWorkspaceIds).toEqual([["parallel-workspace"]]);
+        expect(publishedProjectNames).toEqual(["Newer workspace overlay"]);
       } finally {
+        unsubscribe();
         releaseProjects(projects);
         releaseWorkspaces(workspaces);
         await refresh;

@@ -120,6 +120,7 @@ describe("ToastViewport", () => {
   });
 
   it("keeps the sidebar container height and toast position intact across every fade frame, blocks pointer events immediately, and unmounts after the fade", async () => {
+    controlToastAnimation();
     const { api: toast } = mountToastHost();
     const sidebar = container!;
     sidebar.style.position = "relative";
@@ -141,7 +142,7 @@ describe("ToastViewport", () => {
     const stackBefore = slotBefore?.parentElement;
     if (!alertBefore || !slotBefore || !stackBefore) throw new Error("Toast tree is not mounted");
 
-    await waitForFullOpacity(slotBefore);
+    await finishToastEntrance(slotBefore);
 
     const beforeAlertRect = alertBefore.getBoundingClientRect();
     const beforeStackHeight = stackBefore.getBoundingClientRect().height;
@@ -175,6 +176,7 @@ describe("ToastViewport", () => {
   });
 
   it("keeps a fading transient toast strictly above a persistent toast across every fade frame without collapsing the stack", async () => {
+    controlToastAnimation();
     const { api: toast, setPersistentToast } = mountToastHost();
     const sidebar = container!;
     sidebar.style.position = "relative";
@@ -202,7 +204,7 @@ describe("ToastViewport", () => {
       throw new Error("Stacked toast tree is not mounted");
     }
 
-    await waitForFullOpacity(transientSlot);
+    await finishToastEntrance(transientSlot);
 
     const transientRectBefore = transientBefore.getBoundingClientRect();
     const persistentRectBefore = persistentBefore.getBoundingClientRect();
@@ -240,6 +242,7 @@ describe("ToastViewport", () => {
   });
 
   it("replaces a mid-fade toast in place without duplicating alerts or letting the cancelled fade clear it", async () => {
+    controlToastAnimation();
     const { api: toast } = mountToastHost();
     const sidebar = container!;
     sidebar.style.position = "relative";
@@ -253,40 +256,32 @@ describe("ToastViewport", () => {
 
     const firstSlot = sidebar.querySelector<HTMLElement>('[role="alert"]')?.parentElement;
     if (!firstSlot) throw new Error("First toast slot is not mounted");
-    await waitForFullOpacity(firstSlot);
+    await finishToastEntrance(firstSlot);
 
     act(() => dismissFirst());
+    await act(() => vi.advanceTimersByTimeAsync(TOAST_FADE_MS / 2));
+    expect(readOpacity(firstSlot)).toBeGreaterThan(0);
+    expect(readOpacity(firstSlot)).toBeLessThan(0.95);
+    expect(sidebar.querySelectorAll('[role="alert"]')).toHaveLength(1);
 
-    // Wait until the fade-out has visibly started before replacing it.
-    await expect
-      .poll(
-        () => {
-          const slot = sidebar.querySelector<HTMLElement>('[role="alert"]')?.parentElement;
-          return slot ? readOpacity(slot) : -1;
-        },
-        { timeout: TOAST_FADE_MS + 500, interval: 8 },
-      )
-      .toBeLessThan(0.95);
-    expect(sidebar.querySelectorAll('[role="alert"]').length).toBe(1);
-
-    // A second toast arrives while the first is visibly fading out.
     act(() => {
       toast.show("Second archive", { durationMs: null });
     });
 
-    expect(sidebar.querySelectorAll('[role="alert"]').length).toBe(1);
+    expect(sidebar.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(shownMessage()).toBe("Second archive");
-    const slot = sidebar.querySelector<HTMLElement>('[role="alert"]')?.parentElement;
-    if (!slot) throw new Error("Replaced toast slot is not mounted");
-    expect(slot.getAttribute("aria-hidden")).not.toBe("true");
-    await waitForFullOpacity(slot);
+    expect(firstSlot.getAttribute("aria-hidden")).not.toBe("true");
 
-    // The replacement finished fading in, after the original fade would have completed.
-    expect(sidebar.querySelectorAll('[role="alert"]').length).toBe(1);
+    // Complete every frame through both the old exit deadline and the new entrance deadline.
+    await act(() => vi.advanceTimersByTimeAsync(TOAST_FADE_MS + FRAME_MS));
+    expect(sidebar.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(shownMessage()).toBe("Second archive");
+    expect(sidebar.querySelector('[role="alert"]')?.parentElement).toBe(firstSlot);
+    expect(readOpacity(firstSlot)).toBe(1);
   });
 
   it("blocks pointer events while fading and unmounts after the fade in app-shell placement", async () => {
+    controlToastAnimation();
     let api: ToastApi | null = null;
     function AppShellHost() {
       const host = useToastHost();
@@ -314,7 +309,7 @@ describe("ToastViewport", () => {
     // Walk up to the fading Animated.View slot wrapping the widthBoundary.
     const fadingSlot = alertBefore?.parentElement?.parentElement;
     if (!alertBefore || !fadingSlot) throw new Error("App-shell toast is not mounted");
-    await waitForFullOpacity(fadingSlot);
+    await finishToastEntrance(fadingSlot);
     const rectBefore = alertBefore.getBoundingClientRect();
 
     act(() => dismiss());
@@ -389,34 +384,40 @@ function readOpacity(element: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(element).opacity);
 }
 
-async function waitForFullOpacity(element: HTMLElement): Promise<void> {
-  await expect
-    .poll(() => readOpacity(element), { timeout: TOAST_FADE_MS + 1000, interval: 10 })
-    .toBeGreaterThanOrEqual(0.99);
+const FRAME_MS = 16;
+
+function controlToastAnimation(): void {
+  vi.useFakeTimers({
+    toFake: [
+      "performance",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "setTimeout",
+      "clearTimeout",
+    ],
+  });
 }
 
-function sampleWhileMounted<T>(
+async function finishToastEntrance(element: HTMLElement): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(TOAST_FADE_MS + FRAME_MS));
+  expect(readOpacity(element)).toBe(1);
+}
+
+async function sampleWhileMounted<T>(
   query: () => HTMLElement | null,
   read: (element: HTMLElement) => T,
 ): Promise<T[]> {
-  return new Promise((resolve, reject) => {
-    const samples: T[] = [];
-    const deadline = performance.now() + TOAST_FADE_MS + 1500;
-    const step = () => {
-      const element = query();
-      if (!element) {
-        resolve(samples);
-        return;
-      }
-      samples.push(read(element));
-      if (performance.now() > deadline) {
-        reject(new Error("Toast stayed mounted past its fade deadline"));
-        return;
-      }
-      requestAnimationFrame(step);
-    };
-    step();
-  });
+  const samples: T[] = [];
+  // Allow a frame for the animation to start and one for its final update to reach the DOM.
+  const frames = Math.ceil(TOAST_FADE_MS / FRAME_MS) + 2;
+  for (let frame = 0; frame < frames; frame += 1) {
+    const element = query();
+    if (!element) break;
+    samples.push(read(element));
+    await act(() => vi.advanceTimersByTimeAsync(FRAME_MS));
+  }
+  expect(query()).toBeNull();
+  return samples;
 }
 
 function gapAboveSidebarEdge(sidebar: HTMLElement): number {

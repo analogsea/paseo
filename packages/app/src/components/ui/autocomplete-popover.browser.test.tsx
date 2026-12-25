@@ -51,13 +51,21 @@ const OPTIONS: AutocompleteOption[] = ["help", "hello", "history"].map((name) =>
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
+const stopRecordings = new Set<() => void>();
 
 afterEach(async () => {
-  act(() => root?.unmount());
-  await releaseVirtualizationClock();
-  container?.remove();
-  root = null;
-  container = null;
+  for (const stop of stopRecordings) stop();
+  try {
+    act(() => root?.unmount());
+  } finally {
+    try {
+      await releaseVirtualizationClock();
+    } finally {
+      container?.remove();
+      root = null;
+      container = null;
+    }
+  }
 });
 
 const SCREEN_STYLE = { width: 390, height: 844 };
@@ -145,8 +153,13 @@ function render(node: ReactNode): void {
 /** Commits a change to the screen synchronously and lets the browser paint it. */
 async function changeAndPaint(node: ReactNode): Promise<void> {
   flushSync(() => root?.render(node));
+  await afterPaint();
+}
+
+// The runner window supplies a real frame while the test iframe controls product timers.
+async function afterPaint(): Promise<void> {
   await new Promise<void>((resolve) => {
-    requestAnimationFrame(() => {
+    window.parent.requestAnimationFrame(() => {
       const channel = new MessageChannel();
       channel.port1.addEventListener(
         "message",
@@ -342,17 +355,17 @@ function recordPaintedFrames<T>(read: () => T): { frames: T[]; stop: () => void 
   const tick = (): void => {
     if (!running) return;
     channel.port2.postMessage(null);
-    requestAnimationFrame(tick);
+    window.parent.requestAnimationFrame(tick);
   };
-  requestAnimationFrame(tick);
-  return {
-    frames,
-    stop: () => {
-      running = false;
-      channel.port1.close();
-      channel.port2.close();
-    },
+  window.parent.requestAnimationFrame(tick);
+  const stop = () => {
+    running = false;
+    stopRecordings.delete(stop);
+    channel.port1.close();
+    channel.port2.close();
   };
+  stopRecordings.add(stop);
+  return { frames, stop };
 }
 
 /**
@@ -361,12 +374,14 @@ function recordPaintedFrames<T>(read: () => T): { frames: T[]; stop: () => void 
  * few pixels short on open, a different stretch of the list when the results changed.
  */
 it("paints a long list with its best match against the bottom from the first frame", async () => {
+  controlVirtualizationClock();
   const options = commandOptions("skill", 100);
   render(<Screen visible={false} options={options} />);
   const recording = recordPaintedFrames(() => bestMatchAgainstPopoverBottom("/skill-1"));
   render(<Screen visible options={options} />);
   await waitForPopover();
   await expect.poll(() => recording.frames.some((frame) => frame !== null)).toBe(true);
+  await paintVirtualizationBatches();
   recording.stop();
 
   const painted = recording.frames.filter((frame) => frame !== null);
@@ -375,6 +390,7 @@ it("paints a long list with its best match against the bottom from the first fra
 });
 
 it("keeps the best match against the bottom in the frame the results change", async () => {
+  controlVirtualizationClock();
   const all = commandOptions("skill", 100);
   const fewer = all.filter((_, index) => index % 3 === 0);
   render(<Screen visible={false} options={all} />);
@@ -384,7 +400,9 @@ it("keeps the best match against the bottom in the frame the results change", as
   // Narrowing keeps `/skill-1` the best match; widening brings the rest back above it.
   const recording = recordPaintedFrames(() => bestMatchAgainstPopoverBottom("/skill-1"));
   await changeAndPaint(<Screen visible options={fewer} />);
+  await paintVirtualizationBatches();
   await changeAndPaint(<Screen visible options={all} />);
+  await paintVirtualizationBatches();
   recording.stop();
 
   expect([...new Set(recording.frames)]).toEqual([LIST_PADDING_AND_BORDER]);
@@ -399,6 +417,7 @@ function mountedRows(prefix = "skill"): Element[] {
  * commands waited on a hundred rows to see six.
  */
 it("mounts the rows nearest the composer first, however many results there are", async () => {
+  controlVirtualizationClock();
   const options = commandOptions("skill", 500);
   render(<Screen visible={false} options={options} />);
   const recording = recordPaintedFrames(() =>
@@ -412,6 +431,7 @@ it("mounts the rows nearest the composer first, however many results there are",
   const firstFrame = recording.frames.find((frame) => frame !== null);
   expect(firstFrame).toBeGreaterThan(0);
   expect(firstFrame).toBeLessThan(20);
+  await paintVirtualizationBatches();
   expect(bestMatchAgainstPopoverBottom("/skill-1")).toBe(LIST_PADDING_AND_BORDER);
 });
 
@@ -437,10 +457,27 @@ function controlVirtualizationClock() {
 
 async function releaseVirtualizationClock() {
   if (!vi.isFakeTimers()) return;
-  await vi.runOnlyPendingTimersAsync();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+  try {
+    await vi.runOnlyPendingTimersAsync();
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
 }
+
+it("restores the virtualizer clock and interaction scheduler when a pending callback throws", async () => {
+  const realScheduler = InteractionManager.runAfterInteractions;
+  controlVirtualizationClock();
+  const error = new Error("Pending virtualizer callback failed");
+  setTimeout(() => {
+    throw error;
+  }, 0);
+
+  await expect(releaseVirtualizationClock()).rejects.toBe(error);
+
+  expect(vi.isFakeTimers()).toBe(false);
+  expect(InteractionManager.runAfterInteractions).toBe(realScheduler);
+});
 
 function observeVirtualization<T>(read: () => T) {
   return expect.poll(
@@ -450,6 +487,15 @@ function observeVirtualization<T>(read: () => T) {
     },
     { timeout: 3_000 },
   );
+}
+
+// React Native Web batches cells at 50 ms and sends a final scroll notification
+// at 100 ms. Observe each intervening paint, including the batch that follows scroll end.
+async function paintVirtualizationBatches(): Promise<void> {
+  for (let batch = 0; batch < 3; batch += 1) {
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    await afterPaint();
+  }
 }
 
 async function warmVirtualWindow(minimumRows: number): Promise<void> {
@@ -469,7 +515,6 @@ it("mounts the rows nearest the composer first when the results change", async (
   render(<Screen visible={false} options={commands} />);
   render(<Screen visible options={commands} />);
   await warmVirtualWindow(40);
-  await releaseVirtualizationClock();
 
   const recording = recordPaintedFrames(() => mountedRows("plugin").length);
   await changeAndPaint(<Screen visible options={matches} />);
@@ -477,6 +522,7 @@ it("mounts the rows nearest the composer first when the results change", async (
 
   const firstFrame = recording.frames.find((count) => count > 0);
   expect(firstFrame).toBeLessThan(20);
+  await paintVirtualizationBatches();
   expect(bestMatchAgainstPopoverBottom("/plugin-1")).toBe(LIST_PADDING_AND_BORDER);
 });
 
@@ -496,6 +542,7 @@ function scrollerOf(popover: HTMLElement): HTMLElement {
  * so the composer's edge is where the list's scroll starts.
  */
 it("rests against the composer where its scroll starts", async () => {
+  controlVirtualizationClock();
   const all = commandOptions("skill", 100);
   const fewer = all.filter((_, index) => index % 3 === 0);
   render(<Screen visible={false} options={all} />);
@@ -505,14 +552,17 @@ it("rests against the composer where its scroll starts", async () => {
   expect(scrollerOf(popover).scrollTop).toBe(0);
 
   await changeAndPaint(<Screen visible options={fewer} />);
+  await paintVirtualizationBatches();
   expect(scrollerOf(popover).scrollTop).toBe(0);
 
   await changeAndPaint(<Screen visible options={all} />);
+  await paintVirtualizationBatches();
   expect(scrollerOf(popover).scrollTop).toBe(0);
   expect(bestMatchAgainstPopoverBottom("/skill-1")).toBe(LIST_PADDING_AND_BORDER);
 });
 
 it("returns to the best match in the frame results arrive while the list is scrolled away", async () => {
+  controlVirtualizationClock();
   const all = commandOptions("skill", 100);
   const fewer = all.filter((_, index) => index % 3 === 0);
   render(<Screen visible={false} options={all} />);
@@ -530,6 +580,7 @@ it("returns to the best match in the frame results arrive while the list is scro
 
   const recording = recordPaintedFrames(() => bestMatchAgainstPopoverBottom("/skill-1"));
   await changeAndPaint(<Screen visible options={fewer} />);
+  await paintVirtualizationBatches();
   recording.stop();
 
   expect([...new Set(recording.frames)]).toEqual([LIST_PADDING_AND_BORDER]);
@@ -540,6 +591,7 @@ it("returns to the best match in the frame results arrive while the list is scro
  * it already showed. Starting over for those returned a list the user had scrolled to its rest.
  */
 it("keeps its place when the same results arrive again", async () => {
+  controlVirtualizationClock();
   const options = commandOptions("skill", 100);
   render(<Screen visible={false} options={options} />);
   render(<Screen visible options={options} />);
@@ -557,6 +609,7 @@ it("keeps its place when the same results arrive again", async () => {
 
   const recording = recordPaintedFrames(() => bestMatchAgainstPopoverBottom("/skill-1"));
   await changeAndPaint(<Screen visible options={commandOptions("skill", 100)} />);
+  await paintVirtualizationBatches();
   recording.stop();
 
   expect([...new Set(recording.frames)]).toEqual([scrolledAway]);
@@ -631,17 +684,18 @@ it("jumps between the two ends in one frame when the arrow keys wrap", async () 
   render(<Screen visible options={options} />);
   await expect.poll(() => bestMatchAgainstPopoverBottom("/skill-1")).toBe(LIST_PADDING_AND_BORDER);
   await warmVirtualWindow(8);
-  await releaseVirtualizationClock();
   const restingAtComposer = topRowInView();
 
   const toFarEnd = recordPaintedFrames(topRowInView);
   await changeAndPaint(<Screen visible options={options} selectedFromBest={99} />);
+  await paintVirtualizationBatches();
   toFarEnd.stop();
   expect([...new Set(toFarEnd.frames)]).toEqual(["/skill-100"]);
   expect(isRowInView("/skill-100")).toBe(true);
 
   const toComposer = recordPaintedFrames(topRowInView);
   await changeAndPaint(<Screen visible options={options} selectedFromBest={0} />);
+  await paintVirtualizationBatches();
   toComposer.stop();
   expect([...new Set(toComposer.frames)]).toEqual([restingAtComposer]);
   expect(bestMatchAgainstPopoverBottom("/skill-1")).toBe(LIST_PADDING_AND_BORDER);

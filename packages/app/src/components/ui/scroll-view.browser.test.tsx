@@ -6,6 +6,7 @@ import {
   type FlatList as ReactNativeFlatList,
 } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
+import { scheduleOnRN } from "react-native-worklets";
 import { afterEach, describe, expect, it } from "vitest";
 import { cdp } from "vitest/browser";
 import {
@@ -94,11 +95,17 @@ async function dragAcross(row: HTMLElement, direction: "left" | "right"): Promis
     await mouse("mouseMoved", fromX + ((toX - fromX) * step) / steps);
   }
   await mouse("mouseReleased", toX);
-  await act(async () => {});
 }
 
-function ExplorerOpenSurface({ children }: { children: ReactNode }) {
+// Finalization queues its signal behind any panel commit from onEnd.
+interface ExplorerSurfaceProps {
+  children: ReactNode;
+  onFinalized?: () => void;
+}
+
+function ExplorerOpenSurface({ children, onFinalized }: ExplorerSurfaceProps) {
   const gesture = useOpenFileExplorerGesture({ enabled: true, onOpen: recordExplorerOpen });
+  if (onFinalized) gesture.onFinalize(() => scheduleOnRN(onFinalized));
   return (
     <GestureDetector gesture={gesture} touchAction="pan-y">
       <View style={FILL}>{children}</View>
@@ -106,8 +113,9 @@ function ExplorerOpenSurface({ children }: { children: ReactNode }) {
   );
 }
 
-function ExplorerCloseSurface({ children }: { children: ReactNode }) {
+function ExplorerCloseSurface({ children, onFinalized }: ExplorerSurfaceProps) {
   const { gesture, gestureRef } = useCloseFileExplorerGesture(true);
+  if (onFinalized) gesture.onFinalize(() => scheduleOnRN(onFinalized));
   return (
     <FileExplorerCloseGestureContext value={gestureRef}>
       <GestureDetector gesture={gesture} touchAction="pan-y">
@@ -140,19 +148,21 @@ const rows = {
 
 describe("native ScrollView and FlatList beside the mobile panels", () => {
   async function swipeToOpenExplorer(row: () => ReactNode): Promise<number> {
-    await mount(<ExplorerOpenSurface>{row()}</ExplorerOpenSurface>);
-    await dragAcross(byTestID("row"), "left");
+    const finalized = Promise.withResolvers<void>();
+    await mount(<ExplorerOpenSurface onFinalized={finalized.resolve}>{row()}</ExplorerOpenSurface>);
+    await act(async () => {
+      await dragAcross(byTestID("row"), "left");
+      await finalized.promise;
+    });
     return explorerOpens;
   }
 
   it("opens a panel from a swipe on content that does not scroll sideways", async () => {
-    await swipeToOpenExplorer(rows.plain);
-    await expect.poll(() => explorerOpens).toBe(1);
+    expect(await swipeToOpenExplorer(rows.plain)).toBe(1);
   });
 
   it("leaves a sideways swipe on a vertical ScrollView to the panel", async () => {
-    await swipeToOpenExplorer(rows.verticalScrollView);
-    await expect.poll(() => explorerOpens).toBe(1);
+    expect(await swipeToOpenExplorer(rows.verticalScrollView)).toBe(1);
   });
 
   it("keeps a sideways swipe on a horizontal ScrollView from opening a panel", async () => {
@@ -165,8 +175,14 @@ describe("native ScrollView and FlatList beside the mobile panels", () => {
 
   async function swipeToCloseExplorer(row: () => ReactNode): Promise<string> {
     usePanelStore.setState({ mobilePanel: { target: "file-explorer", revision: 1 } });
-    await mount(<ExplorerCloseSurface>{row()}</ExplorerCloseSurface>);
-    await dragAcross(byTestID("row"), "right");
+    const finalized = Promise.withResolvers<void>();
+    await mount(
+      <ExplorerCloseSurface onFinalized={finalized.resolve}>{row()}</ExplorerCloseSurface>,
+    );
+    await act(async () => {
+      await dragAcross(byTestID("row"), "right");
+      await finalized.promise;
+    });
     return usePanelStore.getState().mobilePanel.target;
   }
 
