@@ -437,35 +437,19 @@ function getFrameText(frame: TerminalStreamFrame): string {
   return "";
 }
 
-interface TimedTerminalOutputFrame {
-  receivedAtMs: number;
-  payloadBytes: number;
-  text: string;
-}
-
 interface TerminalOutputCapture {
-  frames: TimedTerminalOutputFrame[];
-  snapshotCount: number;
+  readonly frameCount: number;
+  readonly byteCount: number;
+  readonly text: string;
+  readonly snapshotCount: number;
   stop: () => void;
-}
-
-interface TerminalOutputCadenceSummary {
-  frameCount: number;
-  maxGapMs: number;
-  p95GapMs: number;
-  lastOutputAfterStopMs: number;
-  payloadBytes: number[];
-}
-
-interface TerminalRepeatCadenceMeasurement {
-  enterSummary: TerminalOutputCadenceSummary;
-  keySummary: TerminalOutputCadenceSummary;
-  snapshotCount: number;
 }
 
 function startTerminalOutputCapture(ws: WebSocket, slot: number): TerminalOutputCapture {
   const decoder = new TextDecoder();
-  const frames: TimedTerminalOutputFrame[] = [];
+  let frameCount = 0;
+  let byteCount = 0;
+  let text = "";
   let snapshotCount = 0;
 
   const onMessage = (raw: WebSocket.RawData, isBinary: boolean) => {
@@ -488,16 +472,22 @@ function startTerminalOutputCapture(ws: WebSocket, slot: number): TerminalOutput
       return;
     }
     if (frame.opcode !== TerminalStreamOpcode.Output || frame.payload.byteLength === 0) return;
-    frames.push({
-      receivedAtMs: performance.now(),
-      payloadBytes: frame.payload.byteLength,
-      text: decoder.decode(frame.payload),
-    });
+    frameCount += 1;
+    byteCount += frame.payload.byteLength;
+    text += decoder.decode(frame.payload);
   };
 
   ws.on("message", onMessage);
   return {
-    frames,
+    get frameCount() {
+      return frameCount;
+    },
+    get byteCount() {
+      return byteCount;
+    },
+    get text() {
+      return text;
+    },
     get snapshotCount() {
       return snapshotCount;
     },
@@ -541,192 +531,56 @@ setInterval(() => {}, 1000);
   };
 }
 
+// Sends each key only after the last one produced output, so output that waits for more input, or
+// that stalls, fails here. terminal-output-coalescer.test.ts covers how long output may be held.
 async function repeatRawTerminalInput(input: {
   ws: WebSocket;
   slot: number;
   data: string;
   count: number;
-  intervalMs: number;
-}): Promise<{
-  stoppedAtMs: number;
-}> {
+  capture: TerminalOutputCapture;
+}): Promise<void> {
   for (let index = 0; index < input.count; index += 1) {
+    const before = input.capture.frameCount;
     sendRawTerminalInput(input.ws, input.slot, input.data);
-    await new Promise((resolve) => setTimeout(resolve, input.intervalMs));
-  }
-  return {
-    stoppedAtMs: performance.now(),
-  };
-}
-
-async function waitForTerminalOutputQuiet(
-  capture: TerminalOutputCapture,
-  quietMs: number,
-  timeoutMs: number,
-): Promise<void> {
-  let lastCount = capture.frames.length;
-  let quietStartedAtMs = performance.now();
-  const startedAtMs = quietStartedAtMs;
-
-  while (performance.now() - startedAtMs < timeoutMs) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    if (capture.frames.length !== lastCount) {
-      lastCount = capture.frames.length;
-      quietStartedAtMs = performance.now();
-      continue;
-    }
-    if (performance.now() - quietStartedAtMs >= quietMs) {
-      return;
-    }
+    await expect
+      .poll(() => input.capture.frameCount, { interval: 1, timeout: 10_000 })
+      .toBeGreaterThan(before);
   }
 }
 
-function summarizeTerminalOutputCadence(input: {
-  frames: TimedTerminalOutputFrame[];
-  stoppedAtMs: number;
-}): TerminalOutputCadenceSummary {
-  const gaps = input.frames
-    .slice(1)
-    .map((frame, index) => frame.receivedAtMs - input.frames[index].receivedAtMs)
-    .sort((a, b) => a - b);
-  const p95Index =
-    gaps.length === 0 ? -1 : Math.min(gaps.length - 1, Math.ceil(gaps.length * 0.95) - 1);
-  const lastFrame = input.frames.at(-1);
-
-  return {
-    frameCount: input.frames.length,
-    maxGapMs: gaps.at(-1) ?? 0,
-    p95GapMs: p95Index === -1 ? 0 : gaps[p95Index],
-    lastOutputAfterStopMs: lastFrame ? lastFrame.receivedAtMs - input.stoppedAtMs : 0,
-    payloadBytes: input.frames.map((frame) => frame.payloadBytes),
-  };
-}
-
-function getTerminalOutputCadenceFailures(
-  label: string,
-  summary: TerminalOutputCadenceSummary,
-  limits: {
-    minFrames: number;
-    maxP95GapMs: number;
-    maxLastOutputAfterStopMs: number;
-  },
-): string[] {
-  const failures: string[] = [];
-  if (summary.frameCount < limits.minFrames) {
-    failures.push(`${label}: frameCount ${summary.frameCount} < ${limits.minFrames}`);
-  }
-  if (summary.p95GapMs >= limits.maxP95GapMs) {
-    failures.push(`${label}: p95GapMs ${summary.p95GapMs.toFixed(1)} >= ${limits.maxP95GapMs}`);
-  }
-  if (summary.lastOutputAfterStopMs >= limits.maxLastOutputAfterStopMs) {
-    failures.push(
-      `${label}: lastOutputAfterStopMs ${summary.lastOutputAfterStopMs.toFixed(1)} >= ${limits.maxLastOutputAfterStopMs}`,
-    );
-  }
-  return failures;
-}
-
-function expectTerminalOutputCadences(input: {
-  enterSummary: TerminalOutputCadenceSummary;
-  keySummary: TerminalOutputCadenceSummary;
-  snapshotCount: number;
-}): void {
-  const failures = [
-    ...getTerminalOutputCadenceFailures("enter-repeat", input.enterSummary, {
-      minFrames: 20,
-      maxP95GapMs: 120,
-      maxLastOutputAfterStopMs: Number.POSITIVE_INFINITY,
-    }),
-    ...getTerminalOutputCadenceFailures("key-repeat-after-enter-repeat", input.keySummary, {
-      minFrames: 40,
-      maxP95GapMs: 60,
-      maxLastOutputAfterStopMs: 150,
-    }),
-  ];
-  if (input.snapshotCount > 0) {
-    failures.push(`unexpected live snapshot count ${input.snapshotCount} > 0`);
-  }
-  if (failures.length === 0) {
-    return;
-  }
-  throw new Error(
-    `terminal output cadence failed: ${failures.join("; ")}\n${JSON.stringify(input)}`,
-  );
-}
-
-async function measureRepeatCadenceForTerminal(input: {
-  cwd: string;
-  name: string;
-  options?: { command?: string; args?: string[] };
-}): Promise<TerminalRepeatCadenceMeasurement> {
+async function expectRepeatedKeysStream(input: { cwd: string; name: string }): Promise<void> {
   const created = await createTerminalInWorkspace(ctx.client, {
     cwd: input.cwd,
     name: input.name,
-    options: input.options,
   });
   const terminalId = created.terminal!.id;
   const ws = await connectRawWebSocket(ctx.daemon.port);
 
   try {
-    const slot = await subscribeRawTerminal(ws, terminalId, `sub-repeat-cadence-${input.name}`);
+    const slot = await subscribeRawTerminal(ws, terminalId, `sub-repeat-${input.name}`);
     await waitForRawBinaryFrame(
       ws,
       (frame) => frame.slot === slot && frame.opcode === TerminalStreamOpcode.Restore,
       10000,
     );
     const prompt = waitForRawBinaryFrame(ws, (frame) =>
-      getFrameText(frame).replace(/\r/g, "").split("\n").includes("CADENCE-READY"),
+      getFrameText(frame).replace(/\r/g, "").split("\n").includes("REPEAT-READY"),
     );
-    sendRawTerminalInput(ws, slot, "printf '\\n%s\\n' CADENCE-READY\r");
+    sendRawTerminalInput(ws, slot, "printf '\\n%s\\n' REPEAT-READY\r");
     await prompt;
 
-    const enterCapture = startTerminalOutputCapture(ws, slot);
-    const enterRepeat = await repeatRawTerminalInput({
-      ws,
-      slot,
-      data: "\r",
-      count: 120,
-      intervalMs: 15,
-    });
-    await waitForTerminalOutputQuiet(enterCapture, 700, 10000);
-    enterCapture.stop();
-    const enterSummary = summarizeTerminalOutputCadence({
-      frames: enterCapture.frames,
-      stoppedAtMs: enterRepeat.stoppedAtMs,
-    });
-
-    const keyCapture = startTerminalOutputCapture(ws, slot);
-    const keyRepeat = await repeatRawTerminalInput({
-      ws,
-      slot,
-      data: "k",
-      count: 80,
-      intervalMs: 15,
-    });
-    await waitForTerminalOutputQuiet(keyCapture, 250, 3000);
-    keyCapture.stop();
-    const keySummary = summarizeTerminalOutputCadence({
-      frames: keyCapture.frames,
-      stoppedAtMs: keyRepeat.stoppedAtMs,
-    });
-
-    return {
-      enterSummary,
-      keySummary,
-      snapshotCount: enterCapture.snapshotCount + keyCapture.snapshotCount,
-    };
+    const capture = startTerminalOutputCapture(ws, slot);
+    await repeatRawTerminalInput({ ws, slot, data: "\r", count: 120, capture });
+    await repeatRawTerminalInput({ ws, slot, data: "k", count: 80, capture });
+    await expect
+      .poll(() => capture.text.split("k").length - 1, { timeout: 10_000 })
+      .toBeGreaterThanOrEqual(80);
+    capture.stop();
+    expect(capture.snapshotCount).toBe(0);
   } finally {
     await closeWebSocket(ws);
   }
-}
-
-async function expectRepeatCadenceForTerminal(input: {
-  cwd: string;
-  name: string;
-  options?: { command?: string; args?: string[] };
-}): Promise<void> {
-  const measurement = await measureRepeatCadenceForTerminal(input);
-  expectTerminalOutputCadences(measurement);
 }
 
 async function subscribeRawTerminal(
@@ -1051,9 +905,9 @@ test("client sends input and receives output as raw bytes", async () => {
 }, 30000);
 
 test("default zsh terminal does not eagerly flush full state during repeat bursts", async () => {
-  await expectRepeatCadenceForTerminal({
+  await expectRepeatedKeysStream({
     cwd: process.cwd(),
-    name: "default-zsh-repeat-cadence",
+    name: "default-zsh-repeat",
   });
 }, 30000);
 
@@ -2070,9 +1924,7 @@ test.each([false, true])(
         ws.resume();
         await waitForCondition(() => capture.snapshotCount > 0, 10000);
         expect(ws.readyState).toBe(WebSocket.OPEN);
-        expect(capture.frames.reduce((total, frame) => total + frame.payloadBytes, 0)).toBeLessThan(
-          32 * 1024 * 1024,
-        );
+        expect(capture.byteCount).toBeLessThan(32 * 1024 * 1024);
       } finally {
         ws.resume();
         capture.stop();
