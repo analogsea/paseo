@@ -4411,7 +4411,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     if (hadPreviousGit && previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target)) {
       target.latestForge = buildForgeUnavailableSnapshot();
-      target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
+      target.latestForgeLoadedAtMs = target.listeners.size > 0 ? target.latestGitLoadedAtMs : null;
     }
   }
 
