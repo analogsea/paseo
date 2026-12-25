@@ -19,7 +19,8 @@ vi.mock("../../utils/client.js", () => ({
     observeProviderUpdates: () => ({
       subscribe: () => () => undefined,
       ready: ready.promise,
-      release: async () => undefined,
+      // A host that never answers the subscription never settles its release either.
+      release: () => new Promise<void>(() => undefined),
     }),
     subscribeConnectionStatus: (listener: typeof connection) => {
       connection = listener;

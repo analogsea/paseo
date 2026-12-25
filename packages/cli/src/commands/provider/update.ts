@@ -177,6 +177,7 @@ async function runUpdate(
     clearTimeout(timer);
     stopWatching();
     detach();
-    await observation.release().catch(() => undefined);
+    // Not awaited: it waits for a stalled subscription, and closing the client ends it anyway.
+    void observation.release().catch(() => undefined);
   }
 }
