@@ -1,3 +1,4 @@
+import { setImmediate as afterProcessEvents } from "node:timers/promises";
 import { spawnProcess } from "../../../utils/spawn.js";
 import { describe, expect, test, vi } from "vitest";
 
@@ -27,8 +28,8 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
       await expect(
         client.fetchCatalog({ scope: "workspace", cwd: "/tmp/codex-models", force: false }),
       ).rejects.toThrow();
-      // Drain microtask queue to ensure no deferred uncaught errors
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Let Node report uncaught errors from the failed child spawn.
+      await afterProcessEvents();
       expect(uncaughtErrors).toHaveLength(0);
     } finally {
       process.off("uncaughtException", onUncaught);
@@ -45,18 +46,25 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
       },
     });
 
-    await expect(
-      runProviderRefreshWithDeadline({
-        label: "Codex",
-        timeoutMs: 50,
-        operation: (context) =>
-          client.fetchCatalog(
-            { scope: "workspace", cwd: "/tmp/codex-models", force: false },
-            context,
-          ),
-      }),
-    ).rejects.toThrow("Timed out refreshing Codex after 50ms");
-    expect(kill).toHaveBeenCalled();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const expired = expect(
+        runProviderRefreshWithDeadline({
+          label: "Codex",
+          timeoutMs: 50,
+          operation: (context) =>
+            client.fetchCatalog(
+              { scope: "workspace", cwd: "/tmp/codex-models", force: false },
+              context,
+            ),
+        }),
+      ).rejects.toThrow("Timed out refreshing Codex after 50ms");
+      await vi.advanceTimersByTimeAsync(50);
+      await expired;
+      expect(kill).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("listImportableSessions rejects gracefully when the codex binary does not exist", async () => {
@@ -75,7 +83,7 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
 
     try {
       await expect(client.listImportableSessions()).rejects.toThrow();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await afterProcessEvents();
       expect(uncaughtErrors).toHaveLength(0);
     } finally {
       process.off("uncaughtException", onUncaught);
