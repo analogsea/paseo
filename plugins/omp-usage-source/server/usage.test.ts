@@ -174,10 +174,14 @@ function trackOmpChild(script: string) {
     dispose() {
       diagnosticsChannel.unsubscribe("child_process", capture);
       if (!child?.pid) return;
+      if (process.platform === "win32") {
+        // Only the child handle records the signal on Windows.
+        child.kill("SIGKILL");
+        return;
+      }
       // The detached group belongs to this fixture, even after its launcher exits.
-      const pid = process.platform === "win32" ? child.pid : -child.pid;
       try {
-        process.kill(pid, "SIGKILL");
+        process.kill(-child.pid, "SIGKILL");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }

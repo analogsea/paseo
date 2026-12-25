@@ -1182,9 +1182,16 @@ test("status bounds a stalled account read and closes the host", async () => {
   const h = await harness("catalog-controls", { MUSE_TEST_HANG: "account/read" });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const status = h.provider.status!({ launch: h.launch });
-  await expect
-    .poll(async () => (await h.recorded()).some((row) => row.method === "account/read"))
-    .toBe(true);
+  try {
+    await expect
+      .poll(async () => (await h.recorded()).some((row) => row.method === "account/read"))
+      .toBe(true);
+  } catch (error) {
+    // The host closes when its deadline expires, and no real clock will expire it.
+    await vi.runAllTimersAsync();
+    await status.catch(() => {});
+    throw error;
+  }
   await vi.advanceTimersByTimeAsync(3_000);
   expect(await status).toEqual({
     available: false,
