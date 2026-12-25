@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import electronPath from "electron";
@@ -42,7 +43,11 @@ export async function runAdaptiveThemeRegression(artifactDir) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-adaptive-theme-"));
   try {
     await fs.writeFile(path.join(directory, "renderer.js"), outputFiles[0].text);
-    await fs.writeFile(path.join(directory, "main.cjs"), `(${electronRegression.toString()})()`);
+    const playwright = createRequire(import.meta.url).resolve("@playwright/test");
+    await fs.writeFile(
+      path.join(directory, "main.cjs"),
+      "(" + electronRegression.toString() + ")(" + JSON.stringify(playwright) + ")",
+    );
     // A separate process avoids Playwright's focus emulation, which keeps hidden pages visible.
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -66,12 +71,12 @@ export async function runAdaptiveThemeRegression(artifactDir) {
   }
 }
 
-async function electronRegression() {
+async function electronRegression(playwright) {
   const { app, BrowserWindow, nativeTheme } = require("electron");
   const assert = require("node:assert/strict");
   const files = require("node:fs");
   const paths = require("node:path");
-  const { setTimeout: delay } = require("node:timers/promises");
+  const { expect } = require(playwright);
   app.setPath("userData", paths.join(__dirname, "profile"));
   app.on("window-all-closed", () => {});
   // Electron keeps Linux's --no-sandbox in argv; the artifact directory is always last.
@@ -86,13 +91,13 @@ async function electronRegression() {
     return window.webContents.executeJavaScript(expression);
   }
   async function expectValue(expression, expected) {
-    let actual;
-    for (let attempt = 0; attempt < 50; attempt++) {
-      actual = await read(expression);
-      if (actual === expected) return;
-      await delay(50);
-    }
-    assert.equal(actual, expected, expression);
+    await expect
+      .poll(() => read(expression), {
+        timeout: 2500,
+        intervals: [50],
+        message: expression,
+      })
+      .toBe(expected);
   }
   try {
     await app.whenReady();
