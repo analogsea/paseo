@@ -1647,12 +1647,14 @@ test.skipIf(process.platform !== "linux")(
           ),
         );
       }
-      const subscription = await fixture.subscriptions.subscribe(
-        { ...fixture.compare, base: { kind: "rev", rev: "selected" }, highlight: false },
-        async (frame) => {
-          frames.push(frame);
-        },
-      );
+      const compare = {
+        ...fixture.compare,
+        base: { kind: "rev" as const, rev: "selected" },
+        highlight: false,
+      };
+      const subscription = await fixture.subscriptions.subscribe(compare, async (frame) => {
+        frames.push(frame);
+      });
       const invalidFrames: DiffFrame[] = [];
       const invalid = await fixture.subscriptions.subscribe(
         { ...fixture.compare, base: { kind: "rev", rev: "selected@{upstream}" }, highlight: false },
@@ -1676,8 +1678,17 @@ test.skipIf(process.platform !== "linux")(
           metadataObservers: 0,
           fallbackTargets: 2,
         });
-      await clock.advance(150);
-      // Filesystem events can trigger several refreshes while the observer falls back.
+      // Falling back can start several refreshes. Finish them before moving the ref, or one could
+      // read the new ref itself and leave the poller nothing to report. The poll timer arms just
+      // before the fallback requests its refresh, and a new subscriber's start waits for the
+      // refresh in progress.
+      await expect.poll(() => clock.pendingCount(5_000), { interval: 0 }).toBeGreaterThan(0);
+      do {
+        if (clock.pendingCount(150)) await clock.advance(150);
+        const settled = await fixture.subscriptions.subscribe(compare, async () => {});
+        await settled.start();
+        await settled.release();
+      } while (clock.pendingCount(150));
       await expect
         .poll(
           () =>
