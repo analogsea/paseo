@@ -628,6 +628,7 @@ test.describe("Settings — compact master-detail", () => {
     page,
     withWorkspace,
   }, testInfo) => {
+    await page.clock.install();
     const origin = await withWorkspace({ prefix: "settings-sidebar-continuity-" });
     const other = await withWorkspace({ prefix: "settings-sidebar-other-" });
     for (let i = 0; i < 12; i++) await withWorkspace({ prefix: "settings-sidebar-scroll-" });

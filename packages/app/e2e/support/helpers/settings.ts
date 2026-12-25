@@ -1043,7 +1043,8 @@ export async function captureCompactSidebarReturn(page: Page, returnAction: () =
     requestAnimationFrame(sample);
   });
   await returnAction();
-  return page.evaluate(async () => {
+  await page.clock.runFor(1_500);
+  return page.evaluate(() => {
     const capture = (
       window as typeof window & {
         __sidebarFrameCapture: {
@@ -1058,7 +1059,6 @@ export async function captureCompactSidebarReturn(page: Page, returnAction: () =
         };
       }
     ).__sidebarFrameCapture;
-    await new Promise<void>((resolve) => setTimeout(resolve, 1500));
     capture.stopped = true;
     return capture.frames;
   });

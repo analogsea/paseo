@@ -72,7 +72,7 @@ async function finishSidebarDrag(page: Page): Promise<void> {
   await page.mouse.up();
   // dnd-kit's pointer sensor keeps its document click blocker for 50 ms after drop.
   // Row order updates before that blocker is removed; wait before the next user action.
-  await page.waitForTimeout(60);
+  await page.clock.runFor(60);
 }
 
 async function dragWithoutReordering(rows: Locator): Promise<void> {
@@ -90,6 +90,7 @@ async function dragWithoutReordering(rows: Locator): Promise<void> {
 test("projects and pinned chats reorder while ordinary workspaces stay newest first", async ({
   page,
 }) => {
+  await page.clock.install();
   const firstProject = await seedWorkspace({ repoPrefix: "sidebar-reorder-first-" });
   const secondProject = await seedWorkspace({ repoPrefix: "sidebar-reorder-second-" });
 
@@ -415,6 +416,7 @@ async function restorePreBetaOrder(page: Page, projectKey: string, workspaceKeys
 test("Manual restores pre-beta order and keeps drag order across sorting and reloads", async ({
   page,
 }) => {
+  await page.clock.install();
   const seed = await seedWorkspace({ repoPrefix: "sidebar-manual-" });
   try {
     const second = await seed.client.createWorkspace({
@@ -497,6 +499,7 @@ test("collapsed groups lead with the open workspace instead of hiding it behind 
 test("a Manual drag in a collapsed group keeps the open workspace's saved place", async ({
   page,
 }) => {
+  await page.clock.install();
   test.setTimeout(120_000);
   const { seed, ids } = await seedCompactProject();
   try {
