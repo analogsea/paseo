@@ -16,7 +16,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { exportPublicKey, generateKeyPair, openDaemonSecureChannel } from "@getpaseo/relay/e2ee";
-import { stopElectronTestProcess } from "./appearance-theme.electron.mjs";
+import { stopElectronTestGroup, stopElectronTestProcess } from "./appearance-theme.electron.mjs";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -1403,10 +1403,65 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   }
 }
 
+function trackDetachedMetro(runtimeDir, metroPidFile) {
+  const preloadPath = path.join(runtimeDir, "track-metro.mjs");
+  // Record the group leader while the runner still owns it. It may be reparented by teardown.
+  fs.writeFileSync(
+    preloadPath,
+    `
+      import childProcess from "node:child_process";
+      import { writeFileSync } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const spawn = childProcess.spawn;
+      childProcess.spawn = function (command, args, options) {
+        const child = spawn(command, args, options);
+        if (command === "npx" && args[0] === "expo" && args[1] === "start" &&
+            options.detached && child.pid) {
+          try {
+            writeFileSync(${JSON.stringify(metroPidFile)}, String(child.pid));
+          } catch (error) {
+            process.kill(process.platform === "win32" ? child.pid : -child.pid, "SIGKILL");
+            throw error;
+          }
+        }
+        return child;
+      };
+      syncBuiltinESMExports();
+    `,
+  );
+  return ["--import", preloadPath];
+}
+
+async function stopDetachedMetro(metroPidFile) {
+  const recordedPid = await fs.promises.readFile(metroPidFile, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (recordedPid === null) return;
+  const pid = Number(recordedPid);
+  assert(Number.isSafeInteger(pid) && pid > 0, "Invalid Metro group ID in " + metroPidFile);
+  if (process.platform !== "win32") {
+    await stopElectronTestGroup(pid);
+    return;
+  }
+  try {
+    await execFileAsync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { timeout: 5_000 });
+  } catch (error) {
+    try {
+      process.kill(pid, 0);
+    } catch (probeError) {
+      if (probeError.code === "ESRCH") return;
+      throw probeError;
+    }
+    throw error;
+  }
+}
+
 async function stopBrowserProxyFixture({
   browser,
   legacyAdapter,
   children,
+  metroPidFile,
   relayBridge,
   targetServer,
   runtimeDir,
@@ -1417,11 +1472,15 @@ async function stopBrowserProxyFixture({
     Promise.resolve().then(() => legacyAdapter?.close()),
   ]);
   const stopped = await Promise.allSettled(children.toReversed().map(stopElectronTestProcess));
-  const servers = await Promise.allSettled([relayBridge?.close(), targetServer?.close()]);
-  for (const result of [...connections, ...stopped, ...servers]) {
+  const [metro, ...servers] = await Promise.allSettled([
+    stopDetachedMetro(metroPidFile),
+    relayBridge?.close(),
+    targetServer?.close(),
+  ]);
+  for (const result of [...connections, ...stopped, metro, ...servers]) {
     if (result.status === "rejected") errors.push(result.reason);
   }
-  if (stopped.every((result) => result.status === "fulfilled")) {
+  if (metro.status === "fulfilled" && stopped.every((result) => result.status === "fulfilled")) {
     await fs.promises.rm(runtimeDir, { recursive: true, force: true }).catch((error) => {
       errors.push(error);
     });
@@ -1442,6 +1501,7 @@ async function main() {
   const routedHome = path.join(runtimeDir, "routed-home");
   const userData = path.join(runtimeDir, "electron-user-data");
   const workspaceRoot = path.join(runtimeDir, "workspaces");
+  const metroPidFile = path.join(runtimeDir, "metro.pid");
 
   const [
     localDaemonPort,
@@ -1634,6 +1694,7 @@ async function main() {
 
     const desktopArgs = [
       process.execPath,
+      ...trackDetachedMetro(runtimeDir, metroPidFile),
       devRunner,
       `--inspect=127.0.0.1:${inspectorPort}`,
       ...(process.platform === "linux" ? ["--no-sandbox"] : []),
@@ -2048,6 +2109,7 @@ async function main() {
         browser,
         legacyAdapter,
         children,
+        metroPidFile,
         relayBridge,
         targetServer,
         runtimeDir,

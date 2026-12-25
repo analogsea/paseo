@@ -32,6 +32,26 @@ async function processGroupHasLiveMembers(pid) {
   });
 }
 
+async function verifyForcedStop(pid, hasLiveMembers, forceStop) {
+  if (!(await hasLiveMembers())) return;
+  forceStop();
+  await testExpect
+    .poll(hasLiveMembers, {
+      timeout: 5_000,
+      message: "Process group " + pid + " survived SIGKILL",
+    })
+    .toBe(false);
+}
+
+// The launcher can exit without stopping a detached group it started.
+export async function stopElectronTestGroup(pid) {
+  await verifyForcedStop(
+    pid,
+    () => processGroupHasLiveMembers(pid),
+    () => signalProcessGroup(pid, "SIGKILL"),
+  );
+}
+
 export async function stopElectronTestProcess(child) {
   const pid = child?.pid;
   if (!pid) return;
@@ -50,16 +70,10 @@ export async function stopElectronTestProcess(child) {
   } catch (error) {
     if (error.name !== "AbortError") throw error;
   }
-  const hasLiveMembers = windows ? leaderRunning : () => processGroupHasLiveMembers(pid);
-  if (await hasLiveMembers()) {
-    if (windows) child.kill("SIGKILL");
-    else signalProcessGroup(pid, "SIGKILL");
-    await testExpect
-      .poll(hasLiveMembers, {
-        timeout: 5_000,
-        message: "Process group " + pid + " survived SIGKILL",
-      })
-      .toBe(false);
+  if (windows) {
+    await verifyForcedStop(pid, leaderRunning, () => child.kill("SIGKILL"));
+  } else {
+    await stopElectronTestGroup(pid);
   }
 }
 
