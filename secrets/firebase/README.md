@@ -2,7 +2,7 @@
 
 These files contain SOPS-encrypted binary copies of the Firebase client
 configuration and Admin SDK service account. Binary input keeps the original
-JSON bytes encrypted, including field names. SOPS metadata and the age recipient
+JSON bytes encrypted, including field names. SOPS metadata and the age recipients
 remain public.
 
 The fork Android build consumes only the Google services client config. Decrypt
