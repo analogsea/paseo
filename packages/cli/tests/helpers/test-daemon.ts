@@ -12,6 +12,7 @@
  * 5. Cleanup: Kill daemon and remove temp dirs after each test
  */
 
+import { waitForState } from "./wait-for.ts";
 import { mkdtemp, rm, mkdir } from "fs/promises";
 import { existsSync } from "fs";
 import { tmpdir } from "os";
@@ -199,26 +200,17 @@ async function waitForDaemonReady(
   timeout = 30000,
   env?: NodeJS.ProcessEnv,
 ): Promise<number> {
-  const deadline = Date.now() + timeout;
-
-  async function poll(): Promise<number> {
-    const instance = await readDaemonInstance(paseoHome);
-    if (instance?.listen) {
-      const port = Number(new URL(`http://${instance.listen}`).port);
-      if (await probeDaemonReady(port, paseoHome, env)) return port;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`Daemon failed to publish a ready endpoint within ${timeout}ms`);
-    }
-    await sleep(100);
-    return poll();
-  }
-
-  return poll();
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return waitForState(
+    async () => {
+      const instance = await readDaemonInstance(paseoHome);
+      if (instance?.listen) {
+        const port = Number(new URL("http://" + instance.listen).port);
+        if (await probeDaemonReady(port, paseoHome, env)) return port;
+      }
+    },
+    timeout,
+    "Daemon failed to publish a ready endpoint within " + timeout + "ms",
+  );
 }
 
 /**

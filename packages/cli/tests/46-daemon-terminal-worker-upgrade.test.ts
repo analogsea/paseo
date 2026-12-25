@@ -18,6 +18,7 @@
  * Every process it starts is stopped in `finally`.
  */
 
+import { waitForState } from "./helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import {
@@ -32,8 +33,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createServer } from "node:net";
 
 if (process.platform === "win32") {
@@ -109,7 +111,9 @@ function createInstallation(name: string, version: string): Installation {
   mkdirSync(cliDir, { recursive: true });
   cpSync(join(repoRoot, "packages/cli/package.json"), join(cliDir, "package.json"));
   cpSync(join(repoRoot, "packages/cli/dist"), join(cliDir, "dist"), { recursive: true });
-  cpSync(join(repoRoot, "packages/server/node_modules/node-pty"), join(modules, "node-pty"), {
+  const requireFromServer = createRequire(join(repoRoot, "packages/server/package.json"));
+  const nodePty = dirname(requireFromServer.resolve("node-pty/package.json"));
+  cpSync(nodePty, join(modules, "node-pty"), {
     recursive: true,
   });
 
@@ -165,13 +169,7 @@ async function waitFor<T>(
   message: () => string | Promise<string>,
   timeoutMs = 30_000,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await probe();
-    if (value) return value;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(await message());
+  return waitForState(async () => (await probe()) || undefined, timeoutMs, message);
 }
 
 interface RunResult {

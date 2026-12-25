@@ -1,12 +1,12 @@
 #!/usr/bin/env npx tsx
 
+import { waitForState } from "./helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket } from "ws";
 import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
@@ -44,13 +44,7 @@ async function readEvents(): Promise<AcpEvent[]> {
 }
 
 async function waitFor<T>(read: () => Promise<T | undefined>, message: string, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await read();
-    if (value !== undefined) return value;
-    await delay(50);
-  }
-  throw new Error(message);
+  return waitForState(read, timeoutMs, message, 50);
 }
 
 async function startSupervisor() {
@@ -146,7 +140,7 @@ async function startSupervisor() {
     child.kill("SIGTERM");
     throw error;
   }
-  return { child, client, exited, output: () => output };
+  return { child, client, output: () => output };
 }
 
 function assertPidExited(pid: number) {
@@ -156,8 +150,9 @@ function assertPidExited(pid: number) {
 async function interruptForeground(daemon: Awaited<ReturnType<typeof startSupervisor>>) {
   const pid = daemon.child.pid!;
   await daemon.client.close();
+  const exitPromise = once(daemon.child, "close", { signal: AbortSignal.timeout(30_000) });
   process.kill(process.platform === "win32" ? pid : -pid, "SIGINT");
-  const exit = await Promise.race([daemon.exited, delay(30_000, "timed out", { ref: false })]);
+  const exit = await exitPromise;
   // npm re-raises SIGINT when its shell exits on the same foreground signal.
   if (!watchDependencies || !Array.isArray(exit) || exit[1] !== "SIGINT") {
     assert.deepEqual(exit, [0, null], daemon.output());

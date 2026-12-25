@@ -1,5 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { createCliClock } from "../helpers/cli-clock.ts";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import net from "node:net";
@@ -22,9 +24,7 @@ const relayDir = path.resolve(__dirname, "../../../relay");
 const STARTUP_HOOK_TIMEOUT_MS = 120_000;
 const SHUTDOWN_TIMEOUT_MS = 15_000;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+function ignoreError() {}
 
 function emitRelayLines(chunk: Buffer, prefix: "stdout" | "stderr"): void {
   const lines = chunk.toString().split("\n");
@@ -95,66 +95,60 @@ async function waitForServer(
   relayProcess: ChildProcess,
   timeout = 30000,
 ): Promise<void> {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    assertRelayStillRunning(relayProcess);
-    try {
+  await vi.waitFor(
+    async () => {
+      assertRelayStillRunning(relayProcess);
       await tryConnect(port);
-      return;
-    } catch {
-      await sleep(150);
-    }
-  }
-  throw new Error(`Server did not start on port ${port} within ${timeout}ms`);
-}
-
-async function waitForProcessExit(relayProcess: ChildProcess, deadline: number): Promise<void> {
-  while (relayProcess.exitCode === null && Date.now() < deadline) {
-    await sleep(50);
-  }
+    },
+    { timeout, interval: 150 },
+  );
 }
 
 async function stopRelayProcess(relayProcess: ChildProcess): Promise<void> {
-  if (relayProcess.exitCode !== null) return;
-  relayProcess.kill("SIGTERM");
-  await waitForProcessExit(relayProcess, Date.now() + SHUTDOWN_TIMEOUT_MS);
-  if (relayProcess.exitCode !== null) return;
-  relayProcess.kill("SIGKILL");
-  await waitForProcessExit(relayProcess, Date.now() + 2000);
+  if (relayProcess.exitCode !== null || relayProcess.signalCode !== null) return;
+  const exited = once(relayProcess, "exit");
+  const forceKill = setTimeout(() => relayProcess.kill("SIGKILL"), SHUTDOWN_TIMEOUT_MS);
+  try {
+    relayProcess.kill("SIGTERM");
+    await exited;
+  } finally {
+    clearTimeout(forceKill);
+  }
 }
 
 async function withSlowRelay<T>(
   relayPort: number,
-  run: (endpoint: string) => Promise<T>,
+  run: (endpoint: string, countPendingConnections: () => number, release: () => void) => Promise<T>,
 ): Promise<T> {
   const clients = new Set<net.Socket>();
   const proxy = net.createServer((client) => {
     clients.add(client);
-    // Delay the client handshake past the old 15-second command deadline.
-    const connect = setTimeout(() => {
-      const relay = net.connect(relayPort, "127.0.0.1");
-      relay.on("error", () => client.destroy());
-      relay.on("close", () => client.destroy());
-      client.on("close", () => relay.destroy());
-      client.pipe(relay).pipe(client);
-    }, 17_000);
     client.on("error", () => client.destroy());
-    client.on("close", () => {
-      clearTimeout(connect);
-      clients.delete(client);
-    });
-  });
-  await new Promise<void>((resolve, reject) => {
-    proxy.once("error", reject);
-    proxy.listen(0, "127.0.0.1", resolve);
+    client.on("close", () => clients.delete(client));
   });
   try {
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening");
     const address = proxy.address();
     if (!address || typeof address === "string") throw new Error("Relay proxy did not bind TCP");
-    return await run(`127.0.0.1:${address.port}`);
+    return await run(
+      "127.0.0.1:" + address.port,
+      () => clients.size,
+      () => {
+        for (const client of clients) {
+          const relay = net.connect(relayPort, "127.0.0.1");
+          relay.on("error", () => client.destroy());
+          relay.on("close", () => client.destroy());
+          client.on("close", () => relay.destroy());
+          client.pipe(relay).pipe(client);
+        }
+      },
+    );
   } finally {
     for (const client of clients) client.destroy();
-    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    if (proxy.listening) {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    }
   }
 }
 
@@ -189,12 +183,14 @@ async function probeRelayConnection(offerUrl: string): Promise<boolean> {
 }
 
 async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await probeRelayConnection(offerUrl)) return;
-    await sleep(500);
-  }
-  throw new Error("Daemon failed to register with the relay within timeout");
+  await vi.waitFor(
+    async () => {
+      if (!(await probeRelayConnection(offerUrl))) {
+        throw new Error("Daemon has not registered with the relay");
+      }
+    },
+    { timeout: timeoutMs, interval: 500 },
+  );
 }
 
 (shouldRunRelayE2e ? describe : describe.skip)("CLI --host offer URL via relay", () => {
@@ -245,13 +241,14 @@ async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000
   }, STARTUP_HOOK_TIMEOUT_MS);
 
   afterAll(async () => {
-    if (ctx) {
-      await ctx.stop();
+    try {
+      await ctx?.stop();
+    } finally {
       ctx = null;
-    }
-    if (relayProcess) {
-      await stopRelayProcess(relayProcess);
-      relayProcess = null;
+      if (relayProcess) {
+        await stopRelayProcess(relayProcess);
+        relayProcess = null;
+      }
     }
   }, SHUTDOWN_TIMEOUT_MS);
 
@@ -279,7 +276,7 @@ async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000
 
     const direct = await context.paseo(["ls", "--json"]);
     expect(direct.exitCode, direct.stderr).toBe(0);
-    await withSlowRelay(relayPort, async (endpoint) => {
+    await withSlowRelay(relayPort, async (endpoint, countPendingConnections, release) => {
       const offer = await generateLocalPairingOffer({
         paseoHome: context.paseoHome,
         relayEnabled: true,
@@ -288,14 +285,33 @@ async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000
         includeQr: false,
       });
       if (!offer.url) throw new Error("generateLocalPairingOffer returned no URL");
-      const [status, agents] = await Promise.all([
-        context.paseo(["--host", offer.url, "daemon", "status", "--json"], { timeout: 35_000 }),
-        context.paseo(["--host", offer.url, "ls", "--json"], { timeout: 35_000 }),
-      ]);
-      expect(status.exitCode, status.stdout || status.stderr).toBe(0);
-      expect(JSON.parse(status.stdout).connectedDaemon).toBe("reachable");
-      expect(agents.exitCode, agents.stdout || agents.stderr).toBe(0);
-      expect(JSON.parse(agents.stdout)).toEqual(JSON.parse(direct.stdout));
+      const statusClock = await createCliClock(context.workDir);
+      let agentsClock: Awaited<ReturnType<typeof createCliClock>> | undefined;
+      try {
+        agentsClock = await createCliClock(context.workDir);
+        const commands = Promise.all([
+          context.paseo(["--host", offer.url, "daemon", "status", "--json"], {
+            timeout: 35_000,
+            env: statusClock.env,
+          }),
+          context.paseo(["--host", offer.url, "ls", "--json"], {
+            timeout: 35_000,
+            env: agentsClock.env,
+          }),
+        ]);
+        void commands.catch(ignoreError);
+        await expect.poll(countPendingConnections, { timeout: 10_000 }).toBe(2);
+        // Both clients are trying to connect. Cross the former deadline before forwarding either handshake.
+        await Promise.all([statusClock.advance(17_000), agentsClock.advance(17_000)]);
+        release();
+        const [status, agents] = await commands;
+        expect(status.exitCode, status.stdout || status.stderr).toBe(0);
+        expect(JSON.parse(status.stdout).connectedDaemon).toBe("reachable");
+        expect(agents.exitCode, agents.stdout || agents.stderr).toBe(0);
+        expect(JSON.parse(agents.stdout)).toEqual(JSON.parse(direct.stdout));
+      } finally {
+        await Promise.all([statusClock.close(), agentsClock?.close()]);
+      }
     });
   }, 45_000);
 });

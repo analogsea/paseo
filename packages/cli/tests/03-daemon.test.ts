@@ -15,6 +15,7 @@
  * - daemon status probes the live relay state over local IPC
  */
 
+import { waitForState } from "./helpers/wait-for.ts";
 import assert from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -91,20 +92,19 @@ async function retryWhileWorkerRuns<T>(
   accepts: (result: T) => boolean,
   failureDetails: (result: T) => string | Promise<string>,
 ): Promise<T> {
-  const deadline = Date.now() + 120_000;
-  let result = await probe();
-
-  while (!accepts(result)) {
-    assert(
-      worker.exitCode === null && worker.signalCode === null,
-      "IPC daemon exited before the probe completed",
-    );
-    assert(Date.now() < deadline, await failureDetails(result));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    result = await probe();
-  }
-
-  return result;
+  let result: T;
+  return waitForState(
+    async () => {
+      assert(
+        worker.exitCode === null && worker.signalCode === null,
+        "IPC daemon exited before the probe completed",
+      );
+      result = await probe();
+      return accepts(result) ? result : undefined;
+    },
+    120_000,
+    () => failureDetails(result),
+  );
 }
 
 try {

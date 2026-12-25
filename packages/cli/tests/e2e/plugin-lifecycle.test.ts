@@ -18,6 +18,9 @@ import { WebSocket, WebSocketServer } from "ws";
 import { connectToDaemon } from "../../src/utils/client.ts";
 import { createE2ETestContext } from "../helpers/test-daemon.ts";
 
+import { createCliClock } from "../helpers/cli-clock.ts";
+import { waitForState } from "../helpers/wait-for.ts";
+
 const pluginSource = `export default function contribute(plugin: unknown) {
   void plugin;
   return () => undefined;
@@ -29,27 +32,22 @@ async function git(cwd: string, args: string[]): Promise<void> {
   await execFileAsync("git", args, { cwd });
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 async function waitFor(
   condition: () => Promise<boolean>,
   description: string,
   timeoutMs = 60_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await condition()) return;
-    await sleep(50);
-  }
-  throw new Error(`Timed out waiting for ${description}`);
+  await waitForState(
+    async () => (await condition()) || undefined,
+    timeoutMs,
+    "Timed out waiting for " + description,
+    50,
+  );
 }
 
 interface ObservedRequest {
   type: string;
   message: Record<string, unknown>;
-  observedAt: number;
 }
 
 /**
@@ -61,7 +59,7 @@ interface ObservedRequest {
 async function startRequestObserver(upstreamPort: number): Promise<{
   port: number;
   requests: ObservedRequest[];
-  waitForRequest: (type: string) => Promise<number>;
+  waitForRequest: (type: string) => Promise<void>;
   close: () => Promise<void>;
 }> {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -80,7 +78,6 @@ async function startRequestObserver(upstreamPort: number): Promise<{
         requests.push({
           type: frame.message.type,
           message: frame.message,
-          observedAt: Date.now(),
         });
       }
       await ready;
@@ -101,7 +98,6 @@ async function startRequestObserver(upstreamPort: number): Promise<{
         async () => requests.some((entry) => entry.type === type),
         `${type} to reach the daemon`,
       );
-      return requests.find((entry) => entry.type === type)!.observedAt;
     },
     close: async () => {
       for (const socket of server.clients) socket.close();
@@ -113,12 +109,11 @@ async function startRequestObserver(upstreamPort: number): Promise<{
 /** Build command that blocks the plugin lifecycle queue until the test writes the gate file. */
 const gateWaitBuild = [
   'const fs = require("node:fs");',
+  'const path = require("node:path");',
+  "const gate = process.argv[2];",
+  "const watcher = fs.watch(path.dirname(gate), () => { if (fs.existsSync(gate)) watcher.close(); });",
   'fs.writeFileSync(process.argv[1], "started");',
-  "const wait = () => {",
-  "  if (fs.existsSync(process.argv[2])) return;",
-  "  setTimeout(wait, 50);",
-  "};",
-  "wait();",
+  "if (fs.existsSync(gate)) watcher.close();",
 ].join("\n");
 
 /** Plugin whose every activation appends one line, so a test can count real reactivations. */
@@ -142,9 +137,12 @@ async function countActivations(logPath: string): Promise<number> {
 async function main(): Promise<void> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-cli-e2e-"));
   const gitDirectory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-cli-e2e-"));
-  const registry = await startNpmRegistry(npmPluginPackages());
-  const context = await createE2ETestContext({ timeout: 45_000, env: registry.env });
+  let registry: Awaited<ReturnType<typeof startNpmRegistry>> | undefined;
+  let stopContext: (() => Promise<void>) | undefined;
   try {
+    registry = await startNpmRegistry(npmPluginPackages());
+    const context = await createE2ETestContext({ timeout: 45_000, env: registry.env });
+    stopContext = context.stop;
     const scaffold = path.join(context.workDir, "authored-plugin");
     const init = await context.paseo(["plugin", "init", scaffold, "--json"]);
     assert.equal(init.exitCode, 0, init.stderr);
@@ -157,12 +155,6 @@ async function main(): Promise<void> {
     );
     await writeFile(path.join(directory, "index.server.ts"), pluginSource);
 
-    // Observe real CLI requests while forwarding them to the isolated daemon.
-    const observer = await startRequestObserver(context.port);
-    const installedSources = () =>
-      observer.requests
-        .filter((entry) => entry.type === "plugin.source.install.request")
-        .map((entry) => entry.message.source);
     const sibling = path.join(context.workDir, "x");
     const caller = path.join(context.workDir, "caller");
     await mkdir(caller);
@@ -178,6 +170,12 @@ async function main(): Promise<void> {
       await writeFile(path.join(target, "index.server.ts"), pluginSource);
     }
     assert.notEqual(caller, process.cwd()); // The daemon inherits the test runner's cwd.
+    // Observe real CLI requests while forwarding them to the isolated daemon.
+    const observer = await startRequestObserver(context.port);
+    const installedSources = () =>
+      observer.requests
+        .filter((entry) => entry.type === "plugin.source.install.request")
+        .map((entry) => entry.message.source);
     try {
       for (const [source, expectedSource, expectedDirectory, extraArgs] of [
         [".", caller, caller, []],
@@ -335,17 +333,19 @@ async function main(): Promise<void> {
     assert.equal(JSON.parse(enable.stdout).status, "running");
 
     // A reload that finishes after the client's former one-minute deadline must still report its
-    // real result. The wait is the daemon's own lifecycle queue, so it runs on real wall-clock time.
+    // real result. The build gate holds the daemon while the test advances the client clock.
     const gateDirectory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-reload-e2e-"));
     const buildStarted = path.join(gateDirectory, "build-started");
     const buildGate = path.join(gateDirectory, "build-gate");
     const activationLog = path.join(gateDirectory, "activations.log");
     const targetDirectory = path.join(gateDirectory, "slow-reload-target");
     const slowRepository = path.join(gateDirectory, "slow-build");
-    const reloadObserver = await startRequestObserver(context.port);
+    let reloadObserver: Awaited<ReturnType<typeof startRequestObserver>> | undefined;
     let slowInstall: ReturnType<typeof context.paseo> | undefined;
     let slowReload: ReturnType<typeof context.paseo> | undefined;
     try {
+      reloadObserver = await startRequestObserver(context.port);
+      const clock = await createCliClock(gateDirectory);
       await mkdir(targetDirectory);
       await writeFile(
         path.join(targetDirectory, "paseo-plugin.json"),
@@ -404,11 +404,11 @@ async function main(): Promise<void> {
           `127.0.0.1:${reloadObserver.port}`,
           "--json",
         ],
-        { timeout: 180_000 },
+        { timeout: 180_000, env: clock.env },
       );
       // Same as the install above: a launch failure must not end the run before the cleanup.
       void slowReload.catch(() => undefined);
-      const reloadRequestedAt = await reloadObserver.waitForRequest("plugin.reload.request");
+      await reloadObserver.waitForRequest("plugin.reload.request");
 
       // The interim listing is not the reload's outcome: it still reports the plugin running and
       // no restart has happened while the reload waits behind the queue.
@@ -417,10 +417,7 @@ async function main(): Promise<void> {
       assert.equal(JSON.parse(duringReload.stdout)[0].status, "running");
       assert.equal(await countActivations(activationLog), 1);
 
-      const heldMs = Date.now() - reloadRequestedAt;
-      if (heldMs < 66_000) {
-        await sleep(66_000 - heldMs);
-      }
+      await clock.advance(66_000);
       await writeFile(buildGate, "go");
 
       const [buildResult, reloadResult] = await Promise.all([slowInstall, slowReload]);
@@ -455,11 +452,14 @@ async function main(): Promise<void> {
       }
     } finally {
       // Release the gate, then let the install and the reload settle before their files go: the
-      // build polls for the gate file, so cleanup must not delete it while the child still waits.
+      // build watches for the gate file, so cleanup must not delete it while the child still waits.
       await writeFile(buildGate, "go").catch(() => undefined);
       await Promise.all([slowInstall?.catch(() => undefined), slowReload?.catch(() => undefined)]);
-      await reloadObserver.close();
-      await rm(gateDirectory, { recursive: true, force: true });
+      try {
+        await reloadObserver?.close();
+      } finally {
+        await rm(gateDirectory, { recursive: true, force: true });
+      }
     }
 
     const remove = await context.paseo(["plugin", "remove", "cli-e2e", "--json"]);
@@ -514,10 +514,18 @@ async function main(): Promise<void> {
     assert.equal(list.exitCode, 0, list.stderr);
     assert.deepEqual(JSON.parse(list.stdout), []);
   } finally {
-    await context.stop();
-    await registry.close();
-    await rm(directory, { recursive: true, force: true });
-    await rm(gitDirectory, { recursive: true, force: true });
+    try {
+      await stopContext?.();
+    } finally {
+      try {
+        await registry?.close();
+      } finally {
+        await Promise.all([
+          rm(directory, { recursive: true, force: true }),
+          rm(gitDirectory, { recursive: true, force: true }),
+        ]);
+      }
+    }
   }
 }
 

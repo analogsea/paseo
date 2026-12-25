@@ -1,5 +1,6 @@
 #!/usr/bin/env npx tsx
 
+import { waitForState } from "./helpers/wait-for.ts";
 import assert from "node:assert";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { basename } from "node:path";
@@ -225,9 +226,10 @@ async function verifyWorkspaceSettings(workspaceId: string) {
 }
 
 async function waitForUpdate(condition: () => boolean) {
-  const deadline = Date.now() + 5000;
-  while (!condition()) {
-    assert.ok(Date.now() < deadline, "Timed out waiting for workspace directory update");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
+  await waitForState(
+    () => condition() || undefined,
+    5000,
+    "Timed out waiting for workspace directory update",
+    25,
+  );
 }

@@ -5,6 +5,7 @@
  * (worker PID changes) while keeping the daemon healthy.
  */
 
+import { waitForState } from "./helpers/wait-for.ts";
 import assert from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -20,17 +21,12 @@ import { readDaemonInstance, isSameDaemonInstance } from "@getpaseo/server/daemo
 import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { getAvailablePort } from "./helpers/network.ts";
 
-const pollIntervalMs = 100;
 const daemonReadyTimeoutMs = 120_000;
 const testEnv = {
   PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: process.env.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD ?? "0",
   PASEO_DICTATION_ENABLED: process.env.PASEO_DICTATION_ENABLED ?? "0",
   PASEO_VOICE_MODE_ENABLED: process.env.PASEO_VOICE_MODE_ENABLED ?? "0",
 };
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function isProcessRunning(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -55,16 +51,7 @@ async function waitFor(
   timeoutMs: number,
   message: string,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-
-  async function poll(): Promise<void> {
-    if (await check()) return;
-    if (Date.now() >= deadline) throw new Error(message);
-    await sleep(pollIntervalMs);
-    return poll();
-  }
-
-  return poll();
+  await waitForState(async () => (await check()) || undefined, timeoutMs, message);
 }
 
 console.log("=== Daemon Restart (supervisor regression) ===\n");
@@ -78,6 +65,7 @@ let supervisorProcess: ChildProcess | null = null;
 let recentSupervisorLogs = "";
 let client: DaemonClient | undefined;
 const availabilityLog = join(paseoHome, "availability.log");
+const providerRelease = join(paseoHome, "provider-release");
 
 try {
   if (process.platform !== "win32") {
@@ -85,9 +73,18 @@ try {
     await writeFile(
       provider,
       `#!${process.execPath}
-import('node:fs').then(({appendFileSync}) => {
+import('node:fs').then(({appendFileSync, existsSync, watch}) => {
+  const release = ${JSON.stringify(providerRelease)};
+  let finished = false;
+  const complete = () => {
+    if (finished || !existsSync(release)) return;
+    finished = true;
+    watcher.close();
+    console.log('provider 1.0.0');
+  };
+  const watcher = watch(${JSON.stringify(paseoHome)}, complete);
   appendFileSync(${JSON.stringify(availabilityLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
-  setTimeout(() => console.log('provider 1.0.0'), 1800);
+  complete();
 });
 `,
       { mode: 0o700 },
@@ -152,19 +149,22 @@ import('node:fs').then(({appendFileSync}) => {
   });
   await client.connect();
   // The app reads worker identity through the full RPC, not the bounded CLI observation.
-  const statusBeforeRestart = await client.getDaemonStatus();
+  const pendingStatus = client.getDaemonStatus();
+  pendingStatus.catch(() => {});
+  if (process.platform !== "win32") {
+    await waitFor(
+      async () => /\["--version"\]/.test(await readFile(availabilityLog, "utf8").catch(() => "")),
+      daemonReadyTimeoutMs,
+      "the configured provider did not start its version probe",
+    );
+    await writeFile(providerRelease, "go");
+  }
+  const statusBeforeRestart = await pendingStatus;
   const workerPidBeforeRestart = statusBeforeRestart.pid;
   assert(
     isProcessRunning(workerPidBeforeRestart),
     "worker process should be running before restart",
   );
-  if (process.platform !== "win32") {
-    assert.match(
-      await readFile(availabilityLog, "utf8"),
-      /\["--version"\]/,
-      "the configured slow provider was actually probed",
-    );
-  }
   console.log(
     `✓ daemon running with supervisor ${supervisorPid} and worker ${workerPidBeforeRestart}\n`,
   );
@@ -231,6 +231,7 @@ import('node:fs').then(({appendFileSync}) => {
   );
   console.log("✓ app-style restart keeps daemon healthy and restarts worker\n");
 } finally {
+  await writeFile(providerRelease, "go").catch(() => {});
   await client?.close();
   if (supervisorProcess?.pid && isProcessRunning(supervisorProcess.pid)) {
     supervisorProcess.kill("SIGTERM");
