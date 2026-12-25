@@ -3,7 +3,6 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { once } from "node:events";
 import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -17,6 +16,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { exportPublicKey, generateKeyPair, openDaemonSecureChannel } from "@getpaseo/relay/e2ee";
+import { stopElectronTestProcess } from "./appearance-theme.electron.mjs";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -180,26 +180,6 @@ function spawnLogged(name, command, args, options, logDir) {
   child.stdout.once("end", closeLogStream);
   child.stderr.once("end", closeLogStream);
   return { child, logPath };
-}
-
-async function stopProcess(child) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
-  const signal = (name) => {
-    try {
-      if (process.platform === "win32") child.kill(name);
-      else process.kill(-child.pid, name);
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-    }
-  };
-  const exited = once(child, "exit", { signal: AbortSignal.timeout(10_000) });
-  const forceKill = setTimeout(() => signal("SIGKILL"), 5000);
-  try {
-    signal("SIGTERM");
-    await exited;
-  } finally {
-    clearTimeout(forceKill);
-  }
 }
 
 async function startTargetHttpAndWsServer() {
@@ -1423,6 +1403,32 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   }
 }
 
+async function stopBrowserProxyFixture({
+  browser,
+  legacyAdapter,
+  children,
+  relayBridge,
+  targetServer,
+  runtimeDir,
+}) {
+  const errors = [];
+  const connections = await Promise.allSettled([
+    browser?.close(),
+    Promise.resolve().then(() => legacyAdapter?.close()),
+  ]);
+  const stopped = await Promise.allSettled(children.toReversed().map(stopElectronTestProcess));
+  const servers = await Promise.allSettled([relayBridge?.close(), targetServer?.close()]);
+  for (const result of [...connections, ...stopped, ...servers]) {
+    if (result.status === "rejected") errors.push(result.reason);
+  }
+  if (stopped.every((result) => result.status === "fulfilled")) {
+    await fs.promises.rm(runtimeDir, { recursive: true, force: true }).catch((error) => {
+      errors.push(error);
+    });
+  }
+  return errors;
+}
+
 async function main() {
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_PROXY_E2E_ARTIFACT_DIR ??
@@ -1464,6 +1470,8 @@ async function main() {
   let legacyAdapter = null;
   let browser = null;
   let appPage = null;
+  const errors = [];
+  let summary;
 
   try {
     targetServer = await startTargetHttpAndWsServer();
@@ -2008,46 +2016,46 @@ async function main() {
       runtimeDir,
     });
 
-    console.log(
-      JSON.stringify(
-        {
-          status: "PASS",
-          hostPartition: hostGuest.partition,
-          remoteRelayConnections: remoteRelayStats.clientConnections,
-          secondaryTunnelBytes: {
-            clientToServer: secondaryTunnelConn.clientToServerBytes,
-            serverToClient: secondaryTunnelConn.serverToClientBytes,
-            binaryFrames: secondaryTunnelConn.binaryFrames,
-          },
-          togglePartitionIsolation: "passed",
-          hostProfiles,
-          oldDaemonFailClosedAndBrowseLocally: "passed",
-          routedHost,
-          routingCli,
-          crossHostBoundary,
-          artifactDir,
+    summary = JSON.stringify(
+      {
+        status: "PASS",
+        hostPartition: hostGuest.partition,
+        remoteRelayConnections: remoteRelayStats.clientConnections,
+        secondaryTunnelBytes: {
+          clientToServer: secondaryTunnelConn.clientToServerBytes,
+          serverToClient: secondaryTunnelConn.serverToClientBytes,
+          binaryFrames: secondaryTunnelConn.binaryFrames,
         },
-        null,
-        2,
-      ),
+        togglePartitionIsolation: "passed",
+        hostProfiles,
+        oldDaemonFailClosedAndBrowseLocally: "passed",
+        routedHost,
+        routingCli,
+        crossHostBoundary,
+        artifactDir,
+      },
+      null,
+      2,
     );
   } catch (error) {
+    errors.push(error);
     await appPage
       ?.screenshot({ path: path.join(artifactDir, "failure.png") })
       .catch(() => undefined);
-    throw error;
   } finally {
-    await browser?.close().catch(() => undefined);
-    legacyAdapter?.close();
-    await Promise.allSettled(children.toReversed().map(stopProcess));
-    await relayBridge?.close().catch(() => undefined);
-    await targetServer?.close().catch(() => undefined);
-    try {
-      fs.rmSync(runtimeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    } catch {
-      // ignore
-    }
+    errors.push(
+      ...(await stopBrowserProxyFixture({
+        browser,
+        legacyAdapter,
+        children,
+        relayBridge,
+        targetServer,
+        runtimeDir,
+      })),
+    );
   }
+  if (errors.length > 0) throw new AggregateError(errors, "Browser proxy test or cleanup failed");
+  console.log(summary);
 }
 
 await main();

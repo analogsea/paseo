@@ -113,14 +113,11 @@ test.describe("Desktop updates", () => {
       latestVersion: "1.2.3",
       manualUpdateBypassesRollout: true,
     });
-    await gotoAppShell(page);
-    await openDesktopAboutSettings(page);
-
     const recheckMs = 10_000;
-    const clockStart = Date.now();
-    await page.clock.install({ time: clockStart });
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     try {
-      await page.clock.pauseAt(clockStart + 1_000);
+      await gotoAppShell(page);
+      await openDesktopAboutSettings(page);
       await page.evaluate((delay) => {
         const setInterval = window.setInterval;
         window.setInterval = (...args) => {
@@ -133,6 +130,8 @@ test.describe("Desktop updates", () => {
           delete window.__restoreUpdateInterval;
         };
       }, recheckMs);
+      const now = await page.evaluate(() => Date.now());
+      await page.clock.pauseAt(now + 1_000);
       await clickCheckForUpdates(page);
       await expectPendingUpdateCheckResult(page, "1.2.3");
       const isRecheckArmed = () => page.evaluate(() => window.__pendingUpdateRecheckArmed);

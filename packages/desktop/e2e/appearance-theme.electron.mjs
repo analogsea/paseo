@@ -3,10 +3,65 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { expect as testExpect } from "@playwright/test";
 import { promisify } from "node:util";
 import electronPath from "electron";
 import { build } from "esbuild";
+
+const execFileAsync = promisify(execFile);
+
+function signalProcessGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function processGroupHasLiveMembers(pid) {
+  if (!signalProcessGroup(pid, 0)) return false;
+  // A reparented zombie has already stopped and may remain in the group until reaped.
+  const { stdout } = await execFileAsync("ps", ["-axo", "pgid=,stat="], { timeout: 5_000 });
+  return stdout.split("\n").some((line) => {
+    const [group, state] = line.trim().split(/\s+/);
+    return Number(group) === pid && !state.startsWith("Z");
+  });
+}
+
+export async function stopElectronTestProcess(child) {
+  const pid = child?.pid;
+  if (!pid) return;
+  const leaderRunning = () => child.exitCode === null && child.signalCode === null;
+  const windows = process.platform === "win32";
+  const exited = leaderRunning()
+    ? once(child, "exit", { signal: AbortSignal.timeout(5_000) })
+    : null;
+  if (windows) {
+    if (leaderRunning()) child.kill("SIGTERM");
+  } else {
+    signalProcessGroup(pid, "SIGTERM");
+  }
+  try {
+    await exited;
+  } catch (error) {
+    if (error.name !== "AbortError") throw error;
+  }
+  const hasLiveMembers = windows ? leaderRunning : () => processGroupHasLiveMembers(pid);
+  if (await hasLiveMembers()) {
+    if (windows) child.kill("SIGKILL");
+    else signalProcessGroup(pid, "SIGKILL");
+    await testExpect
+      .poll(hasLiveMembers, {
+        timeout: 5_000,
+        message: "Process group " + pid + " survived SIGKILL",
+      })
+      .toBe(false);
+  }
+}
 
 export async function runAdaptiveThemeRegression(artifactDir) {
   const { outputFiles } = await build({
@@ -41,6 +96,7 @@ export async function runAdaptiveThemeRegression(artifactDir) {
     resolveExtensions: [".web.js", ".js", ".json"],
   });
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-adaptive-theme-"));
+  let child;
   try {
     await fs.writeFile(path.join(directory, "renderer.js"), outputFiles[0].text);
     const playwright = createRequire(import.meta.url).resolve("@playwright/test");
@@ -61,12 +117,22 @@ export async function runAdaptiveThemeRegression(artifactDir) {
       process.platform === "linux"
         ? ["-a", "--server-args=-screen 0 1280x800x24", electronPath, ...args]
         : args;
-    await promisify(execFile)(command, commandArgs, {
+    child = spawn(command, commandArgs, {
       env,
-      timeout: 30_000,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "ignore", "pipe"],
     });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-8_000);
+    });
+    const [code, signal] = await once(child, "exit", { signal: AbortSignal.timeout(30_000) });
+    if (code !== 0) {
+      throw new Error(`Adaptive theme Electron exited (${code ?? signal})\n${stderr}`);
+    }
     return JSON.parse(await fs.readFile(path.join(artifactDir, "adaptive-theme.json"), "utf8"));
   } finally {
+    await stopElectronTestProcess(child);
     await fs.rm(directory, { recursive: true, force: true });
   }
 }
