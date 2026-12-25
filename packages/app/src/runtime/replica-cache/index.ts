@@ -84,9 +84,15 @@ export interface CachedTimeline {
 
 export interface CommittedTimeline extends CachedTimeline {
   head?: readonly StreamItem[];
+  /** The agent is mid-turn, so more of this timeline is on its way. */
+  turnOpen?: boolean;
 }
 
 const PERSIST_DELAY_MS = 1_000;
+// A running turn rewrites its agent's whole timeline row on every frame and its activity time every
+// few seconds. The daemon holds all of it and the next catch-up restores it, so progress waits
+// longer; a turn that ends, or any other change, still persists after the short delay.
+const TURN_PROGRESS_PERSIST_DELAY_MS = 15_000;
 const MAX_READ_ATTEMPTS = 3;
 const MAX_TIMELINE_ITEMS = 50;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
@@ -1172,6 +1178,7 @@ export class ReplicaCache {
   private readonly maxBytes: number;
   private totalBytes = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistDueAt = 0;
   private writeQueue: Promise<void> = Promise.resolve();
   private preparePromise: Promise<void> | null = null;
   private storedIndexPromise: Promise<void> | null = null;
@@ -1439,7 +1446,14 @@ export class ReplicaCache {
         value: checkpoint,
       });
     }
-    this.schedulePersist();
+    // A checkpoint on its own only spares the next sync a few repeated rows.
+    const isTurnProgress = mutations.every(
+      (mutation) =>
+        mutation.type === "upsert" &&
+        mutation.kind === "agent" &&
+        mutation.value.turn.phase === "open",
+    );
+    this.schedulePersist(isTurnProgress ? TURN_PROGRESS_PERSIST_DELAY_MS : PERSIST_DELAY_MS);
   }
 
   replaceDirectoryBaseline(serverId: string, directory: CachedDirectory): void {
@@ -1477,7 +1491,7 @@ export class ReplicaCache {
     if (!this.activeServerIds.has(serverId)) return;
     if (timeline.agentId !== agentId) throw new Error("Timeline cache key does not match payload");
     this.queueUpsert({ serverId, kind: "timeline", id: agentId, value: timeline });
-    this.schedulePersist();
+    this.schedulePersist(timeline.turnOpen ? TURN_PROGRESS_PERSIST_DELAY_MS : PERSIST_DELAY_MS);
   }
 
   setHosts(serverIds: Iterable<string>): void {
@@ -1899,11 +1913,17 @@ export class ReplicaCache {
     return this.writeQueue;
   }
 
-  private schedulePersist(): void {
-    if (this.persistTimer) return;
+  /** Persists every pending change within `delayMs`, or sooner if a persist is already due. */
+  private schedulePersist(delayMs = PERSIST_DELAY_MS): void {
+    const dueAt = Date.now() + delayMs;
+    if (this.persistTimer) {
+      if (this.persistDueAt <= dueAt) return;
+      clearTimeout(this.persistTimer);
+    }
+    this.persistDueAt = dueAt;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       void this.flushPending();
-    }, PERSIST_DELAY_MS);
+    }, delayMs);
   }
 }

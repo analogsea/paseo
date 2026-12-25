@@ -1,4 +1,4 @@
-import { assert, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
   normalizeProjectDescriptor,
@@ -1555,6 +1555,87 @@ describe("ReplicaCache", () => {
     const restored = await createCache(storage).readDirectory(SERVER_ID);
     expect(restored?.checkpoint).toEqual({ agents: { generation: "g", afterSeq: 14 } });
     expect(restored?.agents.get(renamed.id)?.title).toBe("Renamed agent");
+  });
+
+  describe("persist timing", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function createTimedCache() {
+      vi.useFakeTimers();
+      const storage = new MemoryStorage();
+      const cache = createCache(storage);
+      cache.replaceDirectoryBaseline(SERVER_ID, directory());
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(storage.writes).toBe(1);
+      return { storage, cache };
+    }
+
+    function runningAgent(): Agent {
+      return {
+        ...agent(),
+        turn: { phase: "open", turnId: "turn-1", startedAt: null, cancellationRequestId: null },
+      };
+    }
+
+    it("stores a running turn's progress every 15 seconds and its end after one second", async () => {
+      const { storage, cache } = await createTimedCache();
+      const stream = async (seconds: number) => {
+        for (let second = 0; second < seconds; second += 1) {
+          cache.commitTimeline(SERVER_ID, "agent-1", {
+            ...timeline(`Reply ${second}`),
+            turnOpen: true,
+          });
+          const value = runningAgent();
+          cache.commitDirectoryMutations(SERVER_ID, [
+            { kind: "agent", type: "upsert", id: value.id, value },
+          ]);
+          cache.commitDirectoryMutations(SERVER_ID, [], {
+            agents: { generation: "g", afterSeq: 13 + second },
+          });
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+      };
+
+      await stream(14);
+      expect(storage.writes).toBe(1);
+      await stream(1);
+      expect(storage.writes).toBe(2);
+
+      await stream(3);
+      cache.commitTimeline(SERVER_ID, "agent-1", { ...timeline("Done"), turnOpen: false });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(storage.writes).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(storage.writes).toBe(3);
+      expect((await createCache(storage).readTimeline(SERVER_ID, "agent-1"))?.items).toEqual(
+        timeline("Done").items,
+      );
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(storage.writes).toBe(3);
+    });
+
+    it("stores progress along with any other change, and when flushed", async () => {
+      const { storage, cache } = await createTimedCache();
+      const progress = { ...timeline("Progress"), turnOpen: true };
+
+      cache.commitTimeline(SERVER_ID, "agent-1", progress);
+      const renamed = { ...agent(), title: "Renamed agent" };
+      cache.commitDirectoryMutations(SERVER_ID, [
+        { kind: "agent", type: "upsert", id: renamed.id, value: renamed },
+      ]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(storage.writes).toBe(2);
+      expect((await createCache(storage).readTimeline(SERVER_ID, "agent-1"))?.items).toEqual(
+        progress.items,
+      );
+
+      cache.commitTimeline(SERVER_ID, "agent-1", { ...timeline("More"), turnOpen: true });
+      await cache.flush();
+      expect(storage.writes).toBe(3);
+    });
   });
 
   it("runs legacy cleanup once when storage is first used", async () => {
