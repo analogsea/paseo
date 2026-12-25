@@ -12,9 +12,9 @@ import type { SessionOutboundMessage } from "../server/messages.js";
 import { createConnection } from "node:net";
 import { attachFramedSocket } from "./terminal-worker-frames.js";
 import xterm from "@xterm/headless";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import {
   closeSync,
   existsSync,
@@ -77,7 +77,10 @@ import {
 import { connectTerminalWorker } from "./terminal-worker-client.js";
 import { launchTerminalWorker, TerminalWorkerLaunchError } from "./terminal-worker-launch.js";
 import { currentBootId } from "../server/pid-lock.js";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import { Worker } from "node:worker_threads";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 type TerminalRow = TerminalState["grid"][number];
 
@@ -107,14 +110,7 @@ async function waitForCondition(
   timeoutMs: number,
   intervalMs = 25,
 ): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (await predicate()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+  await expect.poll(predicate, { timeout: timeoutMs, interval: intervalMs }).toBe(true);
 }
 
 async function readReplay(manager: DaemonTerminalManager, id: string) {
@@ -242,17 +238,7 @@ function crashWorker(record: TerminalWorkerRecord): void {
 }
 
 async function removeTemporaryDir(dir: string): Promise<void> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-  throw lastError;
+  await vi.waitFor(() => rmSync(dir, { recursive: true, force: true }), { timeout: 10000 });
 }
 
 afterEach(async () => {
@@ -291,10 +277,7 @@ afterEach(async () => {
 it("teardown stops a terminal fixture without a worker connection", async () => {
   const cwd = createTemporaryHome();
   // Bound the child lifetime if teardown fails to deliver the stop file.
-  const command = terminalCommandWithStopFile(
-    cwd,
-    "process.send('ready'); setTimeout(() => process.exit(0), 15000);",
-  );
+  const command = terminalCommandWithStopFile(cwd, "process.send('ready');");
   const child = spawn(command.command, command.args, {
     cwd,
     stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -562,8 +545,7 @@ it("delivers rapid small writes complete and in order through worker coalescing"
     }
   });
 
-  // Let readiness settle, then trigger the burst.
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await waitForCondition(() => events.some((event) => event.type === "snapshotReady"), 10000);
   writeFileSync(burstGatePath, "go");
 
   const expected = Array.from({ length: 500 }, (_, index) => index);
@@ -653,7 +635,7 @@ it("refreshes cached terminal title after worker title changes", async () => {
       cwd,
       ...nodeTerminalCommand(`
       process.stdout.write("\\u001b]0;Build Output\\u0007");
-      setTimeout(() => {}, 2000);
+      process.stdin.resume();
     `),
     }),
   );
@@ -723,9 +705,12 @@ it("does not surface fire-and-forget send timeouts as unhandled rejections", asy
   };
   process.on("unhandledRejection", onUnhandledRejection);
   try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     session?.send({ type: "input", data: "x" });
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await vi.advanceTimersByTimeAsync(5);
+    await nextTurn();
   } finally {
+    vi.useRealTimers();
     process.off("unhandledRejection", onUnhandledRejection);
   }
 
@@ -986,26 +971,39 @@ it.each([false, true])(
   },
 );
 
-// The worker's own `ps`, delayed: a program that exits while the worker reads its birth time
-// lands its exit in the middle of creation. Only the worker launched while this PATH is set sees
-// the shim; the PATH is restored as soon as it is up.
-async function startWorkerWithSlowProcessTable(
-  delaySeconds: number,
-  options: { paseoHome?: string; requestTimeoutMs?: number } = {},
-): Promise<DaemonTerminalManager> {
+async function startWorkerWithGatedProcessInspection(cwd: string) {
   const realPs = (process.env.PATH ?? "")
     .split(delimiter)
     .map((dir) => join(dir, "ps"))
     .find((candidate) => existsSync(candidate));
   if (!realPs) throw new Error("ps not found on PATH");
-  const shimDir = createTemporaryHome();
-  writeFileSync(join(shimDir, "ps"), `#!/bin/sh\nsleep ${delaySeconds}\nexec ${realPs} "$@"\n`, {
-    mode: 0o755,
-  });
+  const pidFile = join(cwd, "terminal.pid");
+  const inspection = join(cwd, "inspection-started");
+  const finishInspection = join(cwd, "finish-inspection");
+  const finishTerminal = join(cwd, "finish-terminal");
+  execFileSync("mkfifo", [finishInspection, finishTerminal]);
+  writeFileSync(
+    join(cwd, "ps"),
+    `#!/bin/sh
+if [ "$2" = "-p" ] && [ -f "${pidFile}" ] && [ "$3" = "$(cat "${pidFile}")" ]; then
+  : > "${inspection}"
+  read release < "${finishInspection}"
+fi
+exec "${realPs}" "$@"
+`,
+    { mode: 0o755 },
+  );
   const originalPath = process.env.PATH;
-  process.env.PATH = `${shimDir}${delimiter}${originalPath ?? ""}`;
+  process.env.PATH = `${cwd}${delimiter}${originalPath ?? ""}`;
   try {
-    return await startRealWorkerManager(options);
+    return {
+      manager: await startRealWorkerManager(),
+      script: `echo $$ > "${pidFile}"; read release < "${finishTerminal}"; echo short`,
+      pidFile,
+      inspection,
+      finishTerminal,
+      finishInspection,
+    };
   } finally {
     process.env.PATH = originalPath;
   }
@@ -1045,8 +1043,15 @@ it.skipIf(isPlatform("win32"))(
 it.skipIf(isPlatform("win32"))(
   "publishes the creation before an exit that arrives while the program is being recorded",
   async () => {
-    manager = await startWorkerWithSlowProcessTable(0.3);
-    await expectCompletedShortCommand(manager, "sleep 0.1; echo short; exit 0");
+    const fixture = await startWorkerWithGatedProcessInspection(createTemporaryHome());
+    manager = fixture.manager;
+    const completed = expectCompletedShortCommand(manager, fixture.script);
+    await waitForCondition(() => existsSync(fixture.inspection), 10000);
+    const pid = Number(readFileSync(fixture.pidFile, "utf8"));
+    await writeFile(fixture.finishTerminal, "release\n");
+    await waitForCondition(() => !isProcessAlive(pid), 10000);
+    await writeFile(fixture.finishInspection, "release\n");
+    await completed;
   },
 );
 
@@ -2168,7 +2173,8 @@ it("completes a replay larger than the socket budget while a sibling stays usabl
       () => existsSync(siblingProgress) && readFileSync(siblingProgress, "utf8") === "2",
       10000,
     );
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    // The sibling PTY has handled the second command while this replay is paused.
+    expect(socket.isPaused()).toBe(true);
     expect(completed).toBe(false);
     expect(socket.destroyed).toBe(false);
     socket.resume();
@@ -2394,11 +2400,7 @@ it.each([true, false])(
   "queues replay independently of app delivery past the worker deadline (chunked=%s)",
   async (chunked) => {
     const paseoHome = createTemporaryHome();
-    // Slow program identification belongs to setup, not the replay request deadline.
-    // The POSIX shim deterministically exceeds 800 ms; Windows keeps its real OS path.
-    manager = isPlatform("win32")
-      ? await startRealWorkerManager({ paseoHome })
-      : await startWorkerWithSlowProcessTable(1, { paseoHome });
+    manager = await startRealWorkerManager({ paseoHome });
     const created = await manager.createTerminal({
       cwd: paseoHome,
       workspaceId: "slow-delivery",
@@ -2419,14 +2421,21 @@ it.each([true, false])(
     const phone = {};
     viewers.block(phone);
     try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const replay = vi.spyOn(manager, "replayTerminal");
       await viewers.attach(phone, "slow-phone");
       await waitForCondition(viewers.started, 10000);
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      await replay.mock.results.at(-1)?.value;
+      await vi.advanceTimersByTimeAsync(1100);
+      replay.mockRestore();
+      vi.useRealTimers();
       expect(viewers.ended(phone)).toHaveLength(0);
       expect((await manager.captureTerminal(session.id)).lines.join("")).toContain("READY");
       session.send({ type: "input", data: "AFTER-DEADLINE\r" });
       await waitForCondition(() => viewers.text(phone).includes("ECHO:AFTER-DEADLINE"), 3000);
     } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
       viewers.finish();
       await viewers.delivery.close();
     }
@@ -2479,15 +2488,35 @@ it.each(["replacement", "socket-overflow"] as const)(
         });
         await waitForCondition(() => !competitor.connected, 10000);
       } else {
-        session.send({ type: "input", data: "BURST\r" });
-        // Stall only the daemon event loop. The detached worker and PTY keep running,
-        // filling the bounded worker socket and forcing its disconnect/re-adoption path.
-        // ConPTY takes 2-6 s to accept the burst on a loaded Windows runner, so give it
-        // far more than that before calling the write stuck.
-        const stall = new Int32Array(new SharedArrayBuffer(4));
-        const deadline = Date.now() + 30000;
-        while (!existsSync(drained) && Date.now() < deadline) Atomics.wait(stall, 0, 0, 25);
-        expect(existsSync(drained), "terminal finished writing the overflow burst").toBe(true);
+        // Keep the daemon stalled until another thread observes the PTY's
+        // completion marker; the detached worker keeps producing socket data.
+        const signal = new Int32Array(new SharedArrayBuffer(4));
+        const observer = new Worker(
+          `
+          const { parentPort, workerData } = require("node:worker_threads");
+          const { watch, existsSync } = require("node:fs");
+          const { dirname } = require("node:path");
+          const signal = new Int32Array(workerData.signal);
+          function check() {
+            if (!existsSync(workerData.marker)) return;
+            Atomics.store(signal, 0, 1);
+            Atomics.notify(signal, 0);
+            watcher.close();
+          }
+          const watcher = watch(dirname(workerData.marker), check);
+          parentPort.postMessage("ready");
+          check();
+        `,
+          { eval: true, workerData: { marker: drained, signal: signal.buffer } },
+        );
+        try {
+          await once(observer, "message");
+          session.send({ type: "input", data: "BURST\r" });
+          Atomics.wait(signal, 0, 0, 30_000);
+          expect(Atomics.load(signal, 0), "terminal finished writing the overflow burst").toBe(1);
+        } finally {
+          await observer.terminate();
+        }
       }
       await waitForCondition(() => viewers.replayed(desktop), 10000);
       const replayEnd = viewers.frames.findIndex(

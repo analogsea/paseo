@@ -1,10 +1,20 @@
-import { it, expect, afterEach } from "vitest";
+import { it, expect, afterEach, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import { createTerminalManager, type TerminalManager } from "./terminal-manager.js";
 import type { TerminalWorkspaceContributionChangedEvent } from "./terminal-manager.js";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createTerminalOnStartupClock } from "./test-utils/terminal-startup-clock.js";
+
+vi.mock("./terminal.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./terminal.js")>();
+  return {
+    ...actual,
+    createTerminal: (...options: Parameters<typeof actual.createTerminal>) =>
+      createTerminalOnStartupClock(actual.createTerminal, ...options),
+  };
+});
 
 if (isPlatform("win32") && !process.env.ComSpec && !process.env.COMSPEC) {
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
@@ -15,14 +25,7 @@ async function waitForCondition(
   timeoutMs: number,
   intervalMs = 25,
 ): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (predicate()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+  await expect.poll(predicate, { timeout: timeoutMs, interval: intervalMs }).toBe(true);
 }
 
 let manager: TerminalManager;
@@ -38,7 +41,6 @@ afterEach(async () => {
     }
     manager.killAll();
   }
-  await new Promise((resolve) => setTimeout(resolve, 50));
   while (temporaryDirs.length > 0) {
     const dir = temporaryDirs.pop();
     if (dir) {
@@ -408,10 +410,21 @@ it("emits updated terminal titles after debounced title changes", async () => {
     workspaceId: "ws-test",
     cwd: realpathSync(tmpdir()),
     command: process.execPath,
-    args: ["-e", "process.stdout.write('\\x1b]0;Logs\\x07'); setTimeout(() => {}, 10000);"],
+    args: [
+      "-e",
+      "process.stdin.on('data', () => process.stdout.write('\\x1b]0;Logs\\x07\\r\\nTITLE-PARSED\\r\\n'));",
+    ],
   });
 
-  await waitForCondition(() => snapshots.some(hasLogsTitle(session.id)), 10000);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    session.send({ type: "input", data: "go\r" });
+    await expect.poll(() => session.captureLines().lines).toContain("TITLE-PARSED");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(snapshots.some(hasLogsTitle(session.id))).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 
   unsubscribe();
 }, 10000);

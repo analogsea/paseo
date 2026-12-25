@@ -1,7 +1,7 @@
 import type { TerminalReplayOptions } from "./terminal-replay.js";
 import type { TerminalRestoreOptions } from "./terminal-restore.js";
 import type { TerminalReplayMetadata } from "./terminal-replay.js";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import pino from "pino";
 
 import type { SessionInboundMessage, SessionOutboundMessage } from "../server/messages.js";
@@ -449,14 +449,9 @@ describe("terminal-session-controller with terminals held by a newer Paseo", () 
   );
 });
 
-async function flushMicrotasks(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-// The coalescer drains on a 5ms trailing timer; wait past it (and any async
-// snapshot round-trip it kicks off) before asserting on emitted frames.
+// Drain the coalescer's 5 ms trailing timer and the resulting snapshot microtasks.
 async function waitForCoalescerFlush(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await vi.advanceTimersByTimeAsync(5);
 }
 
 describe("terminal-session-controller subdirectory aggregation", () => {
@@ -506,15 +501,14 @@ describe("terminal-session-controller subdirectory aggregation", () => {
     });
     controller.start();
 
-    controller.dispatch({ type: "subscribe_terminals_request", cwd: rootCwd });
-    await flushMicrotasks();
+    await controller.dispatch({ type: "subscribe_terminals_request", cwd: rootCwd });
     outboundMessages.length = 0;
 
     changedListener?.({
       cwd: subdirCwd,
       terminals: [{ id: "subdir-term", name: "Mobile", cwd: subdirCwd, workspaceId: "ws-test" }],
     });
-    await flushMicrotasks();
+    await expect.poll(() => outboundMessages.length).toBeGreaterThan(0);
 
     expect(outboundMessages).toEqual([
       {
@@ -684,15 +678,14 @@ describe("terminal-session-controller workspace-scoped subscriptions", () => {
     });
     controller.start();
 
-    controller.dispatch({ type: "subscribe_terminals_request", cwd, workspaceId: "ws-a" });
-    controller.dispatch({ type: "subscribe_terminals_request", cwd, workspaceId: "ws-b" });
+    await controller.dispatch({ type: "subscribe_terminals_request", cwd, workspaceId: "ws-a" });
+    await controller.dispatch({ type: "subscribe_terminals_request", cwd, workspaceId: "ws-b" });
     await expect(controller.hasDirectorySubscription({ cwd, workspaceId: "ws-a" })).resolves.toBe(
       true,
     );
     await expect(controller.hasDirectorySubscription({ cwd, workspaceId: "ws-b" })).resolves.toBe(
       true,
     );
-    await flushMicrotasks();
     outboundMessages.length = 0;
 
     // Tearing down workspace B must not drop workspace A's live subscription.
@@ -705,7 +698,7 @@ describe("terminal-session-controller workspace-scoped subscriptions", () => {
     );
 
     changedListener?.({ cwd, terminals: [{ id: "a", name: "A", cwd, workspaceId: "ws-a" }] });
-    await flushMicrotasks();
+    await expect.poll(() => outboundMessages.length).toBeGreaterThan(0);
 
     expect(outboundMessages).toEqual([
       {
@@ -784,19 +777,18 @@ describe("terminal-session-controller script ownership", () => {
         };
       },
     });
-    controller.dispatch({ type: "subscribe_terminals_request", cwd, workspaceId: "ws-a" });
-    await flushMicrotasks();
+    await controller.dispatch({ type: "subscribe_terminals_request", cwd, workspaceId: "ws-a" });
     reported.length = 0;
 
     registerAfterNextSnapshot = true;
     changedListener?.({ cwd, terminals: [{ id: terminal.id, name: terminal.name, cwd }] });
-    await flushMicrotasks();
-
-    expect(reported.at(-1)).toBe(true);
+    await expect.poll(() => reported.at(-1)).toBe(true);
   });
 });
 
 describe("terminal-session-controller backpressure snapshot fallback", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => vi.useRealTimers());
   async function setup(
     getClientBufferedAmount: () => number | null,
     chunked = false,
@@ -1495,6 +1487,7 @@ test.each([false, true])(
 );
 
 test("bounds a capturing viewer tail without ending a healthy viewer", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const pending = deferred<ReplayFixture | null>();
   let reads = 0;
   const f = exitFixture(() =>
@@ -1539,6 +1532,7 @@ test("bounds a capturing viewer tail without ending a healthy viewer", async () 
   } finally {
     pending.resolve(null);
     await f.delivery.close();
+    vi.useRealTimers();
   }
 });
 

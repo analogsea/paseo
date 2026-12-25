@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type express from "express";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
@@ -8,6 +8,16 @@ import { gzipSync } from "node:zlib";
 import { createTerminalManager, type TerminalManager } from "../terminal/terminal-manager.js";
 import { createTerminalActivityRouteHandler } from "./bootstrap.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { createTerminalOnStartupClock } from "../terminal/test-utils/terminal-startup-clock.js";
+
+vi.mock("../terminal/terminal.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../terminal/terminal.js")>();
+  return {
+    ...actual,
+    createTerminal: (...options: Parameters<typeof actual.createTerminal>) =>
+      createTerminalOnStartupClock(actual.createTerminal, ...options),
+  };
+});
 
 interface MockResponse {
   statusCode: number;
@@ -23,14 +33,7 @@ async function waitForCondition(
   timeoutMs: number,
   intervalMs = 25,
 ): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (predicate()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+  await expect.poll(predicate, { timeout: timeoutMs, interval: intervalMs }).toBe(true);
 }
 
 function createMockResponse(): MockResponse {

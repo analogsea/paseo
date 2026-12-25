@@ -1,5 +1,4 @@
-import { describe, expect, it } from "vitest";
-import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTerminalWorkerRecordPublisher } from "./terminal-worker-record-publisher.js";
 import type { TerminalWorkerRecord } from "./terminal-worker-record.js";
 
@@ -17,9 +16,11 @@ const record: TerminalWorkerRecord = {
 };
 
 describe("live worker record publication", () => {
+  afterEach(() => vi.useRealTimers());
   it.each(["EPERM", "EBUSY", "EACCES"])(
     "publishes the latest state after %s contention clears",
     async (code) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       let locked = true;
       const written: TerminalWorkerRecord[] = [];
       const publisher = createTerminalWorkerRecordPublisher((state) => {
@@ -32,8 +33,9 @@ describe("live worker record publication", () => {
         const exit = publisher.publish(exited);
         expect(written).toEqual([]);
         locked = false;
-        await Promise.all([creation, exit]);
+        await vi.advanceTimersByTimeAsync(25);
         expect(written).toEqual([exited]);
+        await Promise.all([creation, exit]);
       } finally {
         publisher.stop();
       }
@@ -41,6 +43,7 @@ describe("live worker record publication", () => {
   );
 
   it("does not recreate a retired record when a reader releases it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let locked = true;
     const written: TerminalWorkerRecord[] = [];
     const publisher = createTerminalWorkerRecordPublisher((state) => {
@@ -55,7 +58,8 @@ describe("live worker record publication", () => {
     publisher.stop();
     locked = false;
     await rejected;
-    await delay(50);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(written).toEqual([]);
     await expect(publisher.publish(record)).rejects.toThrow("stopped");
   });

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import {
 } from "./terminal-worker-processes.js";
 import {
   readUnconfirmedTerminalCleanup,
-  reapTerminalWorkers,
+  reapTerminalWorkers as reap,
   retryUnconfirmedTerminalCleanup,
   TerminalCleanupNotConfirmedError,
 } from "./terminal-worker-reaper.js";
@@ -25,6 +25,19 @@ import {
   writeTerminalCleanupRecord,
   type TerminalWorkerRecord,
 } from "./terminal-worker-record.js";
+
+async function reapTerminalWorkers(...options: Parameters<typeof reap>): ReturnType<typeof reap> {
+  if (vi.isFakeTimers()) return reap(...options);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    const reaping = reap(...options);
+    const completed = reaping.then(() => true);
+    await vi.waitUntil(() => completed, { timeout: 10_000 });
+    return await reaping;
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 // Real throwaway processes stand in for workers and terminal programs, so every signal the
 // reaper sends lands on a process this test started. Nothing here uses invented pids.
@@ -86,10 +99,7 @@ function isAlive(pid: number): boolean {
 }
 
 async function waitUntilGone(pid: number): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (isAlive(pid) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  await expect.poll(() => isAlive(pid), { timeout: 5_000 }).toBe(false);
 }
 
 // A member of the terminal "t1" carries its id, as every program a terminal starts does.
@@ -676,7 +686,9 @@ describe("terminal worker reaper without process identity", () => {
   // socket and never replies to the hello.
   async function spawnSilentListener(socketPath: string): Promise<ChildProcess> {
     const listener = spawnIdle(`
-      require("node:net").createServer(() => {}).listen(${JSON.stringify(socketPath)}, () => {
+      require("node:net").createServer((socket) => {
+        socket.once("data", () => process.stdout.write("hello received\\n"));
+      }).listen(${JSON.stringify(socketPath)}, () => {
         process.stdout.write("listening\\n");
       });
     `);
@@ -746,11 +758,23 @@ describe("terminal worker reaper without process identity", () => {
       socketPath,
     });
 
-    const result = await reapTerminalWorkers({
-      paseoHome: home,
-      inspector: noIdentity,
-      gracefulMs: 300,
-    });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    let result: Awaited<ReturnType<typeof reapTerminalWorkers>>;
+    try {
+      const hello = new Promise<void>((resolve) => listener.stdout!.once("data", () => resolve()));
+      const reaping = reapTerminalWorkers({
+        paseoHome: home,
+        inspector: noIdentity,
+        gracefulMs: 300,
+      });
+      await Promise.race([hello, reaping]);
+      await vi.advanceTimersByTimeAsync(300);
+      const reaped = reaping.then(() => true);
+      await vi.waitUntil(() => reaped, { timeout: 5_000 });
+      result = await reaping;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(result.signaled).toContain(listener.pid);
     await waitUntilGone(listener.pid!);
     expect(isAlive(listener.pid!)).toBe(false);
