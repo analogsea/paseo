@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.49.0](https://github.com/analogsea/paseo/compare/paseo-v0.48.4...paseo-v0.49.0) (2026-12-25)
+
+
+### Features
+
+* **cli:** edit relay keep-awake and tool groups on a remote host ([#798](https://github.com/analogsea/paseo/issues/798)) ([58f5576](https://github.com/analogsea/paseo/commit/58f5576e6b9a7bdbfb2bba8cb1dd25d0202dcd42))
+* **cli:** revise and clear chats, capture elements, browse the plugin gallery ([#797](https://github.com/analogsea/paseo/issues/797)) ([bdb6b08](https://github.com/analogsea/paseo/commit/bdb6b086f2e4aec1af13a089dc9d9a2455725aa4))
+* **cli:** update hosts and providers, manage Tailscale and Cursor, and test push ([#794](https://github.com/analogsea/paseo/issues/794)) ([a1306b3](https://github.com/analogsea/paseo/commit/a1306b349bbfa679a54bc5b528292807e04bba52))
+* **heartbeats:** let any caller list and create heartbeats for any agent ([#792](https://github.com/analogsea/paseo/issues/792)) ([b9b6e8d](https://github.com/analogsea/paseo/commit/b9b6e8d59cafc0d1088fffba4b3cadda54d4bab0))
+
+
+### Bug Fixes
+
+* **agents:** stop blocking agent callers from remote workspaces, skills and heartbeats ([#788](https://github.com/analogsea/paseo/issues/788)) ([b7eb014](https://github.com/analogsea/paseo/commit/b7eb01466098731599711db6e5b39db1515456ca))
+* **agents:** tell the caller when a failed dispatch holds its message ([#796](https://github.com/analogsea/paseo/issues/796)) ([411ab09](https://github.com/analogsea/paseo/commit/411ab093f41faca7d58417f511ab7f9d72117f1e))
+* **android:** keep picked images when the app is recreated behind the picker ([#795](https://github.com/analogsea/paseo/issues/795)) ([bd11db3](https://github.com/analogsea/paseo/commit/bd11db31f022044c23ae659e0049aeaa435a6cf9))
+* **app:** copy the remote path for remote workspaces ([#791](https://github.com/analogsea/paseo/issues/791)) ([0ec1628](https://github.com/analogsea/paseo/commit/0ec162838407094b8c32624708cb580ce4b8d1b3))
+* **app:** move remote workspace details into the header and menu ([#789](https://github.com/analogsea/paseo/issues/789)) ([e71416b](https://github.com/analogsea/paseo/commit/e71416bba1e3289df95fb6624dca9416e620eb7e))
+* **app:** restore adding images on iOS and Android ([#793](https://github.com/analogsea/paseo/issues/793)) ([4e67f1a](https://github.com/analogsea/paseo/commit/4e67f1af47ca94ddc2d5d91bece553b22734f539))
+* **app:** show the thinking label when the folded composer has room ([#809](https://github.com/analogsea/paseo/issues/809)) ([0848107](https://github.com/analogsea/paseo/commit/0848107fbeb2b402eb87569c84452cd78e6eea6c))
+* **app:** store a running turn less often in the replica cache ([#808](https://github.com/analogsea/paseo/issues/808)) ([45ec3f6](https://github.com/analogsea/paseo/commit/45ec3f668e621a68e5577391e84082b61855e737))
+* **server:** notice a repository when git init finishes late ([#806](https://github.com/analogsea/paseo/issues/806)) ([3174b9d](https://github.com/analogsea/paseo/commit/3174b9df25d862b245176a6685d284fc22ce2258))
+* **server:** read Git again when nobody watches the directory ([#807](https://github.com/analogsea/paseo/issues/807)) ([e36c298](https://github.com/analogsea/paseo/commit/e36c2980e1bb0bf436ce8bb0b6aafb836ab6a494))
+
 ## [0.48.4](https://github.com/analogsea/paseo/compare/paseo-v0.48.3...paseo-v0.48.4) (2026-12-25)
 
 
