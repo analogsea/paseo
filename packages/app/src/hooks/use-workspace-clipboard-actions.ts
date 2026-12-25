@@ -9,6 +9,8 @@ import { requireWorkspaceDirectory } from "@/utils/workspace-directory";
 export interface CopyableWorkspace {
   workspaceId: string;
   workspaceDirectory: string | null | undefined;
+  /** Where a remote workspace runs. Its `workspaceDirectory` is only the daemon's own folder. */
+  remoteDirectory?: string | null;
   currentBranch: string | null | undefined;
 }
 
@@ -27,7 +29,7 @@ export function useWorkspaceClipboardActions(): WorkspaceClipboardActions {
       try {
         copyTargetDirectory = requireWorkspaceDirectory({
           workspaceId: workspace.workspaceId,
-          workspaceDirectory: workspace.workspaceDirectory,
+          workspaceDirectory: workspace.remoteDirectory ?? workspace.workspaceDirectory,
         });
       } catch (error) {
         toast.error(

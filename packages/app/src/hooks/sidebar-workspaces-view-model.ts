@@ -51,6 +51,8 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
   workspaceDirectory: string;
+  /** Where a remote workspace runs. Absent for a workspace on its own host. */
+  remoteDirectory?: string | null;
   workspaceDirectoryLabel: string;
   // Raw user-set title (null when the name is derived from branch/directory).
   // Prefills the rename input and signals whether a reset is available.
@@ -146,6 +148,7 @@ export function createSidebarWorkspaceEntry(input: {
 }): SidebarWorkspaceEntry {
   const projectViewKey = input.projectViewKey ?? input.workspace.projectId;
   const effectiveStatus = deriveEffectiveWorkspaceStatus(input);
+  const remoteDirectory = input.workspace.execution?.cwd ?? null;
   return {
     workspaceKey: `${input.serverId}:${input.workspace.id}`,
     serverId: input.serverId,
@@ -154,8 +157,10 @@ export function createSidebarWorkspaceEntry(input: {
     projectName: projectNameForWorkspace(input.workspace),
     projectRootPath: input.workspace.projectRootPath,
     workspaceDirectory: input.workspace.workspaceDirectory,
-    workspaceDirectoryLabel:
-      input.workspace.worktreeSlug ?? shortenPath(input.workspace.workspaceDirectory),
+    remoteDirectory,
+    workspaceDirectoryLabel: remoteDirectory
+      ? shortenPath(remoteDirectory)
+      : (input.workspace.worktreeSlug ?? shortenPath(input.workspace.workspaceDirectory)),
     projectKind: input.workspace.projectKind,
     workspaceKind: input.workspace.workspaceKind,
     background: input.workspace.background,

@@ -116,7 +116,7 @@ function WorkspaceHoverCardContent({
         <CopyableInfoRow
           icon={ThemedFolder}
           value={workspace.workspaceDirectoryLabel}
-          copyValue={workspace.workspaceDirectory}
+          copyValue={workspace.remoteDirectory ?? workspace.workspaceDirectory}
           copyLabel={t("workspace.hoverCard.copyPath")}
           testID="hover-card-workspace-cwd"
         />

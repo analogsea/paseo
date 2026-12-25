@@ -206,6 +206,7 @@ export function useWorkspaceCommandCenterActions(): void {
   const fields = useWorkspaceFields(serverId, workspaceId, (workspace) => ({
     id: workspace.id,
     workspaceDirectory: workspace.workspaceDirectory ?? null,
+    remoteDirectory: workspace.execution?.cwd ?? null,
     currentBranch: workspace.gitRuntime?.currentBranch ?? null,
     pinnedAt: workspace.pinnedAt ?? null,
     setupStatus: workspace.setupStatus ?? null,
@@ -235,6 +236,7 @@ export function useWorkspaceCommandCenterActions(): void {
     clipboard.copyPath({
       workspaceId: fields.id,
       workspaceDirectory: fields.workspaceDirectory,
+      remoteDirectory: fields.remoteDirectory,
       currentBranch: fields.currentBranch,
     });
   }, [clipboard, fields]);
