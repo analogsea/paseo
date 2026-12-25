@@ -691,6 +691,29 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
+  test("a failed refresh does not make an old snapshot count as recent", async () => {
+    let status: () => Promise<CheckoutStatusGit> = async () => createCheckoutStatus(REPO_CWD);
+    const service = createService({
+      getCheckoutStatus: vi.fn(async () => status()),
+      now: () => new Date(),
+    });
+    try {
+      await service.getSnapshot(REPO_CWD);
+      await vi.advanceTimersByTimeAsync(60_000);
+      status = async () => {
+        throw new Error("index.lock");
+      };
+      await expect(service.getSnapshot(REPO_CWD)).rejects.toThrow("index.lock");
+
+      status = async () => createCheckoutStatus(REPO_CWD, { currentBranch: "feature/a" });
+      await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+        git: { currentBranch: "feature/a" },
+      });
+    } finally {
+      await service.dispose();
+    }
+  });
+
   test("a read before forge data is loaded still reads Git again in a directory nobody watches", async () => {
     let branch = "main";
     const service = createService({

@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pino } from "pino";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type {
   WorkspaceGitBranchValidationResult,
   WorkspaceGitRuntimeSnapshot,
@@ -173,6 +173,25 @@ describe("checkoutExistingBranch", () => {
     expect(headBranch(dir)).toBe("feature");
     expect(invalidateCalls).toEqual([{ cwd: dir }]);
     expect(snapshotCalls).toContainEqual({ cwd: dir, force: true, reason: "switch-branch" });
+  });
+});
+
+describe("clean-tree check", () => {
+  test("asks Git again instead of trusting a recent or in-flight snapshot", async () => {
+    const { git } = createFakeGit();
+    const getSnapshot = vi.fn(git.getSnapshot);
+    const service = createGitMutationService({
+      workspaceGitService: { ...git, getSnapshot },
+      logger,
+    });
+    const dir = initRepo("feature");
+
+    await service.checkoutExistingBranch(dir, "main");
+
+    expect(getSnapshot.mock.calls[0]).toEqual([
+      dir,
+      { force: true, afterInFlight: true, includeForge: false, reason: "clean-tree-check" },
+    ]);
   });
 });
 

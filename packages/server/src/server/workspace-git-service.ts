@@ -4003,11 +4003,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): target is WorkspaceGitTarget & {
     latestSnapshot: WorkspaceGitRuntimeSnapshot;
   } {
-    if (!target.latestSnapshot || target.lastShellOutAtMs === null) {
+    // Nothing repairs an unwatched snapshot after a failed refresh, so only a successful one counts.
+    const lastReadAtMs = this.isWorkspaceSnapshotKeptCurrent(target)
+      ? target.lastShellOutAtMs
+      : target.latestGitLoadedAtMs;
+    if (!target.latestSnapshot || lastReadAtMs === null) {
       return false;
     }
 
-    return this.deps.now().getTime() - target.lastShellOutAtMs < WORKSPACE_GIT_INTERNAL_MIN_GAP_MS;
+    return this.deps.now().getTime() - lastReadAtMs < WORKSPACE_GIT_INTERNAL_MIN_GAP_MS;
   }
 
   private buildScheduledRefreshRequest(

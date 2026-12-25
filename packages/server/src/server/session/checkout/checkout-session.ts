@@ -834,7 +834,12 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      const snapshot = await this.workspaceGitService.getSnapshot(cwd, { includeForge: false });
+      const snapshot = await this.workspaceGitService.getSnapshot(cwd, {
+        force: true,
+        afterInFlight: true,
+        includeForge: false,
+        reason: "merge-to-base-preflight",
+      });
       if (!snapshot.git.isGit) {
         throw new Error(`Not a git repository: ${cwd}`);
       }
@@ -895,13 +900,6 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      if (msg.requireCleanTarget ?? true) {
-        const snapshot = await this.workspaceGitService.getSnapshot(cwd, { includeForge: false });
-        if (snapshot.git.isDirty) {
-          throw new Error("Working directory has uncommitted changes.");
-        }
-      }
-
       await mergeFromBase(
         cwd,
         {

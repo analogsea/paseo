@@ -699,6 +699,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     nowMs += 3_000;
     const refresh = service.refresh(REPO_CWD);
     await flushPromises();
+    service.registerWorkspace({ cwd: REPO_CWD }, () => {});
     const directRead = service.getSnapshot(REPO_CWD);
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
@@ -906,7 +907,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     service.dispose();
   });
 
-  test("non-forced getSnapshot keeps returning the current snapshot after time passes", async () => {
+  test("non-forced getSnapshot keeps returning a watched snapshot after time passes", async () => {
     let nowMs = 0;
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
     const service = createService({
@@ -916,6 +917,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     await service.getSnapshot(REPO_CWD);
 
     nowMs = 16_000;
+    service.registerWorkspace({ cwd: REPO_CWD }, () => {});
     await service.getSnapshot(REPO_CWD);
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
