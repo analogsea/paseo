@@ -74,21 +74,12 @@ class FakeChildProcess extends EventEmitter {
     this.killSignals.push(signal);
     this.clearTimers();
     const exitDelayMs = this.behavior.killExitDelayMs ?? 0;
-    this.schedule(() => {
-      this.finishExit({
-        exitCode: null,
-        signal,
-      });
-    }, exitDelayMs);
-    this.schedule(
-      () => {
-        this.finishClose({
-          exitCode: null,
-          signal,
-        });
-      },
-      Math.max(exitDelayMs, this.behavior.killCloseDelayMs ?? exitDelayMs),
-    );
+    const closeDelayMs = Math.max(exitDelayMs, this.behavior.killCloseDelayMs ?? exitDelayMs);
+    const exit = { exitCode: null, signal };
+    if (exitDelayMs === 0) queueMicrotask(() => this.finishExit(exit));
+    else this.schedule(() => this.finishExit(exit), exitDelayMs);
+    if (closeDelayMs === 0) queueMicrotask(() => this.finishClose(exit));
+    else this.schedule(() => this.finishClose(exit), closeDelayMs);
     return true;
   }
 
@@ -223,13 +214,32 @@ async function loadRunGitCommand(concurrency: number) {
   return import("./run-git-command.js");
 }
 
+async function complete<T>(result: Promise<T>): Promise<T> {
+  let settled = false;
+  // Attach rejection handling before advancing to any product deadline.
+  const markSettled = () => {
+    settled = true;
+  };
+  void result.then(markSettled, markSettled);
+  await vi.waitFor(
+    async () => {
+      await vi.advanceTimersToNextTimerAsync();
+      expect(settled).toBe(true);
+    },
+    { interval: 1 },
+  );
+  return result;
+}
+
 describe("runGitCommand", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fakeSpawnController.reset();
   });
 
   afterEach(() => {
     fakeSpawnController.reset();
+    vi.useRealTimers();
     vi.resetModules();
     vi.unstubAllEnvs();
   });
@@ -239,11 +249,13 @@ describe("runGitCommand", () => {
 
     enqueueSpawnBehaviors(...Array.from({ length: 16 }, () => ({ delayMs: 25 })));
 
-    await Promise.all(
-      Array.from({ length: 16 }, () =>
-        runGitCommand(["rev-parse", "--show-toplevel"], {
-          cwd: process.cwd(),
-        }),
+    await complete(
+      Promise.all(
+        Array.from({ length: 16 }, () =>
+          runGitCommand(["rev-parse", "--show-toplevel"], {
+            cwd: process.cwd(),
+          }),
+        ),
       ),
     );
 
@@ -257,19 +269,23 @@ describe("runGitCommand", () => {
     enqueueSpawnBehaviors({ delayMs: 5_000 }, { delayMs: 0 });
 
     await expect(
-      runGitCommand(["status"], {
-        cwd: process.cwd(),
-        timeout: 100,
-      }),
+      complete(
+        runGitCommand(["status"], {
+          cwd: process.cwd(),
+          timeout: 100,
+        }),
+      ),
     ).rejects.toThrow("Git command timed out after 100ms: git status");
 
     expect(fakeSpawnController.processes[0]?.killed).toBe(true);
     expect(fakeSpawnController.processes[0]?.killSignals).toEqual(["SIGKILL"]);
 
     await expect(
-      runGitCommand(["rev-parse", "--show-toplevel"], {
-        cwd: process.cwd(),
-      }),
+      complete(
+        runGitCommand(["rev-parse", "--show-toplevel"], {
+          cwd: process.cwd(),
+        }),
+      ),
     ).resolves.toMatchObject({
       exitCode: 0,
       truncated: false,
@@ -301,6 +317,7 @@ describe("runGitCommand", () => {
     expect(fakeSpawnController.processes).toHaveLength(1);
     expect(fakeSpawnController.activeCount).toBe(1);
 
+    await vi.advanceTimersByTimeAsync(100);
     await expect(timedOut).resolves.toEqual(
       expect.objectContaining({
         message: "Git command timed out after 20ms: git status",
@@ -311,7 +328,7 @@ describe("runGitCommand", () => {
     });
     expect(fakeSpawnController.processes[0]?.exited).toBe(true);
     expect(fakeSpawnController.processes[0]?.closed).toBe(false);
-    await expect(next).resolves.toMatchObject({
+    await expect(complete(next)).resolves.toMatchObject({
       exitCode: 0,
       stdout: "next",
     });
@@ -329,9 +346,11 @@ describe("runGitCommand", () => {
     startGitCommandMetrics();
 
     void runGitCommand(["status"], { cwd: process.cwd() });
-    await expect(
-      runGitCommand(["rev-parse", "--show-toplevel"], { cwd: process.cwd() }),
-    ).resolves.toMatchObject({ stdout: "next" });
+    const next = runGitCommand(["rev-parse", "--show-toplevel"], { cwd: process.cwd() });
+    await vi.waitFor(() => expect(fakeSpawnController.processes[1]?.closed).toBe(true), {
+      interval: 1,
+    });
+    await expect(next).resolves.toMatchObject({ stdout: "next" });
 
     expect(fakeSpawnController.processes[0]?.exited).toBe(true);
     expect(fakeSpawnController.processes[0]?.closed).toBe(false);
@@ -375,8 +394,8 @@ describe("runGitCommand", () => {
       "Cannot stop Git command metrics while 2 submitted commands are unfinished",
     );
 
-    await Promise.all([first, second]);
-    await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 1_000 });
+    await complete(Promise.all([first, second]));
+    await complete(waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 1_000 }));
     expect(stopGitCommandMetrics()).toMatchObject({
       submitted: 2,
       started: 2,
@@ -402,7 +421,7 @@ describe("runGitCommand", () => {
       runGitCommand(["rev-parse", "high"], { cwd: process.cwd() }),
     );
 
-    await expect(Promise.all([active, high, normal])).resolves.toEqual([
+    await expect(complete(Promise.all([active, high, normal]))).resolves.toEqual([
       expect.objectContaining({ stdout: "active" }),
       expect.objectContaining({ stdout: "high" }),
       expect.objectContaining({ stdout: "normal" }),
@@ -414,7 +433,7 @@ describe("runGitCommand", () => {
     enqueueSpawnBehaviors({ stdoutData: "ok" });
 
     const runWorkspaceRefreshGitCommand = createRunGitCommand("workspace-refresh:watch");
-    await runWorkspaceRefreshGitCommand(["status"], { cwd: process.cwd() });
+    await complete(runWorkspaceRefreshGitCommand(["status"], { cwd: process.cwd() }));
 
     expect(snapshotGitCommandRuntimeMetrics()).toMatchObject({
       provenanceTop: [["workspace-refresh:watch", 1]],
@@ -431,10 +450,12 @@ describe("runGitCommand", () => {
       stdoutData: "x".repeat(1_000),
     });
 
-    const result = await runGitCommand(["log", "--all", "--oneline"], {
-      cwd: process.cwd(),
-      maxOutputBytes: 100,
-    });
+    const result = await complete(
+      runGitCommand(["log", "--all", "--oneline"], {
+        cwd: process.cwd(),
+        maxOutputBytes: 100,
+      }),
+    );
 
     expect(result.truncated).toBe(true);
     expect(result.stdout.length).toBeLessThanOrEqual(100);
@@ -446,16 +467,21 @@ describe("runGitCommand", () => {
   it("keeps truncated output when cleanup finishes after the deadline and pipes already closed", async () => {
     const { createRunGitCommand } = await loadRunGitCommand(1);
     enqueueSpawnBehaviors({ delayMs: 5000, stdoutData: "too much" });
+    const cleanup = Promise.withResolvers<void>();
     const run = createRunGitCommand("test", {
       terminate: async (child) => {
         child.kill("SIGKILL");
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await cleanup.promise;
         return "killed";
       },
     });
-    await expect(
-      run(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 }),
-    ).resolves.toMatchObject({ truncated: true, stdout: "t" });
+    const result = run(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 });
+    await vi.waitFor(() => expect(fakeSpawnController.processes[0]?.closed).toBe(true), {
+      interval: 1,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    cleanup.resolve();
+    await expect(result).resolves.toMatchObject({ truncated: true, stdout: "t" });
   });
 
   it("times out if a descendant holds stdout open after the launcher exits", async () => {
@@ -468,7 +494,7 @@ describe("runGitCommand", () => {
     });
 
     await expect(
-      runGitCommand(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 }),
+      complete(runGitCommand(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 })),
     ).rejects.toThrow("Git command timed out after 100ms");
   });
 
@@ -481,15 +507,19 @@ describe("runGitCommand", () => {
     );
 
     await expect(
-      runGitCommand(["status"], {
-        cwd: process.cwd(),
-      }),
+      complete(
+        runGitCommand(["status"], {
+          cwd: process.cwd(),
+        }),
+      ),
     ).rejects.toThrow("spawn exploded");
 
     await expect(
-      runGitCommand(["status"], {
-        cwd: process.cwd(),
-      }),
+      complete(
+        runGitCommand(["status"], {
+          cwd: process.cwd(),
+        }),
+      ),
     ).resolves.toMatchObject({
       exitCode: 0,
       stdout: "ok",
@@ -505,8 +535,12 @@ describe("runGitCommand", () => {
       { delayMs: 0, stdoutData: "ok" },
     );
 
-    await expect(runGitCommand(["status"], { cwd: process.cwd() })).rejects.toThrow("spawn threw");
-    await expect(runGitCommand(["status"], { cwd: process.cwd() })).resolves.toMatchObject({
+    await expect(complete(runGitCommand(["status"], { cwd: process.cwd() }))).rejects.toThrow(
+      "spawn threw",
+    );
+    await expect(
+      complete(runGitCommand(["status"], { cwd: process.cwd() })),
+    ).resolves.toMatchObject({
       exitCode: 0,
       stdout: "ok",
     });
@@ -519,12 +553,14 @@ describe("runGitCommand", () => {
     enqueueSpawnBehaviors({ delayMs: 0, stdoutData: "ok" });
 
     await expect(
-      runGitCommand(["status", "--short"], {
-        acceptExitCodes: [0, 1],
-        cwd: process.cwd(),
-        envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
-        logger: { trace } as never,
-      }),
+      complete(
+        runGitCommand(["status", "--short"], {
+          acceptExitCodes: [0, 1],
+          cwd: process.cwd(),
+          envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
+          logger: { trace } as never,
+        }),
+      ),
     ).resolves.toMatchObject({
       exitCode: 0,
       stdout: "ok",
@@ -575,15 +611,19 @@ describe("runGitCommand", () => {
     );
 
     await expect(
-      runGitCommand(["status"], {
-        cwd: process.cwd(),
-      }),
+      complete(
+        runGitCommand(["status"], {
+          cwd: process.cwd(),
+        }),
+      ),
     ).rejects.toThrow(/Git command failed: git status \(exit code: 1, signal: none\)/);
 
     await expect(
-      runGitCommand(["status"], {
-        cwd: process.cwd(),
-      }),
+      complete(
+        runGitCommand(["status"], {
+          cwd: process.cwd(),
+        }),
+      ),
     ).resolves.toMatchObject({
       exitCode: 0,
       stdout: "ok",
@@ -600,10 +640,12 @@ describe("runGitCommand", () => {
     });
 
     await expect(
-      runGitCommand(["status"], {
-        acceptExitCodes: [0, 1],
-        cwd: process.cwd(),
-      }),
+      complete(
+        runGitCommand(["status"], {
+          acceptExitCodes: [0, 1],
+          cwd: process.cwd(),
+        }),
+      ),
     ).resolves.toMatchObject({
       exitCode: 1,
       signal: null,
@@ -616,13 +658,15 @@ describe("runGitCommand", () => {
 
     enqueueSpawnBehaviors({ delayMs: 5_000 }, { delayMs: 5_000 });
 
-    const firstBatch = await Promise.allSettled([
-      runGitCommand(["status"], { cwd: process.cwd(), timeout: 100 }),
-      runGitCommand(["rev-parse", "--show-toplevel"], {
-        cwd: process.cwd(),
-        timeout: 100,
-      }),
-    ]);
+    const firstBatch = await complete(
+      Promise.allSettled([
+        runGitCommand(["status"], { cwd: process.cwd(), timeout: 100 }),
+        runGitCommand(["rev-parse", "--show-toplevel"], {
+          cwd: process.cwd(),
+          timeout: 100,
+        }),
+      ]),
+    );
 
     expect(firstBatch[0].status).toBe("rejected");
     expect(firstBatch[1].status).toBe("rejected");
@@ -635,10 +679,12 @@ describe("runGitCommand", () => {
     );
 
     await expect(
-      Promise.all([
-        runGitCommand(["status"], { cwd: process.cwd() }),
-        runGitCommand(["status"], { cwd: process.cwd() }),
-      ]),
+      complete(
+        Promise.all([
+          runGitCommand(["status"], { cwd: process.cwd() }),
+          runGitCommand(["status"], { cwd: process.cwd() }),
+        ]),
+      ),
     ).resolves.toEqual([
       expect.objectContaining({ exitCode: 0, stdout: "third" }),
       expect.objectContaining({ exitCode: 0, stdout: "fourth" }),
@@ -653,16 +699,18 @@ describe("runGitCommand", () => {
       { delayMs: 5_000, stdoutData: "b".repeat(1_000) },
     );
 
-    const firstBatch = await Promise.all([
-      runGitCommand(["log", "--all", "--oneline"], {
-        cwd: process.cwd(),
-        maxOutputBytes: 100,
-      }),
-      runGitCommand(["log", "--all", "--oneline"], {
-        cwd: process.cwd(),
-        maxOutputBytes: 100,
-      }),
-    ]);
+    const firstBatch = await complete(
+      Promise.all([
+        runGitCommand(["log", "--all", "--oneline"], {
+          cwd: process.cwd(),
+          maxOutputBytes: 100,
+        }),
+        runGitCommand(["log", "--all", "--oneline"], {
+          cwd: process.cwd(),
+          maxOutputBytes: 100,
+        }),
+      ]),
+    );
 
     expect(firstBatch).toEqual([
       expect.objectContaining({ truncated: true }),
@@ -677,10 +725,12 @@ describe("runGitCommand", () => {
     );
 
     await expect(
-      Promise.all([
-        runGitCommand(["status"], { cwd: process.cwd() }),
-        runGitCommand(["status"], { cwd: process.cwd() }),
-      ]),
+      complete(
+        Promise.all([
+          runGitCommand(["status"], { cwd: process.cwd() }),
+          runGitCommand(["status"], { cwd: process.cwd() }),
+        ]),
+      ),
     ).resolves.toEqual([
       expect.objectContaining({ exitCode: 0, stdout: "third", truncated: false }),
       expect.objectContaining({ exitCode: 0, stdout: "fourth", truncated: false }),

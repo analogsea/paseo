@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { execFileSync, execSync, spawnSync } from "child_process";
 import {
   cpSync,
@@ -155,10 +155,6 @@ function initRepo(): { tempDir: string; repoDir: string } {
 
 function readTextFile(path: string): string {
   return readFileSync(path, "utf8").replaceAll("\r\n", "\n");
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function createGitHubServiceForStatus(
@@ -4323,6 +4319,8 @@ const x = 1;
     });
 
     __setPullRequestStatusCacheTtlForTests(50);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       let callCount = 0;
       const github = createGitHubServiceForStatus(null, {
@@ -4337,12 +4335,15 @@ const x = 1;
         });
       };
       const first = await getPullRequestStatus(repoDir, github);
-      await sleep(80);
+      now.mockReturnValue(80);
+      await vi.advanceTimersByTimeAsync(80);
       const second = await getPullRequestStatus(repoDir, github);
       expect(first.status?.url).toContain("/pull/1");
       expect(second.status?.url).toContain("/pull/2");
       expect(callCount).toBe(2);
     } finally {
+      now.mockRestore();
+      vi.useRealTimers();
       __resetPullRequestStatusCacheForTests();
     }
   });
@@ -4354,6 +4355,8 @@ const x = 1;
     });
 
     __setPullRequestStatusCacheTtlForTests(50);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       let callCount = 0;
       const github = createGitHubServiceForStatus(null);
@@ -4373,7 +4376,8 @@ const x = 1;
       };
 
       const fresh = await getPullRequestStatus(repoDir, github);
-      await sleep(80);
+      now.mockReturnValue(80);
+      await vi.advanceTimersByTimeAsync(80);
       const stale = await getPullRequestStatus(repoDir, github);
 
       expect(stale).toEqual(fresh);
@@ -4381,6 +4385,8 @@ const x = 1;
       expect(stale.status?.url).toContain("/pull/123");
       expect(callCount).toBe(2);
     } finally {
+      now.mockRestore();
+      vi.useRealTimers();
       __resetPullRequestStatusCacheForTests();
     }
   });
@@ -4392,6 +4398,8 @@ const x = 1;
     });
 
     __setPullRequestStatusCacheTtlForTests(50);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       let callCount = 0;
       const service = createGitHubServiceForStatus(null);
@@ -4409,13 +4417,16 @@ const x = 1;
       };
 
       const fresh = await getPullRequestStatus(repoDir, service);
-      await sleep(80);
+      now.mockReturnValue(80);
+      await vi.advanceTimersByTimeAsync(80);
       const stale = await getPullRequestStatus(repoDir, service);
 
       expect(stale).toEqual(fresh);
       expect(stale.status?.url).toContain("/pulls/7");
       expect(callCount).toBe(2);
     } finally {
+      now.mockRestore();
+      vi.useRealTimers();
       __resetPullRequestStatusCacheForTests();
     }
   });
@@ -4460,6 +4471,8 @@ const x = 1;
     });
 
     __setPullRequestStatusCacheTtlForTests(50);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       let callCount = 0;
       const github = createGitHubServiceForStatus(null);
@@ -4474,7 +4487,8 @@ const x = 1;
       };
 
       const fresh = await getPullRequestStatus(repoDir, github);
-      await sleep(80);
+      now.mockReturnValue(80);
+      await vi.advanceTimersByTimeAsync(80);
       const cleared = await getPullRequestStatus(repoDir, github);
 
       expect(fresh.status?.url).toContain("/pull/123");
@@ -4485,6 +4499,8 @@ const x = 1;
       });
       expect(callCount).toBe(2);
     } finally {
+      now.mockRestore();
+      vi.useRealTimers();
       __resetPullRequestStatusCacheForTests();
     }
   });

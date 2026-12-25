@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, writeFile, rm, chmod } from "node:fs/promises";
@@ -14,6 +14,7 @@ import {
   parseWorkspaceGitRefs,
 } from "./workspace-git-fetch.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { readdir } from "node:fs/promises";
 
@@ -551,19 +552,36 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
         git(work, ["commit", "-m", "big"]);
         git(work, ["push", "origin", "main"]);
         const script = join(root, "stall.sh");
-        await writeFile(script, '#!/bin/sh\ngit upload-pack "$@" | head -c 524288\nsleep 30\n');
+        const gate = join(root, "stall-gate");
+        const ready = join(root, "stall-ready");
+        execFileSync("mkfifo", [gate]);
+        await writeFile(
+          script,
+          `#!/bin/sh\ngit upload-pack "$@" | head -c 524288\ntouch "${ready}"\nexec cat "${gate}"\n`,
+        );
         await chmod(script, 0o755);
         git(clone, ["config", "remote.origin.uploadpack", script]);
         const before = git(clone, ["rev-parse", "refs/remotes/origin/main"]);
         const quickTimeout: RunGitCommand = (args, options) =>
           run(args, { ...options, timeout: options.timeout === 120_000 ? 1_500 : options.timeout });
 
-        const result = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, quickTimeout);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const fetching = fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, quickTimeout);
+        let result: Awaited<typeof fetching>;
+        try {
+          await expect
+            .poll(existsSync.bind(null, ready), { interval: 10, timeout: 3000 })
+            .toBe(true);
+          await vi.advanceTimersByTimeAsync(1500);
+          await vi.advanceTimersByTimeAsync(5000);
+          result = await fetching;
+        } finally {
+          vi.useRealTimers();
+        }
 
         expect(String(result.error)).toContain("timed out");
         expect(result.changes).toEqual([]);
         expect(git(clone, ["rev-parse", "refs/remotes/origin/main"])).toBe(before);
-        await new Promise((resolve) => setTimeout(resolve, 400));
         await expectObjectStoreClean(clone);
 
         // The next refresh after the transfer recovers advances the tracked ref.

@@ -4,7 +4,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Socket } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   refreshRemoteBaseRef,
   resolveBaseRefInput,
@@ -260,8 +260,10 @@ describe("worktree base refs", () => {
     git(repo, "fetch", "origin");
     const cached = git(repo, "rev-parse", "refs/remotes/origin/main");
     const sockets: Socket[] = [];
+    const connected = Promise.withResolvers<void>();
     const server = createServer((socket) => {
       sockets.push(socket);
+      connected.resolve();
       socket.on("error", allowConnectionReset);
       socket.resume();
     });
@@ -270,13 +272,16 @@ describe("worktree base refs", () => {
     if (!address || typeof address === "string") throw new Error("Missing test port");
     git(repo, "remote", "set-url", "origin", `ssh://127.0.0.1:${address.port}/repo`);
     try {
-      const started = Date.now();
-      await refreshRemoteBaseRef(repo, "refs/remotes/origin/main");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const refresh = refreshRemoteBaseRef(repo, "refs/remotes/origin/main");
+      await connected.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await refresh;
       expect(sockets).toHaveLength(1);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(14000);
-      expect(Date.now() - started).toBeLessThan(22000);
       expect(git(repo, "rev-parse", "refs/remotes/origin/main")).toBe(cached);
     } finally {
+      vi.useRealTimers();
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

@@ -2,18 +2,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { terminateWithTreeKill } from "./tree-kill.js";
-
-const pollIntervalMs = 50;
 
 let tempDir: string | null = null;
 let ownerProcess: ChildProcess | null = null;
 let descendantPid: number | null = null;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function isProcessRunning(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -33,14 +27,7 @@ async function waitFor(
   timeoutMs: number,
   message: string,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  async function poll(): Promise<void> {
-    if (await check()) return;
-    if (Date.now() >= deadline) throw new Error(message);
-    await sleep(pollIntervalMs);
-    return poll();
-  }
-  return poll();
+  await expect.poll(check, { timeout: timeoutMs, message }).toBe(true);
 }
 
 async function readPidFileNumber(filePath: string): Promise<number | null> {
@@ -170,10 +157,28 @@ describe("terminateWithTreeKill", () => {
       expect(ownerProcess.pid).toBeTypeOf("number");
       await waitForFixtureReady(childPidPath);
 
-      const result = await terminateWithTreeKill(ownerProcess, {
-        gracefulTimeoutMs: 100,
-        forceTimeoutMs: 2000,
-      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const graceful = Promise.withResolvers<void>();
+      const schedule = setTimeout;
+      const deadline = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation((callback, ms, ...args) => {
+          if (ms === 100) graceful.resolve();
+          return schedule(callback, ms, ...args);
+        });
+      let result: Awaited<ReturnType<typeof terminateWithTreeKill>>;
+      try {
+        const terminating = terminateWithTreeKill(ownerProcess, {
+          gracefulTimeoutMs: 100,
+          forceTimeoutMs: 2_000,
+        });
+        await Promise.race([graceful.promise, terminating]);
+        await vi.advanceTimersByTimeAsync(100);
+        result = await terminating;
+      } finally {
+        deadline.mockRestore();
+        vi.useRealTimers();
+      }
 
       expect(result).toBe("killed");
       await expectOwnerAndDescendantStopped(

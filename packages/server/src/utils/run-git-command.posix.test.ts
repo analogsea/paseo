@@ -1,9 +1,10 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -11,8 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand } from "./run-git-command.js";
@@ -35,6 +35,7 @@ async function configureFsmonitor(repo: string): Promise<string> {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -180,45 +181,72 @@ function startHelper({
   maxOutputBytes: number;
   timeout: number;
 }) {
-  const marker = path.join(repo, "marker");
   const ready = path.join(repo, "ready");
   const gate = path.join(repo, "gate");
   const script = path.join(repo, "helper.sh");
+  execFileSync("mkfifo", [gate]);
   writeFileSync(
     script,
     `#!/bin/sh
-(while [ ! -f "${gate}" ]; do sleep 0.05; done; touch "${marker}") >/dev/null 2>&1 &
-touch "${ready}"
+/bin/cat "${gate}" >/dev/null 2>&1 &
+printf '%s' "$!" > "${ready}"
 printf 'too much output'
-exec sleep 10
+wait
 `,
   );
-  const command = runGitCommand(["-c", `alias.paseo-helper=!sh '${script}'`, "paseo-helper"], {
+  const command = runGitCommand(["-c", `alias.paseo-helper=!/bin/sh '${script}'`, "paseo-helper"], {
     cwd: repo,
     timeout,
     maxOutputBytes,
   });
-  return { command, marker, ready, gate };
+  return { command, ready };
 }
 
-async function expectHelperStopped(helper: ReturnType<typeof startHelper>) {
-  expect(existsSync(helper.ready)).toBe(true);
-  writeFileSync(helper.gate, "");
-  await new Promise((resolve) => setTimeout(resolve, 1200));
-  expect(existsSync(helper.marker)).toBe(false);
+function helperPid(helper: ReturnType<typeof startHelper>): number {
+  return Number(readFileSync(helper.ready, "utf8"));
+}
+
+function helperIsRunning(pid: number): boolean {
+  try {
+    const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    return !state.trim().startsWith("Z");
+  } catch (error) {
+    if (error && typeof error === "object" && "status" in error && error.status === 1) return false;
+    throw error;
+  }
 }
 
 describe.skipIf(process.platform === "win32")("runGitCommand process tree", () => {
   it("stops a helper before rejecting on timeout", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1000, timeout: 2000 });
-    await expect(helper.command).rejects.toThrow("timed out");
-    await expectHelperStopped(helper);
+    const result = helper.command.catch((error: unknown) => error);
+    await expect.poll(() => existsSync(helper.ready)).toBe(true);
+    const pid = helperPid(helper);
+    expect(helperIsRunning(pid)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await result).toEqual(
+      expect.objectContaining({ message: expect.stringContaining("timed out") }),
+    );
+    try {
+      expect(helperIsRunning(pid)).toBe(false);
+    } finally {
+      if (helperIsRunning(pid)) process.kill(pid, "SIGKILL");
+    }
   }, 10000);
 
   it("stops a helper before returning truncated output", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1, timeout: 5000 });
+    let settled = false;
+    const markSettled = () => {
+      settled = true;
+    };
+    void helper.command.then(markSettled, markSettled);
+    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 6000 });
     await expect(helper.command).resolves.toMatchObject({ truncated: true });
-    await expectHelperStopped(helper);
+    expect(helperIsRunning(helperPid(helper))).toBe(false);
   }, 10000);
 });
 
@@ -227,26 +255,27 @@ it.skipIf(process.platform === "win32")(
   async () => {
     const repo = makeTempRepo();
     const bin = path.join(repo, "bin");
+    const gate = path.join(repo, "gate");
+    const ready = path.join(repo, "ready");
     mkdirSync(bin);
     symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), path.join(bin, "git"));
-    const runner = new URL("./run-git-command.ts", import.meta.url).href;
-    const script = path.join(repo, "check.mts");
-    writeFileSync(
-      script,
-      `import { runGitCommand } from ${JSON.stringify(runner)};
-    await runGitCommand(["-c", "alias.stall=!exec /bin/sleep 10", "stall"], { cwd: ${JSON.stringify(repo)}, timeout: 500 }).then(
-      () => { throw new Error("expected timeout"); },
-      (error) => { if (!String(error).includes("timed out")) throw error; },
-    );
-  `,
-    );
-    await expect(
-      promisify(execFile)(process.execPath, ["--import", "tsx", script], {
-        cwd: process.cwd(),
-        env: { ...process.env, PATH: bin },
-        timeout: 10000,
-      }),
-    ).resolves.toMatchObject({ stderr: "" });
+    execFileSync("mkfifo", [gate]);
+    vi.stubEnv("PATH", bin);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const process = runGitCommand(
+        ["-c", `alias.stall=!: > '${ready}'; exec /bin/cat '${gate}'`, "stall"],
+        { cwd: repo, timeout: 500 },
+      );
+      const result = process.catch((error: unknown) => error);
+      await expect.poll(() => existsSync(ready)).toBe(true);
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await result).toEqual(
+        expect.objectContaining({ message: expect.stringContaining("timed out") }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   },
-  15000,
 );

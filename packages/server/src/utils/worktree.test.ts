@@ -29,6 +29,7 @@ import {
   writeFileSync,
 } from "fs";
 import { join } from "path";
+import * as processCommands from "./spawn.js";
 import * as gitCommands from "./run-git-command.js";
 import { createServer, type AddressInfo, type Socket } from "net";
 import { tmpdir } from "os";
@@ -64,10 +65,12 @@ function createLegacyWorktreeForTest(
 }
 
 // A remote that accepts connections and never answers, like a VPN-only host while off the VPN.
-async function startSilentRemote(): Promise<{ url: string; close: () => Promise<void> }> {
+async function startSilentRemote() {
+  const request = Promise.withResolvers<void>();
   const connections = new Set<Socket>();
   const server = createServer((socket) => {
     connections.add(socket);
+    socket.once("data", () => request.resolve());
     socket.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "ECONNRESET") throw error;
     });
@@ -76,6 +79,7 @@ async function startSilentRemote(): Promise<{ url: string; close: () => Promise<
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}/repo.git`,
+    requested: request.promise,
     close: () => {
       for (const socket of connections) socket.destroy();
       return new Promise<void>((resolve) => server.close(() => resolve()));
@@ -303,33 +307,48 @@ process.exitCode = 1;`,
         },
       }),
     );
-    let hookDone!: () => void;
-    const hookSettled = new Promise<void>((resolve) => {
-      hookDone = resolve;
+    const started = Promise.withResolvers<void>();
+    const hook = Promise.withResolvers<void>();
+    const spawn = vi.spyOn(processCommands, "spawnProcess");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(controller.abort.bind(controller), ms);
+      return controller.signal;
     });
-
-    const startedAt = Date.now();
-    await expect(
-      runWorktreeTeardownCommands({
-        worktreePath: repoDir,
-        repoRootPath: repoDir,
-        branchName: "main",
-        prepareCommand: async ({ env }) => {
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          hookDone();
-          return { env };
-        },
-      }),
-    ).rejects.toMatchObject({
-      name: "WorktreeTeardownError",
-      message: `Worktree teardown command failed: node -e "require('fs').writeFileSync('ran.txt', 'ran')"\nTimed out after 0.1s`,
-      results: [],
-    });
-    expect(Date.now() - startedAt).toBeLessThan(900);
-    // The hook answering after the deadline does not start the command.
-    await hookSettled;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(existsSync(join(repoDir, "ran.txt"))).toBe(false);
+    try {
+      const result = expect(
+        runWorktreeTeardownCommands({
+          worktreePath: repoDir,
+          repoRootPath: repoDir,
+          branchName: "main",
+          prepareCommand: async ({ env }) => {
+            started.resolve();
+            await hook.promise;
+            return { env };
+          },
+        }),
+      ).rejects.toMatchObject({
+        name: "WorktreeTeardownError",
+        message: `Worktree teardown command failed: node -e "require('fs').writeFileSync('ran.txt', 'ran')"\nTimed out after 0.1s`,
+        results: [],
+      });
+      await started.promise;
+      expect(timeout).toHaveBeenCalledWith(100);
+      await vi.advanceTimersByTimeAsync(100);
+      await result;
+      hook.resolve();
+      await vi.advanceTimersByTimeAsync(300);
+      const isTeardown = ([, args]: Parameters<typeof processCommands.spawnProcess>) =>
+        args.some((arg) => arg.includes("ran.txt"));
+      expect(spawn.mock.calls.some(isTeardown)).toBe(false);
+      expect(existsSync(join(repoDir, "ran.txt"))).toBe(false);
+    } finally {
+      hook.resolve();
+      spawn.mockRestore();
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a deleted worktree separate from the Paseo worktree that holds its daemon home", async () => {
@@ -943,8 +962,8 @@ process.exitCode = 1;`,
 
       try {
         const refreshTimeoutMs = 1_000;
-        const startedAt = Date.now();
-        const created = await createLegacyWorktreeForTest({
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const creating = createLegacyWorktreeForTest({
           cwd: repoDir,
           worktreeSlug: "from-silent-remote",
           source: {
@@ -955,13 +974,13 @@ process.exitCode = 1;`,
           paseoHome,
           remoteBaseRefreshTimeoutMs: refreshTimeoutMs,
         });
-        const elapsedMs = Date.now() - startedAt;
-
-        // The fetch is abandoned at the refresh timeout (not skipped, not waited out in full).
-        expect(elapsedMs).toBeGreaterThanOrEqual(refreshTimeoutMs - 100);
-        expect(elapsedMs).toBeLessThan(refreshTimeoutMs + 10_000);
+        await silentRemote.requested;
+        await vi.advanceTimersByTimeAsync(refreshTimeoutMs);
+        await vi.advanceTimersByTimeAsync(5_000);
+        const created = await creating;
         expect(git(["rev-parse", "HEAD"], created.worktreePath)).toBe(cachedTip);
       } finally {
+        vi.useRealTimers();
         await silentRemote.close();
       }
     }, 20_000);
