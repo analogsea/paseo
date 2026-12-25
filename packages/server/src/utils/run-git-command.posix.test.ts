@@ -203,8 +203,9 @@ wait
   return { command, ready };
 }
 
+// 0 until the helper has written its pid: the shell creates the file before it fills it.
 function helperPid(helper: ReturnType<typeof startHelper>): number {
-  return Number(readFileSync(helper.ready, "utf8"));
+  return existsSync(helper.ready) ? Number(readFileSync(helper.ready, "utf8")) : 0;
 }
 
 function helperIsRunning(pid: number): boolean {
@@ -228,7 +229,7 @@ describe.skipIf(process.platform === "win32")("runGitCommand process tree", () =
     try {
       const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1000, timeout: 2000 });
       const result = helper.command.catch((error: unknown) => error);
-      await expect.poll(() => existsSync(helper.ready), { interval: 0 }).toBe(true);
+      await expect.poll(() => helperPid(helper), { interval: 0 }).toBeGreaterThan(0);
       const pid = helperPid(helper);
       expect(helperIsRunning(pid)).toBe(true);
       const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
@@ -254,7 +255,9 @@ describe.skipIf(process.platform === "win32")("runGitCommand process tree", () =
     const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1_000, timeout: 2_000 });
     const finished = helper.command.catch((error: unknown) => error);
     try {
-      await expect.poll(() => existsSync(helper.ready), { interval: 0, timeout: 5_000 }).toBe(true);
+      await expect
+        .poll(() => helperPid(helper), { interval: 0, timeout: 5_000 })
+        .toBeGreaterThan(0);
       const pid = helperPid(helper);
       expect(helperIsRunning(pid)).toBe(true);
       await reap();

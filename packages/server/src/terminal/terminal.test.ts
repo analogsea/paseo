@@ -1670,8 +1670,10 @@ describe("killAndWait", () => {
         ],
       }),
     );
-    await expect.poll(() => existsSync(pidFile), { timeout: 10_000 }).toBe(true);
-    const pid = Number(readFileSync(pidFile, "utf8"));
+    // The file exists before its content does.
+    const readPid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0);
+    await expect.poll(readPid, { timeout: 10_000 }).toBeGreaterThan(0);
+    const pid = readPid();
     return { session, pid };
   }
 
