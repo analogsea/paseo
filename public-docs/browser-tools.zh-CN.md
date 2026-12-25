@@ -61,7 +61,7 @@ paseo browser screenshot <browser-id> --output ./saved.png
 
 ## 文件与截图 {#files-and-screenshots}
 
-截图需要 `--output <path>`，相对于 CLI 的当前目录解析。父目录必须已经存在。CLI 会写入或覆盖 PNG，并返回绝对路径 `outputPath` 和图像元数据，而不是内联的 base64。即使使用 `--host`，产物也在 CLI 所在的机器上。
+截图需要 `--output <path>`，相对于 CLI 的当前目录解析。父目录必须已经存在。CLI 会写入或覆盖 PNG，并返回绝对路径 `outputPath` 和图像元数据，而不是内联的 base64。即使使用 `--host`，产物也在 CLI 所在的机器上。添加 `--ref @e3` 可以只截取最新快照中的一个元素，该选项不能与 `--full-page` 同时使用。
 
 上传使用在允许的工作区内、浏览器宿主可访问的路径。它们不会从远程 CLI 机器传输任意文件。参阅[浏览器文件访问](/docs/browser)。
 

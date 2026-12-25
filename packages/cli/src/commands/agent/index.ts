@@ -15,6 +15,7 @@ import { addAckOptions, runAckCommand } from "./ack.js";
 import { runModeCommand } from "./mode.js";
 import { runAgentArchives, runAgentUnarchive } from "./archives.js";
 import { addArchiveOptions, runArchiveCommand } from "./archive.js";
+import { addClearOptions, runClearCommand } from "./clear.js";
 import { addDeleteOptions, runDeleteCommand } from "./delete.js";
 import { addLsOptions, runLsCommand } from "./ls.js";
 import { addRunOptions, runRunCommand } from "./run.js";
@@ -167,6 +168,10 @@ export function createAgentCommand(): Command {
 
   addJsonAndDaemonHostOptions(addArchiveOptions(agent.command("archive"))).action(
     withOutput(runArchiveCommand),
+  );
+
+  addJsonAndDaemonHostOptions(addClearOptions(agent.command("clear"))).action(
+    withOutput(runClearCommand),
   );
 
   addJsonAndDaemonHostOptions(

@@ -241,6 +241,8 @@ describe("canonical CLI surface", () => {
       "require",
       "unrequire",
       "remove",
+      "search",
+      "info",
       "catalog",
     ]);
     expect(

@@ -65,7 +65,7 @@ Element refs such as `@e3` belong to the latest snapshot of that tab and expire 
 
 Use `paseo browser screenshot <browser-id> --output <path>` to save a PNG on the CLI machine. The parent directory must exist. JSON output gives the absolute `outputPath` and image dimensions.
 
-To send the PNG as a chat message, use `paseo browser screenshot <browser-id> --attach-to <agent-id>`. Choose either `--output` or `--attach-to`. Both accept `--full-page`. The recipient and tab must belong to the same workspace. Chat attachments require a daemon that supports workspace-bound delivery.
+To send the PNG as a chat message, use `paseo browser screenshot <browser-id> --attach-to <agent-id>`. Choose either `--output` or `--attach-to`. Both accept `--full-page`. Add `--ref @e3` to capture one element from the latest snapshot; it cannot be combined with `--full-page`. The recipient and tab must belong to the same workspace. Chat attachments require a daemon that supports workspace-bound delivery.
 
 After a downgrade to an older daemon, workspace-bound messages remain parked
 until a supporting daemon opens the queue again. The older daemon's queue
@@ -79,7 +79,7 @@ workspace.
 
 Use `paseo browser device <browser-id> iphone-se --workspace <workspace-id>` to set the tab to 375 × 667 CSS pixels. Use `responsive` to fill the visible pane again. Other IDs are `iphone-14`, `iphone-14-pro-max`, `pixel-7`, `galaxy-s20`, `ipad-mini`, `ipad-air`, `ipad-pro-11`, `ipad-pro-12`, `surface-pro`, `laptop`, `desktop-1080` and `desktop-1440`. These presets set viewport dimensions.
 
-To send the same textual element context as the desktop annotator, take a fresh snapshot and run `paseo browser comment <browser-id> @e3 --comment "Align this heading" --agent <agent-id>`. The daemon accepts the comment for delivery to the named chat in the tab’s workspace. The desktop annotator can also add a cropped image to a draft.
+To send the same textual element context as the desktop annotator, take a fresh snapshot and run `paseo browser comment <browser-id> @e3 --comment "Align this heading" --agent <agent-id>`. The daemon accepts the comment for delivery to the named chat in the tab’s workspace. Add `--screenshot` to attach a cropped image of the element.
 
 Uploads use paths available to the browser host in the permitted workspace. They do not transfer arbitrary files from a remote CLI machine. See [browser file access](/docs/browser).
 

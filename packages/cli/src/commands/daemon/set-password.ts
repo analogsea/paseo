@@ -25,7 +25,8 @@ export interface SetPasswordResult {
   appliedLive: boolean;
   passwordConfigured: boolean;
   disconnectedSessionCount: number;
-  configPath: string;
+  /** Absent for a remote daemon, whose config is on its own machine. */
+  configPath?: string;
   restartCommand?: string;
   message: string;
 }
@@ -53,7 +54,7 @@ const setPasswordResultSchema: OutputSchema<SetPasswordResult> = {
   idField: "action",
   columns: [
     { header: "STATUS", field: "action", color: () => "green" },
-    { header: "CONFIG", field: "configPath" },
+    { header: "CONFIG", field: (result) => result.configPath ?? "-" },
   ],
   renderHuman: (result, options: OutputOptions) => {
     const data = result.data as SetPasswordResult;
@@ -219,10 +220,8 @@ async function tryConnectLiveClient(
       connectedPassword,
     };
   }
-  const client = await connectToDaemon({
-    target,
-    timeout: 2_000,
-  });
+  // The default timeout leaves room for relay and SSH connections.
+  const client = await connectToDaemon({ target });
   return {
     client,
     connectedPassword: resolveDaemonPassword(target.host),
@@ -257,8 +256,10 @@ export async function runSetPasswordCommand(
       );
 
   const home = options.daemonTarget.kind === "instance" ? options.daemonTarget.home : undefined;
-  const paseoHome = resolvePaseoHome({ PASEO_HOME: home });
-  const configPath = path.join(paseoHome, CONFIG_FILENAME);
+  const configPath =
+    home === undefined
+      ? undefined
+      : path.join(resolvePaseoHome({ PASEO_HOME: home }), CONFIG_FILENAME);
 
   const liveConnection = await tryConnectLiveClient(options);
   if (liveConnection) {
@@ -279,7 +280,7 @@ export async function runSetPasswordCommand(
             appliedLive: true,
             passwordConfigured: res.passwordConfigured,
             disconnectedSessionCount: res.disconnectedSessionCount,
-            configPath,
+            ...(configPath ? { configPath } : {}),
             message: formatLiveMessage(isRemove, res.disconnectedSessionCount),
           },
           schema: setPasswordResultSchema,

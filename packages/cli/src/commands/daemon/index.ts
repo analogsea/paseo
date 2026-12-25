@@ -14,7 +14,7 @@ import { daemonUpdateCommand } from "./update.js";
 import { daemonClientsCommand } from "./clients.js";
 import { daemonTailscaleCommand } from "./tailscale.js";
 import { withOutput } from "../../output/index.js";
-import { addJsonOption, addLocalDaemonOptions } from "../../utils/command-options.js";
+import { addJsonOption, addLocalDefaultDaemonOptions } from "../../utils/command-options.js";
 
 export function createDaemonCommand(): Command {
   const daemon = new Command("daemon").description("Manage the Paseo daemon");
@@ -36,10 +36,12 @@ export function createDaemonCommand(): Command {
   ])
     daemon.addCommand(command);
   addJsonOption(
-    addLocalDaemonOptions(
+    addLocalDefaultDaemonOptions(
       daemon
         .command("set-password")
-        .description("Set, change, or remove the daemon password")
+        .description(
+          "Set, change, or remove the daemon password (with --host, PASEO_PASSWORD is the current one)",
+        )
         .option("--remove", "Remove the daemon password"),
     ),
   ).action(withOutput(runSetPasswordCommand));

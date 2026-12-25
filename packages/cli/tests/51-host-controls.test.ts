@@ -217,6 +217,24 @@ try {
     site.close();
   }
 
+  // host-07: over the network the current password is required, and removal applies at once.
+  const owner = createHostClient(endpoint, {
+    clientId: "cid_host_controls_owner",
+    reconnect: { enabled: false },
+  });
+  await owner.connect();
+  await owner.setDaemonPassword({ password: "fixture-password" });
+  await owner.close();
+  const removePassword = ["daemon", "set-password", "--remove", "--host", endpoint];
+  await assert.rejects(cli(removePassword, { PASEO_HOME: join(root, "elsewhere") }));
+  const removed = await cli(removePassword, {
+    PASEO_HOME: join(root, "elsewhere"),
+    PASEO_PASSWORD: "fixture-password",
+  });
+  assert.equal(removed.passwordConfigured, false);
+  assert.equal(removed.appliedLive, true);
+  assert.equal("configPath" in removed, false);
+
   // host-02: a failed install keeps the worker; a good one replaces it.
   const workerPid = async () => (await local("daemon", "status")).workerPid;
   const before = await workerPid();

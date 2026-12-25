@@ -13,6 +13,7 @@ paseo agent attachment download <agent> <client-message-id> <attachment-id> --ou
 paseo agent background
 paseo agent background ls <agent> --exact
 paseo agent background stop <agent> <task-id> --exact
+paseo agent clear <id> [prompt] --prompt <text> --prompt-file <path>
 paseo agent close <id> --exact
 paseo agent commands <id>
 paseo agent delete [id] --all --cwd <path>
@@ -34,7 +35,7 @@ paseo agent queue ls <agent> --exact
 paseo agent queue promote <agent> <message-id> --behavior <behavior> --exact
 paseo agent queue withdraw <agent> <message-id> --exact
 paseo agent reload <id>
-paseo agent rewind <id> --mode <mode> --to <message-id>
+paseo agent rewind <id> --attach <kind:value> --image <path> --mode <mode> --prompt <text> --prompt-file <path> --to <message-id>
 paseo agent run [prompt] --attach <kind:value> --base <ref> --branch <name> --cwd <path> --detach --env <key=value> --feature <id=value> --features-json <object> --forge <forge> --image <path> --label <key=value> --mode <mode> --model <model> --name <name> --new-branch <name> --new-workspace <local|worktree> --no-background --no-notify-on-finish --no-prompt --no-wait --notifications <policy> --notify-on-finish --output-schema <schema> --pr-number <n> --profile <id> --project <id> --prompt <text> --prompt-file <path> --provider <provider> --relationship <relationship> --thinking <id> --title <title> --wait --wait-timeout <duration> --workspace <id> --worktree <name> --worktree-mode <mode> --worktree-slug <slug> -d, --background
 paseo agent send <id> [prompt] --attach <kind:value> --behavior <behavior> --client-message-id <uuid> --exact --if-running <behavior> --image <path> --mode <id> --no-notify-on-finish --no-wait --notify-on-finish --prompt <text> --prompt-file <path> --wait
 paseo agent status <agent-id>
@@ -51,7 +52,7 @@ paseo browser -v, --version
 paseo browser back <browser-id> --agent <id> --workspace <id>
 paseo browser click <browser-id> <ref> --agent <id> --button <button> --double-click --modifier <modifier> --workspace <id>
 paseo browser close-tab <browser-id> --agent <id> --workspace <id>
-paseo browser comment <browser-id> <ref> --agent <id> --comment <text> --workspace <id>
+paseo browser comment <browser-id> <ref> --agent <id> --comment <text> --screenshot --workspace <id>
 paseo browser device <browser-id> <preset> --agent <id> --workspace <id>
 paseo browser drag <browser-id> <source-ref> <target-ref> --agent <id> --workspace <id>
 paseo browser evaluate <browser-id> <function> --agent <id> --ref <ref> --workspace <id>
@@ -67,7 +68,7 @@ paseo browser reload <browser-id> --agent <id> --workspace <id>
 paseo browser resize <browser-id> <width> <height> --agent <id> --workspace <id>
 paseo browser retry-proxy <browser-id> --agent <id> --workspace <id>
 paseo browser route <browser-id> <local-or-host> --agent <id> --workspace <id>
-paseo browser screenshot <browser-id> --agent <id> --attach-to <agent> --full-page --output <path> --workspace <id>
+paseo browser screenshot <browser-id> --agent <id> --attach-to <agent> --full-page --output <path> --ref <ref> --workspace <id>
 paseo browser scroll <browser-id> <delta-x> <delta-y> --agent <id> --ref <ref> --workspace <id>
 paseo browser select <browser-id> <ref> <value> --agent <id> --workspace <id>
 paseo browser snapshot <browser-id> --agent <id> --workspace <id>
@@ -180,6 +181,7 @@ paseo plugin
 paseo plugin catalog
 paseo plugin disable <id>
 paseo plugin enable <id>
+paseo plugin info <id>
 paseo plugin init <directory> --id <id> --server-only
 paseo plugin install [alias: add] <source> --id <id> --path <path> --ref <ref>
 paseo plugin logs <id>
@@ -187,6 +189,7 @@ paseo plugin ls [id]
 paseo plugin reload <id>
 paseo plugin remove <id>
 paseo plugin require <id> --offline
+paseo plugin search [query]
 paseo plugin status [id]
 paseo plugin unrequire <id> --offline
 paseo plugin update [id] --all --check --ref <ref> --version <version> --yes

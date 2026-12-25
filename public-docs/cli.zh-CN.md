@@ -299,6 +299,10 @@ paseo plugin add owner/slug
 paseo plugin add git:owner/repository
 paseo plugin add https://gitlab.com/group/repository.git --ref main
 paseo plugin add git:owner/monorepo:plugins/review
+# 浏览插件库
+paseo plugin search usage
+paseo plugin info <plugin-id>
+
 paseo plugin ls [id]
 paseo plugin update my-plugin
 paseo plugin update --all
@@ -501,6 +505,15 @@ paseo agent update <id> --features-json '{"choice":"a,b","count":2,"custom":{"le
 
 在受管会话中，即使 `paseo` 不在 `PATH` 中，也应使用 daemon 提供的 `"$PASEO_CLI"`，并保留调用方和主目录的环境变量值。保留可执行文件路径两侧的引号。Detached 启动已经具有独立的父子关系；不要在启动后清除父级标签。参阅[调用方上下文与策略](/docs/mcp#caller-context-and-daemon-selection)。
 
+替换之前的消息，或沿用相同设置重新开始：
+
+```bash
+paseo agent rewind <id> --to <message-id> --prompt "Use SQLite instead"
+paseo agent clear <id> "Start with the failing test"
+```
+
+`rewind` 搭配 `--prompt` 或 `--prompt-file` 时，会先回退对话，再发送新消息，并支持 `--image` 和 `--attach`。如果发送失败，回退仍然有效，错误信息会说明这一点。`clear` 使用相同的 Provider、模型、模式和工作区创建新 Agent，然后归档旧的 Agent。应用中的 `/exit` 对应 `paseo archive`。
+
 ## 关闭、停止、归档与删除 {#close-stop-archive-and-delete}
 
 | 命令                     | 效果                                                                     |
@@ -590,7 +603,7 @@ PASEO_LISTEN=127.0.0.1:6799 PASEO_RELAY_ENABLED=false paseo daemon run --home ~/
 | 两个环境变量选择器都存在，且没有参数     | `TARGET_AMBIGUOUS`                   |
 | 都没有                                   | 默认的本地主目录 `~/.paseo`          |
 
-仅限本地的 `start`、`daemon run`、`config`、`onboard` 和 `set-password` 会拒绝显式的 `--host`，并忽略 `PASEO_HOST`。端点操作保留 TCP、Unix 套接字、Windows 管道、SSH 和配对信息等传输方式。在宿主机上控制容器的 CLI 需要 `--host` 或 `PASEO_HOST`。
+仅限本地的 `start`、`daemon run` 和 `onboard` 会拒绝显式的 `--host`，并忽略 `PASEO_HOST`。`daemon config` 使用 `--home` 编辑本地保存的配置文件，使用 `--host` 编辑运行中 daemon 的设置。`set-password` 同样忽略 `PASEO_HOST`，但可以用 `--host` 修改该 daemon 的密码。如果它已有密码，请在 `PASEO_PASSWORD` 中提供当前密码。与所有命令一样，端点 URL 中的密码优先。端点操作保留 TCP、Unix 套接字、Windows 管道、SSH 和配对信息等传输方式。在宿主机上控制容器的 CLI 需要 `--host` 或 `PASEO_HOST`。
 
 通过中继配对时，CLI 最多等待 90 秒建立连接。
 

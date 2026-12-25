@@ -453,6 +453,10 @@ paseo plugin add owner/slug
 paseo plugin add git:owner/repository
 paseo plugin add https://gitlab.com/group/repository.git --ref main
 paseo plugin add git:owner/monorepo:plugins/review
+# Browse the plugin gallery
+paseo plugin search usage
+paseo plugin info <plugin-id>
+
 paseo plugin ls [id]
 paseo plugin update my-plugin
 paseo plugin update --all
@@ -671,6 +675,15 @@ For a resolved caller, `run` defaults to finish, error, and permission notificat
 
 Use the daemon-provided `"$PASEO_CLI"` inside managed sessions, even when `paseo` is not on `PATH`, and preserve caller/home environment values. Keep the quotes around the executable path. Detached launches already have independent parentage; do not clear parent labels afterward. See [caller context and policy](/docs/mcp#caller-context-and-daemon-selection).
 
+Replace an earlier message, or start over with the same settings:
+
+```bash
+paseo agent rewind <id> --to <message-id> --prompt "Use SQLite instead"
+paseo agent clear <id> "Start with the failing test"
+```
+
+`rewind` with `--prompt` or `--prompt-file` rewinds the chat and then sends the new message. It accepts `--image` and `--attach`. If the send fails, the rewind stays in place and the error says so. `clear` creates a new agent with the same provider, model, mode, and workspace, then archives the old one. The app's `/exit` is `paseo archive`.
+
 ## Close, stop, archive, and delete
 
 | Command                  | Effect                                                                                                             |
@@ -775,7 +788,7 @@ Every daemon-connected CLI command accepts global `--home` or `--host`, before o
 | Both environment selectors, without a flag | `TARGET_AMBIGUOUS`                                     |
 | Neither                                    | Default local home, `~/.paseo`                         |
 
-Local-only `start`, `daemon run`, `config`, `onboard`, and `set-password` reject explicit `--host` and ignore `PASEO_HOST`. Endpoint operations retain TCP, Unix socket, Windows pipe, SSH, and pairing-offer transports. A host-side CLI controlling a container needs `--host` or `PASEO_HOST`.
+Local-only `start`, `daemon run`, and `onboard` reject explicit `--host` and ignore `PASEO_HOST`. `daemon config` edits the local persisted file with `--home` and the running daemon's settings with `--host`. `set-password` also ignores `PASEO_HOST`, but `--host` changes the password on that daemon. If it already has a password, give the current one in `PASEO_PASSWORD`. As with every command, a password in the endpoint URL takes precedence. Endpoint operations retain TCP, Unix socket, Windows pipe, SSH, and pairing-offer transports. A host-side CLI controlling a container needs `--host` or `PASEO_HOST`.
 
 Relay pairing connections allow up to 90 seconds for the initial handshake.
 
