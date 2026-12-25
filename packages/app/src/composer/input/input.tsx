@@ -106,7 +106,12 @@ import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
 import { ComposerInputPresentation } from "./presentation";
-import { ToolbarSpareWidthProvider, useToolbarSpareWidthMeasure } from "./toolbar-space";
+import {
+  ATTACH_BUTTON_MARGIN_RIGHT,
+  ToolbarControlsWidthProvider,
+  ToolbarSpareWidthProvider,
+  useToolbarMeasure,
+} from "./toolbar-space";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { pasteLinkedClipboardText } from "@/composer/pasted-text";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
@@ -2358,7 +2363,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
       [controlSizing, leadingEdge, trailingEdge],
     );
-    const { spareWidth, onGroupLayout, onContentLayout } = useToolbarSpareWidthMeasure();
+    const { spareWidth, controlsWidth, onGroupLayout, onContentLayout } = useToolbarMeasure({
+      showsAttach: mode.showAttachments,
+      sizing: controlSizing,
+    });
     const toolbar = useMemo(
       () => (
         <ToolbarSpareWidthProvider value={spareWidth}>
@@ -2369,14 +2377,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           ) : null}
           <View style={isFullscreen ? styles.hiddenToolbar : buttonRowStyle}>
             {/* Toolbar left: attachment button + agent controls */}
-            <View
-              style={styles.leftButtonGroup}
-              onLayout={isFullscreen ? undefined : onGroupLayout}
-            >
-              <View
-                style={styles.leftButtonContent}
-                onLayout={isFullscreen ? undefined : onContentLayout}
-              >
+            <View style={styles.leftButtonGroup} onLayout={onGroupLayout}>
+              <View style={styles.leftButtonContent} onLayout={onContentLayout}>
                 {!isFullscreen ? (
                   <AttachmentDropdown
                     visible={mode.showAttachments}
@@ -2388,7 +2390,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                     addAttachmentLabel={t("composer.input.addAttachment")}
                   />
                 ) : null}
-                {leftContent}
+                <ToolbarControlsWidthProvider value={controlsWidth}>
+                  {leftContent}
+                </ToolbarControlsWidthProvider>
               </View>
             </View>
 
@@ -2418,6 +2422,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         buttonRowStyle,
         isFullscreen,
         spareWidth,
+        controlsWidth,
         onGroupLayout,
         onContentLayout,
         mode.showAttachments,
@@ -2705,11 +2710,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
   trailingDisc: {
     marginLeft: bySizing({ touch: theme.spacing[1.5], pointer: 0 }),
   },
-  // Touch-sized the plus is all thin arms, so beside the picker's glyph the same gap reads wider.
-  // Its highlight can overlap the picker's: only one control is ever pressed.
   attachButton: {
     ...toolbarSlot(),
-    marginRight: bySizing({ touch: -2, pointer: 0 }),
+    marginRight: bySizing(ATTACH_BUTTON_MARGIN_RIGHT),
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",

@@ -17,6 +17,7 @@ import { useProviderIcon } from "@/components/provider-icons";
 import { useSelectedModelLabels } from "@/components/model-browser";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
 import { resolveModelTriggerLabels } from "@/composer/agent-controls/layout";
+import { useToolbarControlsWidth } from "@/composer/input/toolbar-space";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
 import {
@@ -75,12 +76,15 @@ function useModelTriggerLabels(input: {
 }) {
   const { modelLabel, thinkingLabel, glyphSize } = input;
   const measuredKey = `${glyphSize}\n${modelLabel}\n${thinkingLabel ?? ""}`;
-  const [availableWidth, setAvailableWidth] = useState<number | undefined>(undefined);
+  // The frame grows no wider than its labels while the toolbar has room to spare, so inside a
+  // toolbar the row's own width decides.
+  const toolbarWidth = useToolbarControlsWidth();
+  const [frameWidth, setFrameWidth] = useState<number | undefined>(undefined);
   const [fullWidth, setFullWidth] = useState<{ key: string; width: number } | null>(null);
 
   const onFrameLayout = useCallback((event: LayoutChangeEvent) => {
     const width = readMeasuredWidth(event);
-    if (width !== null) setAvailableWidth(width);
+    if (width !== null) setFrameWidth(width);
   }, []);
   const onFullLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -93,7 +97,7 @@ function useModelTriggerLabels(input: {
   const labels = resolveModelTriggerLabels({
     hasThinking: thinkingLabel !== null,
     measurements: {
-      availableWidth,
+      availableWidth: toolbarWidth === undefined ? frameWidth : (toolbarWidth ?? undefined),
       fullWidth: fullWidth?.key === measuredKey ? fullWidth.width : undefined,
     },
   });
