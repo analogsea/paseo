@@ -1220,8 +1220,8 @@ test("handles session actions", async () => {
     },
   });
 
-  // Turning voice on needs speech models or a key, which most machines do not have.
-  if (resolveSpeechConfig()) {
+  // Turn detection runs only on the local speech models, so an OpenAI key alone cannot turn voice on.
+  if (hasLocalSpeech) {
     await expect(ctx.client.setVoiceMode(true, created.id)).resolves.toMatchObject({
       enabled: true,
       agentId: created.id,

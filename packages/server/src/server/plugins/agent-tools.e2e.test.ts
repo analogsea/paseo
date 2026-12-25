@@ -1034,17 +1034,22 @@ export default function contribute(server) {
 }
 `;
 
+// A plugin runs in its own process, which can take seconds to start on a busy machine.
+const PROCESS_START = { timeout: 30_000 };
+
 test("a refresh that reruns a plugin lets that plugin's running tool call finish", async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), "paseo-running-call-"));
   const entered = path.join(scratch, "entered");
   const gate = path.join(scratch, "gate");
   const h = await setup(false, openCounterSource);
+  let held: Promise<unknown> | undefined;
   try {
     await h.install("a-hint", hintSource("red"));
     await h.install("b-hint-reader", slowHintReaderSource(entered, gate));
     const a = await h.create();
     const running = h.nativeTools(a.id).callTool({ name: "read_tool_hint", arguments: {} });
-    await expect.poll(() => existsSync(entered)).toBe(true);
+    held = running;
+    await expect.poll(() => existsSync(entered), PROCESS_START).toBe(true);
     await writePluginSource(h, "a-hint", hintSource("green"));
     await h.client.reloadPlugin("a-hint");
     expect(
@@ -1053,6 +1058,8 @@ test("a refresh that reruns a plugin lets that plugin's running tool call finish
     await writeFile(gate, "");
     expect(await running).toMatchObject({ content: [{ type: "text", text: "red" }] });
   } finally {
+    await writeFile(gate, "");
+    await held?.catch(() => {});
     await h.close();
     await rm(scratch, { recursive: true, force: true });
   }
@@ -1077,12 +1084,14 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
   const entered = path.join(scratch, "entered");
   const gate = path.join(scratch, "gate");
   const h = await setup(false, gatedStartSource(arm, entered, gate));
+  let held: Promise<unknown> | undefined;
   try {
     const a = await h.create();
     await sendAndFinish(h, a.id, "Emit a provider child");
     await writeFile(arm, "");
     const reloading = h.client.reloadPlugin("tools-test");
-    await expect.poll(() => existsSync(entered)).toBe(true);
+    held = reloading;
+    await expect.poll(() => existsSync(entered), PROCESS_START).toBe(true);
     const prompting = sendAndFinish(h, a.id, "during restart");
     // Room for a prompt that does not wait for the restart to reopen the session first.
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1095,6 +1104,8 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
       await h.nativeTools(a.id).callTool({ name: "other_opens", arguments: {} }),
     ).toMatchObject({ content: [{ type: "text", text: "1" }] });
   } finally {
+    await writeFile(gate, "");
+    await held?.catch(() => {});
     await h.close();
     await rm(scratch, { recursive: true, force: true });
   }
@@ -1182,6 +1193,7 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
   const arm = path.join(h.directory, "replay-arm");
   const entered = path.join(h.directory, "replay-entered");
   const gate = path.join(h.directory, "replay-gate");
+  let held: Promise<unknown> | undefined;
   try {
     await h.install("gated", gatedOpenSource(arm, entered, gate));
     const a = await h.create();
@@ -1189,7 +1201,8 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
     await h.client.reloadPlugin("gated");
     // The restarted process counts from zero, so its first open is the replay. Hold it at the gate.
     const replaying = h.nativeTools(a.id).listTools();
-    await expect.poll(() => existsSync(entered)).toBe(true);
+    held = replaying;
+    await expect.poll(() => existsSync(entered), PROCESS_START).toBe(true);
     // The restarted plugin attaches the same definition, so only an explicit reload reopens the session here.
     const reopening = h.daemon.daemon.agentManager.reloadAgentSession(a.id);
     // Room for an unguarded reopen to reach the plugin first. A guarded one waits, so this cannot change the result.
@@ -1206,6 +1219,8 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
       content: [{ type: "text", text: "open 2" }],
     });
   } finally {
+    await writeFile(gate, "");
+    await held?.catch(() => {});
     await h.close();
   }
 }, 60_000);
