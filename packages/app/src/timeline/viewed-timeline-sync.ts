@@ -179,6 +179,8 @@ class TimelineReplicaOwner implements TimelineReplica {
       range: timeline.status === "synced" ? timeline.range : null,
       hasOlder: timeline.status === "synced" && timeline.older === "available",
       unsettledTurn: selectAgentUnsettledTurn(session, agentId),
+      turnOpen:
+        (session?.agents.get(agentId) ?? session?.agentDetails.get(agentId))?.turn.phase === "open",
     });
   }
 
