@@ -30,6 +30,7 @@ function paramsOf(value: unknown): Record<string, unknown> {
 let sessions: AgentSession[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const session of sessions) await session.close().catch(() => undefined);
   sessions = [];
 });
@@ -87,9 +88,7 @@ function createHarness(
   async function startTurn(prompt: string, nativeTurnId: string): Promise<void> {
     const before = requests("turn/start").length;
     const started = session.startTurn(prompt);
-    await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(before + 1), {
-      timeout: 5_000,
-    });
+    await expect.poll(() => requests("turn/start").length, { timeout: 5_000 }).toBe(before + 1);
     const turnStarted = waitForNextEvent(session, "turn_started");
     appServer.startsTurn({ threadId: THREAD, turnId: nativeTurnId });
     await started;
@@ -181,6 +180,7 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
   });
 
   test("leaves the next turn's commands running when Codex starts that turn before acknowledging the interrupt", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const acknowledge = deferred();
     const harness = createHarness({
       // Codex ends B, starts a turn of its own (a goal continuation), and only then
@@ -203,11 +203,12 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
     acknowledge.resolve();
     await interrupting;
     await vi.waitFor(() => expect(harness.terminated()).toEqual(["201", "202"]));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.advanceTimersByTimeAsync(50);
     expect(harness.terminated()).toEqual(["201", "202"]);
   });
 
   test("sends the next turn/start only after the terminates are answered", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const answer = deferred();
     const harness = createHarness({
       terminate: () => answer.promise.then(() => ({ terminated: true })),
@@ -215,7 +216,7 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
     await interruptTurnB(harness);
     const next = harness.startTurn("correction", "native-C");
     await vi.waitFor(() => expect(harness.terminated()).toEqual(["201", "202"]));
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await vi.advanceTimersByTimeAsync(200);
     expect(harness.requests("turn/start")).toHaveLength(2);
 
     answer.resolve();
@@ -226,6 +227,7 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
   test.each(["initial", "late"] as const)(
     "tracks both cleanup sweeps when the %s answer arrives first",
     async (answeredFirst) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const first = deferred();
       const second = deferred();
       const harness = createHarness({
@@ -237,7 +239,7 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
       await harness.interrupts();
       await vi.waitFor(() => expect(harness.terminated()).toEqual(["201"]));
       const next = harness.startTurn("correction", "native-C");
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await vi.advanceTimersByTimeAsync(100);
       expect(harness.requests("turn/start")).toHaveLength(1);
       // The next turn is already waiting when another process is announced.
       harness.appServer.startsTerminalCommand({
@@ -256,7 +258,7 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
       });
       await vi.waitFor(() => expect(harness.terminated()).toEqual(["201", "202"]));
       (answeredFirst === "initial" ? first : second).resolve();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await vi.advanceTimersByTimeAsync(100);
       expect(harness.requests("turn/start")).toHaveLength(1);
       (answeredFirst === "initial" ? second : first).resolve();
       await next;
@@ -275,6 +277,7 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
   );
 
   test("keeps the first sweep pending when a late sweep answers before the next start", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const first = deferred();
     const harness = createHarness({
       terminate: (processId) =>
@@ -294,7 +297,7 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
     });
     await vi.waitFor(() => expect(harness.terminated()).toEqual(["201", "202"]));
     const next = harness.startTurn("correction", "native-C");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(100);
     expect(harness.requests("turn/start")).toHaveLength(1);
     first.resolve();
     await next;
@@ -359,20 +362,29 @@ describe("an interrupted Codex turn's commands end before the next turn", () => 
   });
 
   test("a failing or unanswered terminate does not block or fail the next turn", async () => {
+    const refusal = deferred();
     const harness = createHarness({
       // 201 is refused while the next turn waits; 202 is never answered.
       terminate: (processId) =>
         processId === "201"
-          ? new Promise((resolve) => setTimeout(resolve, 300)).then(() => ({
+          ? refusal.promise.then(() => ({
               __jsonRpcError: { code: -32600, message: "invalid background terminal process id" },
             }))
           : new Promise(() => {}),
     });
-    await interruptTurnB(harness);
-    const startedAt = Date.now();
-    await harness.startTurn("correction", "native-C");
-
-    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    await harness.startTurn("start a server", "native-A");
+    await harness.completesTurn();
+    await harness.startTurn("run two commands", "native-B");
+    await harness.runsCommand({ turnId: "native-B", processId: "201" });
+    await harness.runsCommand({ turnId: "native-B", processId: "202" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await harness.interrupts();
+    const next = harness.startTurn("correction", "native-C");
+    refusal.resolve();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(harness.requests("turn/start")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await next;
     expect(harness.requests("turn/start")).toHaveLength(3);
     expect(harness.terminated()).toEqual(["201", "202"]);
   }, 15_000);
@@ -449,6 +461,7 @@ test("discards a terminal list overtaken by a command event", async () => {
 });
 
 test("does not publish a terminal response from a lost runtime", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const first = deferred<unknown>();
   const appServer = createFakeCodexAppServer({
     "thread/backgroundTerminals/list": () => first.promise,
@@ -464,18 +477,21 @@ test("does not publish a terminal response from a lost runtime", async () => {
   session.subscribe((event) => events.push(event));
   await session.connect();
   await appServer.waitForRequest("thread/backgroundTerminals/list");
+  const disconnected = waitForNextEvent(session, "controls_changed");
   appServer.disconnect();
+  await disconnected;
   first.resolve({
     data: [{ itemId: "old", processId: "old", command: "sleep 2" }],
     nextCursor: null,
   });
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await vi.advanceTimersByTimeAsync(50);
   expect(events.filter((event) => event.type === "background_work")).not.toContainEqual(
     expect.objectContaining({ items: [expect.objectContaining({ command: "sleep 2" })] }),
   );
 });
 
 test("accepts a slow terminal snapshot after the polling interval", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const pending = deferred<unknown>();
   const appServer = createFakeCodexAppServer({
     "thread/backgroundTerminals/list": () => pending.promise,
@@ -491,7 +507,7 @@ test("accepts a slow terminal snapshot after the polling interval", async () => 
   session.subscribe((event) => events.push(event));
   await session.connect();
   await appServer.waitForRequest("thread/backgroundTerminals/list");
-  await new Promise((resolve) => setTimeout(resolve, 5200));
+  await vi.advanceTimersByTimeAsync(5200);
   expect(
     appServer.requests().filter((message) => message.method === "thread/backgroundTerminals/list"),
   ).toHaveLength(1);
@@ -507,6 +523,7 @@ test("accepts a slow terminal snapshot after the polling interval", async () => 
 }, 12000);
 
 test("does not retry an unsupported inventory on later command events", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let calls = 0;
   const appServer = createFakeCodexAppServer({
     "thread/backgroundTerminals/list": () => {
@@ -532,7 +549,7 @@ test("does not retry an unsupported inventory on later command events", async ()
     command: "sleep 1",
   });
   await shown;
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await vi.advanceTimersByTimeAsync(5_000);
   expect(calls).toBe(1);
 });
 
@@ -573,34 +590,38 @@ test("retries transient inventory failures and cancels retries on stop", async (
   }
 });
 
-test("does not retry a failure from a stopped inventory generation", async () => {
-  vi.useFakeTimers();
-  try {
-    const { CodexBackgroundInventory } = await import("./codex/background-inventory.js");
-    let reject!: (error: Error) => void;
-    let calls = 0;
-    const response = new Promise<unknown>((_, fail) => {
-      reject = fail;
-    });
-    const inventory = new CodexBackgroundInventory(() => {});
-    inventory.start({
-      client: {
-        request: () => {
-          calls++;
-          return response;
+test.each(["success", "failure"] as const)(
+  "ignores a late inventory %s from a stopped generation",
+  async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const { CodexBackgroundInventory } = await import("./codex/background-inventory.js");
+      let calls = 0;
+      const response = Promise.withResolvers<unknown>();
+      const inventory = new CodexBackgroundInventory(() => {});
+      inventory.start({
+        client: {
+          request: () => {
+            calls++;
+            return response.promise;
+          },
         },
-      },
-      thread: THREAD,
-    });
-    inventory.stop();
-    reject(new Error("late failure"));
-    await vi.advanceTimersByTimeAsync(15000);
-    expect(calls).toBe(1);
-    expect(inventory.snapshot()).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+        thread: THREAD,
+      });
+      inventory.stop();
+      if (outcome === "success") {
+        response.resolve({ data: [{ processId: "old", command: "old" }], nextCursor: null });
+      } else {
+        response.reject(new Error("late failure"));
+      }
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(calls).toBe(1);
+      expect(inventory.snapshot()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 test("stops only the selected live background terminal and confirms the roster", async () => {
   const live = new Set(["1", "2"]);

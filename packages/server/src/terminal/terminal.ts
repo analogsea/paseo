@@ -59,7 +59,7 @@ import {
 
 const require = createRequire(import.meta.url);
 let nodePtySpawnHelperChecked = false;
-const TERMINAL_TITLE_DEBOUNCE_MS = 150;
+export const TERMINAL_TITLE_DEBOUNCE_MS = 150;
 const TERMINAL_EXIT_OUTPUT_LINE_LIMIT = 12;
 const TERMINAL_EXIT_OUTPUT_CHAR_LIMIT = 16000;
 const DEC_COLOR_SCHEME_REPORTING_MODE = 2031;
@@ -716,6 +716,8 @@ async function waitForPidsToExit(pids: number[], deadline: number): Promise<void
 
 export async function createTerminal(
   options: CreateTerminalOptions,
+  waitForShellInitialization: () => Promise<void> = () =>
+    new Promise((resolve) => setTimeout(resolve, 50)),
 ): Promise<LocalTerminalSession> {
   const {
     cwd,
@@ -1450,8 +1452,8 @@ export async function createTerminal(
 
   await waitForPtyProcessStart();
 
-  // Small delay to let shell initialize
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Wait for the shell to initialize after the PTY is available.
+  await waitForShellInitialization();
 
   return {
     id,

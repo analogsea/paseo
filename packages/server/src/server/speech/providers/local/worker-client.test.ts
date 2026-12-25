@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   forkLocalSpeechWorker,
@@ -61,13 +61,24 @@ class FakeLocalSpeechWorker extends EventEmitter {
 
 class PausedIpcWorker {
   private readonly child: ChildProcess;
+  readonly drained: Promise<void>;
+  backpressured = false;
 
   constructor() {
     this.child = fork(
       fileURLToPath(new URL("./test-fixtures/paused-ipc-worker.cjs", import.meta.url)),
       [],
-      { serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"] },
+      { serialization: "advanced", stdio: ["pipe", "ignore", "ignore", "ipc"] },
     );
+    const drained = Promise.withResolvers<void>();
+    this.child.on("message", (message) => {
+      if (message === "drained") drained.resolve();
+    });
+    this.drained = drained.promise;
+  }
+
+  resume(): void {
+    this.child.stdin!.end("x");
   }
 
   get connected(): boolean {
@@ -79,7 +90,9 @@ class PausedIpcWorker {
   }
 
   send(message: LocalSpeechWorkerRequest, callback: (error: Error | null) => void): boolean {
-    return this.child.send(message, (error) => callback(error ?? null));
+    const writable = this.child.send(message, (error) => callback(error ?? null));
+    this.backpressured ||= !writable;
+    return writable;
   }
 
   disconnect(): void {
@@ -137,11 +150,8 @@ function createCapturingLogger(): { logger: pino.Logger; records: Array<Record<s
   return { logger, records };
 }
 
-async function waitForMicrotasks(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 describe("LocalSpeechWorkerClient", () => {
+  afterEach(() => vi.useRealTimers());
   it("does not spawn the worker until first local speech use", () => {
     const { workers } = createClient();
 
@@ -228,7 +238,7 @@ describe("LocalSpeechWorkerClient", () => {
     await connect;
 
     session.appendPcm16(Buffer.from([9, 8, 7, 6]));
-    await waitForMicrotasks();
+    await expect.poll(() => workers[0].sent.length).toBe(2);
     const appendRequest = workers[0].sent[1];
     expect(appendRequest).toMatchObject({
       type: "session.append",
@@ -241,7 +251,7 @@ describe("LocalSpeechWorkerClient", () => {
     expect(workerBytesToBuffer(appendRequest.audio).byteOffset).toBe(0);
 
     session.commit();
-    await waitForMicrotasks();
+    await expect.poll(() => workers[0].sent.length).toBe(3);
     expect(workers[0].sent[2]).toMatchObject({
       type: "session.commit",
       sessionId: createRequest.sessionId,
@@ -299,7 +309,9 @@ describe("LocalSpeechWorkerClient", () => {
         session.appendPcm16(nativeFrame);
       }
       session.commit();
-      await waitForMicrotasks();
+      expect(workers[0].backpressured).toBe(true);
+      workers[0].resume();
+      await workers[0].drained;
 
       expect(observedError?.message).not.toBe("Local speech worker IPC channel is not writable");
     } finally {
@@ -429,6 +441,7 @@ describe("LocalSpeechWorkerClient", () => {
   });
 
   it("kills an idle worker and respawns on later use", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { client, workers } = createClient({ idleTtlMs: 5 });
 
     const first = client.synthesizeSpeech("first");
@@ -438,7 +451,9 @@ describe("LocalSpeechWorkerClient", () => {
     });
     await first;
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.advanceTimersByTimeAsync(4);
+    expect(workers[0].kills).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
     expect(workers[0].kills).toBe(1);
 
     const second = client.synthesizeSpeech("second");

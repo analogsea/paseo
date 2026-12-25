@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import { trackFixtureGit } from "../test-utils/git-fixture-processes.js";
+import { describe, expect, test, vi } from "vitest";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, writeFile, rm, chmod } from "node:fs/promises";
@@ -14,6 +15,7 @@ import {
   parseWorkspaceGitRefs,
 } from "./workspace-git-fetch.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { readdir } from "node:fs/promises";
 
@@ -541,6 +543,10 @@ async function expectObjectStoreClean(clone: string): Promise<void> {
   );
 }
 
+function isForceKill([, signal]: Parameters<typeof process.kill>): boolean {
+  return signal === "SIGKILL";
+}
+
 describe("fetchWorkspaceGitRemote against a real remote", () => {
   test.skipIf(process.platform === "win32")(
     "a timed-out fetch reports the error and leaves the object store clean",
@@ -551,19 +557,44 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
         git(work, ["commit", "-m", "big"]);
         git(work, ["push", "origin", "main"]);
         const script = join(root, "stall.sh");
-        await writeFile(script, '#!/bin/sh\ngit upload-pack "$@" | head -c 524288\nsleep 30\n');
+        const gate = join(root, "stall-gate");
+        const ready = join(root, "stall-ready");
+        execFileSync("mkfifo", [gate]);
+        await writeFile(
+          script,
+          `#!/bin/sh\ngit upload-pack "$@" | head -c 524288\ntouch "${ready}"\nexec cat "${gate}"\n`,
+        );
         await chmod(script, 0o755);
         git(clone, ["config", "remote.origin.uploadpack", script]);
         const before = git(clone, ["rev-parse", "refs/remotes/origin/main"]);
         const quickTimeout: RunGitCommand = (args, options) =>
           run(args, { ...options, timeout: options.timeout === 120_000 ? 1_500 : options.timeout });
 
-        const result = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, quickTimeout);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const reap = trackFixtureGit("fetch");
+        const kill = vi.spyOn(process, "kill");
+        let result: Awaited<ReturnType<typeof fetchWorkspaceGitRemote>>;
+        try {
+          const fetching = fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, quickTimeout);
+          await expect
+            .poll(existsSync.bind(null, ready), { interval: 0, timeout: 10_000 })
+            .toBe(true);
+          const sentKill = () => kill.mock.calls.some(isForceKill);
+          await vi.advanceTimersByTimeAsync(1500 - 1);
+          expect(sentKill()).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(sentKill()).toBe(true);
+          await vi.advanceTimersByTimeAsync(5000);
+          result = await fetching;
+        } finally {
+          kill.mockRestore();
+          vi.useRealTimers();
+          await reap();
+        }
 
         expect(String(result.error)).toContain("timed out");
         expect(result.changes).toEqual([]);
         expect(git(clone, ["rev-parse", "refs/remotes/origin/main"])).toBe(before);
-        await new Promise((resolve) => setTimeout(resolve, 400));
         await expectObjectStoreClean(clone);
 
         // The next refresh after the transfer recovers advances the tracked ref.

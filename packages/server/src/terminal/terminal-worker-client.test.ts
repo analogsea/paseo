@@ -23,11 +23,7 @@ afterEach(() => {
 });
 
 async function waitUntil(predicate: () => boolean, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error("condition not met in time");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  await expect.poll(predicate, { timeout: timeoutMs }).toBe(true);
 }
 
 describe("terminal worker frames", () => {
@@ -106,7 +102,7 @@ it("bounds a stalled framed writer to one chunk and resumes in order", async () 
   })();
   try {
     await waitUntil(() => writer.writableLength > 0, 10000);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(writer.writableNeedDrain).toBe(true);
     expect(completed).toBeLessThan(512);
     expect(peakQueuedBytes).toBeLessThan(65 * 1024);
     reader.resume();

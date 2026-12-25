@@ -33,7 +33,7 @@ function journal(entry: Record<string, unknown>): void {
 }
 
 /** A query that journals like Claude Code: prompts as user turns, `setModel` as a `/model` command. */
-function claudeCodeQuery(input: ClaudeQueryInput) {
+function claudeCodeQuery(input: ClaudeQueryInput, submitted: () => Promise<void>) {
   const outbox: unknown[] = [];
   const inbox = input.prompt as AsyncIterable<{
     uuid?: string;
@@ -56,9 +56,7 @@ function claudeCodeQuery(input: ClaudeQueryInput) {
         uuid: `reply-${prompt.uuid}`,
         message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
       });
-      // The session announces the submitted prompt on the next macrotask, as the SDK reply is not
-      // immediate either.
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await submitted();
       outbox.push(
         {
           type: "assistant",
@@ -151,10 +149,11 @@ test("Reload agent still matches Paseo's turns after the model was switched in b
       .map((entry) => JSON.stringify(entry))
       .join("\n") + "\n",
   );
+  let submission = Promise.withResolvers<void>();
   const client = new ClaudeAgentClient({
     logger: pino({ level: "silent" }),
     queryFactory: ((input: ClaudeQueryInput) =>
-      claudeCodeQuery(input)) as unknown as ClaudeQueryFactory,
+      claudeCodeQuery(input, () => submission.promise)) as unknown as ClaudeQueryFactory,
     resolveBinary: async () => process.execPath,
     resolveVersion: async () => "2.1.337",
   });
@@ -170,8 +169,13 @@ test("Reload agent still matches Paseo's turns after the model was switched in b
     { cwd },
     agentId,
   );
+  const session = manager.getAgent(agentId)?.session;
+  const unsubscribe = session?.subscribe((event) => {
+    if (event.type === "timeline" && event.item.type === "user_message") submission.resolve();
+  });
   try {
     await manager.runAgent(agentId, "second");
+    submission = Promise.withResolvers<void>();
     await manager.setAgentModel(agentId, "claude-sonnet-5-5");
     await manager.runAgent(agentId, "third");
 
@@ -183,6 +187,8 @@ test("Reload agent still matches Paseo's turns after the model was switched in b
       kind: "unchanged",
     });
   } finally {
+    unsubscribe?.();
+    submission.resolve();
     await manager.closeAgent(agentId).catch(() => undefined);
   }
 });

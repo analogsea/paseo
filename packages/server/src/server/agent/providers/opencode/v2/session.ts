@@ -83,6 +83,7 @@ export interface OpenCodeV2SessionOptions {
   moved?: (connection: V2Connection) => void;
   historyOnly?: boolean;
   streamIdleTimeoutMs?: number;
+  waitBeforeReconnect?: (signal: AbortSignal) => Promise<void>;
   turnRecoveryIntervalMs?: number;
 }
 
@@ -131,6 +132,7 @@ export class OpenCodeV2Session implements AgentSession {
   private readonly moved: ((connection: V2Connection) => void) | undefined;
   private readonly historyOnly: boolean;
   private readonly streamIdleTimeoutMs: number;
+  private readonly waitBeforeReconnect: (signal: AbortSignal) => Promise<void>;
   constructor(options: OpenCodeV2SessionOptions) {
     const { info, config, bindChild } = options;
     this.connection = options.connection;
@@ -149,6 +151,11 @@ export class OpenCodeV2Session implements AgentSession {
     this.moved = options.moved;
     this.historyOnly = options.historyOnly ?? false;
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+    this.waitBeforeReconnect =
+      options.waitBeforeReconnect ??
+      (async (signal) => {
+        await delay(100, undefined, { signal });
+      });
     this.background = new OpenCodeBackgroundInventory({
       id: info.id,
       cwd: config.cwd,
@@ -822,7 +829,7 @@ export class OpenCodeV2Session implements AgentSession {
         }
         if (this.closed || signal.aborted) return;
         this.background.disconnect();
-        await delay(100, undefined, { signal }).catch(() => undefined);
+        await this.waitBeforeReconnect(signal).catch(() => undefined);
       }
     } finally {
       consumeAbort.dispose();

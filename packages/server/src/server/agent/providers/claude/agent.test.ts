@@ -4028,8 +4028,13 @@ describe("ClaudeAgentSession context window usage", () => {
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 
-    await session.startTurn("turn", { clientMessageId: "client-message-1" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await session.startTurn("turn", { clientMessageId: "client-message-1" });
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
 
     const started = events.findIndex((event) => event.type === "turn_started");
     const userMessage = events.findIndex(

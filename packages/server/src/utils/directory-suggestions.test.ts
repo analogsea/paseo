@@ -15,8 +15,7 @@ import {
 import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import { startPathContainmentMetrics, stopPathContainmentMetrics } from "./path.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
@@ -24,6 +23,7 @@ import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
 } from "./directory-suggestions.js";
+import * as searchFilesystem from "./search-filesystem.js";
 import type { FilesystemEntry, ReadDirectory } from "./search-filesystem.js";
 
 const isWindows = isPlatform("win32");
@@ -1338,6 +1338,7 @@ describe("stalled folder reads", () => {
   let startedReads: string[];
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     scanRoot = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-scan-stalled-")));
     stalledReads = [];
     mountRecovered = false;
@@ -1346,8 +1347,12 @@ describe("stalled folder reads", () => {
 
   afterEach(async () => {
     // Settle every stalled read so its path is not skipped by the other tests in this file.
-    await recoverMount();
-    rmSync(scanRoot, { recursive: true, force: true });
+    try {
+      await recoverMount();
+    } finally {
+      vi.useRealTimers();
+      rmSync(scanRoot, { recursive: true, force: true });
+    }
   });
 
   function makeFolders(names: string[]): void {
@@ -1363,20 +1368,24 @@ describe("stalled folder reads", () => {
     return new Promise((resolve) => setImmediate(resolve));
   }
 
-  function readDirectoryStallingOn(stalled: string[], delayMs = 0) {
+  async function fsDirectoryRead(directory: string): Promise<FilesystemEntry[]> {
+    const entries = await fsPromises.readdir(directory, { withFileTypes: true });
+    return entries.map((entry) => ({
+      name: entry.name,
+      kind: entry.isDirectory() ? "directory" : "file",
+    }));
+  }
+
+  function readDirectoryStallingOn(stalled: string[], onStall?: (count: number) => void) {
     const stalledPaths = new Set(stalled.map((name) => path.join(scanRoot, name)));
     return async function readDirectory(directory: string): Promise<FilesystemEntry[]> {
       startedReads.push(path.basename(directory));
       if (!mountRecovered && stalledPaths.has(directory))
         return new Promise((resolve) => {
           stalledReads.push(() => resolve([]));
+          onStall?.(stalledReads.length);
         });
-      if (delayMs) await sleep(delayMs);
-      const entries = await fsPromises.readdir(directory, { withFileTypes: true });
-      return entries.map((entry) => ({
-        name: entry.name,
-        kind: entry.isDirectory() ? "directory" : "file",
-      }));
+      return fsDirectoryRead(directory);
     };
   }
 
@@ -1397,7 +1406,10 @@ describe("stalled folder reads", () => {
     makeFolders(["a-stalled", "b-healthy"]);
     const readDirectory = readDirectoryStallingOn(["a-stalled"]);
 
-    const first = await search({ readDirectory });
+    const pending = search({ readDirectory });
+    await expect.poll(() => stalledReads.length, { interval: 0 }).toBe(1);
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    const first = await pending;
     const stalledStartsAfterFirst = startedReads.filter((name) => name === "a-stalled").length;
     const second = await search({ readDirectory });
     const stalledStartsAfterSecond = startedReads.filter((name) => name === "a-stalled").length;
@@ -1424,9 +1436,17 @@ describe("stalled folder reads", () => {
 
   it("keeps searching other trees after one walk meets two stalled folders", async () => {
     makeFolders(["home/a-stalled", "home/b-stalled", "home/c-match", "project/src-match"]);
-    const readDirectory = readDirectoryStallingOn(["home/a-stalled", "home/b-stalled"]);
+    const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const readDirectory = readDirectoryStallingOn(["home/a-stalled", "home/b-stalled"], (count) =>
+      started[count - 1]?.resolve(),
+    );
 
-    await search({ root: "home", readDirectory, deadlineMs: 1_000 });
+    const home = search({ root: "home", readDirectory, deadlineMs: 1_000 });
+    for (const read of started) {
+      await read.promise;
+      await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    }
+    await home;
     const project = await search({ root: "project", readDirectory, deadlineMs: 1_000 });
 
     expect(project).toEqual(["src-match", "src-match/inner-match"]);
@@ -1435,9 +1455,17 @@ describe("stalled folder reads", () => {
   it("reads past more stalled folders than the daemon has threads", async () => {
     const stalled = ["a-stalled", "b-stalled", "c-stalled", "d-stalled", "e-stalled"];
     makeFolders([...stalled, "f-healthy"]);
-    const readDirectory = readDirectoryStallingOn(stalled);
+    const started = stalled.map(() => Promise.withResolvers<void>());
+    const readDirectory = readDirectoryStallingOn(stalled, (count) =>
+      started[count - 1]?.resolve(),
+    );
 
-    const found = await search({ readDirectory });
+    const pending = search({ readDirectory });
+    for (const read of started) {
+      await read.promise;
+      await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    }
+    const found = await pending;
 
     expect(found).toEqual(["f-healthy/inner-match"]);
   });
@@ -1446,29 +1474,58 @@ describe("stalled folder reads", () => {
     makeFolders(["a-stalled", "b-healthy"]);
     const readDirectory = readDirectoryStallingOn(["a-stalled"]);
 
-    await Promise.all(Array.from({ length: 8 }, () => search({ readDirectory })));
-
-    expect(startedReads.filter((name) => name === "a-stalled")).toHaveLength(1);
+    const readdir = vi.spyOn(searchFilesystem, "readdir");
+    try {
+      const searches = Promise.all(Array.from({ length: 8 }, () => search({ readDirectory })));
+      const stalledPath = path.join(scanRoot, "a-stalled");
+      const joined = () =>
+        readdir.mock.calls.filter(([directory]) => directory === stalledPath).length;
+      await expect.poll(joined, { interval: 0 }).toBe(8);
+      await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+      const found = await searches;
+      expect(found).toEqual(Array.from({ length: 8 }, () => ["b-healthy/inner-match"]));
+      expect(stalledReads).toHaveLength(1);
+    } finally {
+      readdir.mockRestore();
+    }
   });
 
   it("answers with partial results at the deadline", async () => {
-    makeFolders(["a-stalled", "b-match"]);
-    const readDirectory = readDirectoryStallingOn(["a-stalled"]);
+    mkdirSync(path.join(scanRoot, "a-match"));
+    makeFolders(["z-stalled"]);
+    const armed = Promise.withResolvers<void>();
+    const readDirectory = readDirectoryStallingOn(["z-stalled"], armed.resolve);
 
-    const found = await search({ readDirectory, deadlineMs: 100 });
+    const pending = search({ readDirectory, deadlineMs: 100 });
+    let finished = false;
+    const markFinished = () => {
+      finished = true;
+    };
+    void pending.then(markFinished, markFinished);
+    await armed.promise;
+    await vi.advanceTimersByTimeAsync(99);
+    expect(finished).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finished).toBe(true);
+    const found = await pending;
 
-    expect(found).toEqual(["b-match"]);
+    expect(found).toEqual(["a-match"]);
   });
 
   it("stops listing folders once the deadline has passed", async () => {
     const names = Array.from({ length: 30 }, (_, index) => `empty-${index}`);
     for (const name of names) mkdirSync(path.join(scanRoot, name));
-    const readDirectory = readDirectoryStallingOn([], 20);
-
-    await search({ readDirectory, deadlineMs: 150 });
+    const readDirectory = readDirectoryStallingOn(names);
+    const pending = search({ readDirectory, deadlineMs: 100 });
+    await expect.poll(() => stalledReads.length, { interval: 0 }).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(100);
     const startedAtDeadline = startedReads.length;
-    await sleep(200);
-
+    await pending;
+    await recoverMount();
+    const laterRoot = "after-deadline";
+    mkdirSync(path.join(scanRoot, laterRoot, "match"), { recursive: true });
+    const later = await search({ root: laterRoot, readDirectory: fsDirectoryRead });
+    expect(later).toEqual(["match"]);
     expect(startedReads.length - startedAtDeadline).toBeLessThanOrEqual(1);
   });
 });

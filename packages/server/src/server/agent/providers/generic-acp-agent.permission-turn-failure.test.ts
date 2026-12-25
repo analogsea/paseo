@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
@@ -24,6 +24,8 @@ describe("GenericACPAgentClient permission requests when a turn ends early", () 
           const events = collectEvents(session);
 
           await session.startTurn("turn one");
+          await waitForEvent(events, "permission_requested");
+          await releaseTurn(cwd);
           await waitForEvent(events, terminalEvent);
           expect(hasEvent(events, "permission_requested")).toBe(true);
           expect(session.getPendingPermissions()).toEqual([]);
@@ -82,6 +84,8 @@ describe("GenericACPAgentClient permission requests when a turn ends early", () 
         expect(pendingToolIds(session)).toEqual(["tool-outside"]);
         const events = collectEvents(session);
         await session.startTurn("turn one");
+        await waitForEvent(events, "permission_requested");
+        await releaseTurn(cwd);
         await waitForEvent(events, "turn_completed");
         expect(session.getPendingPermissions()).toEqual(outside);
         await session.respondToPermission(outside[0]!.id, { behavior: "allow" });
@@ -108,12 +112,15 @@ describe("GenericACPAgentClient permission requests when a turn ends early", () 
         });
         try {
           await waitForManagedPermission(manager, agent.id);
+          const events = collectEvents(agent.session!);
+          const run = manager.runAgent(agent.id, "turn one");
+          guardRejection(run);
+          await waitForEvent(events, "permission_requested");
+          await releaseTurn(cwd);
           if (ending === "fail") {
-            await expect(manager.runAgent(agent.id, "turn one")).rejects.toThrow(
-              "turn failed with a permission open",
-            );
+            await expect(run).rejects.toThrow("turn failed with a permission open");
           } else {
-            await expect(manager.runAgent(agent.id, "turn one")).resolves.toMatchObject({
+            await expect(run).resolves.toMatchObject({
               canceled: true,
             });
           }
@@ -130,6 +137,10 @@ describe("GenericACPAgentClient permission requests when a turn ends early", () 
     },
   );
 });
+
+function guardRejection(promise: Promise<unknown>): void {
+  void promise.catch(() => undefined);
+}
 
 function collectEvents(session: AgentSession): AgentStreamEvent[] {
   const events: AgentStreamEvent[] = [];
@@ -154,13 +165,7 @@ async function waitForEvent(
   type: AgentStreamEvent["type"],
   fromIndex = 0,
 ): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (!hasEvent(events, type, fromIndex)) {
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting for ${type}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await vi.waitFor(() => expect(hasEvent(events, type, fromIndex)).toBe(true), { timeout: 5_000 });
 }
 
 function assistantText(events: AgentStreamEvent[]): string {
@@ -211,8 +216,13 @@ async function withFakeACPAgent(
 
 // Turn one ends while its permission request is still open.
 // Later turns report whether that request was ever answered.
+function releaseTurn(cwd: string): Promise<void> {
+  return writeFile(path.join(cwd, "finish-turn"), "");
+}
+
 const fakeACPAgentScript = `
 const readline = require("node:readline");
+const { existsSync, watch } = require("node:fs");
 
 const ending = process.argv[2];
 const rl = readline.createInterface({ input: process.stdin });
@@ -268,7 +278,12 @@ rl.on("line", (line) => {
         write({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "tool terminal" } } } });
         return;
       }
-      setTimeout(() => {
+      let finished = false;
+      const watcher = watch(process.cwd(), { persistent: false }, finish);
+      function finish() {
+        if (finished || !existsSync("finish-turn")) return;
+        finished = true;
+        watcher.close();
         if (ending === "cancel" || ending === "outside_cancel") {
           write({ id: message.id, result: { stopReason: "cancelled" } });
         } else if (ending === "end_turn" || ending === "outside_turn") {
@@ -276,7 +291,8 @@ rl.on("line", (line) => {
         } else {
           write({ id: message.id, error: { code: -32603, message: "turn failed with a permission open" } });
         }
-      }, 50);
+      }
+      finish();
       return;
     }
     const answer = ending.startsWith("outside_") ? outsidePermissionAnswer : permissionAnswer;

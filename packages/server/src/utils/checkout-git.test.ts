@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { execFileSync, execSync, spawnSync } from "child_process";
 import {
   cpSync,
@@ -72,6 +72,18 @@ interface LegacyCreateWorktreeTestOptions {
   worktreeSlug: string;
 
   paseoHome?: string;
+}
+
+async function readLargeCheckoutDiff(cwd: string) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const diff = getCheckoutDiff(cwd, { mode: "uncommitted", includeStructured: true });
+    const complete = diff.then(() => true);
+    await vi.waitUntil(() => complete, { interval: 10, timeout: 20_000 });
+    return await diff;
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 function createLegacyWorktreeForTest(
@@ -155,10 +167,6 @@ function initRepo(): { tempDir: string; repoDir: string } {
 
 function readTextFile(path: string): string {
   return readFileSync(path, "utf8").replaceAll("\r\n", "\n");
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function createGitHubServiceForStatus(
@@ -831,10 +839,7 @@ describe("checkout git utilities", () => {
       execFileSync("git", ["diff", "--name-status", "HEAD"], { cwd: repoDir }).toString(),
     ).toContain("C100\tsource.txt\tcopy.txt");
 
-    const diff = await getCheckoutDiff(repoDir, {
-      mode: "uncommitted",
-      includeStructured: true,
-    });
+    const diff = await readLargeCheckoutDiff(repoDir);
     expect(diff.structured).toEqual([
       expect.objectContaining({
         path: "copy.txt",
@@ -2382,7 +2387,7 @@ const x = 1;
     const large = Array.from({ length: 200_000 }, (_, i) => `line ${i}`).join("\n") + "\n";
     writeFileSync(join(repoDir, "file.txt"), large);
 
-    const diff = await getCheckoutDiff(repoDir, { mode: "uncommitted", includeStructured: true });
+    const diff = await readLargeCheckoutDiff(repoDir);
     expect(diff.structured?.some((f) => f.path === "file.txt" && f.status === "too_large")).toBe(
       true,
     );
@@ -2415,7 +2420,7 @@ const x = 1;
 
     writeFileSync(join(repoDir, "generated.js"), `const data = "${"x".repeat(1_100_000)}";\n`);
 
-    const diff = await getCheckoutDiff(repoDir, { mode: "uncommitted", includeStructured: true });
+    const diff = await readLargeCheckoutDiff(repoDir);
     const entry = diff.structured?.find((file) => file.path === "generated.js");
 
     expect(entry).toBeTruthy();
@@ -4323,6 +4328,8 @@ const x = 1;
     });
 
     __setPullRequestStatusCacheTtlForTests(50);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       let callCount = 0;
       const github = createGitHubServiceForStatus(null, {
@@ -4337,12 +4344,15 @@ const x = 1;
         });
       };
       const first = await getPullRequestStatus(repoDir, github);
-      await sleep(80);
+      now.mockReturnValue(80);
+      await vi.advanceTimersByTimeAsync(80);
       const second = await getPullRequestStatus(repoDir, github);
       expect(first.status?.url).toContain("/pull/1");
       expect(second.status?.url).toContain("/pull/2");
       expect(callCount).toBe(2);
     } finally {
+      now.mockRestore();
+      vi.useRealTimers();
       __resetPullRequestStatusCacheForTests();
     }
   });
@@ -4354,6 +4364,8 @@ const x = 1;
     });
 
     __setPullRequestStatusCacheTtlForTests(50);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       let callCount = 0;
       const github = createGitHubServiceForStatus(null);
@@ -4373,7 +4385,8 @@ const x = 1;
       };
 
       const fresh = await getPullRequestStatus(repoDir, github);
-      await sleep(80);
+      now.mockReturnValue(80);
+      await vi.advanceTimersByTimeAsync(80);
       const stale = await getPullRequestStatus(repoDir, github);
 
       expect(stale).toEqual(fresh);
@@ -4381,6 +4394,8 @@ const x = 1;
       expect(stale.status?.url).toContain("/pull/123");
       expect(callCount).toBe(2);
     } finally {
+      now.mockRestore();
+      vi.useRealTimers();
       __resetPullRequestStatusCacheForTests();
     }
   });
@@ -4392,6 +4407,8 @@ const x = 1;
     });
 
     __setPullRequestStatusCacheTtlForTests(50);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       let callCount = 0;
       const service = createGitHubServiceForStatus(null);
@@ -4409,13 +4426,16 @@ const x = 1;
       };
 
       const fresh = await getPullRequestStatus(repoDir, service);
-      await sleep(80);
+      now.mockReturnValue(80);
+      await vi.advanceTimersByTimeAsync(80);
       const stale = await getPullRequestStatus(repoDir, service);
 
       expect(stale).toEqual(fresh);
       expect(stale.status?.url).toContain("/pulls/7");
       expect(callCount).toBe(2);
     } finally {
+      now.mockRestore();
+      vi.useRealTimers();
       __resetPullRequestStatusCacheForTests();
     }
   });
@@ -4460,6 +4480,8 @@ const x = 1;
     });
 
     __setPullRequestStatusCacheTtlForTests(50);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       let callCount = 0;
       const github = createGitHubServiceForStatus(null);
@@ -4474,7 +4496,8 @@ const x = 1;
       };
 
       const fresh = await getPullRequestStatus(repoDir, github);
-      await sleep(80);
+      now.mockReturnValue(80);
+      await vi.advanceTimersByTimeAsync(80);
       const cleared = await getPullRequestStatus(repoDir, github);
 
       expect(fresh.status?.url).toContain("/pull/123");
@@ -4485,6 +4508,8 @@ const x = 1;
       });
       expect(callCount).toBe(2);
     } finally {
+      now.mockRestore();
+      vi.useRealTimers();
       __resetPullRequestStatusCacheForTests();
     }
   });

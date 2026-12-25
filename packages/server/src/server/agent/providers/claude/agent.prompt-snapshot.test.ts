@@ -460,12 +460,17 @@ describe("Claude prompt snapshot on resume", () => {
       model: "claude-opus-4-8",
       pluginAppendSystemPrompt: ["Plugin A"],
     });
+    const turnStarted = Promise.withResolvers<void>();
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "turn_started") turnStarted.resolve();
+    });
     try {
       // Listing commands launches the query; the turn arrives while its setup is pending.
       const commands = session.listCommands?.();
       await started;
       const turn = session.run("during setup");
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await turnStarted.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(harness.userMessageIds).toHaveLength(0);
 
       releaseFlagSettings();
@@ -473,6 +478,8 @@ describe("Claude prompt snapshot on resume", () => {
       expect(harness.userMessageIds).toHaveLength(1);
       expect(harness.launches).toHaveLength(1);
     } finally {
+      releaseFlagSettings();
+      unsubscribe();
       await session.close();
     }
   });

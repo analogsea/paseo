@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
@@ -15,6 +15,7 @@ import { OpenCodeServerManager } from "./opencode/server-manager.js";
 
 test("dispatches ascending OpenCode message identifiers through the public provider path", async () => {
   const upstream = await createRecoveryUpstream();
+  const sessionCreates: Array<ReturnType<typeof vi.fn>> = [];
   const client = new OpenCodeAgentClient(
     createTestLogger(),
     {
@@ -32,7 +33,11 @@ test("dispatches ascending OpenCode message identifiers through the public provi
     },
     {
       resolveHomeDir: () => process.cwd(),
-      createClient: ({ directory }) => createOpencodeClient({ baseUrl: upstream.url, directory }),
+      createClient: ({ directory }) => {
+        const sdk = createOpencodeClient({ baseUrl: upstream.url, directory });
+        sessionCreates.push(vi.spyOn(sdk.session, "create"));
+        return sdk;
+      },
     },
   );
   try {
@@ -43,7 +48,7 @@ test("dispatches ascending OpenCode message identifiers through the public provi
     void creating.catch(() => undefined);
     await upstream.awaitingListening();
     // The process is alive but has not reported listening, so even a reachable endpoint must stay untouched.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(sessionCreates.flatMap((spy) => spy.mock.calls)).toEqual([]);
     expect(upstream.connectionCount()).toBe(0);
     upstream.reportListening();
     const session = await creating;
@@ -598,13 +603,5 @@ async function readBody(request: IncomingMessage): Promise<string> {
 }
 
 async function eventually(assertion: () => void): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      assertion();
-      return;
-    } catch {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-  }
-  assertion();
+  await vi.waitFor(assertion, { timeout: 5_000 });
 }

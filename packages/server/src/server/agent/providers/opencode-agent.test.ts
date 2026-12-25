@@ -940,8 +940,10 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
 
   test("limits concurrent OpenCode metadata requests across clients", async () => {
     const runtime = new TestOpenCodeHarness();
-    let activeProviderListCalls = 0;
-    let maxActiveProviderListCalls = 0;
+    let activeCalls = 0;
+    let maxActiveCalls = 0;
+    const calls = { "provider.list": 0, "app.agents": 0 };
+    const clientCount = 12;
     const response = {
       data: {
         connected: ["opencode"],
@@ -960,15 +962,28 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
       },
     };
 
-    for (let index = 0; index < 12; index += 1) {
+    const releaseRequests = createTestDeferred<void>();
+    const submitted = { "provider.list": 0, "app.agents": 0 };
+    const context = {
+      signal: new AbortController().signal,
+      runActivity<T>(name: string, operation: () => Promise<T>): Promise<T> {
+        const result = operation();
+        if (name === "provider.list" || name === "app.agents") submitted[name] += 1;
+        return result;
+      },
+    };
+    async function hold<T>(method: keyof typeof calls, result: T): Promise<T> {
+      calls[method] += 1;
+      activeCalls += 1;
+      maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
+      await releaseRequests.promise;
+      activeCalls -= 1;
+      return result;
+    }
+    for (let index = 0; index < clientCount; index += 1) {
       const openCodeClient = new TestOpenCodeClient();
-      openCodeClient.providerListImplementation = async () => {
-        activeProviderListCalls += 1;
-        maxActiveProviderListCalls = Math.max(maxActiveProviderListCalls, activeProviderListCalls);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        activeProviderListCalls -= 1;
-        return response;
-      };
+      openCodeClient.providerListImplementation = () => hold("provider.list", response);
+      openCodeClient.appAgentsImplementation = () => hold("app.agents", { data: [] });
       runtime.enqueueClient(openCodeClient);
     }
 
@@ -976,17 +991,36 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
       serverManager: runtime,
       createClient: runtime.createClient,
     });
-    await Promise.all(
-      Array.from({ length: 12 }, (_, index) =>
-        client.fetchCatalog({
-          scope: "workspace",
-          cwd: path.join(os.tmpdir(), `opencode-cwd-${index}`),
-          force: false,
-        }),
+    const requests = Promise.all(
+      Array.from({ length: clientCount }, (_, index) =>
+        client.fetchCatalog(
+          {
+            scope: "workspace",
+            cwd: path.join(os.tmpdir(), `opencode-cwd-${index}`),
+            force: false,
+          },
+          context,
+        ),
       ),
     );
 
-    expect(maxActiveProviderListCalls).toBeLessThanOrEqual(4);
+    try {
+      await expect
+        .poll(() => ({ ...submitted }))
+        .toEqual({
+          "provider.list": clientCount,
+          "app.agents": clientCount,
+        });
+      // Every operation has entered the limiter. Let its queued microtasks run with all SDK calls held.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(activeCalls).toBeGreaterThan(0);
+      expect(activeCalls).toBeLessThanOrEqual(4);
+    } finally {
+      releaseRequests.resolve();
+      await requests;
+    }
+    expect(maxActiveCalls).toBeLessThanOrEqual(4);
+    expect(calls).toEqual({ "provider.list": clientCount, "app.agents": clientCount });
   });
 
   test("available modes reflect the agents OpenCode discovers", async () => {
@@ -4309,20 +4343,23 @@ describe("OpenCode adapter startTurn error handling", () => {
     try {
       await session.startTurn("first");
       const interrupt = session.interrupt();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const replacement = session.startTurn("second");
-      await vi.waitFor(() => expect(openCode.calls.sessionStatus).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(openCode.calls.sessionStatus).toHaveLength(1);
 
       settleAbort.resolve();
       await interrupt;
-      await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect(openCode.calls.sessionStatus).toHaveLength(1);
 
       releaseIdle.resolve();
+      await vi.advanceTimersByTimeAsync(200);
       await expect(replacement).resolves.toEqual({ turnId: turnIdAt(events, 1) });
       expect(openCode.calls.sessionPromptAsync).toHaveLength(2);
       expect(openCode.calls.sessionStatus.length).toBeGreaterThanOrEqual(2);
     } finally {
+      vi.useRealTimers();
       settleAbort.resolve();
       releaseIdle.resolve();
       await session.close();

@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { trackFixtureGit, waitForGitFixtureSignal } from "../test-utils/git-fixture-processes.js";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
@@ -17,7 +18,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createGunzip } from "node:zlib";
-import { afterAll, afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { runQuarantinedGitFetch } from "./git-quarantined-fetch.js";
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { isGitVersionAtLeast, readGitVersion } from "./git-version.js";
@@ -33,6 +34,7 @@ const servers: Server[] = [];
 const sockets = new Set<Socket>();
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const socket of sockets) socket.destroy();
   sockets.clear();
   for (const server of servers.splice(0)) {
@@ -245,9 +247,12 @@ process.stdin.on("data", (chunk) => {
 `,
   );
   const script = join(fx.root, `upload-pack-${mode}.sh`);
+  const fifo = join(fx.root, "stall-gate");
+  const marker = join(fx.root, "stall-ready");
+  if (mode === "stall") execFileSync("mkfifo", [fifo]);
   await writeFile(
     script,
-    `#!/bin/sh\ngit upload-pack "$@" | "${process.execPath}" "${cutter}"\n${mode === "stall" ? "sleep 30\n" : ""}`,
+    `#!/bin/sh\ngit upload-pack "$@" | "${process.execPath}" "${cutter}"\n${mode === "stall" ? `touch "${marker}"\nexec cat "${fifo}"\n` : ""}`,
   );
   await chmod(script, 0o755);
   return script;
@@ -472,13 +477,33 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
       ]);
       const before = await remoteTrackingRefs(fx);
 
-      for (let attempt = 0; attempt < 3; attempt++) {
-        await expect(runQuarantinedGitFetch(fetchOptions(fx, { timeout: 1_500 }))).rejects.toThrow(
-          "timed out",
-        );
-        await expectNoQuarantineResidue(fx.objects());
+      const marker = join(fx.root, "stall-ready");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const reap = trackFixtureGit("fetch");
+      const kill = vi.spyOn(process, "kill");
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          kill.mockClear();
+          const fetch = runQuarantinedGitFetch(fetchOptions(fx, { timeout: 1_500 }));
+          const failure = fetch.catch((error: unknown) => error);
+          await expect.poll(() => existsSync(marker), { interval: 0, timeout: 10_000 }).toBe(true);
+          const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+          await vi.advanceTimersByTimeAsync(1_500 - 1);
+          expect(sentKill()).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(sentKill()).toBe(true);
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(await failure).toEqual(
+            expect.objectContaining({ message: expect.stringContaining("timed out") }),
+          );
+          await rm(marker);
+          await expectNoQuarantineResidue(fx.objects());
+        }
+      } finally {
+        kill.mockRestore();
+        vi.useRealTimers();
+        await reap();
       }
-      await new Promise((resolve) => setTimeout(resolve, 500));
 
       await expectNoQuarantineResidue(fx.objects());
       expect(await remoteTrackingRefs(fx)).toEqual(before);
@@ -510,15 +535,30 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
     async () => {
       const fx = await createFixture();
       await publishLargeBranch(fx);
-      const url = await serveStallingHttpRemote(fx.remote, 524_288);
-      await fx.git(fx.clone, ["remote", "set-url", "origin", url]);
+      const remote = await serveStallingHttpRemote(fx.remote, 524_288);
+      await fx.git(fx.clone, ["remote", "set-url", "origin", remote.url]);
       const before = await remoteTrackingRefs(fx);
 
-      await expect(runQuarantinedGitFetch(fetchOptions(fx, { timeout: 2_000 }))).rejects.toThrow(
-        "timed out",
+      trackFixtureGit("fetch");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const kill = vi.spyOn(process, "kill");
+      onTestFinished(() => {
+        kill.mockRestore();
+      });
+      const failure = runQuarantinedGitFetch(fetchOptions(fx, { timeout: 2_000 })).catch(
+        (error: unknown) => error,
       );
-      await expectNoQuarantineResidue(fx.objects());
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitForGitFixtureSignal(remote.stalled, "HTTP transfer reaches the stall");
+      const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+      await vi.advanceTimersByTimeAsync(2_000 - 1);
+      expect(sentKill()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentKill()).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await failure).toEqual(
+        expect.objectContaining({ message: expect.stringContaining("timed out") }),
+      );
+      await waitForGitFixtureSignal(remote.closed, "stalled HTTP response closes");
 
       await expectNoQuarantineResidue(fx.objects());
       expect(await remoteTrackingRefs(fx)).toEqual(before);
@@ -722,21 +762,34 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
     async () => {
       const fx = await createFixture();
       await publishLargeBranch(fx);
-      const url = await serveStallingHttpRemote(fx.remote, 524_288);
-      await fx.git(fx.clone, ["remote", "add", "slow", url]);
+      const remote = await serveStallingHttpRemote(fx.remote, 524_288);
+      await fx.git(fx.clone, ["remote", "add", "slow", remote.url]);
+      trackFixtureGit("fetch");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const kill = vi.spyOn(process, "kill");
+      onTestFinished(() => {
+        kill.mockRestore();
+      });
       const stalled = runQuarantinedGitFetch(fetchOptions(fx, { remote: "slow", timeout: 4_000 }));
       const stalledSettled = stalled.then(
         () => "resolved",
         () => "rejected",
       );
       await expect
-        .poll(async () => (await stageDirs(fx.objects())).length, { timeout: 3_000 })
+        .poll(async () => (await stageDirs(fx.objects())).length, { interval: 0, timeout: 10_000 })
         .toBe(1);
       const [active] = await stageDirs(fx.objects());
 
       await runQuarantinedGitFetch(fetchOptions(fx));
 
       expect(await stageDirs(fx.objects())).toContain(active);
+      await waitForGitFixtureSignal(remote.stalled, "HTTP transfer reaches the stall");
+      const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+      await vi.advanceTimersByTimeAsync(4_000 - 1);
+      expect(sentKill()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentKill()).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
       expect(await stalledSettled).toBe("rejected");
       expect(await stageDirs(fx.objects())).toEqual([]);
     },
@@ -1085,7 +1138,9 @@ async function exitedPid(): Promise<number> {
 }
 
 /** Smart-HTTP remote that serves `git upload-pack`, then goes silent after `stallAfter` bytes. */
-async function serveStallingHttpRemote(bare: string, stallAfter: number): Promise<string> {
+async function serveStallingHttpRemote(bare: string, stallAfter: number) {
+  const stalled = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
   const children = new Set<ChildProcess>();
   const server = createServer((request, response) => {
     const protocol = request.headers["git-protocol"];
@@ -1124,6 +1179,13 @@ async function serveStallingHttpRemote(bare: string, stallAfter: number): Promis
       if (room <= 0) return;
       response.write(chunk.subarray(0, room));
       sent += Math.min(room, chunk.length);
+      if (sent === stallAfter) {
+        response.once("close", closed.resolve);
+        stalled.resolve();
+      }
+    });
+    child.stdout.on("end", () => {
+      if (sent < stallAfter) response.end();
     });
   });
   server.on("connection", (socket) => {
@@ -1138,7 +1200,11 @@ async function serveStallingHttpRemote(bare: string, stallAfter: number): Promis
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected a TCP address");
-  return `http://127.0.0.1:${address.port}/remote.git`;
+  return {
+    url: `http://127.0.0.1:${address.port}/remote.git`,
+    stalled: stalled.promise,
+    closed: closed.promise,
+  };
 }
 
 function pipeRequestBody(request: IncomingMessage, child: ChildProcess): void {

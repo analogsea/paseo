@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
-import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
+import { createServer, Socket, type AddressInfo, type Server } from "node:net";
 import pino from "pino";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   decodeNetworkTunnelFrame,
   encodeNetworkTunnelFrame,
@@ -121,22 +121,6 @@ function collectSentData(ws: InMemoryTunnelSocket): Buffer {
   );
 }
 
-function waitForSentDataBytes(ws: InMemoryTunnelSocket, targetBytes: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const deadline = setTimeout(
-      () => reject(new Error(`Timed out waiting for ${targetBytes} data bytes`)),
-      3_000,
-    );
-    const check = setInterval(() => {
-      if (collectSentData(ws).byteLength >= targetBytes) {
-        clearInterval(check);
-        clearTimeout(deadline);
-        resolve();
-      }
-    }, 10);
-  });
-}
-
 function waitForSocketClose(socket: Socket): Promise<void> {
   if (socket.destroyed) return Promise.resolve();
   return new Promise((resolve) => {
@@ -159,17 +143,19 @@ function attachDrainAndCollect(socket: Socket, receivedChunks: Buffer[], onDone:
 }
 
 afterEach(async () => {
-  for (const session of sessions.splice(0)) {
-    session.close();
+  try {
+    for (const session of sessions.splice(0)) {
+      session.close();
+    }
+    await Promise.all(
+      servers
+        .splice(0)
+        .map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    );
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   }
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-    ),
-  );
 });
 
 describe("TunnelSession binary TCP multiplexer", () => {
@@ -217,6 +203,7 @@ describe("TunnelSession binary TCP multiplexer", () => {
   });
 
   it("enforces per-stream and connection credit windows with real TCP backpressure", async () => {
+    const pause = vi.spyOn(Socket.prototype, "pause");
     const payloadSize = 24 * 1024;
     const expected = Buffer.alloc(payloadSize);
     for (let i = 0; i < payloadSize; i += 1) expected[i] = i % 251;
@@ -239,16 +226,17 @@ describe("TunnelSession binary TCP multiplexer", () => {
     ws.receiveFrame({ type: "open", streamId: 1, host: "127.0.0.1", port });
     await ws.waitForFrame((frame) => frame.type === "opened" && frame.streamId === 1);
 
-    // Wait until the initial 8 KiB window is filled.
-    await waitForSentDataBytes(ws, 8 * 1024);
-
-    // Pause briefly to verify the daemon does NOT exceed the 8 KiB credit window.
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    // Wait for the TCP reader to pause under backpressure.
+    const upstreamPaused = (socket: Socket) => socket.remotePort === port && socket.isPaused();
+    await expect.poll(() => pause.mock.contexts.some(upstreamPaused)).toBe(true);
     expect(collectSentData(ws).byteLength).toBe(8 * 1024);
     expect(ws.sentFrames.some((f) => f.type === "half_close")).toBe(false);
 
-    // Grant connection + stream credit to drain the rest of the 24 KiB payload.
+    // Connection credit alone cannot lift the stream limit.
     ws.receiveFrame({ type: "window_update", streamId: 0, creditBytes: 16 * 1024 });
+    expect(collectSentData(ws).byteLength).toBe(8 * 1024);
+
+    // Grant stream credit to drain the rest of the 24 KiB payload.
     ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 16 * 1024 });
 
     await ws.waitForFrame((frame) => frame.type === "half_close" && frame.streamId === 1);
@@ -353,6 +341,7 @@ describe("TunnelSession binary TCP multiplexer", () => {
   });
 
   it("closes an idle tunnel session and tears down active TCP sockets after liveness timeout", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     const serverSockets: Socket[] = [];
     const { port } = await startTcpServer((socket) => attachKeepOpenHandler(serverSockets, socket));
 
@@ -370,15 +359,22 @@ describe("TunnelSession binary TCP multiplexer", () => {
     await ws.waitForFrame((frame) => frame.type === "opened" && frame.streamId === 1);
     expect(session.activeStreamCount).toBe(1);
 
-    // Keep alive briefly with a ping; session must stay open while pings arrive.
-    await new Promise((r) => setTimeout(r, 45));
+    // Ping before the original deadline and advance beyond it.
+    await vi.advanceTimersByTimeAsync(45);
     ws.receiveFrame({ type: "ping" });
     await ws.waitForFrame((frame) => frame.type === "pong");
     expect(session.isClosed).toBe(false);
 
-    // Stop sending frames -> session closes and tears down the upstream TCP socket.
-    await waitForSocketClose(serverSockets[0]!);
+    await vi.advanceTimersByTimeAsync(35);
+    expect(session.isClosed).toBe(false);
+
+    // The next deadline closes the session and tears down the upstream TCP socket.
+    const closed = waitForSocketClose(serverSockets[0]!);
+    await vi.advanceTimersByTimeAsync(59);
+    expect(session.isClosed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     expect(session.isClosed).toBe(true);
+    await closed;
     expect(session.activeStreamCount).toBe(0);
     expect(ws.closes.at(-1)).toMatchObject({ code: 1001 });
   });

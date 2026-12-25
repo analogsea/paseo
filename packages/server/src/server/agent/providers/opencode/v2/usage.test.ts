@@ -48,11 +48,14 @@ describe("OpenCode v2 context usage", () => {
       cache: { read: 40, write: 0 },
     };
     harness.info.cost = 0.5;
-    // Each lookup answers faster than the one before it, so a lookup per step would
-    // deliver step 1's usage after step 2's.
-    const lookupDelays = [50, 0];
+    const firstLookup = Promise.withResolvers<void>();
+    const releaseFirstLookup = Promise.withResolvers<void>();
+    let lookups = 0;
     harness.api.model.list = async (input) => {
-      await new Promise((resolve) => setTimeout(resolve, lookupDelays.shift() ?? 0));
+      if (++lookups === 1) {
+        firstLookup.resolve();
+        await releaseFirstLookup.promise;
+      }
       return {
         location: { directory: input.location.directory },
         data: [model(200_000)],
@@ -67,8 +70,11 @@ describe("OpenCode v2 context usage", () => {
       cwd: "/tmp/project",
     });
     const usage: AgentUsage[] = [];
+    const reported = Promise.withResolvers<void>();
     session.subscribe((event) => {
-      if (event.type === "usage_updated") usage.push(event.usage);
+      if (event.type !== "usage_updated") return;
+      usage.push(event.usage);
+      if (usage.length === 2) reported.resolve();
     });
     try {
       stepEnded(harness, "step-1", {
@@ -83,7 +89,11 @@ describe("OpenCode v2 context usage", () => {
         reasoning: 5,
         cache: { read: 1_000, write: 20 },
       });
-      await expect.poll(() => usage.length).toBe(2);
+      await firstLookup.promise;
+      releaseFirstLookup.resolve();
+      await reported.promise;
+      expect(usage).toHaveLength(2);
+      expect(lookups).toBe(1);
       expect(usage.map((entry) => entry.contextWindowUsedTokens)).toEqual([1_135, 1_335]);
       expect(usage[1]).toEqual({
         inputTokens: 900,
@@ -96,6 +106,7 @@ describe("OpenCode v2 context usage", () => {
         contextWindowMaxTokens: 200_000,
       });
     } finally {
+      releaseFirstLookup.resolve();
       await session.close();
     }
   });

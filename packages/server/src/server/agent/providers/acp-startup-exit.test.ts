@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -87,11 +87,22 @@ describe("ACP catalog startup failures", () => {
         `,
         ],
       });
-      const request =
-        operation === "catalog"
-          ? client.fetchCatalog({ scope: "workspace", cwd: process.cwd(), force: true })
-          : client.createSession({ provider: "acp", cwd: process.cwd() });
-      await expect(request).rejects.toThrow("ACP connection closed");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const request =
+          operation === "catalog"
+            ? client.fetchCatalog({ scope: "workspace", cwd: process.cwd(), force: true })
+            : client.createSession({ provider: "acp", cwd: process.cwd() });
+        const rejected = expect(request).rejects.toThrow("ACP connection closed");
+        const deadlineScheduled = () => timers.mock.calls.some(([, ms]) => ms === 1_000);
+        await expect.poll(deadlineScheduled).toBe(true);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await rejected;
+      } finally {
+        timers.mockRestore();
+        vi.useRealTimers();
+      }
     },
     5_000,
   );
@@ -116,7 +127,7 @@ describe("ACP catalog startup failures", () => {
         if (error.name !== 'ZodError') throw error;
       }
       // Let child cleanup and Node's unhandled-rejection check complete.
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise(resolve => setImmediate(resolve));
       console.log('host stayed alive');
     `;
     const result = await promisify(execFile)(

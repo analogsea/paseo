@@ -86,7 +86,7 @@ export class PidLockError extends Error {
 
 const PID_LOCK_HEARTBEAT_INTERVAL_MS = 30_000;
 const PID_LOCK_READ_RETRY_ATTEMPTS = 10;
-const PID_LOCK_READ_RETRY_DELAY_MS = 50;
+export const PID_LOCK_READ_RETRY_DELAY_MS = 50;
 
 function isPidRunning(pid: number): boolean {
   try {

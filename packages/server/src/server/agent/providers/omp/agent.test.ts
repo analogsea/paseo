@@ -1,5 +1,5 @@
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -833,14 +833,19 @@ describe("OMP agent client and session", () => {
   });
 
   test("does not accept a follow-up until OMP reports stable idle", async () => {
-    const omp = new OmpHarness();
+    const scheduler = new ManualIdleScheduler();
+    const omp = new OmpHarness({ providerIdleScheduler: scheduler });
     await omp.start();
 
-    await omp.runPrompt("first", "first done", [
-      { isStreaming: true, isCompacting: false },
-      { isStreaming: false, isCompacting: false },
-      { isStreaming: false, isCompacting: false },
-    ]);
+    const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", {
+      isStreaming: true,
+      isCompacting: false,
+    });
+    await scheduler.waitForWaits(1);
+    expect(omp.completedTurnCount()).toBe(0);
+    omp.reportProviderState({ isStreaming: false, isCompacting: false });
+    scheduler.retry();
+    await expect(completion).resolves.toMatchObject({ finalText: "first done" });
     await expect(omp.runPrompt("follow-up", "follow-up done")).resolves.toMatchObject({
       finalText: "follow-up done",
     });
@@ -916,16 +921,30 @@ describe("OMP agent client and session", () => {
   });
 
   test("does not start the idle wait for a non-terminal agent_end", async () => {
+    freezeProviderClock();
     const scheduler = new ManualIdleScheduler();
     const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 50 });
     await omp.start();
     const { completion } = await omp.startPromptWithNonTerminalEnd("first", "first done");
 
-    await delay(70);
+    const runtime = omp.runtime();
+    // This update is queued on the same stdout stream after the non-terminal end.
+    runtime.emit({
+      type: "tool_execution_start",
+      toolCallId: "after-nonterminal-end",
+      toolName: "bash",
+      args: { command: "true" },
+    });
+    await expect.poll(() => omp.runningToolCallIds()).toContain("after-nonterminal-end");
     expect(scheduler.waits()).toBe(0);
     expect(omp.completedTurnCount()).toBe(0);
-
-    const runtime = omp.runtime();
+    runtime.emit({
+      type: "tool_execution_end",
+      toolCallId: "after-nonterminal-end",
+      toolName: "bash",
+      result: { content: [] },
+      isError: false,
+    });
     runtime.beginTurn();
     runtime.streamAssistantText("continued");
     runtime.state = { ...runtime.state, isStreaming: false, isCompacting: false };
@@ -934,6 +953,7 @@ describe("OMP agent client and session", () => {
     await expect(completion).resolves.toMatchObject({
       finalText: expect.stringContaining("continued"),
     });
+    expect(scheduler.waits()).toBe(0);
   });
 
   test("extends the idle deadline while the provider keeps producing events", async () => {
@@ -971,9 +991,11 @@ describe("OMP agent client and session", () => {
     });
     await scheduler.waitForWaits(1);
 
+    const clock = freezeProviderClock();
     omp.requestToolApproval({ id: "approval-1", tool: "bash", detail: "echo hi" });
+    clock.advance(70);
     scheduler.retry();
-    await delay(70);
+    await waitForImmediate();
 
     expect(omp.completedTurnCount()).toBe(0);
 

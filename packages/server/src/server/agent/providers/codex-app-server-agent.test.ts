@@ -274,11 +274,52 @@ async function startPublicSteeringSession(
   );
   const started = await session.startTurn("first");
   await appServer.waitForTurnStart();
+  const identified = waitForNextEvent(session, "turn_started");
   appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await identified;
   return { session, paseoTurnId: started.turnId };
 }
+
+function stdoutHasReply(
+  frames: ReadonlyArray<readonly [unknown, ...unknown[]]>,
+  id: unknown,
+): boolean {
+  return frames.some(([frame]) =>
+    String(frame)
+      .trim()
+      .split("\n")
+      .some((line) => {
+        const message = JSON.parse(line) as { id?: unknown; result?: unknown; error?: unknown };
+        return message.id === id && ("result" in message || "error" in message);
+      }),
+  );
+}
+
+async function waitForInterruptReply(
+  appServer: FakeCodexAppServer,
+  frames: ReadonlyArray<readonly [unknown, ...unknown[]]>,
+): Promise<void> {
+  const id = appServer.requests().find((message) => message.method === "turn/interrupt")?.id;
+  expect(id).toBeDefined();
+  await expect.poll(() => stdoutHasReply(frames, id)).toBe(true);
+
+  // A request from Codex on the same stdout stream proves the preceding reply was read.
+  const reply = appServer.nextResponse();
+  appServer.child.stdout.write(
+    JSON.stringify({ id: 900_001, method: "test/interrupt-barrier", params: {} }) + "\n",
+  );
+  expect(JSON.parse(await reply)).toMatchObject({ id: 900_001 });
+}
+
+test("recognizes an interrupt reply by its JSON-RPC ID", () => {
+  const frames = [
+    ['{ "id": 17, "method": "test/other-request" }\n'],
+    ['{ "result": {}, "id": 170 }\n'],
+    ['{ "result": {}, "id" : 17 }\n'],
+  ];
+  expect(stdoutHasReply(frames.slice(0, 2), 17)).toBe(false);
+  expect(stdoutHasReply(frames, 17)).toBe(true);
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -810,13 +851,13 @@ describe("Codex active-turn steering admission", () => {
       clientMessageId: "steer-A",
     });
     await resolverEntered.promise;
+    const completed = waitForNextEvent(session, "turn_completed");
     appServer.completeTurn({ threadId: "thread-1" });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await completed;
     const startedB = await session.startTurn("second");
+    const identified = waitForNextEvent(session, "turn_started");
     appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await identified;
     commandResolution.resolve(null);
 
     await expect(steer).resolves.toEqual({ status: "unavailable" });
@@ -968,13 +1009,13 @@ describe("Codex active-turn steering admission", () => {
         clientMessageId: "steer-skill-race",
       });
       await skillLookupEntered.promise;
+      const completed = waitForNextEvent(session, "turn_completed");
       appServer.completeTurn({ threadId: "thread-1" });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await completed;
       const startedB = await session.startTurn("second");
+      const identified = waitForNextEvent(session, "turn_started");
       appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await identified;
       skillLookup.resolve({ data: [] });
 
       await expect(steer).resolves.toEqual({ status: "unavailable" });
@@ -4678,33 +4719,30 @@ describe("Codex app-server provider", () => {
     });
     const provider = createProviderWithFakeAppServer(appServer);
 
-    const outcome = await Promise.race([
-      provider
-        .resumeSession({
-          sessionId: "archived-thread-id",
-          metadata: {
-            cwd: "/tmp/codex-question-test",
-            modeId: "auto",
-            model: "gpt-5.4",
-          },
-        })
-        .then(
-          () => "resolved" as const,
-          (error) => {
-            expect(error).toBeInstanceOf(Error);
-            expect((error as Error).message).toContain(
-              "no tool-call found for thread id archived-thread-id",
-            );
-            return "rejected" as const;
-          },
-        ),
-      new Promise<"timed_out">((resolve) => setTimeout(() => resolve("timed_out"), 500)),
-    ]);
-
-    if (outcome === "timed_out") {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
       appServer.child.kill("SIGTERM");
-      throw new Error(`resumeSession timed out; thread requests: ${threadRequests.join(", ")}`);
-    }
+    });
+    const rejected = vi.fn();
+    const resume = provider
+      .resumeSession({
+        sessionId: "archived-thread-id",
+        metadata: {
+          cwd: "/tmp/codex-question-test",
+          modeId: "auto",
+          model: "gpt-5.4",
+        },
+      })
+      .catch(rejected);
+    await appServer.waitForRequest("thread/resume");
+    await vi.advanceTimersByTimeAsync(499);
+    expect(rejected).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("no tool-call found for thread id archived-thread-id"),
+      }),
+    );
+    await resume;
 
     expect(threadRequests).toEqual([
       "model/list",
@@ -4712,7 +4750,6 @@ describe("Codex app-server provider", () => {
       "thread/loaded/list",
       "thread/resume",
     ]);
-    expect(outcome).toBe("rejected");
     appServer.assertNoErrors();
   });
 
@@ -7166,13 +7203,17 @@ describe("Codex app-server provider", () => {
       await appServer.waitForTurnStart();
 
       let settled = false;
+      const replies = vi.spyOn(appServer.child.stdout, "write");
+      onTestFinished(() => {
+        replies.mockRestore();
+      });
       const interruptPromise = session.interrupt().finally(() => {
         settled = true;
       });
       await appServer.waitForRequest("turn/interrupt");
       expect(interruptedTurns).toEqual([{ threadId: "thread-1", turnId: "" }]);
       // Startup interrupt reply alone does not settle until terminal turn/completed.
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      await waitForInterruptReply(appServer, replies.mock.calls);
       expect(settled).toBe(false);
 
       appServer.completeTurn({ status: "interrupted" });
@@ -7213,11 +7254,15 @@ describe("Codex app-server provider", () => {
       await appServer.waitForTurnStart();
 
       let interruptSettled = false;
+      const replies = vi.spyOn(appServer.child.stdout, "write");
+      onTestFinished(() => {
+        replies.mockRestore();
+      });
       const interruptPromise = session.interrupt().finally(() => {
         interruptSettled = true;
       });
       await appServer.waitForRequest("turn/interrupt");
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      await waitForInterruptReply(appServer, replies.mock.calls);
       expect(interruptSettled).toBe(false);
 
       appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });
@@ -7309,15 +7354,8 @@ describe("Codex app-server provider", () => {
     } finally {
       vi.useRealTimers();
       threadStart.resolve({ thread: { id: "thread-1" } });
-      const nativeStart = await appServer.waitForTurnStart().catch(() => null);
-      if (nativeStart) {
-        appServer.startsTurn({ threadId: "thread-1", turnId: "cleanup-turn" });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        appServer.completeTurn();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      await resultPromise.catch(() => undefined);
       await session.close();
+      await resultPromise.catch(() => undefined);
     }
   });
 
@@ -11263,7 +11301,6 @@ test("publishes a materialized image before dispatching the following turn compl
       }) + "\n",
     );
     await completed;
-    await new Promise((resolve) => setTimeout(resolve, 5));
     const imageIndex = events.findIndex(
       (event) =>
         event.type === "timeline" &&

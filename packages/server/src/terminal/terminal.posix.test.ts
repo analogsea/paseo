@@ -1,12 +1,14 @@
+import { createTerminalOnStartupClock } from "./test-utils/terminal-startup-clock.js";
 import { readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
 // POSIX-only: node-pty + POSIX shell assertions
 /* eslint-disable max-nested-callbacks */
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import {
+  TERMINAL_TITLE_DEBOUNCE_MS,
   buildTerminalEnvironment,
-  createTerminal,
+  createTerminal as createTerminalWithRealStartup,
   resolveZshShellIntegrationDir,
   type LocalTerminalSession as TerminalSession,
 } from "./terminal.js";
@@ -24,6 +26,9 @@ import {
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir, userInfo } from "node:os";
+
+const createTerminal: typeof createTerminalWithRealStartup = (...options) =>
+  createTerminalOnStartupClock(createTerminalWithRealStartup, ...options);
 
 const hasZsh = existsSync("/bin/zsh");
 
@@ -56,24 +61,12 @@ async function waitForLines(
   expectedLines: string[],
   timeoutMs = 5000,
 ): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const lines = getLines(await readTerminalState(session));
-    let matches = true;
-    for (let i = 0; i < expectedLines.length; i++) {
-      if (lines[i] !== expectedLines[i]) {
-        matches = false;
-        break;
-      }
-    }
-    if (matches) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  const actual = getLines(await readTerminalState(session)).slice(0, expectedLines.length);
-  throw new Error(
-    `Timeout waiting for expected lines.\nExpected:\n${JSON.stringify(expectedLines, null, 2)}\nActual:\n${JSON.stringify(actual, null, 2)}`,
+  await vi.waitFor(
+    async () => {
+      const lines = getLines(await readTerminalState(session));
+      expect(lines.slice(0, expectedLines.length)).toEqual(expectedLines);
+    },
+    { timeout: timeoutMs },
   );
 }
 
@@ -82,18 +75,13 @@ async function waitForState(
   predicate: (state: TerminalState) => boolean,
   timeoutMs = 5000,
 ): Promise<TerminalState> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const state = await readTerminalState(session);
-    if (predicate(state)) {
+  return vi.waitFor(
+    async () => {
+      const state = await readTerminalState(session);
+      expect(predicate(state)).toBe(true);
       return state;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-
-  const lines = getLines(await readTerminalState(session)).filter((line) => line.length > 0);
-  throw new Error(
-    `Timeout waiting for terminal state predicate to match.\nScreen:\n${lines.join("\n")}`,
+    },
+    { timeout: timeoutMs },
   );
 }
 
@@ -102,16 +90,14 @@ async function waitForTitle(
   predicate: (title: string | undefined) => boolean,
   timeoutMs = 5000,
 ): Promise<string | undefined> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const title = session.getTitle();
-    if (predicate(title)) {
+  return vi.waitFor(
+    () => {
+      const title = session.getTitle();
+      expect(predicate(title)).toBe(true);
       return title;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-
-  throw new Error("Timeout waiting for terminal title predicate to match");
+    },
+    { timeout: timeoutMs },
+  );
 }
 
 const sessions: TerminalSession[] = [];
@@ -119,6 +105,7 @@ const sessions: TerminalSession[] = [];
 const temporaryDirs: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const session of sessions) {
     await session.killAndWait();
   }
@@ -529,7 +516,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       const packageRoot = mkdtempSync(join(tmpdir(), "terminal-title-script-"));
       temporaryDirs.push(packageRoot);
       const scriptPath = join(packageRoot, "npm-cli.js");
-      writeFileSync(scriptPath, "setTimeout(() => process.exit(0), 1000);\n");
+      writeFileSync(scriptPath, "process.stdin.resume();\n");
 
       const session = trackSession(
         await createTerminal({
@@ -569,9 +556,15 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       });
 
       await waitForLines(session, ["$"]);
-      session.send({ type: "input", data: "printf '\\033]0;Build Log\\007'\r" });
-
-      await waitForTitle(session, (title) => title === "Build Log");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      session.send({
+        type: "input",
+        data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r",
+      });
+      await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
+      await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
+      expect(session.getTitle()).toBe("Build Log");
+      vi.useRealTimers();
 
       expect(seenTitles).toContain("Build Log");
       expect(session.getTitle()).toBe("Build Log");
@@ -592,8 +585,14 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       );
 
       await waitForLines(session, ["$"]);
-      session.send({ type: "input", data: "printf '\\033]0;Build Log\\007'\r" });
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      session.send({
+        type: "input",
+        data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r",
+      });
+      await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
+      await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
+      vi.useRealTimers();
 
       expect(session.getTitle()).toBe("typecheck");
       expect(session.getTitle()).toBe("typecheck");
@@ -685,12 +684,15 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       });
 
       await waitForLines(session, ["$"]);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       session.send({
         type: "input",
-        data: "printf '\\033]0;First\\007\\033]0;Second\\007\\033]0;Final\\007'\r",
+        data: "printf '\\033]0;First\\007\\033]0;Second\\007\\033]0;Final\\007\\n%s\\n' TITLE-PARSED\r",
       });
 
-      await waitForTitle(session, (title) => title === "Final");
+      await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
+      await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
+      vi.useRealTimers();
 
       expect(seenTitles).toEqual(["Final"]);
       expect(seenMessages).toEqual(["Final"]);
@@ -709,24 +711,25 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       writeFileSync(join(realZdotdir, ".zshenv"), "");
       writeFileSync(join(realZdotdir, ".zshrc"), "PS1='$ '\n");
 
-      const session = trackSession(
-        await createTerminal({
-          workspaceId: "ws-test",
-          cwd: workingDir,
-          shell: "/bin/zsh",
-          env: {
-            HOME: homeDir,
-            ZDOTDIR: realZdotdir,
-          },
-        }),
-      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const starting = createTerminal({
+        workspaceId: "ws-test",
+        cwd: workingDir,
+        shell: "/bin/zsh",
+        env: {
+          HOME: homeDir,
+          ZDOTDIR: realZdotdir,
+        },
+      });
+      const session = trackSession(await vi.waitUntil(() => starting, { timeout: 5_000 }));
 
       await waitForLines(session, ["$"]);
       await waitForTitle(session, (title) => title === "~/dev/faro");
 
-      session.send({ type: "input", data: "sleep 1\r" });
+      session.send({ type: "input", data: "read release\r" });
 
-      await waitForTitle(session, (title) => title === "sleep 1");
+      await waitForTitle(session, (title) => title === "read release");
+      session.send({ type: "input", data: "go\r" });
       await waitForTitle(session, (title) => title === "~/dev/faro", 4000);
     });
 
@@ -946,7 +949,9 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         messages.push(msg);
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect
+        .poll(() => messages.some((message) => message.type === "snapshotReady"))
+        .toBe(true);
 
       expect(messages.length).toBeGreaterThan(0);
       expect(messages[0].type).toBe("snapshotReady");
@@ -971,7 +976,9 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         messages.push(msg);
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect
+        .poll(() => messages.some((message) => message.type === "snapshotReady"))
+        .toBe(true);
       messages.length = 0;
 
       session.send({ type: "input", data: "echo test\r" });
@@ -1003,11 +1010,15 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         messages.push(msg);
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect
+        .poll(() => messages.some((message) => message.type === "snapshotReady"))
+        .toBe(true);
       messages.length = 0;
 
       session.send({ type: "resize", rows: 30, cols: 100 });
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await expect.poll(() => session.getSize()).toEqual({ rows: 30, cols: 100 });
+      session.send({ type: "input", data: "printf '\\n%s\\n' SIZE-APPLIED\r" });
+      await waitForState(session, (state) => getLines(state).includes("SIZE-APPLIED"));
 
       expect(
         messages.every((message) => message.type === "output" || message.type === "titleChange"),
@@ -1064,7 +1075,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       messages.length = 0;
 
       session.send({ type: "input", data: "echo after\r" });
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitForState(session, (state) => getLines(state).includes("after"));
 
       expect(messages.length).toBe(0);
     });
@@ -1429,13 +1440,9 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
       session.send({ type: "input", data: "printf '\\033[2 q\\033[?25l'\r" });
 
-      const deadline = Date.now() + 5000;
-      while (
-        !new TextDecoder().decode(session.serializeReplay().data).includes("\x1b[?25l\x1b[2 q")
-      ) {
-        if (Date.now() > deadline) throw new Error("cursor presentation did not reach replay");
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
+      await expect
+        .poll(() => new TextDecoder().decode(session.serializeReplay().data))
+        .toContain("\x1b[?25l\x1b[2 q");
       expect(new TextDecoder().decode(session.serializeReplay().data)).toContain(
         "\x1b[?25l\x1b[2 q",
       );
@@ -1543,33 +1550,72 @@ describe.skipIf(isPlatform("win32"))("terminal kill", () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "terminal-kill-tree-")));
     temporaryDirs.push(dir);
     const pidFile = join(dir, "job.pid");
-    const session = await createTerminal({
-      workspaceId: "ws-test",
-      cwd: dir,
-      command: "/bin/sh",
-      // Not exec'd: the job is a child of the shell, so killing the shell alone reparents it.
-      args: ["-c", `trap '' HUP; sleep 1000 & echo $! > ${pidFile}; wait`],
-    });
-    sessions.push(session);
-    const deadline = Date.now() + 5000;
-    while (!existsSync(pidFile) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    const jobPid = Number(readFileSync(pidFile, "utf8").trim());
-    expect(jobPid).toBeGreaterThan(0);
+    const gate = join(dir, "job-gate");
+    const job = join(dir, "background.cjs");
+    writeFileSync(
+      job,
+      `const fs = require("node:fs");
+       process.on("SIGHUP", () => {});
+       const path = ${JSON.stringify(gate)};
+       const release = () => { if (fs.existsSync(path)) watcher.close(); };
+       const watcher = fs.watch(${JSON.stringify(dir)}, release);
+       fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid) + "\\n");
+       release();`,
+    );
+    try {
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: dir,
+          command: "/bin/sh",
+          // Keep the shell as the actual parent so the worker must reap the job too.
+          args: ["-c", '"$1" "$2" & wait', "paseo-test", process.execPath, job],
+        }),
+      );
+      let jobPid: number | undefined;
+      await expect
+        .poll(
+          () => {
+            if (!existsSync(pidFile)) return false;
+            const published = readFileSync(pidFile, "utf8");
+            if (!/^\d+\n$/.test(published)) return false;
+            jobPid = Number(published);
+            return true;
+          },
+          { timeout: 5_000 },
+        )
+        .toBe(true);
 
-    await session.killAndWait({ gracefulTimeoutMs: 200, forceTimeoutMs: 200 });
-
-    const goneBy = Date.now() + 1000;
-    let alive = true;
-    while (alive && Date.now() < goneBy) {
+      const gracefulTimeoutMs = 200;
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const deadline = Promise.withResolvers<void>();
+      const schedule = setTimeout;
+      const timer = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation((callback, ms, ...args) => {
+          if (ms === gracefulTimeoutMs) deadline.resolve();
+          return schedule(callback, ms, ...args);
+        });
       try {
-        process.kill(jobPid, 0);
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      } catch {
-        alive = false;
+        const killing = session.killAndWait({ gracefulTimeoutMs, forceTimeoutMs: 200 });
+        await Promise.race([deadline.promise, killing]);
+        await vi.advanceTimersByTimeAsync(gracefulTimeoutMs);
+        await killing;
+      } finally {
+        timer.mockRestore();
+        vi.useRealTimers();
       }
+
+      await vi.waitFor(
+        () => {
+          expect(() => process.kill(jobPid!, 0)).toThrow(
+            expect.objectContaining({ code: "ESRCH" }),
+          );
+        },
+        { timeout: 10_000 },
+      );
+    } finally {
+      writeFileSync(gate, "release");
     }
-    expect(alive).toBe(false);
   });
 });

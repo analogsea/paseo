@@ -1,5 +1,5 @@
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
@@ -334,6 +334,7 @@ describe("OpenCode v2 child presentation", () => {
       reconcilePermissions: async () => {},
       deltaDebounceMs: 30,
     });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       harness.history.push({
         id: "c-u-0",
@@ -362,7 +363,8 @@ describe("OpenCode v2 child presentation", () => {
       }
       // Enqueue is synchronous and coalesces the 40-delta burst into a single tail sync.
       expect(getCalls).toBe(0);
-      await expect.poll(() => getCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(30);
+      expect(getCalls).toBe(1);
       expect(messageCalls.length).toBeGreaterThan(0);
       expect(messageCalls.every((call) => call.order === "desc")).toBe(true);
       expect(
@@ -376,6 +378,7 @@ describe("OpenCode v2 child presentation", () => {
       ).toBe(true);
     } finally {
       children.close();
+      vi.useRealTimers();
     }
   });
 
@@ -582,6 +585,10 @@ describe("OpenCode v2 child presentation", () => {
   });
 
   test("applies live child text and reasoning deltas locally without polling HTTP", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const child: SessionInfo = {
       ...harness.info,
@@ -668,7 +675,7 @@ describe("OpenCode v2 child presentation", () => {
       }
 
       // Wait longer than deltaDebounceMs to prove no delayed HTTP poll was scheduled.
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(60);
 
       expect(getCalls).toBe(0);
       expect(activeCalls).toBe(0);
@@ -767,6 +774,10 @@ describe("OpenCode v2 child presentation", () => {
   });
 
   test("child resumed while a settling reconcile is in flight does not duplicate live-streamed text", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const child: SessionInfo = {
       ...harness.info,
@@ -865,8 +876,9 @@ describe("OpenCode v2 child presentation", () => {
               : [],
           )
           .join("");
+      await vi.advanceTimersByTimeAsync(20);
       await expect.poll(collectM2).toBe("Hello world");
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
       expect(collectM2()).toBe("Hello world");
     } finally {
       children.close();
@@ -874,6 +886,10 @@ describe("OpenCode v2 child presentation", () => {
   });
 
   test("stale settling reconcile does not discard an active live-streaming child timeline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const child: SessionInfo = {
       ...harness.info,
@@ -969,7 +985,7 @@ describe("OpenCode v2 child presentation", () => {
         type: "session.text.delta",
         data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: " world" },
       });
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
 
       const m2Text = events
         .flatMap((event) =>
@@ -988,6 +1004,10 @@ describe("OpenCode v2 child presentation", () => {
   });
 
   test("new child live deltas wait for upsert and user_message, then stream subsequent deltas without HTTP", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const child: SessionInfo = {
       ...harness.info,
@@ -1055,6 +1075,7 @@ describe("OpenCode v2 child presentation", () => {
           version: "2.4.2",
         },
       });
+      await vi.advanceTimersByTimeAsync(1);
       await expect.poll(() => release !== null).toBe(true);
       children.enqueue({
         id: "s",
@@ -1078,10 +1099,11 @@ describe("OpenCode v2 child presentation", () => {
             ? [event.event.type === "timeline" ? event.event.item.type : event.event.type]
             : [],
         );
+      await vi.advanceTimersByTimeAsync(20);
       await expect.poll(eventOrder).toEqual(["upsert", "user_message", "assistant_message"]);
 
       // Wait for any coalesced follow-up drain to settle, then verify further deltas need zero HTTP.
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
       const activeBefore = activeCalls;
       const getBefore = getCalls;
       const messageBefore = messageCalls;
@@ -1094,7 +1116,7 @@ describe("OpenCode v2 child presentation", () => {
           data: { sessionID: "child", assistantMessageID: "m1", ordinal: 0, delta: chunk },
         });
       }
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       expect(activeCalls).toBe(activeBefore);
       expect(getCalls).toBe(getBefore);
@@ -1115,6 +1137,10 @@ describe("OpenCode v2 child presentation", () => {
   });
 
   test("resumed child live deltas wait for the new turn's user_message, then stream without HTTP", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const child: SessionInfo = {
       ...harness.info,
@@ -1205,6 +1231,7 @@ describe("OpenCode v2 child presentation", () => {
               : [],
           )
           .join("");
+      await vi.advanceTimersByTimeAsync(20);
       await expect.poll(turn2Text).toBe("Second");
 
       const timelineOrder = events.flatMap((event) =>
@@ -1225,7 +1252,7 @@ describe("OpenCode v2 child presentation", () => {
           data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: chunk },
         });
       }
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
       expect(messageCalls).toBe(callsAfterBootstrap);
       expect(turn2Text()).toBe("Second reply!");
     } finally {

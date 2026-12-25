@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createWatcherLivenessCanary } from "../watcher-liveness-canary.js";
 import {
   createFileObserver,
@@ -16,6 +16,10 @@ import { FileObserverService } from "./internal/service.js";
 
 const roots = new Set<string>();
 const observers = new Set<FileObserver>();
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+});
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -114,7 +118,8 @@ test("re-admits an excluded directory without replacing the subscription", async
   );
 
   await subscription.updateIgnore([]);
-  await canary.verify();
+  const verified = canary.verify();
+  await vi.waitUntil(() => verified.then(() => true), { timeout: 10_000 });
   const observedPath = join(ignored, "observed.txt");
   await writeFile(observedPath, "observed");
   await expect.poll(() => events.map((event) => event.path)).toContain(observedPath);
@@ -200,7 +205,8 @@ test("classifies a removed file as deleted", async () => {
     events.push(...canary.filterEvents(batch));
   });
 
-  await canary.verify();
+  const verified = canary.verify();
+  await vi.waitUntil(() => verified.then(() => true), { timeout: 10_000 });
   await rm(target);
   // macOS FSEvents can replay the write above as a create after the subscription starts,
   // so the delete is the latest event for the path, not the first. Native recursive delivery
@@ -304,7 +310,7 @@ test("delivers no callbacks after unsubscribe resolves", async () => {
   await subscription.unsubscribe();
   const callsAtClose = callback.mock.calls.length;
   await writeFile(sentinel, "closed");
-  await delivery.complete;
+  await delivery.wait();
   expect(callback).toHaveBeenCalledTimes(callsAtClose);
   await active.unsubscribe();
 });
@@ -403,11 +409,11 @@ test("observes a thousand concurrent writes and remains healthy after delete and
 
   await mkdir(populatedDirectory, { recursive: true });
   await Promise.all(populatedPaths.map((path, index) => writeFile(path, `${index}`)));
-  await population.complete;
+  await population.wait();
 
   phase = "writes";
   await Promise.all(paths.map((path, index) => writeFile(path, `${index}`)));
-  await writes.complete;
+  await writes.wait();
 
   phase = "deletions";
   // The first notice for each write can arrive before its remaining
@@ -423,32 +429,44 @@ test("observes a thousand concurrent writes and remains healthy after delete and
 
   // Completion still requires the delivered deletion notices.
   await Promise.all(removedPaths.map((path) => rm(path)));
-  await deletions.complete;
+  await deletions.wait();
 
   phase = "renames";
   await Promise.all(moves.map(({ from, to }) => rename(from, to)));
-  await movedFiles.complete;
+  await movedFiles.wait();
   phase = "recovery";
   await Promise.all(moves.map(({ to }) => rm(to, { recursive: true, force: true })));
   await writeFile(sentinel, "alive");
-  await recovery.complete;
+  await recovery.wait();
   await subscription.unsubscribe();
 }, 90_000);
 
 test("unsubscribe cancels reconciliation queued by a write burst", async () => {
   const root = await createRoot();
   const callback = vi.fn();
-  const subscription = await subscribeToFileChanges(root, callback);
+  const observer = createObserver();
+  const subscription = await observer.subscribe(root, callback);
   await Promise.all(
     Array.from({ length: 1_000 }, (_, index) =>
       writeFile(join(root, `closing-${index}.txt`), `${index}`),
     ),
   );
 
+  await expect
+    .poll(() => observer.getDiagnostics().pendingEventCount, { interval: 0 })
+    .toBeGreaterThan(0);
   await expect(subscription.unsubscribe()).resolves.toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
   const callsAtClose = callback.mock.calls.length;
-  await writeFile(join(root, "after-burst-close.txt"), "closed");
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  const marker = join(root, "after-burst-close.txt");
+  const delivered = expectFileChanges([marker]);
+  const active = await subscribeAndWaitForNativeEvents(createObserver(), root, (error, events) => {
+    expect(error).toBeNull();
+    for (const event of events) delivered.record(event);
+  });
+  await writeFile(marker, "closed");
+  await delivered.wait();
+  await active.unsubscribe();
   expect(callback).toHaveBeenCalledTimes(callsAtClose);
 }, 20_000);
 
@@ -471,7 +489,7 @@ test("aborting a pending subscription stops its startup scan and rejects", async
   const callback = vi.fn();
 
   const subscription = observer.subscribe(root, callback, { signal: controller.signal });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await expect.poll(() => observer.getDiagnostics().nativeHandleCount).toBeGreaterThan(0);
   controller.abort(reason);
 
   await expect(subscription).rejects.toBe(reason);
@@ -480,8 +498,19 @@ test("aborting a pending subscription stops its startup scan and rejects", async
     nativeHandleCount: 0,
     pendingReconciliationWorkCount: 0,
   });
-  await writeFile(join(root, "dir-0", "after-abort.txt"), "late");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  const marker = join(root, "dir-0", "after-abort.txt");
+  const delivered = expectFileChanges([marker]);
+  const active = await subscribeAndWaitForNativeEvents(
+    createObserver(),
+    join(root, "dir-0"),
+    (error, events) => {
+      expect(error).toBeNull();
+      for (const event of events) delivered.record(event);
+    },
+  );
+  await writeFile(marker, "late");
+  await delivered.wait();
+  await active.unsubscribe();
   expect(callback).not.toHaveBeenCalled();
 }, 20_000);
 
@@ -639,7 +668,8 @@ async function subscribeAndWaitForNativeEvents(
     options,
   );
   // Native registration can resolve before the macOS event stream starts.
-  await canary.verify();
+  const verified = canary.verify();
+  await vi.waitUntil(() => verified.then(() => true), { timeout: 10_000 });
   return subscription;
 }
 
@@ -659,7 +689,7 @@ function expectFileChanges(paths: string[], type?: FileChange["type"]) {
   const pending = new Set(paths);
   const { promise: complete, resolve } = Promise.withResolvers<void>();
   return {
-    complete,
+    wait: () => vi.waitUntil(() => complete.then(() => true), { timeout: 15_000 }),
     pending: () => ({ count: pending.size, sample: [...pending].slice(0, 5) }),
     record(event: FileChange) {
       if (type && event.type !== type) return;

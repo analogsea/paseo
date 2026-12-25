@@ -1,15 +1,19 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, Server } from "node:http";
+import { access, rm } from "node:fs/promises";
 import type { FormInfo, ModelInfo, SessionInfo, SessionMessageInfo } from "@opencode/client";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
+import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../timeline/index.js";
 import type { V2RuntimeAcquireOptions } from "./runtime.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { OpenCodeV2Session } from "./session.js";
+import { ScriptedOpenCodeService } from "../test-utils/v2-scripted-server.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import type { V2Api } from "./api.js";
 import { V2Runtime } from "./runtime.js";
@@ -114,6 +118,10 @@ describe("OpenCode v2 session lifecycle", () => {
   });
 
   test("a rejected auto_accept leaves the running session asking for permission", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const permissions = [
       { id: "approval", sessionID: "session", action: "shell", resources: ["pwd"] },
@@ -143,8 +151,8 @@ describe("OpenCode v2 session lifecycle", () => {
       permissions.push(next);
       harness.push({ id: "asked", created: 2, type: "permission.asked", data: next });
 
-      const pendingIds = () => session.getPendingPermissions().map(({ id }) => id);
-      await expect.poll(pendingIds).toContain("next");
+      await vi.advanceTimersByTimeAsync(25);
+      expect(session.getPendingPermissions().map(({ id }) => id)).toContain("next");
       expect(replies).not.toContain("next");
     } finally {
       await session.close();
@@ -173,6 +181,10 @@ describe("OpenCode v2 session lifecycle", () => {
   });
 
   test("completes from execution events without a long-lived HTTP wait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     harness.prompt = async (input) => {
       harness.prompts.push(input.text);
@@ -187,11 +199,13 @@ describe("OpenCode v2 session lifecycle", () => {
     session.subscribe((event) => events.push(event));
     try {
       await session.startTurn("long-running work");
-      await expect.poll(() => harness.prompts).toEqual(["long-running work"]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.prompts).toEqual(["long-running work"]);
       expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
       expect(events.filter((event) => event.type === "turn_completed")).toEqual([]);
       harness.finishExecution();
-      await expect.poll(() => terminalEvents(events)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(25);
+      expect(terminalEvents(events)).toHaveLength(1);
       expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
     } finally {
       await session.close();
@@ -200,6 +214,10 @@ describe("OpenCode v2 session lifecycle", () => {
   test.each(["reconnect", "watchdog"])(
     "recovers a missed completion through %s without reconnecting a quiet stream",
     async (recovery) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       const harness = new V2Harness();
       harness.autoComplete = false;
       let subscriptions = 0;
@@ -218,12 +236,19 @@ describe("OpenCode v2 session lifecycle", () => {
       session.subscribe((event) => events.push(event));
       try {
         await session.startTurn("finish while disconnected");
-        await expect.poll(() => harness.prompts).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(harness.prompts).toHaveLength(1);
         // Persisted completion without its event, as after an upstream stream gap.
         harness.finishExecution("succeeded", false);
-        if (recovery === "reconnect")
+        if (recovery === "reconnect") {
           harness.push({ id: "reconnect", created: 3, type: "server.connected", data: {} });
-        await expect.poll(() => terminalEvents(events), { timeout: 3_000 }).toHaveLength(1);
+          await vi.advanceTimersByTimeAsync(25);
+        } else {
+          await vi.advanceTimersByTimeAsync(199);
+          expect(terminalEvents(events)).toEqual([]);
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(terminalEvents(events)).toHaveLength(1);
         expect(terminalEvents(events)[0]).toMatchObject({ type: "turn_completed" });
         expect(subscriptions).toBe(1);
       } finally {
@@ -2070,6 +2095,8 @@ describe("OpenCode v2 session lifecycle", () => {
 
   test("reconnects and reconciles when a half-open SSE stream stalls without activity", async () => {
     vi.useFakeTimers();
+    const reconnectWaiting = Promise.withResolvers<void>();
+    const reconnect = Promise.withResolvers<void>();
     const harness = new V2Harness();
     harness.autoComplete = false;
     let subscriptions = 0;
@@ -2086,6 +2113,10 @@ describe("OpenCode v2 session lifecycle", () => {
       persist: true,
       requiresPaseoPlugin: false,
       streamIdleTimeoutMs: 120,
+      waitBeforeReconnect: () => {
+        reconnectWaiting.resolve();
+        return reconnect.promise;
+      },
     });
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
@@ -2102,14 +2133,18 @@ describe("OpenCode v2 session lifecycle", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(harness.prompts).toEqual(["finish on silent socket"]);
       harness.finishExecution("succeeded", false);
-      // Fire the 120ms watchdog deterministically, then let consume()'s 100ms reconnect delay run.
+      // Fire the watchdog, then let the event stream reconnect.
       await vi.advanceTimersByTimeAsync(125);
-      vi.useRealTimers();
+      await reconnectWaiting.promise;
+      expect(subscriptions).toBe(1);
+      reconnect.resolve();
+      await vi.advanceTimersByTimeAsync(25);
       await expect.poll(() => subscriptions).toBeGreaterThanOrEqual(2);
       await expect
         .poll(() => terminalEvents(events))
         .toEqual([expect.objectContaining({ type: "turn_completed" })]);
     } finally {
+      reconnect.resolve();
       vi.useRealTimers();
       await session.close();
     }
@@ -2206,6 +2241,10 @@ describe("OpenCode v2 session lifecycle", () => {
   });
 
   test("initialize does not duplicate full parent history fetch or child reconciliation", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const harness = new V2Harness();
     const child = {
       ...harness.info,
@@ -2247,13 +2286,103 @@ describe("OpenCode v2 session lifecycle", () => {
     const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
     try {
       // Allow background inventory microtasks/refresh to run.
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.advanceTimersByTimeAsync(50);
       expect(parentAscMessageReads).toBe(1);
       expect(parentChildLists).toBe(1);
     } finally {
       await session.close();
     }
   });
+
+  test("releases the scripted HTTP fixture when startup preparation fails", async () => {
+    const listen = vi.spyOn(Server.prototype, "listen");
+    const preparationError = new Error("Fixture startup preparation failed");
+    let configDirectory: string | undefined;
+    try {
+      const starting = ScriptedOpenCodeService.start({
+        beforeStart(preparation) {
+          configDirectory = preparation.configDirectory;
+          throw preparationError;
+        },
+      });
+      await expect(starting).rejects.toHaveProperty("cause", preparationError);
+      expect(listen).toHaveBeenCalledOnce();
+      expect(listen.mock.contexts[0]?.listening).toBe(false);
+      await expect(access(configDirectory!)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      for (const server of listen.mock.contexts) server.close();
+      listen.mockRestore();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "waits for the scripted service process group on invalid registration",
+    async () => {
+      let child: ChildProcess | undefined;
+      let root: string | undefined;
+      const serviceReady = Promise.withResolvers<ChildProcess>();
+      const serviceScript = `
+        const { spawn } = require("node:child_process");
+        const { mkdirSync, writeFileSync } = require("node:fs");
+        const childSource =
+          'process.on("SIGTERM", () => process.exit(0)); process.send("ready"); process.on("message", () => {});';
+        const descendant = spawn(process.execPath, ["-e", childSource], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+        // Reap the descendant before exiting. Success also proves the fixture root still exists.
+        process.on("SIGTERM", () => {});
+        descendant.once("exit", () => {
+          writeFileSync("shutdown-complete", "");
+          process.exit(0);
+        });
+        descendant.once("message", () => {
+          process.once("message", () => {
+            mkdirSync("state/opencode", { recursive: true });
+            writeFileSync("state/opencode/service.json", JSON.stringify({ url: "file:///invalid" }));
+          });
+          process.send("ready");
+        });
+      `;
+      try {
+        const starting = ScriptedOpenCodeService.start({
+          spawnService(directory) {
+            root = directory;
+            const launched = spawn(process.execPath, ["-e", serviceScript], {
+              cwd: directory,
+              detached: true,
+              stdio: ["ignore", "ignore", "ignore", "ipc"],
+            });
+            child = launched;
+            launched.once("message", () => serviceReady.resolve(launched));
+            return launched;
+          },
+        });
+        const rejected = expect(starting).rejects.toMatchObject({
+          cause: { message: "OpenCode v2 registration URL must use HTTP" },
+        });
+        const launched = await serviceReady.promise;
+        const exited = once(launched, "exit");
+        // Keep registration and process exit real. Control the process-group recheck after exit.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        launched.send("register");
+        await Promise.race([exited, rejected]);
+        await vi.advanceTimersToNextTimerAsync();
+        await rejected;
+        expect(launched.exitCode).toBe(0);
+        expect(() => process.kill(-launched.pid!, 0)).toThrow();
+        await expect(access(root!)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        vi.useRealTimers();
+        if (child?.pid) {
+          await terminateWithTreeKill(child, {
+            ownsProcessGroup: true,
+            processGroupOnly: true,
+            gracefulTimeoutMs: 2_000,
+            forceTimeoutMs: 2_000,
+          });
+        }
+        if (root) await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("multi-subagent burst over real V2Runtime HTTP avoids MaxListenersExceededWarning and HTTP polling storms", async () => {
     const warnings: Error[] = [];
@@ -2398,21 +2527,23 @@ describe("OpenCode v2 session lifecycle", () => {
       }
       writeJson(response, 200, { data: [] });
     });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Missing port");
-
-    const runtime = new V2Runtime({
-      logger: createTestLogger(),
-      selection: { kind: "explicit", server: { url: `http://127.0.0.1:${address.port}` } },
-    });
-    const client = new OpenCodeV2AgentClient({
-      logger: createTestLogger(),
-      runtime,
-    });
+    let runtime: V2Runtime | undefined;
     let session: Awaited<ReturnType<OpenCodeV2AgentClient["resumeSession"]>> | undefined;
+    const fetchCalls = vi.spyOn(globalThis, "fetch");
     try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing port");
+
+      runtime = new V2Runtime({
+        logger: createTestLogger(),
+        selection: { kind: "explicit", server: { url: `http://127.0.0.1:${address.port}` } },
+      });
+      const client = new OpenCodeV2AgentClient({
+        logger: createTestLogger(),
+        runtime,
+      });
       session = await client.resumeSession({
         provider: "opencode",
         sessionId: "parent",
@@ -2441,7 +2572,9 @@ describe("OpenCode v2 session lifecycle", () => {
       await expect.poll(() => sawBackground).toBe(true);
 
       // Stream 450 live deltas across 9 active subagents.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const callsBeforeDeltas = totalHttpCalls;
+      const fetchesBeforeDeltas = fetchCalls.mock.calls.length;
       for (let c = 0; c < 9; c++) {
         const sessionID = `child-${c}`;
         sseStream?.write(
@@ -2472,16 +2605,19 @@ describe("OpenCode v2 session lifecycle", () => {
         return count;
       };
       await expect.poll(completedStreamCount).toBe(9);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await vi.advanceTimersByTimeAsync(100);
 
       // Live deltas must be applied locally without triggering any HTTP polling storm.
       expect(totalHttpCalls - callsBeforeDeltas).toBe(0);
+      expect(fetchCalls.mock.calls).toHaveLength(fetchesBeforeDeltas);
       expect(warnings.filter((w) => w.name === "MaxListenersExceededWarning")).toEqual([]);
     } finally {
+      vi.useRealTimers();
+      fetchCalls.mockRestore();
       process.off("warning", onWarning);
       await session?.close();
       sseStream?.end();
-      await runtime.shutdown();
+      await runtime?.shutdown();
       server.closeAllConnections();
       server.close();
     }
@@ -2732,6 +2868,10 @@ test("reconstructs only promoted session-owned running shells and reconciles exi
 });
 
 test("an exit received during shell listing cannot restore an old row", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const harness = new V2Harness();
   harness.history.push({
     id: "assistant",
@@ -2793,7 +2933,7 @@ test("an exit received during shell listing cannot restore an old row", async ()
       type: "shell.exited",
       data: { id: "shell", status: "exited" },
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(100);
     release();
     await expect.poll(() => listCount).toBeGreaterThan(2);
     await expect
@@ -2809,6 +2949,10 @@ test("an exit received during shell listing cannot restore an old row", async ()
 });
 
 test("does not publish a shell list from a lost server generation", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const harness = new V2Harness();
   let exit!: (error: Error) => void;
   Object.assign(harness.connection, {
@@ -2874,8 +3018,12 @@ test("does not publish a shell list from a lost server generation", async () => 
     await expect
       .poll(() => events.findLast((event) => event.type === "background_work"))
       .toMatchObject({ items: null });
+    const countBeforeRelease = events.filter((event) => event.type === "background_work").length;
     release();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(events.filter((event) => event.type === "background_work")).toHaveLength(
+      countBeforeRelease,
+    );
     expect(events.filter((event) => event.type === "background_work")).not.toContainEqual(
       expect.objectContaining({ items: [expect.objectContaining({ id: "old" })] }),
     );
@@ -2886,6 +3034,10 @@ test("does not publish a shell list from a lost server generation", async () => 
 });
 
 test("polls a live shell without rereading conversation history", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const harness = new V2Harness();
   harness.history.push({
     id: "assistant",
@@ -2946,7 +3098,10 @@ test("polls a live shell without rereading conversation history", async () => {
       .toMatchObject({ items: [{ id: "live" }] });
     const initialHistoryReads = historyReads;
     const initialShellReads = shellReads;
-    await expect.poll(() => shellReads, { timeout: 7000 }).toBeGreaterThan(initialShellReads);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(shellReads).toBe(initialShellReads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shellReads).toBe(initialShellReads + 1);
     expect(historyReads).toBe(initialHistoryReads);
   } finally {
     await session.close();
@@ -2954,6 +3109,10 @@ test("polls a live shell without rereading conversation history", async () => {
 }, 12000);
 
 test("buffers tool promotion and shell events during background history bootstrap", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const harness = new V2Harness();
   let gateNextBootstrap = false;
   let bootstrapStarted = false;
@@ -3035,7 +3194,7 @@ test("buffers tool promotion and shell events during background history bootstra
         metadata: { status: "running", shellID: "promoted" },
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(100);
     expect(events.filter((event) => event.type === "background_work")).toEqual([]);
     release();
     await expect

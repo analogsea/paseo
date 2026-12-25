@@ -1,3 +1,4 @@
+import { setImmediate as afterProcessEvents } from "node:timers/promises";
 import { spawnProcess } from "../../../utils/spawn.js";
 import { describe, expect, test, vi } from "vitest";
 
@@ -27,8 +28,8 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
       await expect(
         client.fetchCatalog({ scope: "workspace", cwd: "/tmp/codex-models", force: false }),
       ).rejects.toThrow();
-      // Drain microtask queue to ensure no deferred uncaught errors
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Let Node report uncaught errors from the failed child spawn.
+      await afterProcessEvents();
       expect(uncaughtErrors).toHaveLength(0);
     } finally {
       process.off("uncaughtException", onUncaught);
@@ -38,6 +39,8 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
   test("fetchCatalog settles when the refresh deadline aborts an unanswered initialize", async () => {
     const child = createCodexAppServerChildProcess();
     const kill = vi.spyOn(child, "kill");
+    const wire = Promise.withResolvers<string>();
+    child.stdin.once("data", (chunk) => wire.resolve(chunk.toString()));
     const client = new CodexAppServerAgentClient(logger, undefined, {
       appServerProcess: {
         resolvePrefix: async () => ({ command: "codex", args: [] }),
@@ -45,18 +48,29 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
       },
     });
 
-    await expect(
-      runProviderRefreshWithDeadline({
-        label: "Codex",
-        timeoutMs: 50,
-        operation: (context) =>
-          client.fetchCatalog(
-            { scope: "workspace", cwd: "/tmp/codex-models", force: false },
-            context,
-          ),
-      }),
-    ).rejects.toThrow("Timed out refreshing Codex after 50ms");
-    expect(kill).toHaveBeenCalled();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const expired = expect(
+        runProviderRefreshWithDeadline({
+          label: "Codex",
+          timeoutMs: 50,
+          operation: (context) =>
+            client.fetchCatalog(
+              { scope: "workspace", cwd: "/tmp/codex-models", force: false },
+              context,
+            ),
+        }),
+      ).rejects.toThrow("Timed out refreshing Codex after 50ms");
+      expect(JSON.parse(await wire.promise)).toMatchObject({ method: "initialize" });
+      await vi.advanceTimersByTimeAsync(49);
+      expect(kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expired;
+      expect(kill).toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   test("listImportableSessions rejects gracefully when the codex binary does not exist", async () => {
@@ -75,7 +89,7 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
 
     try {
       await expect(client.listImportableSessions()).rejects.toThrow();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await afterProcessEvents();
       expect(uncaughtErrors).toHaveLength(0);
     } finally {
       process.off("uncaughtException", onUncaught);

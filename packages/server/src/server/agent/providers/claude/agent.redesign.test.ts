@@ -979,8 +979,11 @@ test("captures Claude stderr in the turn failure diagnostic when stderr arrives 
     thinkingOptionId: "max",
   });
 
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
-    const events = await collectUntilTerminal(streamSession(session, "trigger max failure"));
+    const collected = collectUntilTerminal(streamSession(session, "trigger max failure"));
+    await vi.advanceTimersByTimeAsync(20);
+    const events = await collected;
     const failure = events.find(
       (event): event is Extract<AgentStreamEvent, { type: "turn_failed" }> =>
         event.type === "turn_failed",
@@ -999,6 +1002,7 @@ test("captures Claude stderr in the turn failure diagnostic when stderr arrives 
       "Claude Agent SDK stderr",
     );
   } finally {
+    vi.useRealTimers();
     await session.close();
   }
 });
@@ -1737,7 +1741,7 @@ test("tracks run lifecycle transitions for success, error, and interrupt", async
   sdkQueryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
     const readPromptUuid = createPromptUuidReader(prompt);
     let step = 0;
-    let interruptRequested = false;
+    const interrupted = Promise.withResolvers<void>();
 
     const mock = createBaseQueryMock(
       vi.fn(async () => {
@@ -1778,16 +1782,7 @@ test("tracks run lifecycle transitions for success, error, and interrupt", async
           };
         }
         if (streamCase === "interrupt") {
-          if (!interruptRequested) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 50));
-            return {
-              done: false,
-              value: {
-                type: "assistant",
-                message: { content: "waiting for interrupt" },
-              },
-            };
-          }
+          await interrupted.promise;
           return { done: true, value: undefined };
         }
         if (step === 3) {
@@ -1819,7 +1814,7 @@ test("tracks run lifecycle transitions for success, error, and interrupt", async
     );
 
     mock.interrupt.mockImplementation(async () => {
-      interruptRequested = true;
+      interrupted.resolve();
     });
     return mock;
   });

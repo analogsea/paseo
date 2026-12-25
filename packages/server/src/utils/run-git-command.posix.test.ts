@@ -1,9 +1,11 @@
-import { execFile, execFileSync } from "node:child_process";
+import { trackFixtureGit } from "../test-utils/git-fixture-processes.js";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -11,11 +13,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand } from "./run-git-command.js";
+import * as spawn from "./spawn.js";
 
 const tempDirs: string[] = [];
 
@@ -35,6 +37,7 @@ async function configureFsmonitor(repo: string): Promise<string> {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -180,45 +183,152 @@ function startHelper({
   maxOutputBytes: number;
   timeout: number;
 }) {
-  const marker = path.join(repo, "marker");
   const ready = path.join(repo, "ready");
   const gate = path.join(repo, "gate");
   const script = path.join(repo, "helper.sh");
+  execFileSync("mkfifo", [gate]);
   writeFileSync(
     script,
     `#!/bin/sh
-(while [ ! -f "${gate}" ]; do sleep 0.05; done; touch "${marker}") >/dev/null 2>&1 &
-touch "${ready}"
+/bin/cat "${gate}" >/dev/null 2>&1 &
+printf '%s' "$!" > "${ready}"
 printf 'too much output'
-exec sleep 10
+wait
 `,
   );
-  const command = runGitCommand(["-c", `alias.paseo-helper=!sh '${script}'`, "paseo-helper"], {
+  const command = runGitCommand(["-c", `alias.paseo-helper=!/bin/sh '${script}'`, "paseo-helper"], {
     cwd: repo,
     timeout,
     maxOutputBytes,
   });
-  return { command, marker, ready, gate };
+  return { command, ready };
 }
 
-async function expectHelperStopped(helper: ReturnType<typeof startHelper>) {
-  expect(existsSync(helper.ready)).toBe(true);
-  writeFileSync(helper.gate, "");
-  await new Promise((resolve) => setTimeout(resolve, 1200));
-  expect(existsSync(helper.marker)).toBe(false);
+// 0 until the helper has written its pid: the shell creates the file before it fills it.
+function helperPid(helper: ReturnType<typeof startHelper>): number {
+  return existsSync(helper.ready) ? Number(readFileSync(helper.ready, "utf8")) : 0;
+}
+
+function helperIsRunning(pid: number): boolean {
+  try {
+    const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    return !state.trim().startsWith("Z");
+  } catch (error) {
+    if (error && typeof error === "object" && "status" in error && error.status === 1) return false;
+    throw error;
+  }
 }
 
 describe.skipIf(process.platform === "win32")("runGitCommand process tree", () => {
   it("stops a helper before rejecting on timeout", async () => {
-    const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1000, timeout: 2000 });
-    await expect(helper.command).rejects.toThrow("timed out");
-    await expectHelperStopped(helper);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const kill = vi.spyOn(process, "kill");
+    onTestFinished(() => {
+      kill.mockRestore();
+    });
+    const reap = trackFixtureGit("paseo-helper");
+    try {
+      const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1000, timeout: 2000 });
+      const result = helper.command.catch((error: unknown) => error);
+      await expect
+        .poll(() => helperPid(helper), { interval: 0, timeout: 5_000 })
+        .toBeGreaterThan(0);
+      const pid = helperPid(helper);
+      expect(helperIsRunning(pid)).toBe(true);
+      const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+      await vi.advanceTimersByTimeAsync(2000 - 1);
+      expect(sentKill()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentKill()).toBe(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await result).toEqual(
+        expect.objectContaining({ message: expect.stringContaining("timed out") }),
+      );
+      expect(helperIsRunning(pid)).toBe(false);
+    } finally {
+      kill.mockRestore();
+      vi.useRealTimers();
+      await reap();
+    }
+  }, 10000);
+
+  it("reaps the FIFO fixture before its Git deadline when cleanup runs", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const reap = trackFixtureGit("paseo-helper");
+    const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1_000, timeout: 2_000 });
+    const finished = helper.command.catch((error: unknown) => error);
+    try {
+      await expect
+        .poll(() => helperPid(helper), { interval: 0, timeout: 5_000 })
+        .toBeGreaterThan(0);
+      const pid = helperPid(helper);
+      expect(helperIsRunning(pid)).toBe(true);
+      await reap();
+      await expect.poll(() => helperIsRunning(pid)).toBe(false);
+      await finished;
+    } finally {
+      try {
+        await reap();
+      } finally {
+        // Keep a fallback for the regression where the independent reaper fails.
+        try {
+          await vi.advanceTimersByTimeAsync(7_000);
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    }
+  }, 10000);
+
+  it("reaps a FIFO helper and restores spawn in test teardown after the Git leader closes", async () => {
+    const repo = makeTempRepo();
+    const gate = path.join(repo, "gate");
+    const ready = path.join(repo, "ready");
+    execFileSync("mkfifo", [gate]);
+    const originalSpawn = spawn.spawnProcess;
+    let pid: number | undefined;
+    const fixtureIsRunning = () => helperIsRunning(pid!);
+    // Finish hooks run in reverse registration order. Let the tracker reap first, then inspect.
+    onTestFinished(async () => {
+      try {
+        expect(spawn.spawnProcess).toBe(originalSpawn);
+        expect(pid).toBeGreaterThan(1);
+        await expect.poll(fixtureIsRunning, { timeout: 5_000 }).toBe(false);
+      } finally {
+        if (pid && helperIsRunning(pid)) process.kill(pid, "SIGKILL");
+      }
+    });
+    trackFixtureGit("paseo-helper");
+    await runGitCommand(
+      [
+        "-c",
+        `alias.paseo-helper=!/bin/cat '${gate}' >/dev/null 2>&1 & echo $! > '${ready}'`,
+        "paseo-helper",
+      ],
+      { cwd: repo, timeout: 2_000 },
+    );
+    pid = Number(readFileSync(ready, "utf8"));
+    expect(pid).toBeGreaterThan(1);
+    expect(helperIsRunning(pid)).toBe(true);
   }, 10000);
 
   it("stops a helper before returning truncated output", async () => {
-    const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1, timeout: 5000 });
-    await expect(helper.command).resolves.toMatchObject({ truncated: true });
-    await expectHelperStopped(helper);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const reap = trackFixtureGit("paseo-helper");
+    try {
+      const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1, timeout: 5000 });
+      let settled = false;
+      const markSettled = () => {
+        settled = true;
+      };
+      void helper.command.then(markSettled, markSettled);
+      await vi.waitFor(() => expect(settled).toBe(true), { timeout: 6000 });
+      await expect(helper.command).resolves.toMatchObject({ truncated: true });
+      expect(helperIsRunning(helperPid(helper))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      await reap();
+    }
   }, 10000);
 });
 
@@ -227,26 +337,38 @@ it.skipIf(process.platform === "win32")(
   async () => {
     const repo = makeTempRepo();
     const bin = path.join(repo, "bin");
+    const gate = path.join(repo, "gate");
+    const ready = path.join(repo, "ready");
     mkdirSync(bin);
     symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), path.join(bin, "git"));
-    const runner = new URL("./run-git-command.ts", import.meta.url).href;
-    const script = path.join(repo, "check.mts");
-    writeFileSync(
-      script,
-      `import { runGitCommand } from ${JSON.stringify(runner)};
-    await runGitCommand(["-c", "alias.stall=!exec /bin/sleep 10", "stall"], { cwd: ${JSON.stringify(repo)}, timeout: 500 }).then(
-      () => { throw new Error("expected timeout"); },
-      (error) => { if (!String(error).includes("timed out")) throw error; },
-    );
-  `,
-    );
-    await expect(
-      promisify(execFile)(process.execPath, ["--import", "tsx", script], {
-        cwd: process.cwd(),
-        env: { ...process.env, PATH: bin },
-        timeout: 10000,
-      }),
-    ).resolves.toMatchObject({ stderr: "" });
+    execFileSync("mkfifo", [gate]);
+    vi.stubEnv("PATH", bin);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const reap = trackFixtureGit("stall");
+    try {
+      const kill = vi.spyOn(process, "kill");
+      onTestFinished(() => {
+        kill.mockRestore();
+      });
+      const command = runGitCommand(
+        ["-c", `alias.stall=!: > '${ready}'; exec /bin/cat '${gate}'`, "stall"],
+        { cwd: repo, timeout: 500 },
+      );
+      const result = command.catch((error: unknown) => error);
+      await expect.poll(() => existsSync(ready), { interval: 0, timeout: 5_000 }).toBe(true);
+      const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+      await vi.advanceTimersByTimeAsync(500 - 1);
+      expect(sentKill()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentKill()).toBe(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await result).toEqual(
+        expect.objectContaining({ message: expect.stringContaining("timed out") }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+      await reap();
+    }
   },
-  15000,
 );

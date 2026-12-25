@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await rm(tempDir, { recursive: true, force: true });
 });
 
@@ -209,10 +210,11 @@ describe("update", () => {
   });
 
   it("preserves created timestamp on update", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const task = await store.create("Task");
     const originalCreated = task.created;
 
-    await new Promise((r) => setTimeout(r, 10));
+    vi.setSystemTime(Date.now() + 10);
     await store.update(task.id, { title: "Updated" });
 
     const retrieved = await store.get(task.id);
@@ -521,10 +523,11 @@ describe("getReady", () => {
   });
 
   it("sorts by created date (oldest first) when no priority", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const task1 = await store.create("Task 1");
-    await new Promise((r) => setTimeout(r, 10));
+    vi.setSystemTime(Date.now() + 10);
     const task2 = await store.create("Task 2");
-    await new Promise((r) => setTimeout(r, 10));
+    vi.setSystemTime(Date.now() + 10);
     const task3 = await store.create("Task 3");
 
     const ready = await store.getReady();
@@ -554,10 +557,11 @@ describe("getReady", () => {
   });
 
   it("sorts by created date within same priority", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const first = await store.create("First", { priority: 1 });
-    await new Promise((r) => setTimeout(r, 10));
+    vi.setSystemTime(Date.now() + 10);
     const second = await store.create("Second", { priority: 1 });
-    await new Promise((r) => setTimeout(r, 10));
+    vi.setSystemTime(Date.now() + 10);
     const third = await store.create("Third", { priority: 1 });
 
     const ready = await store.getReady();
@@ -809,10 +813,11 @@ describe("getClosed", () => {
   });
 
   it("sorts by created date (most recent first)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const task1 = await store.create("Task 1");
-    await new Promise((r) => setTimeout(r, 10));
+    vi.setSystemTime(Date.now() + 10);
     const task2 = await store.create("Task 2");
-    await new Promise((r) => setTimeout(r, 10));
+    vi.setSystemTime(Date.now() + 10);
     const task3 = await store.create("Task 3");
 
     await store.close(task1.id);
