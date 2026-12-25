@@ -696,7 +696,7 @@ export class ScheduleService {
     return completed;
   }
 
-  async runOnce(id: string, callerAgentId?: string): Promise<StoredSchedule> {
+  async runOnce(id: string): Promise<StoredSchedule> {
     const ready = this.dispatchReady;
     await ready?.promise;
     if (!this.tickTimer || this.dispatchReady !== ready) {
@@ -709,11 +709,10 @@ export class ScheduleService {
     if (this.runningScheduleIds.has(id)) {
       throw new ScheduleStateConflictError(`Schedule ${id} is already running`);
     }
-    const finished = await this.runSchedule(schedule, this.now(), { manual: true, callerAgentId });
+    const finished = await this.runSchedule(schedule, this.now(), { manual: true });
     // A new run can append as soon as our lock is released. Return this dispatch's
-    // persisted outcome to scoped callers that use it to determine command success.
-    if (callerAgentId !== undefined) return requireSchedule(finished, id);
-    return this.inspect(id);
+    // persisted outcome so callers can use it to determine command success.
+    return requireSchedule(finished, id);
   }
 
   async tick(): Promise<void> {
@@ -883,7 +882,7 @@ export class ScheduleService {
   private async runSchedule(
     schedule: StoredSchedule,
     now: Date,
-    options?: { manual?: boolean; callerAgentId?: string },
+    options?: { manual?: boolean },
   ): Promise<StoredSchedule | null> {
     const manual = options?.manual === true;
     // Reserve before store I/O; persisted history cannot prove a run is still alive.
@@ -903,11 +902,7 @@ export class ScheduleService {
           output: null,
           error: null,
         };
-        scheduleWithRun = await this.appendRunningRun(
-          schedule.id,
-          runningRun,
-          options?.callerAgentId,
-        );
+        scheduleWithRun = await this.appendRunningRun(schedule.id, runningRun);
       } else {
         const claimed = await this.claimDueRun(schedule.id, now);
         if (!claimed) {
@@ -1000,15 +995,8 @@ export class ScheduleService {
   private async appendRunningRun(
     scheduleId: string,
     runningRun: ScheduleRun,
-    callerAgentId?: string,
   ): Promise<StoredSchedule> {
     const updated = await this.store.update(scheduleId, (schedule) => {
-      if (
-        callerAgentId !== undefined &&
-        (schedule.target.type !== "agent" || schedule.target.agentId !== callerAgentId)
-      ) {
-        throw new Error(`Heartbeat ${scheduleId} does not belong to caller ${callerAgentId}`);
-      }
       return {
         ...schedule,
         updatedAt: runningRun.startedAt,

@@ -1181,16 +1181,6 @@ function createToolCatalog(
     }
   }
 
-  async function requireCallerHeartbeat(id: string) {
-    if (!callerAgentId) {
-      throw new PaseoToolInputError("Heartbeat operations require an agent-scoped session");
-    }
-    const schedule = await requireScheduleTarget(id, "agent");
-    if (schedule.target.type !== "agent" || schedule.target.agentId !== callerAgentId) {
-      throw new PaseoToolInputError(`Heartbeat ${id} does not belong to caller ${callerAgentId}`);
-    }
-    return schedule;
-  }
   const ProviderModelInputSchema = AgentProviderEnum.trim()
     .refine((value) => value.includes("/"), {
       message: "provider must be provider/model, for example codex/gpt-5.4",
@@ -3438,7 +3428,7 @@ function createToolCatalog(
     "delete_heartbeat",
     {
       title: "Delete heartbeat",
-      description: "Delete one of your heartbeats.",
+      description: "Delete a heartbeat.",
       inputSchema: { id: z.string().min(1) },
       outputSchema: { success: z.boolean() },
     },
@@ -3446,7 +3436,7 @@ function createToolCatalog(
       if (!scheduleService) {
         throw new Error("Schedule service is not configured");
       }
-      await requireCallerHeartbeat(id);
+      await requireScheduleTarget(id, "agent");
       await scheduleService.delete(id);
       return {
         content: [],

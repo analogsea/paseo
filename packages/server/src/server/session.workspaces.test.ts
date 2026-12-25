@@ -10406,6 +10406,71 @@ test("workspace creation includes inline image count in the naming context", asy
     ]);
 });
 
+test.each([
+  ["callerAgentId", { callerAgentId: "caller" }],
+  ["callerContext", { callerContext: { agentId: "caller" } }],
+])(
+  "an agent named by %s creates a remote workspace that inherits its background",
+  async (_field, caller) => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "agent-remote-workspace-"));
+    onTestFinished(() => rmSync(paseoHome, { recursive: true, force: true }));
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { codexExecutionTargets: { build: { url: "ws://127.0.0.1:18080" } } },
+      }),
+    );
+    const parent = createPersistedWorkspaceRecord({
+      workspaceId: "ws-caller",
+      projectId: "proj-caller",
+      cwd: REPO_CWD,
+      kind: "directory",
+      displayName: "repo",
+      background: true,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    const workspaces = new Map([[parent.workspaceId, parent]]);
+    const emitted: SessionOutboundMessage[] = [];
+    const session = createSessionForWorkspaceTests({
+      paseoHome,
+      onMessage: (message) => emitted.push(message),
+      agentManager: {
+        getAgent: () => ({ id: "caller", cwd: REPO_CWD, workspaceId: parent.workspaceId }),
+      },
+      workspaceRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        listActive: async () => Array.from(workspaces.values()),
+        listAll: async () => Array.from(workspaces.values()),
+        get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
+        upsert: async (workspace) => {
+          workspaces.set(workspace.workspaceId, workspace);
+        },
+        archive: async () => {},
+        remove: async () => {},
+      },
+    });
+    session.updateClientCapabilities({ [CLIENT_CAPS.remoteWorkspaceExecution]: true }, null);
+
+    await session.handleMessage({
+      type: "workspace.create.request",
+      requestId: "agent-remote",
+      source: { kind: "remote", targetId: "build", cwd: "/srv/project" },
+      ...caller,
+    });
+
+    const response = findByType(emitted, "workspace.create.response");
+    expect(response?.payload.error).toBeNull();
+    expect(workspaces.get(response!.payload.workspace!.id)).toMatchObject({
+      remoteExecution: { targetId: "build", cwd: "/srv/project" },
+      background: true,
+      parentWorkspaceId: parent.workspaceId,
+    });
+  },
+);
+
 test("workspace.create.response persists the first prompt as the initial title", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const workspaces = new Map<string, ReturnType<typeof createPersistedWorkspaceRecord>>();

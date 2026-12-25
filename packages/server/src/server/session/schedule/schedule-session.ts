@@ -36,14 +36,6 @@ export class ScheduleSession {
     return callerAgent;
   }
 
-  private async requireOwnedHeartbeat(scheduleId: string, callerAgentId: string): Promise<void> {
-    const callerAgent = this.requireCallerAgent(callerAgentId);
-    const schedule = await this.scheduleService.inspect(scheduleId);
-    if (schedule.target.type !== "agent" || schedule.target.agentId !== callerAgent.id) {
-      throw new Error(`Heartbeat ${scheduleId} does not belong to caller ${callerAgentId}`);
-    }
-  }
-
   private toScheduleSummary(
     schedule: Awaited<ReturnType<ScheduleService["inspect"]>>,
   ): Extract<
@@ -113,12 +105,6 @@ export class ScheduleSession {
       }
       if (request.callerContext && request.target.type !== "new-agent") {
         throw new Error("Caller runtime can only be used for a new-agent schedule");
-      }
-      if (request.callerAgentId) {
-        this.requireCallerAgent(request.callerAgentId);
-        if (target.type !== "agent" || target.agentId !== request.callerAgentId) {
-          throw new Error("Heartbeat target must match caller agent");
-        }
       }
       const input = {
         prompt: request.prompt,
@@ -240,9 +226,6 @@ export class ScheduleSession {
     request: Extract<SessionInboundMessage, { type: "schedule/delete" }>,
   ): Promise<void> {
     try {
-      if (request.callerAgentId) {
-        await this.requireOwnedHeartbeat(request.scheduleId, request.callerAgentId);
-      }
       await this.scheduleService.delete(request.scheduleId);
       this.host.emit({
         type: "schedule/delete/response",
@@ -261,8 +244,7 @@ export class ScheduleSession {
     request: Extract<SessionInboundMessage, { type: "schedule/run-once" }>,
   ): Promise<void> {
     try {
-      const caller = request.callerAgentId ? this.requireCallerAgent(request.callerAgentId) : null;
-      const schedule = await this.scheduleService.runOnce(request.scheduleId, caller?.id);
+      const schedule = await this.scheduleService.runOnce(request.scheduleId);
       this.host.emit({
         type: "schedule/run-once/response",
         payload: {
@@ -282,9 +264,6 @@ export class ScheduleSession {
     try {
       if (request.expiresAt !== undefined && request.expiresIn !== undefined) {
         throw new Error("Specify at most one of expiresAt or expiresIn");
-      }
-      if (request.callerAgentId) {
-        await this.requireOwnedHeartbeat(request.scheduleId, request.callerAgentId);
       }
       let expiresAt: string | null | undefined;
       if (request.expiresAt !== undefined) {

@@ -47,17 +47,16 @@ async function requireCallerAgentId(
   return agentId;
 }
 
-async function requireOwnedHeartbeat(
+async function requireHeartbeat(
   client: Awaited<ReturnType<typeof connectScheduleClient>>["client"],
   id: string,
-  agentId: string,
 ): Promise<void> {
   const payload = await client.scheduleInspect({ id });
   if (payload.error || !payload.schedule) {
     throw new Error(payload.error ?? `Heartbeat not found: ${id}`);
   }
-  if (payload.schedule.target.type !== "agent" || payload.schedule.target.agentId !== agentId) {
-    throw new Error(`Heartbeat ${id} does not belong to agent ${agentId}`);
+  if (payload.schedule.target.type !== "agent") {
+    throw new Error(`Heartbeat not found: ${id}`);
   }
 }
 
@@ -114,11 +113,10 @@ async function runUpdateHeartbeat(
   }
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const agentId = await requireCallerAgentId(client);
-    await requireOwnedHeartbeat(client, id, agentId);
+    await requireCallerAgentId(client);
+    await requireHeartbeat(client, id);
     const payload = await client.scheduleUpdate({
       id,
-      callerAgentId: agentId,
       cadence: {
         type: "cron",
         expression: cron,
@@ -143,9 +141,9 @@ async function runDeleteHeartbeat(
 ): Promise<SingleResult<HeartbeatDeleteRow>> {
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const agentId = await requireCallerAgentId(client);
-    await requireOwnedHeartbeat(client, id, agentId);
-    const payload = await client.scheduleDelete({ id, callerAgentId: agentId });
+    await requireCallerAgentId(client);
+    await requireHeartbeat(client, id);
+    const payload = await client.scheduleDelete({ id });
     if (payload.error) {
       throw new Error(payload.error);
     }
@@ -188,8 +186,8 @@ async function runHeartbeatState(
 ): Promise<SingleResult<ScheduleRow>> {
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const agentId = await requireCallerAgentId(client);
-    await requireOwnedHeartbeat(client, id, agentId);
+    await requireCallerAgentId(client);
+    await requireHeartbeat(client, id);
     const payload =
       operation === "pause"
         ? await client.schedulePause({ id })
@@ -212,6 +210,7 @@ async function runHeartbeatOnce(
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
     const agentId = await requireCallerAgentId(client);
+    await requireHeartbeat(client, id);
     const payload = await client.scheduleRunOnce({ id, callerAgentId: agentId });
     if (payload.error || !payload.schedule) {
       throw new Error(payload.error ?? `Failed to run heartbeat: ${id}`);
@@ -229,7 +228,7 @@ async function runHeartbeatOnce(
 }
 
 export function createHeartbeatCommand(): Command {
-  const heartbeat = new Command("heartbeat").description("Manage this agent's heartbeats");
+  const heartbeat = new Command("heartbeat").description("Manage agent heartbeats");
   addJsonAndDaemonHostOptions(
     heartbeat
       .command("create")
@@ -259,7 +258,7 @@ export function createHeartbeatCommand(): Command {
   addJsonAndDaemonHostOptions(
     heartbeat
       .command("run-once")
-      .description("Run this agent's heartbeat immediately")
+      .description("Run a heartbeat immediately")
       .argument("<id>", "Heartbeat ID"),
   ).action(withOutput(runHeartbeatOnce));
   for (const operation of ["pause", "resume"] as const) {

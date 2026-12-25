@@ -83,6 +83,7 @@ import {
   asGitHubService,
   asWorkspaceGitService,
   asDaemonConfigStore,
+  filterByType,
   findByType,
   createProviderSnapshot,
   createProviderSnapshotManagerStub,
@@ -8858,6 +8859,81 @@ describe("session agent_update and agent_stream ordering", () => {
       await session.cleanup();
       await agentMessages.close();
       rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an agent can send a selected Cursor skill to a Cursor SDK agent only", async () => {
+    const home = mkdtempSync(join(tmpdir(), "paseo-agent-cursor-skill-"));
+    const dispatched: unknown[] = [];
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: home,
+      isRunning: () => true,
+      canSteer: () => true,
+      dispatch: async (request) => {
+        dispatched.push(request.prompt);
+        return "steered";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      messageReceipts: new MessageReceipts(home),
+      paseoHome: home,
+      agentManager: {
+        getAgent: (id: string) =>
+          ({
+            id,
+            provider: id === "cursor-1" ? "cursor-sdk" : "codex",
+            config: { title: null },
+          }) as never,
+      },
+      agentStorage: { get: async (id: string) => ({ id, title: null }) as never },
+    });
+    session.updateClientCapabilities({ agent_active_turn_behaviors: true });
+    const skill = {
+      type: "cursor_skill" as const,
+      reference: {
+        name: "sample-skill",
+        scope: "workspace" as const,
+        id: "a".repeat(64),
+        revision: "b".repeat(64),
+      },
+    };
+    const send = (agentId: string) =>
+      session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: agentId,
+        agentId,
+        sourceAgentId: "sender-1",
+        text: "Use this skill",
+        messageId: `skill-${agentId}`,
+        attachments: [skill],
+      });
+
+    try {
+      await send("cursor-1");
+      await send("codex-1");
+      expect(
+        filterByType(messages, "send_agent_message_response").map(({ payload }) => payload),
+      ).toMatchObject([
+        { requestId: "cursor-1", accepted: true },
+        {
+          requestId: "codex-1",
+          accepted: false,
+          error: "Selected Cursor skills require a Cursor SDK agent.",
+        },
+      ]);
+      await expect.poll(() => dispatched.length).toBe(1);
+      expect(dispatched[0]).toContainEqual(skill);
+    } finally {
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

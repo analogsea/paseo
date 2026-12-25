@@ -226,60 +226,57 @@ describe("ScheduleSession", () => {
     });
   });
 
-  it("restricts marker-scoped heartbeat deletion to that exact agent", async () => {
+  it("lets an agent create, update, trigger and delete another agent's heartbeat", async () => {
+    const target = { type: "agent" as const, agentId: "00000000-0000-0000-0000-000000000002" };
+    const heartbeat = { id: "heartbeat-1", target, runs: [] };
+    const create = vi.fn(async () => heartbeat);
+    const update = vi.fn(async () => heartbeat);
+    const runOnce = vi.fn(async () => heartbeat);
     const deleteSchedule = vi.fn();
     const { session, emitted } = makeSession(
-      {
-        inspect: async () => ({
-          target: { type: "agent", agentId: "00000000-0000-0000-0000-000000000002" },
-        }),
-        delete: deleteSchedule,
-      },
-      {
-        getAgent: () => ({ id: "00000000-0000-0000-0000-000000000001" }),
-      },
+      { create, update, runOnce, delete: deleteSchedule },
+      { getAgent: () => ({ id: "00000000-0000-0000-0000-000000000001" }) },
     );
+    const caller = { callerAgentId: "00000000-0000-0000-0000-000000000001" };
+    const scheduleId = heartbeat.id;
 
-    await session.handleScheduleDeleteRequest({
-      type: "schedule/delete",
-      requestId: "sc-wrong-owner",
-      scheduleId: "heartbeat-1",
-      callerAgentId: "00000000-0000-0000-0000-000000000001",
+    await session.handleScheduleCreateRequest({
+      type: "schedule/create",
+      requestId: "create",
+      prompt: "p",
+      cadence: { type: "every", everyMs: 1000 },
+      target,
+      ...caller,
     });
-
-    expect(deleteSchedule).not.toHaveBeenCalled();
-    expect(emitted.at(-1)).toMatchObject({
-      type: "rpc_error",
-      payload: { error: expect.stringContaining("does not belong") },
-    });
-  });
-
-  it("rejects marker-scoped heartbeat updates for another agent", async () => {
-    const updateSchedule = vi.fn();
-    const { session, emitted } = makeSession(
-      {
-        inspect: async () => ({
-          target: { type: "agent", agentId: "00000000-0000-0000-0000-000000000002" },
-        }),
-        update: updateSchedule,
-      },
-      {
-        getAgent: () => ({ id: "00000000-0000-0000-0000-000000000001" }),
-      },
-    );
-
     await session.handleScheduleUpdateRequest({
       type: "schedule/update",
-      requestId: "sc-wrong-owner-update",
-      scheduleId: "heartbeat-1",
-      callerAgentId: "00000000-0000-0000-0000-000000000001",
-      name: "must not change",
+      requestId: "update",
+      scheduleId,
+      name: "renamed",
+      ...caller,
+    });
+    await session.handleScheduleRunOnceRequest({
+      type: "schedule/run-once",
+      requestId: "run",
+      scheduleId,
+      ...caller,
+    });
+    await session.handleScheduleDeleteRequest({
+      type: "schedule/delete",
+      requestId: "delete",
+      scheduleId,
+      ...caller,
     });
 
-    expect(updateSchedule).not.toHaveBeenCalled();
-    expect(emitted.at(-1)).toMatchObject({
-      type: "rpc_error",
-      payload: { error: expect.stringContaining("does not belong") },
-    });
+    expect(emitted.map((message) => message.type)).toEqual([
+      "schedule/create/response",
+      "schedule/update/response",
+      "schedule/run-once/response",
+      "schedule/delete/response",
+    ]);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ target }));
+    expect(update).toHaveBeenCalledWith({ id: scheduleId, name: "renamed" });
+    expect(runOnce).toHaveBeenCalledWith(scheduleId);
+    expect(deleteSchedule).toHaveBeenCalledWith(scheduleId);
   });
 });
