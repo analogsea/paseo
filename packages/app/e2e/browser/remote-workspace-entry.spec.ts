@@ -25,16 +25,32 @@ test("selects one advertised executor and shows its cwd and instruction source",
   await page.screenshot({ path: testInfo.outputPath("remote-selection.png") });
   await form.getByRole("button", { name: "Create remote workspace" }).click();
 
-  const indicator = page.getByTestId("workspace-remote-execution");
-  await expect(indicator).toContainText("Remote Codex on review");
-  await expect(indicator).toContainText("/test/repository");
+  const marker = page.getByTestId("workspace-header-remote").filter({ visible: true });
+  const details = page.getByTestId("workspace-remote-execution");
+  const expectDetailsInMenu = async () => {
+    await expect(marker).toHaveText("Remote on review");
+    await expect(details).toHaveCount(0);
+    await page.getByTestId("workspace-header-menu-trigger").filter({ visible: true }).click();
+    await page.getByTestId("workspace-header-remote-execution").click();
+    await expect(details).toContainText("/test/repository");
+    await expect(details).toContainText("Uses the controller’s global Codex instructions.");
+    await expect(details).toContainText("browser automation are unavailable here.");
+  };
+  await expect(marker).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("remote-workspace.png") });
   await expect(page.getByRole("button", { name: "Terminal", exact: true })).toHaveCount(0);
   await expect(page.getByText("Terminal profiles", { exact: true })).toHaveCount(0);
-  await expect(indicator).toContainText("Uses the controller’s global Codex instructions.");
-  await page.screenshot({ path: testInfo.outputPath("remote-workspace.png") });
+  await expectDetailsInMenu();
+  await page.screenshot({ path: testInfo.outputPath("remote-workspace-menu.png") });
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(details).toHaveCount(0);
+
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(indicator).toBeVisible();
+  await expect(marker).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("remote-workspace-compact.png") });
+  await expectDetailsInMenu();
+  await page.screenshot({ path: testInfo.outputPath("remote-workspace-compact-menu.png") });
 
   const workspace = (await e2eWorkerClient.fetchWorkspaces()).entries.find(
     (entry) => entry.name === "/test/repository",

@@ -48,6 +48,9 @@ paseo workspace create --target build --path /srv/project
 paseo run --workspace <workspace-id> --provider codex 'Run the focused tests'
 ```
 
+The workspace header names the executor. Open **Remote Codex** in the header's
+`•••` menu for the working directory and what is unavailable.
+
 Ask Codex to list its executor skills, or name a skill from
 `$HOME/.agents/skills` on the executor in the prompt. Codex lists and reads
 these skills through the executor. For a skill checked into the remote

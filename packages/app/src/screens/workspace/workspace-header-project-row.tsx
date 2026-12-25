@@ -1,5 +1,6 @@
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HostBadge } from "@/hosts/host-badge";
 import { useHostBadges } from "@/hosts/use-host-badges";
@@ -12,34 +13,43 @@ import { useHostBadges } from "@/hosts/use-host-badges";
  * badge is closed. It still follows the host's own badge setting, so a purely local setup stays
  * quiet. A project name that only repeats the workspace name is dropped on wide, where the two sit
  * side by side, and kept on compact, where the line exists for the host anyway.
+ *
+ * A remote workspace also names the executor it runs on. A project named after that executor is
+ * dropped, because the marker already says it.
  */
 export function WorkspaceHeaderProjectRow({
   subtitle,
   isSubtitleDistinct,
   serverId,
+  remoteTarget,
 }: {
   subtitle: string;
   isSubtitleDistinct: boolean;
   serverId: string;
+  remoteTarget: string | null;
 }) {
+  const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const hostBadge = useHostBadges({ enabled: isCompact }).get(serverId) ?? null;
-  const showProject = isSubtitleDistinct || isCompact;
-  if (!showProject && !hostBadge) {
+  const showProject = (isSubtitleDistinct || isCompact) && subtitle !== remoteTarget;
+  if (!showProject && !remoteTarget && !hostBadge) {
     return null;
   }
+  const textStyle = [styles.project, isCompact ? styles.projectCompact : styles.projectWide];
   return (
     <View style={styles.row}>
       {showProject ? (
-        <Text
-          testID="workspace-header-subtitle"
-          style={[styles.project, isCompact ? styles.projectCompact : styles.projectWide]}
-          numberOfLines={1}
-        >
+        <Text testID="workspace-header-subtitle" style={textStyle} numberOfLines={1}>
           {subtitle}
         </Text>
       ) : null}
-      {showProject && hostBadge ? <Text style={styles.separator}>·</Text> : null}
+      {showProject && remoteTarget ? <Text style={styles.separator}>·</Text> : null}
+      {remoteTarget ? (
+        <Text testID="workspace-header-remote" style={textStyle} numberOfLines={1}>
+          {t("remoteExecution.marker", { target: remoteTarget })}
+        </Text>
+      ) : null}
+      {(showProject || remoteTarget) && hostBadge ? <Text style={styles.separator}>·</Text> : null}
       {hostBadge ? <HostBadge badge={hostBadge} /> : null}
     </View>
   );

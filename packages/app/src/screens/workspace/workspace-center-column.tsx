@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useTranslation } from "react-i18next";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { StreamTopOverlayProvider } from "@/agent-stream/top-overlay";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { WorkspaceTabMeasurementScope } from "@/screens/workspace/workspace-desktop-tabs-row";
@@ -19,7 +17,6 @@ export interface WorkspaceCenterColumnProps {
   headerHeight?: number;
   /** Optional compact sheet stack mounted beside the content host without changing body ancestry. */
   sheets?: ReactNode;
-  execution?: WorkspaceDescriptor["execution"];
   /** Persistent workspace body (chat timeline, composer, terminal, or split container). */
   children: ReactNode;
 }
@@ -36,14 +33,12 @@ export function WorkspaceCenterColumn({
   floating,
   headerHeight,
   sheets,
-  execution,
   children,
 }: WorkspaceCenterColumnProps) {
   return (
     <WorkspaceTabMeasurementScope>
       <WindowChromeRegion corners={corners}>
         <View style={styles.centerColumn}>
-          <WorkspaceExecutionDetails execution={execution} />
           <FloatingHeaderLayout header={header} floating={floating} headerHeight={headerHeight}>
             {(topOverlayInset) => (
               <StreamTopOverlayProvider value={topOverlayInset}>
@@ -60,31 +55,7 @@ export function WorkspaceCenterColumn({
   );
 }
 
-function WorkspaceExecutionDetails({ execution }: { execution: WorkspaceDescriptor["execution"] }) {
-  const { t } = useTranslation();
-  if (!execution) return null;
-  return (
-    <View style={styles.remoteExecution} testID="workspace-remote-execution">
-      <Text numberOfLines={1} style={styles.remoteExecutionText}>
-        {t("remoteExecution.workspace", { target: execution.targetId })} · {execution.cwd}
-      </Text>
-      <Text style={styles.remoteExecutionText}>{t("remoteExecution.globalInstructions")}</Text>
-      <Text style={styles.remoteExecutionText}>{t("remoteExecution.unavailable")}</Text>
-    </View>
-  );
-}
-
-const styles = StyleSheet.create((theme) => ({
-  remoteExecution: {
-    paddingHorizontal: theme.spacing[4],
-    paddingVertical: theme.spacing[2],
-    backgroundColor: theme.colors.surface0,
-  },
-  remoteExecutionText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-  },
-
+const styles = StyleSheet.create({
   centerColumn: {
     flex: 1,
     minHeight: 0,
@@ -97,4 +68,4 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-}));
+});

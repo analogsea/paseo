@@ -19,6 +19,7 @@ interface CompactWorkspaceHeaderProps {
   title: string;
   subtitle: string;
   isSubtitleDistinct: boolean;
+  remoteTarget: string | null;
   explorerAction: ReactNode;
   tabSwitcher: ReactNode;
   inDesktopTitlebar: boolean;
@@ -35,6 +36,7 @@ export function CompactWorkspaceHeader({
   title,
   subtitle,
   isSubtitleDistinct,
+  remoteTarget,
   explorerAction,
   children,
   tabSwitcher,
@@ -51,9 +53,10 @@ export function CompactWorkspaceHeader({
         subtitle={subtitle}
         isSubtitleDistinct={isSubtitleDistinct}
         serverId={serverId}
+        remoteTarget={remoteTarget}
       />
     ),
-    [subtitle, isSubtitleDistinct, serverId],
+    [subtitle, isSubtitleDistinct, serverId, remoteTarget],
   );
   const symbols = {
     "tab-count": tabSwitcher,

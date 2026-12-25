@@ -27,6 +27,8 @@ import {
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 import { useArchivedAgentsMenu } from "@/archived-agents";
+import { useRemoteExecutionMenu } from "@/screens/workspace/remote-execution-menu";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive";
@@ -203,21 +205,28 @@ function workspaceHeaderMenuButtonStyle({
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
  */
 export interface WorkspaceHeaderMenuDesktopProps extends WorkspaceHeaderWorkspaceActions {
+  execution: WorkspaceDescriptor["execution"];
   normalizedServerId: string;
   normalizedWorkspaceId: string;
 }
 
 export function WorkspaceHeaderMenuDesktop({
+  execution,
   normalizedServerId,
   normalizedWorkspaceId,
   ...workspaceActions
 }: WorkspaceHeaderMenuDesktopProps) {
   const { t } = useTranslation();
+  const remoteMenu = useRemoteExecutionMenu(execution);
   const archivedAgents = useArchivedAgentsMenu(
     useMemo(
       () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
       [normalizedServerId, normalizedWorkspaceId],
     ),
+  );
+  const pages = useMemo(
+    () => [...remoteMenu.pages, ...archivedAgents.pages],
+    [remoteMenu.pages, archivedAgents.pages],
   );
   return (
     <DropdownMenu>
@@ -229,12 +238,8 @@ export function WorkspaceHeaderMenuDesktop({
       >
         <WorkspaceHeaderMenuTriggerIcon />
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        width={220}
-        testID="workspace-header-menu"
-        pages={archivedAgents.pages}
-      >
+      <DropdownMenuContent align="start" width={220} testID="workspace-header-menu" pages={pages}>
+        {remoteMenu.trigger}
         <WorkspaceHeaderWorkspaceActionItems
           {...workspaceActions}
           archivedAgentsTrigger={archivedAgents.trigger}
@@ -276,6 +281,7 @@ function HeaderMenuProfileItem({
 }
 
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
+  execution: WorkspaceDescriptor["execution"];
   pane?: WorkspaceCompactHeaderActions["pane"];
   onExitFocusMode?: () => void;
   normalizedServerId: string;
@@ -298,6 +304,7 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
  * same reason.
  */
 export function WorkspaceHeaderMenuMobile({
+  execution,
   normalizedServerId,
   normalizedWorkspaceId,
   scripts,
@@ -338,6 +345,7 @@ export function WorkspaceHeaderMenuMobile({
   }, [archive]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
+  const remoteMenu = useRemoteExecutionMenu(execution);
   const archivedAgents = useArchivedAgentsMenu(
     useMemo(
       () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
@@ -350,8 +358,8 @@ export function WorkspaceHeaderMenuMobile({
     [reopenShortcutKeys],
   );
   const pages = useMemo(
-    () => [...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages],
-    [scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages],
+    () => [...remoteMenu.pages, ...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages],
+    [remoteMenu.pages, scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages],
   );
   const reopenClosedTabItem = useMemo(
     () => (
@@ -394,6 +402,7 @@ export function WorkspaceHeaderMenuMobile({
         pages={pages}
         sheetTitle={t("workspace.header.actions.workspaceActions")}
       >
+        {remoteMenu.trigger}
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
             {t("workspace.tabs.actions.exitFocusMode")}

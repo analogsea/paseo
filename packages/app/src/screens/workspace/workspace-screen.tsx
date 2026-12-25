@@ -458,6 +458,7 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
 });
 
 interface WorkspaceHeaderTitleBarProps {
+  execution: WorkspaceDescriptor["execution"];
   isLoading: boolean;
   title: string;
   subtitle: string;
@@ -476,6 +477,7 @@ interface WorkspaceHeaderTitleBarProps {
 }
 
 function WorkspaceHeaderTitleBar({
+  execution,
   isLoading,
   title,
   subtitle,
@@ -516,6 +518,7 @@ function WorkspaceHeaderTitleBar({
             subtitle={subtitle}
             isSubtitleDistinct={isSubtitleDistinct}
             serverId={normalizedServerId}
+            remoteTarget={execution?.targetId ?? null}
           />
         </View>
       )}
@@ -529,6 +532,7 @@ function WorkspaceHeaderTitleBar({
           ]}
         >
           <WorkspaceHeaderMenuDesktop
+            execution={execution}
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
             serverId={normalizedServerId}
@@ -3099,6 +3103,7 @@ function WorkspaceScreenContent({
             <>
               <SidebarMenuToggle />
               <WorkspaceHeaderTitleBar
+                execution={remoteExecution}
                 isLoading={isWorkspaceHeaderLoading}
                 title={workspaceHeaderTitle}
                 subtitle={workspaceHeaderSubtitle}
@@ -3132,6 +3137,7 @@ function WorkspaceScreenContent({
       normalizedServerId,
       normalizedWorkspaceId,
       openImportSheet,
+      remoteExecution,
       showScreenHeader,
       showWorkspaceSetup,
       workspaceDirectory,
@@ -3217,9 +3223,11 @@ function WorkspaceScreenContent({
           title={workspaceHeaderTitle}
           subtitle={workspaceHeaderSubtitle}
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
+          remoteTarget={remoteExecution?.targetId ?? null}
           serverId={normalizedServerId}
         >
           <WorkspaceHeaderMenuMobile
+            execution={remoteExecution}
             pane={paneTabs?.actions.pane}
             onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
             serverId={normalizedServerId}
@@ -3271,6 +3279,7 @@ function WorkspaceScreenContent({
       normalizedServerId,
       normalizedWorkspaceId,
       openImportSheet,
+      remoteExecution,
       showCreateBrowserTab,
       showWorkspaceSetup,
       workspaceDirectory,
@@ -3490,7 +3499,6 @@ function WorkspaceScreenContent({
       floating={centerColumnChromeState.floating}
       headerHeight={centerChrome.headerHeight}
       sheets={compactSheets}
-      execution={remoteExecution}
     >
       {workspaceBody}
     </WorkspaceCenterColumn>
