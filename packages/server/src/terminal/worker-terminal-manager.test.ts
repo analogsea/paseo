@@ -77,7 +77,7 @@ import {
 import { connectTerminalWorker } from "./terminal-worker-client.js";
 import { launchTerminalWorker, TerminalWorkerLaunchError } from "./terminal-worker-launch.js";
 import { currentBootId } from "../server/pid-lock.js";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -994,13 +994,16 @@ async function startWorkerWithGatedProcessInspection(cwd: string) {
   const inspection = join(cwd, "inspection-started");
   const finishInspection = join(cwd, "finish-inspection");
   const finishTerminal = join(cwd, "finish-terminal");
-  execFileSync("mkfifo", [finishInspection, finishTerminal]);
+  const waitForInspection = join(cwd, "wait-for-inspection.cjs");
+  const waitForTerminal = join(cwd, "wait-for-terminal.cjs");
+  writeFileSync(waitForInspection, onTerminalFixtureFile(finishInspection, ""));
+  writeFileSync(waitForTerminal, onTerminalFixtureFile(finishTerminal, ""));
   writeFileSync(
     join(cwd, "ps"),
     `#!/bin/sh
 if [ "$2" = "-p" ] && [ -f "${pidFile}" ] && [ "$3" = "$(cat "${pidFile}")" ]; then
   : > "${inspection}"
-  read release < "${finishInspection}"
+  "${process.execPath}" "${waitForInspection}"
 fi
 exec "${realPs}" "$@"
 `,
@@ -1011,7 +1014,7 @@ exec "${realPs}" "$@"
   try {
     return {
       manager: await startRealWorkerManager(),
-      script: `echo $$ > "${pidFile}"; read release < "${finishTerminal}"; echo short`,
+      script: `echo $$ > "${pidFile}"; "${process.execPath}" "${waitForTerminal}"; echo short`,
       pidFile,
       inspection,
       finishTerminal,
@@ -1059,12 +1062,21 @@ it.skipIf(isPlatform("win32"))(
     const fixture = await startWorkerWithGatedProcessInspection(createTemporaryHome());
     manager = fixture.manager;
     const completed = expectCompletedShortCommand(manager, fixture.script);
-    await waitForCondition(() => existsSync(fixture.inspection), 10000);
-    const pid = Number(readFileSync(fixture.pidFile, "utf8"));
-    await writeFile(fixture.finishTerminal, "release\n");
-    await waitForCondition(() => !isProcessAlive(pid), 10000);
-    await writeFile(fixture.finishInspection, "release\n");
-    await completed;
+    // A readiness assertion can fail before either subprocess reaches its gate.
+    try {
+      await waitForCondition(() => existsSync(fixture.inspection), 10_000);
+      const pid = Number(readFileSync(fixture.pidFile, "utf8"));
+      await writeFile(fixture.finishTerminal, "release\n");
+      await waitForCondition(() => !isProcessAlive(pid), 10_000);
+      await writeFile(fixture.finishInspection, "release\n");
+      await completed;
+    } finally {
+      await Promise.all([
+        writeFile(fixture.finishTerminal, "release\n"),
+        writeFile(fixture.finishInspection, "release\n"),
+      ]);
+      await completed.catch(() => undefined);
+    }
   },
 );
 

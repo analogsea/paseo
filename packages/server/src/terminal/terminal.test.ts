@@ -7,6 +7,7 @@ import type { TerminalState } from "@getpaseo/protocol/messages";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import {
+  TERMINAL_TITLE_DEBOUNCE_MS,
   buildTerminalEnvironment,
   assertTerminalCommandCanStart,
   createTerminal as createTerminalWithRealStartup,
@@ -29,18 +30,40 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import * as pty from "node-pty";
 import xterm from "@xterm/headless";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
-import { stripVTControlCharacters } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 
 const createTerminal: typeof createTerminalWithRealStartup = (...options) =>
   createTerminalOnStartupClock(createTerminalWithRealStartup, ...options);
 
 const hasZsh = existsSync("/bin/zsh");
+
+it("uses the shell initialization hook before returning a terminal", async () => {
+  const armed = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const starting = createTerminal(
+    { workspaceId: "ws-test", cwd: tmpdir(), command: process.execPath, args: ["-i"] },
+    () => {
+      armed.resolve();
+      return release.promise;
+    },
+  ).then(trackSession);
+  try {
+    const first = await Promise.race([
+      armed.promise.then(() => "hook"),
+      starting.then(() => "ready"),
+    ]);
+    expect(first).toBe("hook");
+  } finally {
+    release.resolve();
+    await starting;
+  }
+});
 
 type TerminalRow = TerminalState["grid"][number];
 
@@ -969,7 +992,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     session.send({ type: "input", data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r" });
     await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
     expect(session.getTitle()).toBe("Build Log");
     vi.useRealTimers();
 
@@ -994,7 +1017,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     session.send({ type: "input", data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r" });
     await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
     vi.useRealTimers();
 
     expect(session.getTitle()).toBe("typecheck");
@@ -1093,7 +1116,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     });
 
     await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
     vi.useRealTimers();
 
     expect(seenTitles).toEqual(["Final"]);
@@ -1325,7 +1348,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     session.send({ type: "input", data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r" });
     await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
     expect(session.getTitle()).toBe("Build Log");
     vi.useRealTimers();
 
@@ -1333,7 +1356,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     const scheduled = Promise.withResolvers<boolean>();
     const schedule = setTimeout;
     const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
-      if (ms === 150) scheduled.resolve(true);
+      if (ms === TERMINAL_TITLE_DEBOUNCE_MS) scheduled.resolve(true);
       return schedule(callback, ms, ...args);
     });
     try {
@@ -1371,7 +1394,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     session.send({ type: "input", data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r" });
     await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
     expect(session.getTitle()).toBe("Build Log");
     vi.useRealTimers();
 
@@ -1379,10 +1402,10 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     session.send({
       type: "input",
-      data: "printf '\\033]0;Later Shell Title\\007\\n%s\\n' TITLE-PARSED\r",
+      data: "printf '\\033]0;Later Shell Title\\007\\n%s\\n' LATER-TITLE-PARSED\r",
     });
-    await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-    await vi.advanceTimersByTimeAsync(150);
+    await waitForState(session, (state) => getLines(state).includes("LATER-TITLE-PARSED"));
+    await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
     vi.useRealTimers();
 
     expect(seenTitles).toEqual(["Build Log", "User terminal"]);
@@ -1411,7 +1434,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     session.send({ type: "input", data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r" });
     await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
     expect(session.getTitle()).toBe("Build Log");
     vi.useRealTimers();
 
@@ -1673,41 +1696,57 @@ describe("killAndWait", () => {
     const script = join(dir, "kill-and-exit.mts");
     const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
     const program = `process.on("SIGHUP", () => {});
-      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid) + "\\n");
       setInterval(() => {}, 1e9);`;
     writeFileSync(
       script,
-      `import { existsSync } from "node:fs";
-       import { watch } from "node:fs/promises";
+      `import { readFileSync, watch } from "node:fs";
        const { createTerminal } = await import(${JSON.stringify(terminalModule)});
-       const session = await createTerminal({
-         workspaceId: "ws-test",
-         cwd: ${JSON.stringify(dir)},
-         name: "Stubborn",
-         command: process.execPath,
-         args: ["-e", ${JSON.stringify(program)}],
-       });
-       const watcher = watch(${JSON.stringify(dir)});
-       if (!existsSync(${JSON.stringify(pidFile)})) {
-         for await (const event of watcher) {
-           if (existsSync(${JSON.stringify(pidFile)})) break;
+       const ready = Promise.withResolvers();
+       const check = () => {
+         try {
+           if (/^\\d+\\n$/.test(readFileSync(${JSON.stringify(pidFile)}, "utf8"))) ready.resolve();
+         } catch (error) {
+           if (error.code !== "ENOENT") ready.reject(error);
          }
+       };
+       const watcher = watch(${JSON.stringify(dir)}, check);
+       watcher.once("error", ready.reject);
+       try {
+         const session = await createTerminal({
+           workspaceId: "ws-test",
+           cwd: ${JSON.stringify(dir)},
+           name: "Stubborn",
+           command: process.execPath,
+           args: ["-e", ${JSON.stringify(program)}],
+         });
+         check();
+         await ready.promise;
+         await session.killAndWait();
+       } finally {
+         watcher.close();
        }
-       await watcher.return();
-       await session.killAndWait();
        process.exit(0);`,
     );
-    const caller = spawnSync(process.execPath, ["--import", "tsx", script], {
-      cwd: join(import.meta.dirname, "../.."),
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-    expect(caller.status, caller.stderr).toBe(0);
-    const pid = Number(readFileSync(pidFile, "utf8"));
+    const readPid = () => {
+      const published = existsSync(pidFile) ? readFileSync(pidFile, "utf8") : "";
+      return /^\d+\n$/.test(published) ? Number(published) : undefined;
+    };
     try {
-      await expect.poll(() => isAlive(pid), { timeout: 5_000 }).toBe(false);
+      await promisify(execFile)(process.execPath, ["--import", "tsx", script], {
+        cwd: join(import.meta.dirname, "../.."),
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      const pid = readPid();
+      expect(pid).toBeDefined();
+      expect(isAlive(pid!)).toBe(false);
     } finally {
-      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+      const pid = readPid();
+      if (pid && isAlive(pid)) {
+        process.kill(pid, "SIGKILL");
+        await expect.poll(() => isAlive(pid), { timeout: 5_000 }).toBe(false);
+      }
     }
   });
 });

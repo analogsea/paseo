@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { Terminal as HeadlessTerminal } from "@xterm/headless";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { WebSocket } from "ws";
@@ -536,53 +536,64 @@ setInterval(() => {}, 1000);
   };
 }
 
-// Sends each key only after the last one produced output, so output that waits for more input, or
-// that stalls, fails here. terminal-output-coalescer.test.ts covers how long output may be held.
-async function repeatRawTerminalInput(input: {
-  ws: WebSocket;
-  slot: number;
-  data: string;
-  count: number;
-  capture: TerminalOutputCapture;
-}): Promise<void> {
-  for (let index = 0; index < input.count; index += 1) {
-    const before = input.capture.frameCount;
-    sendRawTerminalInput(input.ws, input.slot, input.data);
-    await expect
-      .poll(() => input.capture.frameCount, { interval: 1, timeout: 10_000 })
-      .toBeGreaterThan(before);
+async function expectRepeatedKeysStream(cwd: string): Promise<void> {
+  writeFileSync(
+    path.join(cwd, "repeat.cjs"),
+    `
+process.stdin.setRawMode(true);
+let key = 0;
+process.stdin.on("data", (chunk) => {
+  for (const char of chunk.toString()) {
+    if (char === "k" || char === "\\r") {
+      process.stdout.write("<KEY:" + (++key) + ":" + (char === "k" ? "k" : "return") + ">");
+    } else if (char === "!") {
+      process.stdout.write("<REPEAT-DRAINED>");
+    }
   }
-}
-
-async function expectRepeatedKeysStream(input: { cwd: string; name: string }): Promise<void> {
-  const created = await createTerminalInWorkspace(ctx.client, {
-    cwd: input.cwd,
-    name: input.name,
-  });
-  const terminalId = created.terminal!.id;
+});
+process.stdout.write("<REPEAT-READY>");
+`,
+  );
+  const created = await createTerminalInWorkspace(ctx.client, { cwd, name: "default-zsh-repeat" });
   const ws = await connectRawWebSocket(ctx.daemon.port);
-
   try {
-    const slot = await subscribeRawTerminal(ws, terminalId, `sub-repeat-${input.name}`);
+    const slot = await subscribeRawTerminal(ws, created.terminal!.id, "sub-repeat");
     await waitForRawBinaryFrame(
       ws,
       (frame) => frame.slot === slot && frame.opcode === TerminalStreamOpcode.Restore,
-      10000,
+      10_000,
     );
-    const prompt = waitForRawBinaryFrame(ws, (frame) =>
-      getFrameText(frame).replace(/\r/g, "").split("\n").includes("REPEAT-READY"),
-    );
-    sendRawTerminalInput(ws, slot, "printf '\\n%s\\n' REPEAT-READY\r");
-    await prompt;
-
     const capture = startTerminalOutputCapture(ws, slot);
-    await repeatRawTerminalInput({ ws, slot, data: "\r", count: 120, capture });
-    await repeatRawTerminalInput({ ws, slot, data: "k", count: 80, capture });
-    await expect
-      .poll(() => capture.text.split("k").length - 1, { timeout: 10_000 })
-      .toBeGreaterThanOrEqual(80);
-    capture.stop();
-    expect(capture.snapshotCount).toBe(0);
+    try {
+      // The shell echoes the command, but only the child can emit the bracketed markers.
+      const node =
+        process.platform === "win32"
+          ? "node"
+          : "'" + process.execPath.replaceAll("'", "'\\''") + "'";
+      sendRawTerminalInput(ws, slot, `${node} ./repeat.cjs\r`);
+      await expect.poll(() => capture.text).toContain("<REPEAT-READY>");
+
+      const expected: string[] = [];
+      const sendKey = (key: string) => {
+        const marker = `<KEY:${expected.length + 1}:${key === "k" ? "k" : "return"}>`;
+        expected.push(marker);
+        sendRawTerminalInput(ws, slot, key);
+        return marker;
+      };
+      // A delayed frame for another key cannot satisfy this key's wait.
+      for (const key of "\r".repeat(12) + "k".repeat(20)) {
+        const marker = sendKey(key);
+        await expect.poll(() => capture.text, { interval: 1, timeout: 5_000 }).toContain(marker);
+      }
+      for (const key of "\r".repeat(120) + "k".repeat(80)) sendKey(key);
+      sendRawTerminalInput(ws, slot, "!");
+      await expect.poll(() => capture.text).toContain("<REPEAT-DRAINED>");
+      const drained = capture.text.split("<REPEAT-DRAINED>", 1)[0];
+      expect(drained.match(/<KEY:\d+:(?:k|return)>/g)).toEqual(expected);
+      expect(capture.snapshotCount).toBe(0);
+    } finally {
+      capture.stop();
+    }
   } finally {
     await closeWebSocket(ws);
   }
@@ -909,11 +920,10 @@ test("client sends input and receives output as raw bytes", async () => {
   rmSync(cwd, { recursive: true, force: true });
 }, 30000);
 
-test("default zsh terminal does not eagerly flush full state during repeat bursts", async () => {
-  await expectRepeatedKeysStream({
-    cwd: process.cwd(),
-    name: "default-zsh-repeat",
-  });
+test("default zsh terminal streams individual keys and drains an open-loop burst", async () => {
+  const cwd = tmpCwd();
+  tempDirs.push(cwd);
+  await expectRepeatedKeysStream(cwd);
 }, 30000);
 
 test("one client can stream two terminals concurrently", async () => {

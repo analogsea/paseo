@@ -6,6 +6,7 @@ import type { TerminalState } from "@getpaseo/protocol/messages";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import {
+  TERMINAL_TITLE_DEBOUNCE_MS,
   buildTerminalEnvironment,
   createTerminal as createTerminalWithRealStartup,
   resolveZshShellIntegrationDir,
@@ -22,7 +23,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir, userInfo } from "node:os";
 
@@ -561,7 +562,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r",
       });
       await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
       expect(session.getTitle()).toBe("Build Log");
       vi.useRealTimers();
 
@@ -590,7 +591,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         data: "printf '\\033]0;Build Log\\007\\n%s\\n' TITLE-PARSED\r",
       });
       await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
       vi.useRealTimers();
 
       expect(session.getTitle()).toBe("typecheck");
@@ -690,7 +691,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       });
 
       await waitForState(session, (state) => getLines(state).includes("TITLE-PARSED"));
-      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(TERMINAL_TITLE_DEBOUNCE_MS);
       vi.useRealTimers();
 
       expect(seenTitles).toEqual(["Final"]);
@@ -1550,41 +1551,71 @@ describe.skipIf(isPlatform("win32"))("terminal kill", () => {
     temporaryDirs.push(dir);
     const pidFile = join(dir, "job.pid");
     const gate = join(dir, "job-gate");
-    execFileSync("mkfifo", [gate]);
-    const session = await createTerminal({
-      workspaceId: "ws-test",
-      cwd: dir,
-      command: "/bin/sh",
-      // Not exec'd: the job is a child of the shell, so killing the shell alone reparents it.
-      args: ["-c", `trap '' HUP; cat "${gate}" & echo $! > "${pidFile}"; wait`],
-    });
-    sessions.push(session);
-    await expect.poll(() => existsSync(pidFile), { timeout: 5000 }).toBe(true);
-    const jobPid = Number(readFileSync(pidFile, "utf8").trim());
-    expect(jobPid).toBeGreaterThan(0);
-
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const deadline = Promise.withResolvers<void>();
-    const schedule = setTimeout;
-    const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
-      if (ms === 200) deadline.resolve();
-      return schedule(callback, ms, ...args);
-    });
-    try {
-      const killing = session.killAndWait({ gracefulTimeoutMs: 200, forceTimeoutMs: 200 });
-      await Promise.race([deadline.promise, killing]);
-      await vi.advanceTimersByTimeAsync(200);
-      await killing;
-    } finally {
-      timer.mockRestore();
-      vi.useRealTimers();
-    }
-
-    await vi.waitFor(
-      () => {
-        expect(() => process.kill(jobPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
-      },
-      { timeout: 10_000 },
+    const job = join(dir, "background.cjs");
+    writeFileSync(
+      job,
+      `const fs = require("node:fs");
+       process.on("SIGHUP", () => {});
+       const path = ${JSON.stringify(gate)};
+       const release = () => { if (fs.existsSync(path)) watcher.close(); };
+       const watcher = fs.watch(${JSON.stringify(dir)}, release);
+       fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid) + "\\n");
+       release();`,
     );
+    try {
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: dir,
+          command: "/bin/sh",
+          // Keep the shell as the actual parent so the worker must reap the job too.
+          args: ["-c", '"$1" "$2" & wait', "paseo-test", process.execPath, job],
+        }),
+      );
+      let jobPid: number | undefined;
+      await expect
+        .poll(
+          () => {
+            if (!existsSync(pidFile)) return false;
+            const published = readFileSync(pidFile, "utf8");
+            if (!/^\d+\n$/.test(published)) return false;
+            jobPid = Number(published);
+            return true;
+          },
+          { timeout: 5_000 },
+        )
+        .toBe(true);
+
+      const gracefulTimeoutMs = 200;
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const deadline = Promise.withResolvers<void>();
+      const schedule = setTimeout;
+      const timer = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation((callback, ms, ...args) => {
+          if (ms === gracefulTimeoutMs) deadline.resolve();
+          return schedule(callback, ms, ...args);
+        });
+      try {
+        const killing = session.killAndWait({ gracefulTimeoutMs, forceTimeoutMs: 200 });
+        await Promise.race([deadline.promise, killing]);
+        await vi.advanceTimersByTimeAsync(gracefulTimeoutMs);
+        await killing;
+      } finally {
+        timer.mockRestore();
+        vi.useRealTimers();
+      }
+
+      await vi.waitFor(
+        () => {
+          expect(() => process.kill(jobPid!, 0)).toThrow(
+            expect.objectContaining({ code: "ESRCH" }),
+          );
+        },
+        { timeout: 10_000 },
+      );
+    } finally {
+      writeFileSync(gate, "release");
+    }
   });
 });
