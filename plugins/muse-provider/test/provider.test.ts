@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { UsageSourceRegistry } from "../../../packages/server/src/server/plugins/usage-sources/index.js";
 import { Usage as MuseUsage } from "../server/usage.js";
+import { watch } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,11 +19,36 @@ import {
 import type { UsageSourceRegistration } from "@getpaseo/plugin/server";
 import { execCommand } from "@getpaseo/plugin/server";
 import contribute from "../index.server.js";
+import { MspConnection } from "../server/connection.js";
 import { createMuseProvider } from "../server/provider.js";
+
+const delayStarted = vi.hoisted(() => new Map<number, () => void>());
+vi.mock("node:timers/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:timers/promises")>()),
+  setTimeout: (async (ms: number, value?: unknown, options?: { ref?: boolean }) => {
+    const elapsed = Promise.withResolvers<void>();
+    const timer = setTimeout(elapsed.resolve, ms);
+    if (options?.ref === false) timer.unref?.();
+    delayStarted.get(ms)?.();
+    await elapsed.promise;
+    return value;
+  }) as typeof import("node:timers/promises").setTimeout,
+}));
+
+function nextDelay(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    delayStarted.set(ms, () => {
+      delayStarted.delete(ms);
+      resolve();
+    });
+  });
+}
 
 const connections: ProviderConnection[] = [];
 const roots: string[] = [];
 afterEach(async () => {
+  delayStarted.clear();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   await Promise.all(connections.splice(0).map((connection) => connection.close()));
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -67,21 +92,34 @@ async function harness(
   });
   connections.push(connection);
   const events: ProviderEvent[] = [];
+  const watchers = new Set<(event: ProviderEvent) => void>();
   connection.onEvent((event) => {
-    events.push(ProviderEventSchema.parse(event));
+    const parsed = ProviderEventSchema.parse(event);
+    events.push(parsed);
+    for (const notify of watchers) notify(parsed);
   });
   async function wait(
     predicate: (event: ProviderEvent) => boolean,
     from = 0,
-    timeoutMs = 5000,
+    timeoutMs = 5_000,
   ): Promise<ProviderEvent> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const event = events.slice(from).find(predicate);
-      if (event) return event;
-      await delay(10);
+    const existing = events.slice(from).find(predicate);
+    if (existing) return existing;
+    const guard = AbortSignal.timeout(timeoutMs);
+    const match = Promise.withResolvers<ProviderEvent>();
+    const notify = (event: ProviderEvent) => {
+      if (events.length > from && predicate(event)) match.resolve(event);
+    };
+    const timeout = () =>
+      match.reject(new Error(`Missing event; received ${JSON.stringify(events)}`));
+    guard.addEventListener("abort", timeout, { once: true });
+    watchers.add(notify);
+    try {
+      return await match.promise;
+    } finally {
+      watchers.delete(notify);
+      guard.removeEventListener("abort", timeout);
     }
-    throw new Error(`Missing event; received ${JSON.stringify(events)}`);
   }
   async function send(input: ProviderInput) {
     const from = events.length;
@@ -698,7 +736,11 @@ test("status reports a missing executable", async () => {
 test("overloaded retry reuses UUIDv7 commandId", async () => {
   const h = await harness("text-reasoning", { MUSE_TEST_RETRY: "turn/start" });
   await h.open();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const retry = nextDelay(100);
   await h.prompt();
+  await retry;
+  await vi.advanceTimersByTimeAsync(100);
   await h.wait((event) => event.type === "session.turn" && event.state === "completed");
   const turns = (await h.recorded()).filter((frame) => frame.method === "turn/start");
   expect(turns).toHaveLength(2);
@@ -789,7 +831,12 @@ for (const retryKind of ["overloaded", "backpressured"]) {
       MUSE_TEST_RETRY: "session/start",
       MUSE_TEST_RETRY_KIND: retryKind,
     });
-    expect(await h.open()).toMatchObject({ type: "session.ready" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const retry = nextDelay(100);
+    const opened = h.open();
+    await retry;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await opened).toMatchObject({ type: "session.ready" });
     const attempts = (await h.recorded()).filter((frame) => frame.method === "session/start");
     expect(attempts).toHaveLength(2);
     expect(attempts[0].params.commandId).toBe(attempts[1].params.commandId);
@@ -1133,7 +1180,13 @@ test("authRequired turn errors retain their kind and explain login recovery", as
 });
 test("status bounds a stalled account read and closes the host", async () => {
   const h = await harness("catalog-controls", { MUSE_TEST_HANG: "account/read" });
-  expect(await h.provider.status!({ launch: h.launch })).toEqual({
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const status = h.provider.status!({ launch: h.launch });
+  await expect
+    .poll(async () => (await h.recorded()).some((row) => row.method === "account/read"))
+    .toBe(true);
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(await status).toEqual({
     available: false,
     diagnostic: "Muse account/read timed out",
   });
@@ -1364,21 +1417,31 @@ test("gap backfill repairs a missing completion without duplicating item revisio
   );
 });
 test("silent active turns page after two minutes and stop polling on recovered terminal", async () => {
-  const h = await harness("text-reasoning", { MUSE_TEST_SILENT: "1" });
+  const h = await harness("text-reasoning", { MUSE_TEST_SILENT: "1", MUSE_TEST_ACK_LAST: "1" });
   await h.open();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const request = vi.spyOn(MspConnection.prototype, "request");
   await h.prompt();
   await h.wait((e) => e.type === "session.prompt_result");
-  await vi.advanceTimersByTimeAsync(119999);
-  expect((await h.recorded()).filter((f) => f.method === "view/page")).toEqual([]);
+  await h.wait((e) => e.type === "session.turn" && e.state === "started");
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(119_999);
+  expect(request.mock.calls.filter(([method]) => method === "view/page")).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
   await h.wait((e) => e.type === "session.turn" && e.state === "completed");
   await vi.advanceTimersByTimeAsync(240000);
-  expect((await h.recorded()).filter((f) => f.method === "view/page")).toHaveLength(1);
+  expect(request.mock.calls.filter(([method]) => method === "view/page")).toHaveLength(1);
+  request.mockRestore();
 });
 test("session readiness accepts initialization beyond the old event polling window", async () => {
-  const h = await harness("text-reasoning", { MUSE_TEST_INITIALIZE_DELAY_MS: "3500" });
-  expect(await h.open()).toMatchObject({ type: "session.ready" });
+  const h = await harness("text-reasoning");
+  const gate = await holdInitialization(h);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const opened = h.open();
+  await gate.wait();
+  await vi.advanceTimersByTimeAsync(3_500);
+  await gate.release();
+  expect(await opened).toMatchObject({ type: "session.ready" });
   expect((await h.recorded()).find((frame) => frame.event === "hostStarted").args).toEqual([
     "serve",
     "--sandbox-network",
@@ -1623,13 +1686,15 @@ for (const usage of [
 test("a terminal before turn admission does not start an idle watchdog", async () => {
   const h = await harness("text-reasoning", { MUSE_TEST_ACK_LAST: "1" });
   await h.open();
+  await writeFile(path.join(h.root, "ack-held"), "");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const request = vi.spyOn(MspConnection.prototype, "request");
   await h.prompt();
-  await h.wait((e) => e.type === "session.prompt_result");
   await h.wait((e) => e.type === "session.turn" && e.state === "completed");
-  await vi.advanceTimersByTimeAsync(120000);
-  await delay(30);
-  expect((await h.recorded()).filter((f) => f.method === "view/page")).toEqual([]);
+  await writeFile(path.join(h.root, "ack-release"), "");
+  await h.wait((e) => e.type === "session.prompt_result");
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(request.mock.calls.filter(([method]) => method === "view/page")).toEqual([]);
 });
 test("admitted compact publishes compaction progress and completes the command without a turn", async () => {
   const h = await harness("text-reasoning", { MUSE_TEST_COMPACT: "1" });
@@ -1774,10 +1839,37 @@ test("Muse window identity follows the reported duration instead of assuming fiv
 });
 
 test("status accepts initialization slower than the account deadline without isolating history", async () => {
-  const h = await harness("catalog-controls", { MUSE_TEST_INITIALIZE_DELAY_MS: "3500" });
-  expect(await h.provider.status!({ launch: h.launch })).toEqual({ available: true });
+  const h = await harness("catalog-controls");
+  const gate = await holdInitialization(h);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const status = h.provider.status!({ launch: h.launch });
+  await gate.wait();
+  await vi.advanceTimersByTimeAsync(3_500);
+  await gate.release();
+  expect(await status).toEqual({ available: true });
   expect(await h.recorded()).toContainEqual({ event: "hostClosed" });
-}, 10000);
+}, 10_000);
+
+async function holdInitialization(h: Awaited<ReturnType<typeof harness>>) {
+  const release = path.join(h.root, "initialize-release");
+  const marker = path.join(h.root, "initialize-started");
+  await writeFile(path.join(h.root, "initialize-held"), "");
+  return {
+    async wait() {
+      const seen = Promise.withResolvers<void>();
+      const watcher = watch(h.root, (_event, filename) => {
+        if (filename === path.basename(marker)) seen.resolve();
+      });
+      try {
+        if (await readFile(marker, "utf8").catch(() => null)) return;
+        await seen.promise;
+      } finally {
+        watcher.close();
+      }
+    },
+    release: () => writeFile(release, ""),
+  };
+}
 
 for (const extension of ["cmd", "bat"]) {
   test.runIf(process.platform === "win32")(
@@ -1805,12 +1897,12 @@ for (const extension of ["cmd", "bat"]) {
 test("force-stops a Muse host that ignores stdin EOF", async () => {
   const h = await stubbornHostHarness();
   try {
-    const result = await Promise.race([
-      h.provider.status!({ launch: h.launch }),
-      delay(10000).then(() => {
-        throw new Error("Muse status did not finish closing its host");
-      }),
-    ]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const drain = nextDelay(1_000);
+    const status = h.provider.status!({ launch: h.launch });
+    await drain;
+    await vi.advanceTimersByTimeAsync(1_000);
+    const result = await status;
     expect(result).toEqual({ available: true });
     const hosts = (await h.recorded()).filter((row) => row.event === "stubbornHost");
     expect(hosts).toHaveLength(1);
@@ -1823,7 +1915,15 @@ test("force-stops a Muse host that ignores stdin EOF", async () => {
 test("closes the whole Muse host after an uncorrelated MSP error", async () => {
   const h = await stubbornHostHarness({ MUSE_TEST_NULL_ERROR_ID: "1" });
   try {
-    const result = await h.provider.status!({ launch: h.launch });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const drain = nextDelay(1_000);
+    const status = h.provider.status!({ launch: h.launch });
+    await drain;
+    await expect
+      .poll(async () => (await h.recorded()).some((row) => row.event === "hostClosed"))
+      .toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const result = await status;
     expect(result).toEqual({ available: false, diagnostic: "Cannot recover request id" });
     const recorded = await h.recorded();
     expect(recorded.some((row) => row.event === "hostClosed")).toBe(true);
@@ -1845,11 +1945,18 @@ test.runIf(process.platform !== "win32")(
       holderPid = (await h.recorded()).find((row) => row.event === "pipeHolder")?.pid;
       expect(holderPid).toBeDefined();
 
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const drain = nextDelay(1_000);
+      const forced = nextDelay(5_000);
       const from = await h.send({
         type: "session.close",
         sessionId: "paseo-session",
         requestId: "close-1",
       });
+      await drain;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await forced;
+      await vi.advanceTimersByTimeAsync(5_000);
       const failed = await h.wait(
         (e) => e.type === "request.failed" && e.requestId === "close-1",
         from,

@@ -1,8 +1,9 @@
+import { watch } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import { UsageSourceRegistry } from "../../../packages/server/src/server/plugins/usage-sources/index.js";
 import { discover as discoverClaude } from "../../claude-usage-source/server/usage.js";
@@ -17,6 +18,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await rm(tempDir, { recursive: true, force: true });
 });
 
@@ -141,18 +143,27 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function waitForPidFile(pidFile: string, timeoutMs: number): Promise<number> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const pid = Number((await readFile(pidFile, "utf8")).trim());
-      if (pid > 0) return pid;
-    } catch {
-      // Wait for process to write its PID file.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+async function waitForPositiveIntegerFile(pidFile: string, timeoutMs: number): Promise<number> {
+  const changes = watch(tempDir);
+  try {
+    const readPid = async () => Number(await readFile(pidFile, "utf8").catch(() => ""));
+    const pid = await readPid();
+    if (pid > 0) return pid;
+    return await new Promise<number>((resolve, reject) => {
+      const guard = AbortSignal.timeout(timeoutMs);
+      guard.addEventListener("abort", () => reject(guard.reason), { once: true });
+      changes.on("error", reject);
+      const check = () =>
+        void readPid().then((value) => {
+          if (value > 0) resolve(value);
+          return undefined;
+        }, reject);
+      changes.on("change", check);
+      check();
+    });
+  } finally {
+    changes.close();
   }
-  throw new Error(`Timed out waiting for PID file: ${pidFile}`);
 }
 
 describe("OmpUsageSource", () => {
@@ -458,13 +469,11 @@ describe("OmpUsageSource", () => {
       const file = ${JSON.stringify(countFile)};
       const count = existsSync(file) ? Number(readFileSync(file, "utf8")) + 1 : 1;
       writeFileSync(file, String(count));
-      setTimeout(() => {
-        process.stdout.write(JSON.stringify({
+      process.stdout.write(JSON.stringify({
           generatedAt: 1750000000000,
           reports: [${JSON.stringify(anthropicReport())}, ${JSON.stringify(codexReport())}],
           accountsWithoutUsage: [],
-        }));
-      }, 40);
+      }));
       `,
     );
 
@@ -608,18 +617,25 @@ describe("OmpUsageSource", () => {
       `,
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const source = new OmpUsageSource({ timeoutMs: 400, killGraceMs: 80 });
-    await expect(source.discover({ kind: "global", launch: launchOf(hungOmp) })).rejects.toThrow(
-      /timed out/i,
-    );
-
-    const pid = Number((await readFile(pidFile, "utf8")).trim());
-    // Wait briefly for OS to reap the SIGKILLed child.
-    const deadline = Date.now() + 2_000;
-    while (isProcessAlive(pid) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
+    const running = source.discover({ kind: "global", launch: launchOf(hungOmp) });
+    const failed = vi.fn();
+    const result = running.catch(failed);
+    // The PID file proves the child installed its SIGTERM handler before the deadline.
+    const pid = await waitForPositiveIntegerFile(pidFile, 5_000);
+    try {
+      await vi.advanceTimersByTimeAsync(480);
+      // Reaping the child is an OS event. Keep the fake clock at the deadline.
+      vi.useRealTimers();
+      await expect.poll(() => isProcessAlive(pid), { timeout: 2_000 }).toBe(false);
+      await result;
+      expect(failed).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/timed out/i) }),
+      );
+    } finally {
+      if (isProcessAlive(pid)) process.kill(pid, "SIGKILL");
     }
-    expect(isProcessAlive(pid)).toBe(false);
   });
 
   test.skipIf(process.platform === "win32")(
@@ -647,6 +663,7 @@ describe("OmpUsageSource", () => {
       `,
       );
 
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const controller = new AbortController();
       const source = new OmpUsageSource({ timeoutMs: 10_000, killGraceMs: 60 });
       const promise = source.discover(
@@ -654,17 +671,21 @@ describe("OmpUsageSource", () => {
         { signal: controller.signal },
       );
 
-      const childPid = await waitForPidFile(childPidFile, 5_000);
-      const abortedAt = Date.now();
-      controller.abort(new Error("trigger wrapped teardown"));
-      await expect(promise).rejects.toThrow(/abort|cancel/i);
-      expect(Date.now() - abortedAt).toBeLessThan(2_000);
-
-      const deadline = Date.now() + 2_000;
-      while (isProcessAlive(childPid) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
+      const childPid = await waitForPositiveIntegerFile(childPidFile, 5_000);
+      const failed = vi.fn();
+      const result = promise.catch(failed);
+      try {
+        controller.abort(new Error("trigger wrapped teardown"));
+        await vi.advanceTimersByTimeAsync(60);
+        vi.useRealTimers();
+        await expect.poll(() => isProcessAlive(childPid), { timeout: 2_000 }).toBe(false);
+        await result;
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringMatching(/abort|cancel/i) }),
+        );
+      } finally {
+        if (isProcessAlive(childPid)) process.kill(childPid, "SIGKILL");
       }
-      expect(isProcessAlive(childPid)).toBe(false);
     },
   );
 
@@ -686,17 +707,12 @@ describe("OmpUsageSource", () => {
       { signal: controller.signal },
     );
 
-    const pid = await waitForPidFile(pidFile, 5_000);
+    const pid = await waitForPositiveIntegerFile(pidFile, 5_000);
     expect(pid).toBeGreaterThan(0);
 
     controller.abort(new Error("cancelled by caller"));
     await expect(promise).rejects.toThrow(/abort|cancel/i);
-
-    const reapDeadline = Date.now() + 2_000;
-    while (isProcessAlive(pid) && Date.now() < reapDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    expect(isProcessAlive(pid)).toBe(false);
+    await expect.poll(() => isProcessAlive(pid), { timeout: 2_000 }).toBe(false);
   });
 
   test("prevents duplicate OMP accounts across omp, claude, and codex usage sources while preserving native accounts", async () => {
@@ -922,18 +938,30 @@ describe("OmpUsageSource", () => {
 
   test("cold profile and host lookups run omp once via discovery report while standalone per-account refreshes run live", async () => {
     const countFile = join(tempDir, "single-run-count.txt");
+    const release = join(tempDir, "release-slow-probe");
     const pctFile = join(tempDir, "single-run-pct.txt");
     await writeFile(pctFile, "15");
     const slowOmp = await writeFakeOmp(
       "fake-omp-slow.mjs",
       `
-      import { existsSync, readFileSync, writeFileSync } from "node:fs";
+      import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
       const countFile = ${JSON.stringify(countFile)};
       const count = existsSync(countFile) ? Number(readFileSync(countFile, "utf8")) + 1 : 1;
       writeFileSync(countFile, String(count));
+      if (count === 1) {
+        const release = ${JSON.stringify(release)};
+        await new Promise((resolve) => {
+          const check = () => {
+            if (!existsSync(release)) return;
+            watcher.close();
+            resolve();
+          };
+          const watcher = watch(${JSON.stringify(tempDir)}, check);
+          check();
+        });
+      }
       const pct = Number(readFileSync(${JSON.stringify(pctFile)}, "utf8").trim());
-      setTimeout(() => {
-        process.stdout.write(JSON.stringify({
+      process.stdout.write(JSON.stringify({
           generatedAt: 1750000000000,
           reports: [{
             provider: "anthropic",
@@ -948,14 +976,13 @@ describe("OmpUsageSource", () => {
             }],
             metadata: { email: "alice@example.com", accountId: "acct-slow", orgId: "org-slow" },
           }],
-        }));
-      }, 850);
+      }));
       `,
     );
 
     const ompSource = new OmpUsageSource();
     const launch = launchOf(slowOmp);
-    const registry = new UsageSourceRegistry(Date.now, 300_000, { warn: () => {} });
+    const registry = new UsageSourceRegistry(() => Date.now(), 300_000, { warn: () => {} });
     registry.register({
       id: "omp",
       label: "Oh My Pi",
@@ -966,19 +993,35 @@ describe("OmpUsageSource", () => {
       fetch: (input) => ompSource.fetch(input),
     });
 
-    // Cold profile lookup (1.5s budget with ~850ms omp command) must succeed in 1 invocation, not time out as pending.
-    const [resolved] = await registry.resolveTargetReports(
-      [
-        {
-          kind: "session",
-          provider: "omp",
-          model: "anthropic/claude-opus-4-6",
-          env: {},
-          launch,
-        },
-      ],
-      { maxWaitMs: 1_500 },
-    );
+    // A slow cold lookup still returns a report within the 1.5s budget in one invocation.
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const finished = vi.fn();
+    const lookup = registry
+      .resolveTargetReports(
+        [
+          {
+            kind: "session",
+            provider: "omp",
+            model: "anthropic/claude-opus-4-6",
+            env: {},
+            launch,
+          },
+        ],
+        { maxWaitMs: 1_500 },
+      )
+      .then((result) => {
+        finished();
+        return result;
+      });
+    try {
+      await waitForPositiveIntegerFile(countFile, 5_000);
+      await vi.advanceTimersByTimeAsync(850);
+      expect(finished).not.toHaveBeenCalled();
+    } finally {
+      await writeFile(release, "");
+    }
+    const [resolved] = await lookup;
+    vi.useRealTimers();
     expect(resolved).toHaveLength(1);
     expect(resolved![0]).toMatchObject({
       status: "ready",
