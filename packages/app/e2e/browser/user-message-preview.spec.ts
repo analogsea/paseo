@@ -24,6 +24,7 @@ function longPrompt(name: string) {
 }
 
 async function recordPreviewFrames(page: Page) {
+  await page.clock.install();
   await page.addInitScript(() => {
     const frames: Record<string, PreviewFrame[]> = {};
     window.__previewFrames = frames;
@@ -60,7 +61,7 @@ async function expectPaintedCollapsedFromFirstFrame(page: Page, name: string) {
   const message = page.getByTestId("user-message").filter({ hasText: `${name} line 1` });
   await expect(message.getByRole("button", { name: "Show more" })).toBeVisible();
   // Let any late measurement land before reading the frames.
-  await page.waitForTimeout(500);
+  await page.clock.runFor(500);
   const frames = await page.evaluate((key) => window.__previewFrames?.[key] ?? [], name);
   expect(frames).toEqual([{ height: expect.any(Number), fade: true, control: "Show more" }]);
 }

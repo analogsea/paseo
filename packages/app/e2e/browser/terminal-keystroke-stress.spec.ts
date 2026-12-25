@@ -196,7 +196,7 @@ async function measureAppBurstEcho(input: {
 
     const terminal = input.harness.terminalSurface(input.page);
     await terminal.press("Control+c");
-    await input.page.waitForTimeout(200);
+    await input.harness.setupPrompt(input.page);
     await resetTerminalKeystrokeStressProbe(input.page);
 
     const activeAgentLoadPromise = startAgentLoad === null ? Promise.resolve() : startAgentLoad();
@@ -290,12 +290,20 @@ async function measureDaemonBurstEcho(
   let outputEventCount = 0;
   let echoedBytes = 0;
   const decoder = new TextDecoder();
+  const ready = Promise.withResolvers<void>();
+  let bootOutput = "";
+  let measuring = false;
   const unsubscribe = harness.client.onTerminalStreamEvent((event) => {
     if (event.terminalId !== terminal.id || event.type !== "output" || !event.data) {
       return;
     }
-    outputEventCount += 1;
     const text = decoder.decode(event.data);
+    if (!measuring) {
+      bootOutput = (bootOutput + text).slice(-4096);
+      if (bootOutput.includes("PASEO_DAEMON_READY")) ready.resolve();
+      return;
+    }
+    outputEventCount += 1;
     const now = performance.now();
     const previousEchoedBytes = echoedBytes;
     echoedBytes += text.length;
@@ -305,9 +313,12 @@ async function measureDaemonBurstEcho(
   });
 
   try {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    echoedBytes = 0;
-    outputTimesByByte.length = 0;
+    harness.client.sendTerminalInput(terminal.id, {
+      type: "input",
+      data: "export PS1=''; printf 'PASEO_DAEMON_%s\\n' READY\n",
+    });
+    await ready.promise;
+    measuring = true;
 
     const sendTimes: number[] = [];
     for (const char of inputText) {
@@ -344,16 +355,9 @@ async function waitForDaemonEchoBytes(input: {
   expectedBytes: number;
   timeoutMs: number;
 }): Promise<void> {
-  const deadline = Date.now() + input.timeoutMs;
-  while (Date.now() < deadline) {
-    if (input.getEchoedBytes() >= input.expectedBytes) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(
-    `Timed out waiting for daemon echo bytes: ${input.getEchoedBytes()}/${input.expectedBytes}`,
-  );
+  await expect
+    .poll(input.getEchoedBytes, { timeout: input.timeoutMs, message: "Daemon echoed input bytes" })
+    .toBeGreaterThanOrEqual(input.expectedBytes);
 }
 
 async function waitForAppStressEcho(page: Page, text: string): Promise<void> {
@@ -362,44 +366,40 @@ async function waitForAppStressEcho(page: Page, text: string): Promise<void> {
 }
 
 async function waitForAppProbePayload(page: Page, expectedBytes: number): Promise<void> {
-  const deadline = Date.now() + STRESS_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const report = await readTerminalKeystrokeStressReport(page, INPUT_TEXT);
-    if (report.outputFramePayloadBytes >= expectedBytes) {
-      return;
-    }
-    await page.waitForTimeout(25);
-  }
+  await expect
+    .poll(
+      async () =>
+        (await readTerminalKeystrokeStressReport(page, INPUT_TEXT)).outputFramePayloadBytes,
+      {
+        timeout: STRESS_TIMEOUT_MS,
+      },
+    )
+    .toBeGreaterThanOrEqual(expectedBytes);
 }
 
 async function waitForLargeAgentStreamMessage(page: Page, expectedBytes: number): Promise<void> {
-  const deadline = Date.now() + STRESS_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const report = await readTerminalKeystrokeStressReport(page, INPUT_TEXT);
-    if (report.largestAgentStreamTextMessageBytes >= expectedBytes) {
-      return;
-    }
-    await page.waitForTimeout(25);
-  }
-  const report = await readTerminalKeystrokeStressReport(page, INPUT_TEXT);
-  throw new Error(
-    `Timed out waiting for large agent_stream message: largest=${report.largestAgentStreamTextMessageBytes}, expected=${expectedBytes}`,
-  );
+  await expect
+    .poll(
+      async () =>
+        (await readTerminalKeystrokeStressReport(page, INPUT_TEXT))
+          .largestAgentStreamTextMessageBytes,
+      {
+        timeout: STRESS_TIMEOUT_MS,
+      },
+    )
+    .toBeGreaterThanOrEqual(expectedBytes);
 }
 
 async function waitForAgentStreamMessages(page: Page, expectedCount: number): Promise<void> {
-  const deadline = Date.now() + STRESS_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const report = await readTerminalKeystrokeStressReport(page, INPUT_TEXT);
-    if (report.agentStreamTextMessageCount >= expectedCount) {
-      return;
-    }
-    await page.waitForTimeout(25);
-  }
-  const report = await readTerminalKeystrokeStressReport(page, INPUT_TEXT);
-  throw new Error(
-    `Timed out waiting for agent_stream messages: count=${report.agentStreamTextMessageCount}, expected=${expectedCount}`,
-  );
+  await expect
+    .poll(
+      async () =>
+        (await readTerminalKeystrokeStressReport(page, INPUT_TEXT)).agentStreamTextMessageCount,
+      {
+        timeout: STRESS_TIMEOUT_MS,
+      },
+    )
+    .toBeGreaterThanOrEqual(expectedCount);
 }
 
 async function attachJson(testInfo: TestInfo, name: string, value: unknown): Promise<void> {

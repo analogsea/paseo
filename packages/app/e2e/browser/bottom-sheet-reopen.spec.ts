@@ -53,7 +53,7 @@ async function closeBottomSheetWithBackdrop(page: Page) {
     if (box) {
       await page.mouse.click(box.x + box.width / 2, box.y + 24);
     }
-    await page.waitForTimeout(150);
+    await page.clock.runFor(150);
     if (await backdrop.isVisible()) {
       const handleBox = await handle.boundingBox();
       if (handleBox) {
@@ -68,7 +68,7 @@ async function closeBottomSheetWithBackdrop(page: Page) {
     await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
   // Guard against the regression where the sheet starts dismissing, then re-presents.
-  await page.waitForTimeout(500);
+  await page.clock.runFor(500);
   await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
 }
 
@@ -97,6 +97,7 @@ async function returnHomeWithBack(page: Page) {
 
 async function openAndCloseTabSwitcherTwice(page: Page) {
   await openTabSwitcher(page);
+  await page.clock.install();
   await closeBottomSheetWithBackdrop(page);
   await openTabSwitcher(page);
   await closeBottomSheetWithBackdrop(page);
