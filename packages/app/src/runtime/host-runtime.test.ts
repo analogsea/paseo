@@ -1066,17 +1066,12 @@ describe("HostRuntimeController", () => {
 
     const probeCycle = controller.runProbeCycleNow();
 
-    const timeoutAt = Date.now() + 200;
-    while (Date.now() < timeoutAt) {
-      const snapshot = controller.getSnapshot();
-      if (
-        snapshot.activeConnectionId === "direct:lan:6767" &&
-        snapshot.connectionStatus === "online"
-      ) {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+    await expect
+      .poll(() => controller.getSnapshot())
+      .toMatchObject({
+        activeConnectionId: "direct:lan:6767",
+        connectionStatus: "online",
+      });
 
     expect(controller.getSnapshot().activeConnectionId).toBe("direct:lan:6767");
     expect(controller.getSnapshot().connectionStatus).toBe("online");
@@ -2624,15 +2619,7 @@ describe("HostRuntimeController", () => {
       deps,
     });
 
-    const waitUntil = async (predicate: () => boolean, timeoutMs = 200): Promise<void> => {
-      const timeoutAt = Date.now() + timeoutMs;
-      while (!predicate()) {
-        if (Date.now() >= timeoutAt) {
-          throw new Error("timed out waiting for predicate");
-        }
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-    };
+    const waitUntil = (predicate: () => boolean) => expect.poll(predicate).toBe(true);
 
     const switchDirect = controller.activateConnection({ connectionId: "direct:lan:6767" });
     await waitUntil(() => {
@@ -4809,15 +4796,12 @@ describe("HostRuntimeStore", () => {
     });
 
     store.syncHosts([host]);
-    let snapshot = store.getSnapshot(host.serverId);
-    const timeoutAt = Date.now() + 100;
-    while (
-      snapshot?.probeByConnectionId.get("direct:lan:6767")?.status !== "unavailable" &&
-      Date.now() < timeoutAt
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      snapshot = store.getSnapshot(host.serverId);
-    }
+    await expect
+      .poll(
+        () => store.getSnapshot(host.serverId)?.probeByConnectionId.get("direct:lan:6767")?.status,
+      )
+      .toBe("unavailable");
+    const snapshot = store.getSnapshot(host.serverId);
 
     expect(snapshot?.connectionStatus).toBe("connecting");
     expect(snapshot?.lastError).toBeNull();
@@ -6132,6 +6116,28 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.syncHosts([]);
   });
 
+  async function exhaustPasswordDeadline(
+    store: HostRuntimeStore,
+    serverId: string,
+    password: string,
+  ) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const settled = vi.fn();
+      const attempt = store.submitHostPassword(serverId, password, { timeoutMs: 25 });
+      void attempt.then(settled);
+      await vi.advanceTimersByTimeAsync(24);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ status: "failed" }),
+      );
+      return await attempt;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
   it("submitHostPassword bounds the wait and returns failed if the host hangs unreachable", async () => {
     const initialClient = makeConnectedProbeClient(5);
     const store = new HostRuntimeStore({
@@ -6164,9 +6170,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
     );
 
-    const timedOut = await store.submitHostPassword("srv_pw_timeout", "new-password", {
-      timeoutMs: 25,
-    });
+    const timedOut = await exhaustPasswordDeadline(store, "srv_pw_timeout", "new-password");
     expect(timedOut.status).toBe("failed");
     store.syncHosts([]);
   });
@@ -6209,9 +6213,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
     );
 
-    const timedOut = await store.submitHostPassword("srv_pw_supersede", "stuck-password", {
-      timeoutMs: 25,
-    });
+    const timedOut = await exhaustPasswordDeadline(store, "srv_pw_supersede", "stuck-password");
     expect(timedOut.status).toBe("failed");
     expect(hangingClients).toHaveLength(1);
 
@@ -6282,9 +6284,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const activeConnectionId = store.getSnapshot("srv_route_remove")?.activeConnectionId;
     expect(activeConnectionId).toBe("direct:route-remove:6767");
 
-    const timedOut = await store.submitHostPassword("srv_route_remove", "stuck-password", {
-      timeoutMs: 25,
-    });
+    const timedOut = await exhaustPasswordDeadline(store, "srv_route_remove", "stuck-password");
     expect(timedOut.status).toBe("failed");
     expect(hangingClients).toHaveLength(1);
 

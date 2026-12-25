@@ -1785,7 +1785,6 @@ test("the old subscription keeps delivering until the daemon accepts its replace
   world.sync.setActive(false);
   world.sync.setActive(true);
   const check = await world.nextMembership();
-  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(world.releasedMemberships).toEqual([]);
 
   check.succeed({ "agent-a": "current" });

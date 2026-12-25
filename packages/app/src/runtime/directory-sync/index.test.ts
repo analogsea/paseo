@@ -41,6 +41,16 @@ type ProjectListResult = Awaited<ReturnType<DaemonClient["listProjects"]>>;
 type AgentFetchResult = Awaited<ReturnType<DaemonClient["fetchAgents"]>>;
 type WorkspaceScriptsResult = Awaited<ReturnType<DaemonClient["listWorkspaceScripts"]>>;
 
+async function flushWorkspaceBatch(deliver: () => void): Promise<void> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    deliver();
+    await vi.advanceTimersByTimeAsync(0);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 class FakeDirectoryClient {
   supportsBackgroundWorkspaces(): boolean {
     return false;
@@ -740,23 +750,25 @@ describe("DirectorySync session readiness", () => {
         await expect
           .poll(() => [client.observeAgentsCalls, client.observeWorkspacesCalls])
           .toEqual([2, 2]);
-        client.emit({
-          type: "agent_update",
-          payload: {
-            kind: "upsert",
-            agent: {
-              ...projectAgentSnapshot(createAgent(serverId, "agent-1")),
-              title: "Live title",
+        await flushWorkspaceBatch(() => {
+          client.emit({
+            type: "agent_update",
+            payload: {
+              kind: "upsert",
+              agent: {
+                ...projectAgentSnapshot(createAgent(serverId, "agent-1")),
+                title: "Live title",
+              },
+              project: deriveProjectPlacementFromCwd("/repo"),
             },
-            project: deriveProjectPlacementFromCwd("/repo"),
-          },
-        });
-        client.emit({
-          type: "workspace_update",
-          payload: {
-            kind: "upsert",
-            workspace: { ...createWorkspaceEntry("workspace-1"), name: "Live workspace" },
-          },
+          });
+          client.emit({
+            type: "workspace_update",
+            payload: {
+              kind: "upsert",
+              workspace: { ...createWorkspaceEntry("workspace-1"), name: "Live workspace" },
+            },
+          });
         });
 
         await expect
@@ -1422,6 +1434,8 @@ describe("DirectorySync session readiness", () => {
         version: "test",
         features: { workspaceMultiplicity: true, projectList: true },
       });
+      const listProjects = vi.spyOn(client, "listProjects");
+      const fetchWorkspaces = vi.spyOn(client, "fetchWorkspaces");
       const releaseProjects = client.holdProjectFetch();
       const releaseWorkspaces = client.holdWorkspaceFetch();
       const project = {
@@ -1441,9 +1455,13 @@ describe("DirectorySync session readiness", () => {
       try {
         await expect.poll(() => client.listProjectsCalls).toBe(1);
         await expect.poll(() => client.fetchWorkspacesCalls).toBe(1);
-        if (firstResponse === "projects") releaseProjects(projects);
-        else releaseWorkspaces(workspaces);
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        if (firstResponse === "projects") {
+          releaseProjects(projects);
+          await listProjects.mock.results[0].value;
+        } else {
+          releaseWorkspaces(workspaces);
+          await fetchWorkspaces.mock.results[0].value;
+        }
         expect(useSessionStore.getState().sessions[serverId].workspaces.size).toBe(0);
         expect(useSessionStore.getState().sessions[serverId].projects.size).toBe(0);
         releaseProjects(projects);
@@ -1675,13 +1693,15 @@ it("accepts out-of-order live workspace events without skipping them on the next
     });
     await starting;
 
-    client.emit({
-      type: "workspace_update",
-      payload: { kind: "upsert", workspace: other, generation: "g", seq: 3 },
-    });
-    client.emit({
-      type: "workspace_update",
-      payload: { kind: "remove", id: workspace.id, generation: "g", seq: 2 },
+    await flushWorkspaceBatch(() => {
+      client.emit({
+        type: "workspace_update",
+        payload: { kind: "upsert", workspace: other, generation: "g", seq: 3 },
+      });
+      client.emit({
+        type: "workspace_update",
+        payload: { kind: "remove", id: workspace.id, generation: "g", seq: 2 },
+      });
     });
     await expect
       .poll(() => [...useSessionStore.getState().sessions[serverId]!.workspaces.keys()])
@@ -2526,20 +2546,22 @@ it("batches a burst of 200 workspace_update frames into one mergeWorkspaces comm
   checkpointWrites.length = 0;
 
   try {
-    for (let index = 0; index < 200; index += 1) {
-      client.emit({
-        type: "workspace_update",
-        payload: {
-          kind: "upsert",
-          workspace: {
-            ...createWorkspaceEntry(`ws-burst-${index}`),
-            name: `Workspace ${index}`,
+    await flushWorkspaceBatch(() => {
+      for (let index = 0; index < 200; index += 1) {
+        client.emit({
+          type: "workspace_update",
+          payload: {
+            kind: "upsert",
+            workspace: {
+              ...createWorkspaceEntry(`ws-burst-${index}`),
+              name: `Workspace ${index}`,
+            },
+            generation: "gen-burst",
+            seq: index + 1,
           },
-          generation: "gen-burst",
-          seq: index + 1,
-        },
-      });
-    }
+        });
+      }
+    });
 
     await expect
       .poll(() => useSessionStore.getState().sessions[serverId]?.workspaces.size)
@@ -2605,50 +2627,52 @@ it("coalesces duplicate upserts and removals within a single workspace_update ba
   checkpointWrites.length = 0;
 
   try {
-    client.emit({
-      type: "workspace_update",
-      payload: {
-        kind: "upsert",
-        workspace: { ...createWorkspaceEntry("ws-1"), name: "v1" },
-        generation: "gen-ord",
-        seq: 1,
-      },
-    });
-    client.emit({
-      type: "workspace_update",
-      payload: {
-        kind: "upsert",
-        workspace: { ...createWorkspaceEntry("ws-1"), name: "v2" },
-        generation: "gen-ord",
-        seq: 2,
-      },
-    });
-    client.emit({
-      type: "workspace_update",
-      payload: {
-        kind: "upsert",
-        workspace: { ...createWorkspaceEntry("ws-2"), name: "ephemeral" },
-        generation: "gen-ord",
-        seq: 3,
-      },
-    });
-    client.emit({
-      type: "workspace_update",
-      payload: {
-        kind: "remove",
-        id: "ws-2",
-        generation: "gen-ord",
-        seq: 4,
-      },
-    });
-    client.emit({
-      type: "workspace_update",
-      payload: {
-        kind: "upsert",
-        workspace: { ...createWorkspaceEntry("ws-3"), name: "kept" },
-        generation: "gen-ord",
-        seq: 5,
-      },
+    await flushWorkspaceBatch(() => {
+      client.emit({
+        type: "workspace_update",
+        payload: {
+          kind: "upsert",
+          workspace: { ...createWorkspaceEntry("ws-1"), name: "v1" },
+          generation: "gen-ord",
+          seq: 1,
+        },
+      });
+      client.emit({
+        type: "workspace_update",
+        payload: {
+          kind: "upsert",
+          workspace: { ...createWorkspaceEntry("ws-1"), name: "v2" },
+          generation: "gen-ord",
+          seq: 2,
+        },
+      });
+      client.emit({
+        type: "workspace_update",
+        payload: {
+          kind: "upsert",
+          workspace: { ...createWorkspaceEntry("ws-2"), name: "ephemeral" },
+          generation: "gen-ord",
+          seq: 3,
+        },
+      });
+      client.emit({
+        type: "workspace_update",
+        payload: {
+          kind: "remove",
+          id: "ws-2",
+          generation: "gen-ord",
+          seq: 4,
+        },
+      });
+      client.emit({
+        type: "workspace_update",
+        payload: {
+          kind: "upsert",
+          workspace: { ...createWorkspaceEntry("ws-3"), name: "kept" },
+          generation: "gen-ord",
+          seq: 5,
+        },
+      });
     });
 
     await expect
