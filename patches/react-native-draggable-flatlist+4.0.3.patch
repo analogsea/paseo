@@ -181,10 +181,16 @@ index e4e861a..f485139 100644
  
  declare global {
 diff --git a/node_modules/react-native-draggable-flatlist/src/components/DraggableFlatList.tsx b/node_modules/react-native-draggable-flatlist/src/components/DraggableFlatList.tsx
-index 7c88afc..05618ec 100644
+index 7c88afc..989a989 100644
 --- a/node_modules/react-native-draggable-flatlist/src/components/DraggableFlatList.tsx
 +++ b/node_modules/react-native-draggable-flatlist/src/components/DraggableFlatList.tsx
-@@ -16,9 +16,11 @@ import {
+@@ -10,15 +10,16 @@ import {
+   ListRenderItem,
+   FlatListProps,
+   LayoutChangeEvent,
+-  InteractionManager,
+ } from "react-native";
+ import {
    FlatList,
    Gesture,
    GestureDetector,
@@ -196,7 +202,7 @@ index 7c88afc..05618ec 100644
    useAnimatedReaction,
    useAnimatedScrollHandler,
    useSharedValue,
-@@ -92,6 +94,17 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -92,6 +93,17 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
      activeCellOffset.value = -1;
      setActiveKey(null);
    });
@@ -214,7 +220,7 @@ index 7c88afc..05618ec 100644
  
    const {
      dragHitSlop = DEFAULT_PROPS.dragHitSlop,
-@@ -100,6 +113,12 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -100,6 +112,12 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
    } = props;
  
    let [activeKey, setActiveKey] = useState<string | null>(null);
@@ -227,7 +233,7 @@ index 7c88afc..05618ec 100644
    const [layoutAnimationDisabled, setLayoutAnimationDisabled] = useState(
      !propsRef.current.enableLayoutAnimationExperimental
    );
-@@ -113,10 +132,26 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -113,15 +131,29 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
  
    const dataRef = useRef(props.data);
    const dataHasChanged =
@@ -256,8 +262,14 @@ index 7c88afc..05618ec 100644
 +    setActiveKey(null);
      // When data changes make sure `activeKey` is nulled out in the same render pass
      activeKey = null;
-     InteractionManager.runAfterInteractions(() => {
-@@ -144,19 +179,88 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+-    InteractionManager.runAfterInteractions(() => {
+-      reset();
+-    });
++    setImmediate(reset);
+   }
+ 
+   useEffect(() => {
+@@ -144,19 +176,88 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
      });
    }, [props.data, keyExtractor, keyToIndexRef]);
  
@@ -353,7 +365,7 @@ index 7c88afc..05618ec 100644
        setActiveKey(activeKey);
        onDragBegin?.(index);
      }
-@@ -218,8 +322,25 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -218,8 +319,25 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
      props.onRelease?.(index);
    });
  
@@ -380,7 +392,7 @@ index 7c88afc..05618ec 100644
        const { onDragEnd, data } = props;
  
        const newData = [...data];
-@@ -230,34 +351,15 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -230,34 +348,15 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
  
        onDragEnd?.({ from, to, data: newData });
  
@@ -418,7 +430,7 @@ index 7c88afc..05618ec 100644
    useAnimatedReaction(
      () => {
        return spacerIndexAnim.value;
-@@ -271,11 +373,26 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -271,11 +370,26 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
    );
  
    const gestureDisabled = useSharedValue(false);
@@ -446,7 +458,7 @@ index 7c88afc..05618ec 100644
        panGestureState.value = evt.state;
      })
      .onUpdate((evt) => {
-@@ -286,8 +403,15 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -286,8 +400,15 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
          : evt.translationY;
        touchTranslate.value = translation;
      })
@@ -463,7 +475,7 @@ index 7c88afc..05618ec 100644
        // Set touch val to current translate val
        isTouchActiveNative.value = false;
        const translation = horizontalAnim.value
-@@ -299,6 +423,7 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -299,6 +420,7 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
  
        // Only call onDragEnd if actually dragging a cell
        if (activeIndexAnim.value === -1 || disabled.value) return;
@@ -471,7 +483,7 @@ index 7c88afc..05618ec 100644
        disabled.value = true;
        runOnJS(onRelease)(activeIndexAnim.value);
        const springTo = placeholderOffset.value - activeCellOffset.value;
-@@ -309,22 +434,85 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -309,22 +431,85 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
            runOnJS(onDragEnd)({
              from: activeIndexAnim.value,
              to: spacerIndexAnim.value,
@@ -560,7 +572,7 @@ index 7c88afc..05618ec 100644
      const activeOffset = [-activationDistanceProp, activationDistanceProp];
      if (props.horizontal) {
        panGesture.activeOffsetX(activeOffset);
-@@ -332,6 +520,21 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -332,6 +517,21 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
        panGesture.activeOffsetY(activeOffset);
      }
    }
@@ -582,7 +594,7 @@ index 7c88afc..05618ec 100644
  
    const onScroll = useStableCallback((scrollOffset: number) => {
      props.onScrollOffsetChange?.(scrollOffset);
-@@ -372,9 +575,11 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
+@@ -372,9 +572,11 @@ function DraggableFlatListInner<T>(props: DraggableFlatListProps<T>) {
        keyExtractor={keyExtractor}
        horizontal={!!props.horizontal}
        layoutAnimationDisabled={layoutAnimationDisabled}
