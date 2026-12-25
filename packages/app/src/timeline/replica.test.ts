@@ -6,7 +6,7 @@ import {
   type ReplicaSqliteConnection,
   type SqliteValue,
 } from "@/runtime/replica-cache/row-store-sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
   AgentSnapshotPayload,
@@ -2099,7 +2099,14 @@ describe("a chat that was empty when it went offline", () => {
       /** Answers every catch-up the chat still asks for until it reports itself current. */
       async settle(daemon: DaemonTimeline): Promise<void> {
         for (let turn = 0; turn < 20; turn += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          await expect
+            .poll(
+              () =>
+                errors.length > 0 ||
+                fetches.length > 0 ||
+                owner.getAgentTimelineStatus(AGENT_ID) === "ready",
+            )
+            .toBe(true);
           expect(errors).toEqual([]);
           const next = fetches.shift();
           if (next) next.deliver(daemon.page(next.request));
@@ -2488,6 +2495,7 @@ describe("archived timeline lifetime", () => {
     directory.commitSnapshot(activeAgentIds.map(directoryEntry), []);
     const fetches: string[] = [];
     const held = new Map<string, () => void>();
+    const delivered = new Set<string>();
     const holding = new Set<string>();
     const replica = createTimelineReplica({
       serverId: SERVER_ID,
@@ -2521,6 +2529,7 @@ describe("archived timeline lifetime", () => {
             );
           }
           owner.applyTimelineResponse(historyPage(agentId));
+          delivered.add(agentId);
           return { hasNewer: false, endCursor: null };
         },
         fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
@@ -2532,6 +2541,7 @@ describe("archived timeline lifetime", () => {
     return {
       directory,
       workspaces,
+      replica,
       owner,
       fetches,
       view(agentIds: string[]) {
@@ -2543,7 +2553,7 @@ describe("archived timeline lifetime", () => {
       async deliverHeld(agentId: string) {
         await expect.poll(() => held.has(agentId)).toBe(true);
         held.get(agentId)?.();
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await expect.poll(() => delivered.has(agentId)).toBe(true);
       },
     };
   }
@@ -2595,7 +2605,7 @@ describe("archived timeline lifetime", () => {
     host.view([OTHER]);
     await expect.poll(() => timelineStatus(OTHER)).toBe("synced");
     host.view([ACTIVE]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
 
     expect(timelineStatus(ACTIVE)).toBe("synced");
     expect(timelineStatus(OTHER)).toBe("synced");
@@ -2699,25 +2709,25 @@ describe("archived timeline lifetime", () => {
   });
 
   it("does not paint a cached archived chat back after it was left", async () => {
-    let finishRead!: () => void;
-    const readStarted = new Promise<void>((resolve) => {
-      finishRead = resolve;
-    });
-    let reading = false;
+    const started = Promise.withResolvers<void>();
+    const cached = Promise.withResolvers<ReturnType<typeof cachedTimeline>>();
     const host = openHost([ACTIVE], {
-      readTimeline: async (_serverId, agentId) => {
-        reading = true;
-        await readStarted;
-        return { ...cachedTimeline(), agentId };
+      readTimeline: () => {
+        started.resolve();
+        return cached.promise;
       },
       commitTimeline: () => undefined,
     });
+    const prepare = vi.spyOn(host.replica, "prepare");
     host.view([ARCHIVED]);
-    await expect.poll(() => reading).toBe(true);
+    await started.promise;
 
     host.view([]);
-    finishRead();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    cached.resolve({ ...cachedTimeline(), agentId: ARCHIVED });
+    const preparation =
+      prepare.mock.results[prepare.mock.calls.findIndex(([id]) => id === ARCHIVED)];
+    // The owner awaits this same preparation before discarding the late rows.
+    await expect(preparation.value).resolves.toBeUndefined();
 
     expect(timelineStatus(ARCHIVED)).toBe("cold");
     expect(residentAgentIds()).toEqual([]);

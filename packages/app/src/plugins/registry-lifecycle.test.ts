@@ -170,7 +170,6 @@ test("an invalid async client entry is disposed and its rejected continuation is
     { client: h.client, audio },
   );
   await expect.poll(() => h.open.size).toBe(0);
-  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(h.plugins.getSnapshot()).toEqual([]);
 });
 

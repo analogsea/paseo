@@ -129,11 +129,7 @@ function openSession(running: Agent) {
 }
 
 async function until(read: () => unknown, expected: unknown) {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (Object.is(read(), expected)) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  expect(read()).toBe(expected);
+  await expect.poll(read).toBe(expected);
 }
 
 let queryClient: QueryClient;
@@ -482,7 +478,14 @@ describe("agent composer", () => {
     openSession(agent({ runtimeInfo: runtimeModel("opus") }));
     const model = composer();
     const stop = model.subscribe(() => {});
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect
+      .poll(
+        () =>
+          queryClient
+            .getQueryCache()
+            .find({ queryKey: providersSnapshotQueryRoot(serverId), exact: false })?.state.status,
+      )
+      .toBe("error");
     expect(model.getState().thinking).toBeNull();
 
     hostCatalog.failing = false;

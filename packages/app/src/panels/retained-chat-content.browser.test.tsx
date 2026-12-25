@@ -13,7 +13,7 @@ import { useSessionStore } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import type { Root } from "react-dom/client";
 import { createRegistriesRoot } from "@/core-actions/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { PortalProvider } from "@gorhom/portal";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
@@ -471,7 +471,7 @@ it("web removes an open hover card portal before passive effects flush and acros
             dialogCount: container.querySelectorAll('[role="dialog"]').length,
           });
         };
-        setTimeout(() => deactivate(), 0);
+        deactivate();
       },
     );
 
@@ -531,9 +531,17 @@ it("web keeps a pointer-hovered card open across external focus shifts after re-
     await page.getByRole("button", { name: "Context window" }).hover();
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
 
-    buttons[1]!.blur();
-    // Wait past both the close grace period and fade duration.
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      buttons[1]!.blur();
+      await vi.advanceTimersByTimeAsync(100);
+      container
+        .querySelector('[role="dialog"]')
+        ?.getAnimations()
+        .forEach((animation) => animation.finish());
+    } finally {
+      vi.useRealTimers();
+    }
     const openDialog = container.querySelector<HTMLElement>('[role="dialog"]');
     expect(openDialog).not.toBeNull();
     expect(openDialog?.inert).toBe(false);
@@ -645,7 +653,7 @@ it("web preserves the 80 ms fade-out on normal dismissal while removing the fadi
       expect(await midFade.promise).toBe(80);
       await new Promise<void>((resolve) => {
         onSecondTabCommit = resolve;
-        setTimeout(() => setActiveTab("second"), 0);
+        setActiveTab("second");
       });
       expect(host.querySelector('[role="dialog"]')).toBeNull();
     } finally {
@@ -794,7 +802,7 @@ it("web fades out a sibling hover card when switching triggers and removes both 
               dialogCount: host.querySelectorAll('[role="dialog"]').length,
             });
           };
-          setTimeout(() => setActiveTab("second"), 0);
+          setActiveTab("second");
         },
       );
       expect(snapshot).toEqual({ secondTabMounted: true, dialogCount: 0 });
@@ -879,7 +887,7 @@ it("web restores an open hover card after a Suspense boundary temporarily hides 
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     act(() => setSuspendedState(true));
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
-    await expect.element(page.getByText("loading")).toBeVisible();
+    await expect.poll(() => host.textContent).toContain("loading");
     expect(visibleDialogs(host)).toHaveLength(0);
     expect(hookOpen).toBe(true);
 

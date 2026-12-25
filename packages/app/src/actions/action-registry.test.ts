@@ -493,7 +493,7 @@ describe("ActionRegistry errors", () => {
     expect(registry.dispatch("inbox/sync.fail")).toBe(true);
     expect(registry.dispatch("inbox/async.fail")).toBe(true);
     expect(registry.dispatch("inbox/handler.fail")).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect.poll(() => errors).toHaveLength(3);
 
     expect(errors).toEqual([
       { error: syncError, actionId: "inbox/sync.fail", owner: null },

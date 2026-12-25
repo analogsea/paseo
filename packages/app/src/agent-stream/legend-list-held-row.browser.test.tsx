@@ -31,13 +31,10 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   grownHeights.clear();
   host.remove();
 });
-
-function wait(ms: number): Promise<void> {
-  return act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-}
 
 const LIST_STYLE = { flex: 1 };
 const ESTIMATED_LIST_SIZE = { width: 300, height: VIEWPORT_HEIGHT };
@@ -71,7 +68,7 @@ function RowView({ row }: { row: Row }) {
     subscribeToHeights,
     () => grownHeights.get(row.id) ?? row.height,
   );
-  return <View style={rowStyle(height)} />;
+  return <View testID={row.id} style={rowStyle(height)} />;
 }
 
 function renderRow({ item }: { item: Row }) {
@@ -122,9 +119,20 @@ function mountList(heldRowId: string) {
   };
   // Small steps: a large jump suspends LegendList's anchoring until the rows re-measure.
   const scrollTo = async (offset: number) => {
-    for (let step = 20; step <= offset; step += 20) {
-      scrollElement().scrollTop = step;
-      await wait(150);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      await expect.poll(() => listRef.current?.getState().sizes.size).toBeGreaterThan(0);
+      for (let step = 20; step <= offset; step += 20) {
+        scrollElement().scrollTop = step;
+        await expect.poll(() => listRef.current?.getState().scroll).toBe(step);
+        // React Native Web emits the last scroll notification after its 100 ms debounce.
+        await act(() => vi.advanceTimersByTimeAsync(100));
+      }
+      // Drop the synthetic scroll history before changing data or item sizes.
+      vi.setSystemTime(Date.now() + 1_001);
+    } catch (error) {
+      vi.useRealTimers();
+      throw error;
     }
   };
   const heldRowTop = () => {
@@ -157,15 +165,14 @@ it("anchors a data change on a held row whose top is above the viewport", async 
   }));
   const list = mountList("row-3");
   list.render(rows);
-  await wait(150);
   await list.scrollTo(140);
-  expect(list.heldRowTop()).toBe(-20);
+  await expect.poll(() => list.heldRowTop()).toBe(-20);
 
   const inserted: Row = { id: "inserted", height: 30 };
   list.render([...rows.slice(0, 2), inserted, ...rows.slice(2)]);
-  await wait(150);
+  await expect.poll(() => list.rowSize("inserted")).toBe(30);
 
-  expect(list.heldRowTop()).toBe(-20);
+  await expect.poll(() => list.heldRowTop()).toBe(-20);
 });
 
 it("anchors a size change on a held row whose top is above the viewport", async () => {
@@ -176,14 +183,13 @@ it("anchors a size change on a held row whose top is above the viewport", async 
   }));
   const list = mountList("row-3");
   list.render(rows);
-  await wait(150);
   await list.scrollTo(140);
-  expect(list.heldRowTop()).toBe(-20);
+  await expect.poll(() => list.heldRowTop()).toBe(-20);
 
   act(() => growRow("row-3", 260));
-  await wait(150);
+  await expect.poll(() => list.rowSize("row-3")).toBe(260);
 
-  expect(list.heldRowTop()).toBe(-20);
+  await expect.poll(() => list.heldRowTop()).toBe(-20);
 });
 
 // A long message's show more sits under the text it opens, on the bottom edge of its row. The
@@ -202,35 +208,33 @@ function mountBottomTriggerHold(rowId: string) {
 it("keeps the bottom of a row whose trigger sits under its growing content", async () => {
   const list = mountBottomTriggerHold("row-3");
   list.render(bottomTriggerRows);
-  await wait(150);
   await list.scrollTo(100);
   const triggerBottom = list.rowBottom("row-3");
   expect(triggerBottom).toBe(80);
 
   act(() => growRow("row-3", 260));
-  await wait(150);
-  expect(list.rowBottom("row-3")).toBe(triggerBottom);
+  await expect.poll(() => list.rowSize("row-3")).toBe(260);
+  await expect.poll(() => list.rowBottom("row-3")).toBe(triggerBottom);
 
   act(() => growRow("row-3", 60));
-  await wait(150);
-  expect(list.rowBottom("row-3")).toBe(triggerBottom);
+  await expect.poll(() => list.rowSize("row-3")).toBe(60);
+  await expect.poll(() => list.rowBottom("row-3")).toBe(triggerBottom);
 });
 
 it("keeps the bottom of a bottom-trigger row whose top is above the viewport", async () => {
   const list = mountBottomTriggerHold("row-3");
   list.render(bottomTriggerRows);
-  await wait(150);
   await list.scrollTo(140);
   const triggerBottom = list.rowBottom("row-3");
   expect(triggerBottom).toBe(40);
 
   act(() => growRow("row-3", 260));
-  await wait(150);
-  expect(list.rowBottom("row-3")).toBe(triggerBottom);
+  await expect.poll(() => list.rowSize("row-3")).toBe(260);
+  await expect.poll(() => list.rowBottom("row-3")).toBe(triggerBottom);
 
   act(() => growRow("row-3", 60));
-  await wait(150);
-  expect(list.rowBottom("row-3")).toBe(triggerBottom);
+  await expect.poll(() => list.rowSize("row-3")).toBe(60);
+  await expect.poll(() => list.rowBottom("row-3")).toBe(triggerBottom);
 });
 
 it("keeps the bottom of a bottom-trigger row that ends below the viewport", async () => {
@@ -238,18 +242,17 @@ it("keeps the bottom of a bottom-trigger row that ends below the viewport", asyn
   // bottom of the viewport has its row's bottom, and the row below, out of view.
   const list = mountBottomTriggerHold("row-3");
   list.render(bottomTriggerRows);
-  await wait(150);
   await list.scrollTo(40);
   const rowBottom = list.rowBottom("row-3");
   expect(rowBottom).toBe(140);
 
   act(() => growRow("row-3", 260));
-  await wait(150);
-  expect(list.rowBottom("row-3")).toBe(rowBottom);
+  await expect.poll(() => list.rowSize("row-3")).toBe(260);
+  await expect.poll(() => list.rowBottom("row-3")).toBe(rowBottom);
 
   act(() => growRow("row-3", 60));
-  await wait(150);
-  expect(list.rowBottom("row-3")).toBe(rowBottom);
+  await expect.poll(() => list.rowSize("row-3")).toBe(60);
+  await expect.poll(() => list.rowBottom("row-3")).toBe(rowBottom);
 });
 
 it("keeps measured row sizes while the list is not laid out", async () => {
@@ -259,13 +262,20 @@ it("keeps measured row sizes while the list is not laid out", async () => {
   const rows: Row[] = Array.from({ length: 3 }, (_, index) => ({ id: `row-${index}`, height: 40 }));
   const list = mountList("row-0");
   list.render(rows);
-  await wait(150);
-  expect(rows.map((row) => list.rowSize(row.id))).toEqual([40, 40, 40]);
+  await expect.poll(() => rows.map((row) => list.rowSize(row.id))).toEqual([40, 40, 40]);
 
+  const hidden = new Promise<void>((resolve) => {
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.height !== 0) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(host);
+  });
   host.style.display = "none";
-  await wait(150);
+  await hidden;
   list.render(rows.map((row) => ({ ...row })));
-  await wait(150);
+  await act(async () => {});
 
   expect(rows.map((row) => list.rowSize(row.id))).toEqual([40, 40, 40]);
 });
@@ -300,7 +310,15 @@ it("expands the draw distance of a placed end-anchored list without moving its b
   }
 
   render(50);
-  await wait(300);
+  await expect
+    .poll(() => {
+      const state = listRef.current?.getState();
+      return (
+        state?.sizes.get(lastRow.id) === lastRow.height &&
+        state.scroll === Number(state.positionByKey(lastRow.id)) + lastRow.height - VIEWPORT_HEIGHT
+      );
+    })
+    .toBe(true);
   const initial = listRef.current?.getState();
   const lastRowTop = initial?.positionByKey(lastRow.id);
   expect(initial?.sizes.get(lastRow.id)).toBe(lastRow.height);
@@ -308,7 +326,7 @@ it("expands the draw distance of a placed end-anchored list without moving its b
   expect(initial?.scroll).toBe(Number(lastRowTop) + lastRow.height - VIEWPORT_HEIGHT);
 
   render(1000);
-  await wait(150);
+  await expect.poll(() => listRef.current?.getState().sizes.size).toBeGreaterThan(20);
 
   const expanded = listRef.current?.getState();
   expect(expanded?.sizes.size).toBeGreaterThan(20);
@@ -345,12 +363,7 @@ it.each([2, 4])("reveals an end-anchored list with a footer %sx the viewport", a
       />,
     );
   });
-  await expect
-    .poll(async () => {
-      await wait(16);
-      return onReady.mock.calls.length;
-    })
-    .toBe(1);
+  await expect.poll(() => onReady.mock.calls.length).toBe(1);
   expect(listRef.current?.getState().scroll).toBe(
     rows.length * 40 + footerHeight - VIEWPORT_HEIGHT,
   );

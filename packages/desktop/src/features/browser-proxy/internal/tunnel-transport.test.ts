@@ -351,15 +351,28 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
     const silent = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await once(silent, "listening");
     cleanup.push(() => closeServer(silent));
-    const started = Date.now();
-    await expect(
-      openTunnelWireConnection({
+    const hello = once(silent, "connection").then(([socket]) => once(socket, "message"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const failed = vi.fn();
+      const handshake = openTunnelWireConnection({
         target: `tcp://127.0.0.1:${(silent.address() as AddressInfo).port}`,
         ticket: "ticket",
         timeoutMs: 300,
-      }),
-    ).rejects.toThrow(/Timed out waiting for tunnel_ready handshake/);
-    expect(Date.now() - started).toBeLessThan(5_000);
+      }).catch(failed);
+      await hello;
+      await vi.advanceTimersByTimeAsync(299);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringMatching(/Timed out waiting for tunnel_ready handshake/),
+        }),
+      );
+      await handshake;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("an unreachable daemon rejects instead of hanging", async () => {

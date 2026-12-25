@@ -50,7 +50,6 @@ async function resolveLookupAndDeliver(
   await act(async () => {
     lookup.resolve(result);
     await lookup.promise;
-    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
 

@@ -82,6 +82,7 @@ function mountRail(options: {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
@@ -100,6 +101,7 @@ function measureTabsSpan(railElement: Element): number {
 describe("ChatOutlineRail", () => {
   beforeEach(async () => {
     await page.viewport(1280, 800);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   });
 
   it("preserves the 1:1 rail and single preview card at or below 24 prompts", async () => {
@@ -111,6 +113,7 @@ describe("ChatOutlineRail", () => {
     expect(measureTabsSpan(rail.element())).toBeCloseTo(192, 0);
 
     await page.getByTestId(`chat-outline-tick-${prompts[2]!.seq}`).hover();
+    await vi.advanceTimersByTimeAsync(160);
     await expect.element(page.getByTestId("chat-outline-preview")).toBeVisible();
     await expect
       .element(page.getByTestId("chat-outline-preview"))
@@ -134,6 +137,7 @@ describe("ChatOutlineRail", () => {
     const { prompts } = mountRail({ count: 150, activePromptIndex: 122 });
 
     await page.getByTestId("chat-outline-range-tick-5").hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
     await expect.element(page.getByTestId("chat-outline-preview")).not.toBeInTheDocument();
@@ -151,6 +155,7 @@ describe("ChatOutlineRail", () => {
 
     // Scrub down to tick 18 (prompts 112..118)
     await page.getByTestId("chat-outline-range-tick-18").hover();
+    await vi.advanceTimersByTimeAsync(160);
     await expect
       .element(page.getByTestId(`chat-outline-list-row-${prompts[115]!.seq}`))
       .toBeVisible();
@@ -161,11 +166,13 @@ describe("ChatOutlineRail", () => {
     const { prompts } = mountRail({ count: 150, activePromptIndex: 122, onJumpToPrompt });
 
     await page.getByTestId("chat-outline-range-tick-5").hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
 
     // Cross into the list; it must stay open and allow scrolling and row click.
     await list.hover();
+    await vi.advanceTimersByTimeAsync(160);
     await expect.element(list).toBeVisible();
 
     const scroller = page.getByTestId("chat-outline-list-scroll").element() as HTMLElement;
@@ -192,6 +199,7 @@ describe("ChatOutlineRail", () => {
     mountRail({ count: 150, activePromptIndex: 122 });
 
     await page.getByTestId("chat-outline-range-tick-5").hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
 
@@ -199,9 +207,11 @@ describe("ChatOutlineRail", () => {
     await expect.element(list).not.toBeInTheDocument();
 
     await page.getByTestId("chat-outline-range-tick-6").hover();
+    await vi.advanceTimersByTimeAsync(160);
     await expect.element(list).toBeVisible();
 
     await page.getByTestId("outside-transcript").hover();
+    await vi.advanceTimersByTimeAsync(160);
     await expect.element(list).not.toBeInTheDocument();
   });
 
@@ -209,6 +219,7 @@ describe("ChatOutlineRail", () => {
     mountRail({ count: 500, activePromptIndex: 410 });
 
     await page.getByTestId("chat-outline-range-tick-12").hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
 
@@ -222,6 +233,7 @@ describe("ChatOutlineRail", () => {
 
     const tick5 = page.getByTestId("chat-outline-range-tick-5");
     await tick5.hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
 
@@ -240,11 +252,14 @@ describe("ChatOutlineRail", () => {
     const { prompts } = mountRail({ count: 150, activePromptIndex: 122 });
 
     await page.getByTestId("chat-outline-range-tick-5").hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
 
     await list.hover();
+    await vi.advanceTimersByTimeAsync(160);
     await page.getByTestId("chat-outline-range-tick-20").hover();
+    await vi.advanceTimersByTimeAsync(160);
     await expect
       .element(page.getByTestId(`chat-outline-list-row-${prompts[128]!.seq}`))
       .toBeVisible();
@@ -253,6 +268,7 @@ describe("ChatOutlineRail", () => {
   it("does not open the outline list when crossing horizontally across the rail", async () => {
     mountRail({ count: 150, activePromptIndex: 122 });
     await page.getByTestId("outside-transcript").hover();
+    await vi.advanceTimersByTimeAsync(160);
 
     const railBox = page.getByTestId("chat-outline-rail").element().getBoundingClientRect();
     const railEl = page.getByTestId("chat-outline-rail").element();
@@ -295,7 +311,7 @@ describe("ChatOutlineRail", () => {
       }),
     );
 
-    await new Promise((resolve) => setTimeout(resolve, 220));
+    await vi.advanceTimersByTimeAsync(150);
     await expect.element(page.getByTestId("chat-outline-list")).not.toBeInTheDocument();
   });
 
@@ -303,17 +319,18 @@ describe("ChatOutlineRail", () => {
     const onJumpToPrompt = vi.fn();
     const { prompts } = mountRail({ count: 150, activePromptIndex: 122, onJumpToPrompt });
     await page.getByTestId("outside-transcript").hover();
+    await vi.advanceTimersByTimeAsync(160);
 
     const tick5Button = page.getByTestId("chat-outline-range-tick-5").element();
     const railEl = page.getByTestId("chat-outline-rail").element();
     railEl.dispatchEvent(
       new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", isPrimary: true }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await vi.advanceTimersByTimeAsync(120);
     railEl.dispatchEvent(
       new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", isPrimary: true }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.advanceTimersByTimeAsync(60);
     tick5Button.dispatchEvent(
       new PointerEvent("click", { bubbles: true, pointerType: "touch", detail: 1 }),
     );
@@ -349,6 +366,7 @@ describe("ChatOutlineRail", () => {
     mountRail({ count: 150, activePromptIndex: 122 });
 
     await page.getByTestId("chat-outline-range-tick-5").hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
 
@@ -371,6 +389,7 @@ describe("ChatOutlineRail", () => {
     const { prompts } = mountRail({ count: 150, activePromptIndex: 10, paneHeight: 240 });
 
     await page.getByTestId("chat-outline-range-tick-23").hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
 
@@ -389,9 +408,11 @@ describe("ChatOutlineRail", () => {
     const { prompts } = mountRail({ count: 150, activePromptIndex: 122 });
 
     await page.getByTestId("chat-outline-range-tick-5").hover();
+    await vi.advanceTimersByTimeAsync(160);
     const list = page.getByTestId("chat-outline-list");
     await expect.element(list).toBeVisible();
     await list.hover();
+    await vi.advanceTimersByTimeAsync(160);
 
     const row = page.getByTestId(`chat-outline-list-row-${prompts[33]!.seq}`);
     const rowEl = row.element() as HTMLElement;

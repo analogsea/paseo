@@ -363,10 +363,6 @@ function fakeClient(connected: boolean) {
   return client;
 }
 
-async function settle() {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 describe("push subscription registration status", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -390,7 +386,9 @@ describe("push subscription registration status", () => {
       startSubscription({ client: fakeClient(true) as never, serverId: "a" }),
       startSubscription({ client: fakeClient(true) as never, serverId: "b" }),
     ];
-    await settle();
+    await expect
+      .poll(() => usePushRegistrationStore.getState())
+      .toMatchObject({ a: "failed", b: "failed" });
 
     expect(usePushRegistrationStore.getState()).toMatchObject({ a: "failed", b: "failed" });
     expect(info.mock.calls).toEqual([
@@ -403,7 +401,7 @@ describe("push subscription registration status", () => {
       new Error("Firebase Installations Service is unavailable"),
     );
     const stop = startSubscription({ client: fakeClient(true) as never, serverId: "c" });
-    await settle();
+    await expect.poll(() => usePushRegistrationStore.getState().c).toBe("failed");
     expect(warn).toHaveBeenCalledTimes(1);
     stop();
     info.mockRestore();
@@ -413,7 +411,7 @@ describe("push subscription registration status", () => {
   it("follows the connection once the token resolves", async () => {
     const client = fakeClient(false);
     const stop = startSubscription({ client: client as never, serverId: "host" });
-    await settle();
+    await expect.poll(() => usePushRegistrationStore.getState().host).toBe("not-connected");
     expect(usePushRegistrationStore.getState().host).toBe("not-connected");
 
     client.setConnected(true);
@@ -427,11 +425,11 @@ describe("push subscription registration status", () => {
   it("retries a missing permission when the app returns from system settings", async () => {
     notifications.getPermissionsAsync.mockResolvedValue({ status: "denied", canAskAgain: false });
     startSubscription({ client: fakeClient(true) as never, serverId: "host" });
-    await settle();
+    await expect.poll(() => usePushRegistrationStore.getState().host).toBe("no-permission");
     notifications.getPermissionsAsync.mockResolvedValue({ status: "granted", canAskAgain: true });
 
     for (const listener of appStateListeners) listener("active");
-    await settle();
+    await expect.poll(() => usePushRegistrationStore.getState().host).toBe("sent");
 
     expect(usePushRegistrationStore.getState().host).toBe("sent");
   });
@@ -443,11 +441,15 @@ describe("push subscription registration status", () => {
       canAskAgain: true,
     });
     startSubscription({ client: fakeClient(true) as never, serverId: "host" });
-    await settle();
+    await expect.poll(() => usePushRegistrationStore.getState().host).toBe("no-permission");
     notifications.requestPermissionsAsync.mockClear();
+    const permissionChecks = notifications.getPermissionsAsync.mock.calls.length;
 
     for (const listener of appStateListeners) listener("active");
-    await settle();
+    await expect
+      .poll(() => notifications.getPermissionsAsync)
+      .toHaveBeenCalledTimes(permissionChecks + 1);
+    await notifications.getPermissionsAsync.mock.results.at(-1)?.value;
 
     expect(notifications.requestPermissionsAsync).not.toHaveBeenCalled();
     expect(usePushRegistrationStore.getState().host).toBe("no-permission");
@@ -457,12 +459,12 @@ describe("push subscription registration status", () => {
     notifications.getPermissionsAsync.mockResolvedValue({ status: "denied", canAskAgain: false });
     const client = fakeClient(true);
     startSubscription({ client: client as never, serverId: "host" });
-    await settle();
+    await expect.poll(() => usePushRegistrationStore.getState().host).toBe("no-permission");
     expect(usePushRegistrationStore.getState().host).toBe("no-permission");
 
     notifications.getPermissionsAsync.mockResolvedValue({ status: "granted", canAskAgain: true });
     reregisterPushToken("host");
-    await settle();
+    await expect.poll(() => usePushRegistrationStore.getState().host).toBe("sent");
     expect(usePushRegistrationStore.getState().host).toBe("sent");
   });
 
@@ -473,10 +475,10 @@ describe("push subscription registration status", () => {
     });
     vi.mocked(prepareLifecycle).mockResolvedValue("11111111-1111-4111-8111-111111111111");
     const stop = startSubscription({ client: client as never, serverId: "reconnect" });
-    await settle();
+    await expect.poll(() => usePushRegistrationStore.getState().reconnect).toBe("not-connected");
     expect(client.registerPushToken).not.toHaveBeenCalled();
     client.setConnected(true);
-    await settle();
+    await expect.poll(() => client.registerPushToken).toHaveBeenCalled();
     expect(client.registerPushToken).toHaveBeenCalledWith(
       "ExponentPushToken[a]",
       "11111111-1111-4111-8111-111111111111",
@@ -500,7 +502,9 @@ describe("the notifications=skip agent switch", () => {
     const fresh = await import("./subscriptions");
 
     fresh.startSubscription({ client: fakeClient(true) as never, serverId: "host" });
-    await settle();
+    await expect
+      .poll(() => info.mock.calls.flat())
+      .toContain("[paseo-agent] push prompt status=skipped reason=debug-switch");
 
     expect(notifications.requestPermissionsAsync).not.toHaveBeenCalled();
     expect(info.mock.calls.map(([line]) => line)).toContain(

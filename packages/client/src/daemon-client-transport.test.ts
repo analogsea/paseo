@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { describe, expect, test, vi } from "vitest";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import { exportPublicKey, generateKeyPair } from "@getpaseo/relay/e2ee";
@@ -229,11 +229,13 @@ async function silentDaemon() {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   const sockets: ObservedSocket[] = [];
+  const events = new EventEmitter();
   server.on("connection", (socket: ServerSocket) => {
     const observed: ObservedSocket = { closeFrame: null };
     sockets.push(observed);
     socket.on("close", (code, reason) => {
       observed.closeFrame = { code, reason: reason.toString() };
+      events.emit("close");
     });
   });
   const address = server.address();
@@ -241,6 +243,7 @@ async function silentDaemon() {
   return {
     url: `ws://127.0.0.1:${address.port}/ws`,
     sockets,
+    events,
     openSockets: () => sockets.filter((entry) => entry.closeFrame === null),
     stop: () =>
       new Promise<void>((resolve) => {
@@ -260,10 +263,16 @@ describe("abandoned connections close their WebSocket", () => {
     "$name: a timed-out attempt sends a close frame before the client reconnects",
     async ({ e2ee }) => {
       const daemon = await silentDaemon();
+      const clientOpens = new EventEmitter();
+      const guard = AbortSignal.timeout(5_000);
       const client = new DaemonClient({
         url: daemon.url,
         clientId: "cid_abandoned_close_test",
-        webSocketFactory: defaultWebSocketFactory,
+        webSocketFactory: (url, options) => {
+          const socket = defaultWebSocketFactory(url, options);
+          socket.addEventListener?.("open", () => clientOpens.emit("open"));
+          return socket;
+        },
         connectTimeoutMs: 1_500,
         reconnect: { enabled: true, baseDelayMs: 50, maxDelayMs: 50 },
         logger: { debug() {}, info() {}, warn() {}, error() {} },
@@ -276,19 +285,27 @@ describe("abandoned connections close their WebSocket", () => {
             }
           : {}),
       });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
+        const firstOpen = once(clientOpens, "open", { signal: guard });
         void client.connect().catch(() => {});
-        await vi.waitFor(() => expect(daemon.sockets.length).toBeGreaterThanOrEqual(2), {
-          timeout: 4_000,
-        });
+        await firstOpen;
+        expect(daemon.sockets).toHaveLength(1);
         const [abandoned] = daemon.sockets;
-        await vi.waitFor(() => expect(abandoned?.closeFrame).not.toBeNull(), { timeout: 500 });
+        const firstClose = once(daemon.events, "close", { signal: guard });
+        await vi.advanceTimersByTimeAsync(1_500);
+        await firstClose;
+        const secondOpen = once(clientOpens, "open", { signal: guard });
+        await vi.advanceTimersByTimeAsync(50);
+        await secondOpen;
+        expect(daemon.sockets).toHaveLength(2);
         expect(abandoned?.closeFrame?.reason).toBe("Connection timed out");
 
         // The newest attempt may still be connecting; aborting it closes without a frame.
         await client.close();
-        await vi.waitFor(() => expect(daemon.openSockets()).toEqual([]), { timeout: 500 });
+        await expect.poll(() => daemon.openSockets()).toEqual([]);
       } finally {
+        vi.useRealTimers();
         await client.close();
         await daemon.stop();
       }

@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { View } from "react-native";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { HostPicker, type HostPickerHost } from "@/components/hosts/host-picker";
@@ -211,6 +211,7 @@ function findScrollableAncestor(element: HTMLElement | null): HTMLElement | null
 
 describe("Combobox WAI-ARIA and active-row scrolling", () => {
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
   });
 
@@ -264,10 +265,18 @@ describe("Combobox WAI-ARIA and active-row scrolling", () => {
       </QueryClientProvider>,
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await userEvent.click(getByTestId("picker-trigger"));
-    // SearchInput uses a 50ms autoFocus timer on web desktop.
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    await nextFrame();
+    await expect
+      .poll(() => document.querySelector('[data-testid="combobox-desktop-container"] input'))
+      .not.toBeNull();
+    await vi.advanceTimersByTimeAsync(50);
+    vi.useRealTimers();
+    await expect
+      .poll(() =>
+        document.activeElement?.matches('[data-testid="combobox-desktop-container"] input'),
+      )
+      .toBe(true);
 
     const searchInput = document.querySelector<HTMLInputElement>(
       '[data-testid="combobox-desktop-container"] input',
@@ -356,9 +365,18 @@ describe("Combobox WAI-ARIA and active-row scrolling", () => {
       </CoreRegistriesProvider>,
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await userEvent.click(getByTestId("long-picker-trigger"));
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    await nextFrame();
+    await expect
+      .poll(() => document.querySelector('[data-testid="combobox-desktop-container"] input'))
+      .not.toBeNull();
+    await vi.advanceTimersByTimeAsync(50);
+    vi.useRealTimers();
+    await expect
+      .poll(() =>
+        document.activeElement?.matches('[data-testid="combobox-desktop-container"] input'),
+      )
+      .toBe(true);
 
     const listbox = document.querySelector<HTMLElement>(
       '[data-testid="combobox-desktop-container"] [role="listbox"]',

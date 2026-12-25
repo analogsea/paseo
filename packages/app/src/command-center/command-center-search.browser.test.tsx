@@ -324,6 +324,19 @@ function mountCommandCenter(screen?: ReactNode, options: { compactBottomSheet?: 
   );
 }
 
+async function fillSearch(
+  input: Parameters<typeof userEvent.fill>[0],
+  query: string,
+): Promise<void> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await userEvent.fill(input, query);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** Answers every open request for `query` once `count` of them are open. */
 async function resolveArchiveRequest(
   requests: PendingRequest[],
@@ -394,7 +407,7 @@ describe("CommandCenter jank-free search", () => {
     const view = mountCommandCenter();
 
     const input = await view.findByTestId("command-center-input");
-    await userEvent.fill(input, "nonexistent-archive-xyz");
+    await fillSearch(input, "nonexistent-archive-xyz");
 
     // Spinner and calm muted footer appear; "No matches" MUST NOT show while pending.
     await waitFor(() => {
@@ -429,7 +442,7 @@ describe("CommandCenter jank-free search", () => {
     const view = mountCommandCenter();
 
     const input = await view.findByTestId("command-center-input");
-    await userEvent.fill(input, "billing");
+    await fillSearch(input, "billing");
 
     // The active row and the head's archived match appear with the keystroke while the host searches.
     const activeRow = await view.findByTestId(`command-center-workspace-${SERVER_ID}:active-1`);
@@ -572,7 +585,7 @@ describe("CommandCenter jank-free search", () => {
 
     // Typing keeps the rows that still match, with the keystroke, while the host searches.
     const input = populatedView.getByTestId("command-center-input");
-    await userEvent.fill(input, "billing");
+    await fillSearch(input, "billing");
     await waitFor(() => {
       expect(
         populatedView.queryByTestId(`command-center-workspace-${SERVER_ID}:arch-2`),
@@ -758,7 +771,7 @@ describe("CommandCenter jank-free search", () => {
     });
 
     // A query keeps the archived agents that still match while the host searches.
-    await userEvent.fill(view.getByTestId("command-center-input"), "docs");
+    await fillSearch(view.getByTestId("command-center-input"), "docs");
     await waitFor(() => {
       expect(view.getByTestId("command-center-archived-agent-arch-agent-2")).toBeTruthy();
     });
@@ -969,7 +982,6 @@ describe("CommandCenter jank-free search", () => {
     act(() => useKeyboardShortcutsStore.getState().setCommandCenterOpen(false));
 
     act(() => setHostRuntimeState(SERVER_ID, { connectionStatus: "offline" }));
-    await new Promise((resolve) => setTimeout(resolve, 5));
     act(() => setHostRuntimeState(SERVER_ID, { connectionStatus: "online" }));
     const asked = requests.length;
     act(() => useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab: "archived" }));
@@ -1036,10 +1048,12 @@ describe("CommandCenter jank-free search", () => {
       "Host disconnected",
     );
 
-    scrollResults(results, "start");
-    // Wait past ScrollViewBase's 100ms scrollend debounce so VirtualizedList observes offset 0
-    // and clears throttling before scrolling back to the end.
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    // A complete render at each end resets VirtualizedList's end-reached bookkeeping.
+    await view.findByTestId("command-center-archived-agent-agent-49");
+    await scrollBackToStart(results);
+    await waitFor(() =>
+      expect(view.queryByTestId("command-center-archived-agent-agent-49")).toBeNull(),
+    );
     scrollResults(results, "end");
     await waitFor(() => expect(askedCursors(pages)).toEqual([undefined, "page-2", "page-2"]));
     await act(async () => {
@@ -1122,6 +1136,25 @@ interface AgentHistoryPageRequest {
     pageInfo: { hasMore: boolean; nextCursor: string | null; prevCursor: null };
   }): void;
   reject(error: Error): void;
+}
+
+/** React Native Web debounces the final scroll event before VirtualizedList sees offset zero. */
+async function scrollBackToStart(results: HTMLElement): Promise<void> {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    if (results.scrollTop !== 0) {
+      const scrolled = new Promise<void>((resolve) =>
+        results.addEventListener("scroll", () => resolve(), { once: true }),
+      );
+      results.scrollTop = 0;
+      await scrolled;
+    } else {
+      scrollResults(results, "start");
+    }
+    await act(() => vi.advanceTimersByTimeAsync(100));
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 /** A host's agent history that answers or fails each page when the test says. */
@@ -1317,20 +1350,20 @@ describe.each([
     if (heads.first) keepArchiveHead(SERVER_ID, heads.first);
     if (heads.second) keepArchiveHead(SECOND_SERVER_ID, heads.second);
     const view = mountCommandCenter();
-    await userEvent.fill(await view.findByTestId("command-center-input"), query);
+    await fillSearch(await view.findByTestId("command-center-input"), query);
     await waitForAsk(first, query);
     await frames(2);
     return view;
   }
 
-  it("no placed row moves while one host answers after 280 ms", async () => {
+  it("no placed row moves when a host answers after its first result paints", async () => {
     const view = await openAndType("billing", {
       first: [archivedPayload("in-head", "Billing cleanup", "2026-12-01T10:00:00.000Z")],
     });
     await view.findByTestId(rowTestId(SERVER_ID, "in-head"));
 
     const geometry = await recordRowGeometry(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 280));
+      await nextFrame(); // The initial rows have painted before releasing the held reply.
       await resolveArchiveRequest(first, "billing", {
         workspaces: [
           archivedPayload("deep", "Billing legacy", "2026-12-03T10:00:00.000Z"),
@@ -1426,7 +1459,7 @@ describe.each([
       hasMore: false,
     });
     await view.findByTestId(rowTestId(SERVER_ID, "kept"));
-    await userEvent.fill(view.getByTestId("command-center-input"), "bill");
+    await fillSearch(view.getByTestId("command-center-input"), "bill");
     await waitForAsk(first, "bill");
     await frames(2);
 
@@ -1489,7 +1522,7 @@ describe.each([
     ]);
     await view.findByTestId("command-center-archived-agent-docs-agent");
 
-    await userEvent.fill(view.getByTestId("command-center-input"), "audit");
+    await fillSearch(view.getByTestId("command-center-input"), "audit");
     await waitForAsk(first, "audit");
     await waitFor(() =>
       expect(agentRequests).toContainEqual(expect.objectContaining({ search: "audit" })),
@@ -1721,7 +1754,7 @@ describe.each([
 
     // Clearing the field takes the latest again.
     const input = view.getByTestId("command-center-input");
-    await userEvent.fill(input, "x");
+    await fillSearch(input, "x");
     await userEvent.clear(input);
     await view.findByTestId(rowTestId(SERVER_ID, "arch-1"));
   });
@@ -1839,8 +1872,7 @@ describe.each([
     expect(askedCursors(pages)).toEqual([undefined]);
 
     await userEvent.click(view.getByTestId("command-center-show-all-archived-agents"));
-    scrollResults(results, "start");
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await scrollBackToStart(results);
     scrollResults(results, "end");
     await waitFor(() => expect(askedCursors(pages)).toEqual([undefined, "page-2"]));
   });
@@ -1866,7 +1898,7 @@ describe.each([
     await answerAgents(pages);
     await waitForAgentRow(view, 4);
 
-    await userEvent.fill(view.getByTestId("command-center-input"), "Agent");
+    await fillSearch(view.getByTestId("command-center-input"), "Agent");
     await waitForAgentRow(view, 5);
     expect(view.queryByTestId("command-center-show-all-archived-agents")).toBeNull();
   });

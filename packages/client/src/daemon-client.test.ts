@@ -1201,6 +1201,7 @@ test("refuses relay password auth without an encrypted hello", async () => {
 });
 
 test("stops reconnecting after a password rejection on an established connection", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const socket = createMockTransport();
   let attempts = 0;
   const client = new DaemonClient({
@@ -1225,7 +1226,7 @@ test("stops reconnecting after a password rejection on an established connection
     }),
   );
   socket.triggerClose({ code: 4003, reason: "Incorrect password" });
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await vi.advanceTimersByTimeAsync(30);
   expect(client.authFailureReason).toBe("incorrect_password");
   expect(client.helloRejection).toEqual({
     reason: "incorrect_password",
@@ -1280,6 +1281,7 @@ test("normalizeHelloRejection sanitizes, bounds, deduplicates, and clears legacy
 });
 
 test("stops reconnecting and rejects connect() on incompatible_protocol even with legacy accepts", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const socket = createMockTransport();
   let attempts = 0;
   const client = new DaemonClient({
@@ -1305,7 +1307,7 @@ test("stops reconnecting and rejects connect() on incompatible_protocol even wit
   socket.triggerClose({ code: 4003, reason: "Incompatible protocol version" });
 
   const error = await connectPromise.catch((caught: unknown) => caught);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await vi.advanceTimersByTimeAsync(30);
 
   expect(error).toBeInstanceOf(DaemonHelloRejectedError);
   expect(error).not.toBeInstanceOf(DaemonAuthenticationError);
@@ -1323,6 +1325,7 @@ test("stops reconnecting and rejects connect() on incompatible_protocol even wit
 });
 
 test("stops reconnecting and surfaces sanitized rejection for unknown future reasons", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const socket = createMockTransport();
   let attempts = 0;
   const client = new DaemonClient({
@@ -1349,7 +1352,7 @@ test("stops reconnecting and surfaces sanitized rejection for unknown future rea
   socket.triggerClose({ code: 4401, reason: "Pairing required" });
 
   const error = await connectPromise.catch((caught: unknown) => caught);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await vi.advanceTimersByTimeAsync(30);
 
   expect(error).toBeInstanceOf(DaemonHelloRejectedError);
   expect(getDaemonHelloRejection(error)).toEqual({
@@ -1367,6 +1370,7 @@ test("stops reconnecting and surfaces sanitized rejection for unknown future rea
 });
 
 test("synthesizes helloRejection from legacy incompatible protocol close frame and halts reconnect", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const socket = createMockTransport();
   let attempts = 0;
   const client = new DaemonClient({
@@ -1385,7 +1389,7 @@ test("synthesizes helloRejection from legacy incompatible protocol close frame a
   socket.triggerClose({ code: 4003, reason: "Incompatible protocol version" });
 
   const error = await connectPromise.catch((caught: unknown) => caught);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await vi.advanceTimersByTimeAsync(30);
 
   expect(error).toBeInstanceOf(DaemonHelloRejectedError);
   expect(getDaemonHelloRejection(error)).toEqual({
@@ -1645,7 +1649,9 @@ test("remembers rejected localCredential token across reconnects", async () => {
   await connectPromise;
 
   // Transient disconnect should reconnect directly with password, skipping the rejected token.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   attempt2.triggerClose({ code: 1006, reason: "Abnormal closure" });
+  await vi.advanceTimersByTimeAsync(5);
   await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(3));
   attempt3.triggerOpen({ preserveSent: true });
   await vi.waitFor(() => expect(client.isConnected).toBe(true));
@@ -2145,7 +2151,12 @@ test("keeps the transport connected when a session RPC ping times out", async ()
   await connectPromise;
   expect(client.getConnectionState().status).toBe("connected");
 
-  await expect(client.ping({ timeoutMs: 1 })).rejects.toThrow("No response to ping after");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const timedOut = expect(client.ping({ timeoutMs: 1 })).rejects.toThrow(
+    "No response to ping after",
+  );
+  await vi.advanceTimersByTimeAsync(1);
+  await timedOut;
 
   expect(client.getConnectionState().status).toBe("connected");
 });
@@ -5619,6 +5630,7 @@ test("readFile rejects a binary overrun before FileEnd", async () => {
 });
 
 test("uploadFile sends metadata request and file bytes as binary chunks", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const logger = createMockLogger();
   const mock = createMockTransport();
 
@@ -5645,15 +5657,14 @@ test("uploadFile sends metadata request and file bytes as binary chunks", async 
   });
 
   // Other tasks must run before a multi-chunk upload has queued all its bytes.
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.advanceTimersByTimeAsync(0);
   const framesDuringUpload = mock.sent.slice(1).map(assertUint8Array).map(decodeFileTransferFrame);
   expect(framesDuringUpload.some((frame) => frame.opcode === FileTransferOpcode.FileEnd)).toBe(
     false,
   );
-  await vi.waitFor(() => {
-    const frames = mock.sent.slice(1).map(assertUint8Array).map(decodeFileTransferFrame);
-    expect(frames.at(-1)?.opcode).toBe(FileTransferOpcode.FileEnd);
-  });
+  await vi.advanceTimersByTimeAsync(10);
+  const completedFrames = mock.sent.slice(1).map(assertUint8Array).map(decodeFileTransferFrame);
+  expect(completedFrames.at(-1)?.opcode).toBe(FileTransferOpcode.FileEnd);
 
   expect(JSON.parse(assertStr(mock.sent[0]))).toEqual({
     type: "session",
@@ -6315,10 +6326,13 @@ test("WebSocket transport throws DAEMON_CONNECTION_LOST when closing or draining
 
   fakeWs.readyState = 1;
   fakeWs.bufferedAmount = 2 * 1024 * 1024;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const drainPromise = client.addProject("/tmp/project-draining", "req-add-draining");
   fakeWs.readyState = 3;
   let drainFailure: unknown;
   try {
+    void drainPromise.catch(() => {});
+    await vi.advanceTimersByTimeAsync(10);
     await drainPromise;
   } catch (error) {
     drainFailure = error;
@@ -7044,6 +7058,7 @@ test("logs configured runtime generation in connection transition events", async
 });
 
 test("closing a client while subscription releases are in flight reports only the disposal", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const mock = createMockTransport();
   let transportsCreated = 0;
   const client = new DaemonClient({
@@ -7095,7 +7110,7 @@ test("closing a client while subscription releases are in flight reports only th
 
   await client.close();
   await Promise.all(releases);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await vi.advanceTimersByTimeAsync(20);
 
   expect(statuses).toEqual(["disposed"]);
   expect(client.lastError).toBeNull();
@@ -10619,6 +10634,7 @@ test("uploadFile started while connecting waits for the connection and uploads",
   const connection = client.connect();
   expect(client.getConnectionState().status).toBe("connecting");
 
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const upload = client.uploadFile({
     fileName: "notes.txt",
     mimeType: "text/plain",
@@ -10627,10 +10643,14 @@ test("uploadFile started while connecting waits for the connection and uploads",
     requestId: "req-upload-connecting",
     chunkSize: 5,
   });
-  void upload.catch(() => undefined);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  const settled = vi.fn();
+  void upload.then(settled, settled);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(settled).not.toHaveBeenCalled();
+  expect(mock.sent).toEqual([]);
   mock.triggerOpen();
   await connection;
+  await vi.advanceTimersByTimeAsync(10);
 
   await vi.waitFor(() => {
     const frames = mock.sent
@@ -10670,6 +10690,7 @@ test("uploadFile started while connecting waits for the connection and uploads",
 });
 
 test("uploadFile stops sending chunks when the connection closes between sends", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const mock = createMockTransport();
   const client = new DaemonClient({
     url: "ws://test",
@@ -10688,11 +10709,11 @@ test("uploadFile stops sending chunks when the connection closes between sends",
     bytes: new Uint8Array(1024 * 1024),
   });
   const rejection = expect(upload).rejects.toThrow();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.advanceTimersByTimeAsync(0);
   const beforeClose = mock.sent.length;
   mock.triggerClose();
+  await vi.advanceTimersByTimeAsync(10);
   await rejection;
-  await new Promise((resolve) => setTimeout(resolve, 10));
   expect(mock.sent).toHaveLength(beforeClose);
   expect(
     mock.sent
@@ -10835,6 +10856,7 @@ test("uploadFile flushes unpaced transports (supportsDrain=false) via session pi
   mock.triggerOpen();
   await connection;
 
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const totalBytes = 2 * 1024 * 1024 + 256 * 1024; // 2.25 MiB -> 2 flush barriers at 1 MiB and 2 MiB
   const upload = client.uploadFile({
     fileName: "photo.png",
@@ -10859,9 +10881,8 @@ test("uploadFile flushes unpaced transports (supportsDrain=false) via session pi
       .map((env) => env.message.requestId as string);
 
   // First 1 MiB window must pause and emit a session ping before queuing more chunks.
-  await vi.waitFor(() => {
-    expect(findPingRequests()).toHaveLength(1);
-  });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(findPingRequests()).toHaveLength(1);
   expect(sentChunkBytes()).toBe(1024 * 1024);
 
   // Answer first flush ping -> second 1 MiB window streams and pauses at 2 MiB.
@@ -10876,9 +10897,8 @@ test("uploadFile flushes unpaced transports (supportsDrain=false) via session pi
     }),
   );
 
-  await vi.waitFor(() => {
-    expect(findPingRequests()).toHaveLength(2);
-  });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(findPingRequests()).toHaveLength(2);
   expect(sentChunkBytes()).toBe(2 * 1024 * 1024);
 
   // Answer second flush ping -> final 256 KiB and FileEnd are sent.
@@ -10893,13 +10913,12 @@ test("uploadFile flushes unpaced transports (supportsDrain=false) via session pi
     }),
   );
 
-  await vi.waitFor(() => {
-    const frames = mock.sent
-      .filter((frame) => typeof frame !== "string")
-      .map(assertUint8Array)
-      .map(decodeFileTransferFrame);
-    expect(frames.at(-1)?.opcode).toBe(FileTransferOpcode.FileEnd);
-  });
+  await vi.advanceTimersByTimeAsync(10);
+  const frames = mock.sent
+    .filter((frame) => typeof frame !== "string")
+    .map(assertUint8Array)
+    .map(decodeFileTransferFrame);
+  expect(frames.at(-1)?.opcode).toBe(FileTransferOpcode.FileEnd);
   expect(sentChunkBytes()).toBe(totalBytes);
 
   const file = {
@@ -11834,9 +11853,9 @@ function createRelayLink(options?: { toDaemon?: (text: string) => string }) {
     send: (data) => {
       if (closed) throw new Error("socket closed");
       const isBinary = typeof data !== "string";
-      setTimeout(() => {
+      queueMicrotask(() => {
         for (const handler of clientMessage) handler(data, isBinary);
-      }, 0);
+      });
     },
     close: (code = 1005, reason = "") => shutdown(code, reason),
     onmessage: null,
@@ -11846,22 +11865,22 @@ function createRelayLink(options?: { toDaemon?: (text: string) => string }) {
   const shutdown = (code: number, reason: string) => {
     if (closed) return;
     closed = true;
-    setTimeout(() => {
+    queueMicrotask(() => {
       wire.onclose?.(code, reason);
       for (const handler of clientClose) handler({ code, reason });
-    }, 0);
+    });
   };
   const transport: DaemonTransport = {
     send: (data) => {
       if (closed) throw new Error("socket closed");
       if (typeof data === "string") {
         const text = options?.toDaemon ? options.toDaemon(data) : data;
-        setTimeout(() => wire.onmessage?.({ data: text, isBinary: false }), 0);
+        queueMicrotask(() => wire.onmessage?.({ data: text, isBinary: false }));
         return;
       }
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
       const copy = bytes.slice().buffer as ArrayBuffer;
-      setTimeout(() => wire.onmessage?.({ data: copy, isBinary: true }), 0);
+      queueMicrotask(() => wire.onmessage?.({ data: copy, isBinary: true }));
     },
     close: (code = 1005, reason = "") => shutdown(code, reason),
     onOpen: (handler) => {
@@ -11959,7 +11978,7 @@ test("connects in legacy mode to a daemon that only speaks the legacy constructi
         },
       });
       void opened.catch(() => {});
-      setTimeout(() => link.open(), 0);
+      queueMicrotask(() => link.open());
       return link.transport;
     },
   });
@@ -11971,6 +11990,7 @@ test("connects in legacy mode to a daemon that only speaks the legacy constructi
 });
 
 test("refuses legacy endpoint security on reconnect once the daemon negotiated protected", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const keys = generateKeyPair();
   const modes: string[] = [];
   const links: ReturnType<typeof createRelayLink>[] = [];
@@ -11995,7 +12015,7 @@ test("refuses legacy endpoint security on reconnect once the daemon negotiated p
           onmessage: (data) => legacyReceived.push(data),
         }).catch(() => {});
       }
-      setTimeout(() => link.open(), 0);
+      queueMicrotask(() => link.open());
       return link.transport;
     },
   });
@@ -12007,10 +12027,11 @@ test("refuses legacy endpoint security on reconnect once the daemon negotiated p
 
   // The relay drops the session; the client reconnects to a legacy-only daemon.
   links[0].wire.close(1012, "Server disconnected");
-  await vi.waitFor(() => expect(links).toHaveLength(2));
-  await vi.waitFor(() => expect(links[1].isClosed()).toBe(true));
-  await vi.waitFor(() => expect(client.getConnectionState().status).toBe("disconnected"));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(links).toHaveLength(2);
+  expect(links[1].isClosed()).toBe(true);
+  expect(client.getConnectionState().status).toBe("disconnected");
+  await vi.advanceTimersByTimeAsync(20);
 
   expect(links).toHaveLength(2);
   expect(modes).toEqual(["protected"]);
@@ -12021,6 +12042,7 @@ test("refuses legacy endpoint security on reconnect once the daemon negotiated p
 });
 
 test("closes before admission when a protected-capable daemon is reached in legacy mode", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const keys = generateKeyPair();
   const daemonReceived: unknown[] = [];
   let attempts = 0;
@@ -12042,7 +12064,7 @@ test("closes before admission when a protected-capable daemon is reached in lega
         },
       });
       serveProtectedDaemon(link, keys, { relayProtectedSecurity: true }, daemonReceived);
-      setTimeout(() => link.open(), 0);
+      queueMicrotask(() => link.open());
       return link.transport;
     },
   });
@@ -12057,7 +12079,7 @@ test("closes before admission when a protected-capable daemon is reached in lega
     "Endpoint security handshake failed: daemon requires protected endpoint security",
   );
   await expect(queued).rejects.toThrow();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await vi.advanceTimersByTimeAsync(20);
 
   expect(attempts).toBe(1);
   expect(client.getConnectionState().status).toBe("disconnected");
@@ -12309,7 +12331,12 @@ test("RPC deadlines remain active while a preceding frame waits for drain", asyn
   blocked = true;
   const first = client.sendHostFrame("route", new Uint8Array([1]));
   try {
-    await expect(client.ping({ timeoutMs: 20 })).rejects.toThrow("No response to ping after");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timedOut = expect(client.ping({ timeoutMs: 20 })).rejects.toThrow(
+      "No response to ping after",
+    );
+    await vi.advanceTimersByTimeAsync(20);
+    await timedOut;
     expect(client.isConnected).toBe(true);
   } finally {
     drain();
@@ -12544,6 +12571,7 @@ test.each([FileTransferOpcode.FileBegin, FileTransferOpcode.FileChunk, FileTrans
     const connecting = client.connect();
     mock.triggerOpen();
     await connecting;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     blocked = true;
     const first = client.sendHostFrame("route", new Uint8Array([1]));
     const upload = client.uploadFile({
@@ -12556,9 +12584,9 @@ test.each([FileTransferOpcode.FileBegin, FileTransferOpcode.FileChunk, FileTrans
     void upload.catch((error) => {
       rejected = error;
     });
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     drain();
     await first;
+    await vi.advanceTimersByTimeAsync(3);
     await vi.waitFor(() => expect(rejected).toMatchObject({ message: "upload capacity" }), {
       timeout: 500,
     });

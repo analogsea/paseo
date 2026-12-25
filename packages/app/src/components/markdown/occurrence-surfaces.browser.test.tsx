@@ -146,13 +146,14 @@ function wrapProviders({
   serverId,
   workspaceRoot,
   children,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   client: DaemonClient;
   serverId: string;
   workspaceRoot: string;
   children: ReactNode;
+  queryClient?: QueryClient;
 }) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return (
     <QueryClientProvider client={queryClient}>
       <ActionRegistryProvider actions={actions} scopes={scopes}>
@@ -212,7 +213,19 @@ describe("scoped Markdown occurrence surfaces", () => {
 
   it("FileMarkdownPreview revalidates via ifRevision on reopen (0 bytes unchanged, fresh bytes when edited)", async () => {
     const tracker = createTrackingClient();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const unmountAndExpire = (unmount: () => void) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        unmount();
+        vi.advanceTimersByTime(0);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(queryClient.getQueryCache().findAll({ queryKey: ["markdownImage"] })).toEqual([]);
+    };
     const element = wrapProviders({
+      queryClient,
       client: tracker.client,
       serverId: "srv_md_preview",
       workspaceRoot: "/synthetic/repo",
@@ -236,16 +249,14 @@ describe("scoped Markdown occurrence surfaces", () => {
         revision: "rev-1",
       },
     ]);
-    first.unmount();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    unmountAndExpire(first.unmount);
 
     // Unchanged file on reopen -> sends ifRevision, 0 binary transfers.
     const second = render(element);
     await expectLoadedImage(second.container, "Diagram");
     expect(tracker.fullTransfers).toHaveLength(1);
     expect(tracker.reads[1]?.ifRevision).toBe("rev-1");
-    second.unmount();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    unmountAndExpire(second.unmount);
 
     // Edited image on host -> misses ifRevision and fetches new bytes.
     tracker.setVersion("rev-2", new Uint8Array(TINY_PNG_BYTES));

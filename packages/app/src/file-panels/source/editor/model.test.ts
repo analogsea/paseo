@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { FileHandle } from "../../file/handle";
 import { InMemoryFileSession } from "../../file/testing";
 import { FileEditorModel, getFileConflictCallout, type FileEditorClock } from "./model";
@@ -26,20 +26,16 @@ class TestClock implements FileEditorClock {
   }
 }
 
-function settle(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 async function openEditor(content: string | Uint8Array = "first\n") {
   const session = new InMemoryFileSession();
   session.put("source.ts", content);
   const handle = new FileHandle(session, { cwd: "/repo", path: "source.ts" }, "/repo/source.ts");
   handle.setObserving(true);
-  await settle();
+  await expect.poll(() => handle.getSnapshot().status).toBe("ready");
   const clock = new TestClock();
   const model = new FileEditorModel({ file: handle.file, clock });
   model.open();
-  await settle();
+  await expect.poll(() => model.getSnapshot().status).toBe("clean");
   return { session, handle, clock, model, disk: () => session.text("source.ts") };
 }
 
@@ -59,7 +55,7 @@ describe("FileEditorModel", () => {
     const handle = new FileHandle(session, { cwd: "/repo", path: "gone.ts" }, "/repo/gone.ts");
     const model = new FileEditorModel({ file: handle.file });
     model.open();
-    await settle();
+    await expect.poll(() => model.getSnapshot().status).toBe("failed");
 
     expect(model.getSnapshot()).toMatchObject({ status: "failed", error: "File not found" });
   });
@@ -79,7 +75,7 @@ describe("FileEditorModel", () => {
     model.edit("draft\n");
     model.edit("latest\n");
     clock.fire();
-    await settle();
+    await expect.poll(() => model.getSnapshot().status).toBe("clean");
 
     expect(disk()).toBe("latest\n");
     expect(model.getSnapshot()).toMatchObject({ status: "clean", modified: false });
@@ -113,7 +109,7 @@ describe("FileEditorModel", () => {
     const { session, model } = await openEditor();
 
     session.put("source.ts", "external\r\n");
-    await settle();
+    await expect.poll(() => model.getSnapshot().content).toBe("external\r\n");
 
     expect(model.getSnapshot()).toMatchObject({
       status: "clean",
@@ -127,7 +123,7 @@ describe("FileEditorModel", () => {
 
     model.edit("local\n");
     session.put("source.ts", "external\n");
-    await settle();
+    await expect.poll(() => model.getSnapshot().status).toBe("conflict");
     expect(model.getSnapshot()).toMatchObject({ status: "conflict", content: "local\n" });
     expect(getFileConflictCallout(model.getSnapshot())).toEqual({
       kind: "changed",
@@ -144,7 +140,7 @@ describe("FileEditorModel", () => {
 
     model.edit("local\n");
     session.put("source.ts", "external\n");
-    await settle();
+    await expect.poll(() => model.getSnapshot().status).toBe("conflict");
     await model.reload();
 
     expect(model.getSnapshot()).toMatchObject({
@@ -167,11 +163,13 @@ describe("FileEditorModel", () => {
   });
 
   test("stays clean when the disk changes back to its own content", async () => {
-    const { session, model, clock } = await openEditor();
+    const { session, handle, model, clock } = await openEditor();
 
+    const read = vi.spyOn(handle.file, "readText");
     model.edit("local\n");
     session.put("source.ts", "first\n");
-    await settle();
+    await expect.poll(() => read).toHaveBeenCalled();
+    await read.mock.results[0].value;
 
     expect(model.getSnapshot()).toMatchObject({ status: "dirty", content: "local\n" });
     expect(clock.scheduled).toBe(true);
@@ -182,7 +180,9 @@ describe("FileEditorModel", () => {
 
     model.edit("local\n");
     session.remove("source.ts");
-    await settle();
+    await expect
+      .poll(() => getFileConflictCallout(model.getSnapshot()))
+      .toEqual({ kind: "deleted" });
 
     expect(getFileConflictCallout(model.getSnapshot())).toEqual({ kind: "deleted" });
     expect(clock.scheduled).toBe(false);
@@ -209,7 +209,7 @@ describe("FileEditorModel", () => {
     session.put("source.ts", "external\n");
     resume();
     await save;
-    await settle();
+    await expect.poll(() => model.getSnapshot().status).toBe("conflict");
 
     expect(model.getSnapshot()).toMatchObject({ status: "conflict", conflict: "changed" });
   });
@@ -233,7 +233,7 @@ describe("FileEditorModel", () => {
 
     model.edit("switching\n");
     model.dispose({ flush: true });
-    await settle();
+    await expect.poll(disk).toBe("switching\n");
 
     expect(disk()).toBe("switching\n");
   });
@@ -241,11 +241,12 @@ describe("FileEditorModel", () => {
   test("discards the buffer when the tab closes while holding writes", async () => {
     const { handle, model, disk } = await openEditor();
 
+    const write = vi.spyOn(handle.file, "writeText");
     model.edit("discarded\n");
     handle.holdWrites();
     model.dispose({ flush: true });
     handle.dispose();
-    await settle();
+    await expect(write.mock.results[0].value).rejects.toThrow("The file tab was closed.");
 
     expect(disk()).toBe("first\n");
   });

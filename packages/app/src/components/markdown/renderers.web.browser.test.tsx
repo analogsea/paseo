@@ -4,7 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -31,6 +31,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root.unmount());
   container.remove();
 });
@@ -187,7 +188,23 @@ function renderMarkdownWithProviders(
   );
 }
 
+/** Let the tooltip's visibility observer run after the hover delay or focus event. */
+async function flushTooltipVisibility(link: Element): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(400));
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      const observer = new IntersectionObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(link);
+    });
+  });
+}
+
 describe("web Markdown link tooltips", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+
   beforeEach(async () => {
     await preloadMarkdownParser();
   });
@@ -199,10 +216,12 @@ describe("web Markdown link tooltips", () => {
     const tooltip = page.getByRole("tooltip");
 
     await link.hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("https://paseo.sh/docs");
 
     await page.getByRole("button", { name: "Before" }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip).not.toBeInTheDocument();
 
     await page.getByRole("button", { name: "Before" }).click();
@@ -224,13 +243,16 @@ describe("web Markdown link tooltips", () => {
     const tooltip = page.getByRole("tooltip");
 
     await page.getByRole("link", { name: "worker", exact: true }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("paseo://h/srv-1/agent/agent-2");
 
     await page.getByRole("button", { name: "Before" }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip).not.toBeInTheDocument();
 
     await page.getByRole("link", { name: "editor", exact: true }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("vscode://file/tmp/a.ts");
   });
@@ -242,7 +264,7 @@ describe("web Markdown link tooltips", () => {
     expect(container.textContent).toContain("bad");
 
     await page.getByText("bad", { exact: true }).hover();
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
   });
 
@@ -251,18 +273,19 @@ describe("web Markdown link tooltips", () => {
 
     const originLink = page.getByRole("link", { name: "https://example.com", exact: true });
     await originLink.hover();
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+    await flushTooltipVisibility(originLink.element());
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
 
     const pathLink = page.getByRole("link", { name: "https://example.com/docs", exact: true });
     await pathLink.hover();
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+    await flushTooltipVisibility(pathLink.element());
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
 
     await page.getByRole("button", { name: "Before" }).click();
     await userEvent.keyboard("{Tab}");
     await expect.element(originLink).toHaveFocus();
-    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+    await flushTooltipVisibility(originLink.element());
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
 
   it("preserves workspace file link tooltipPath and forge shorthand tooltips", async () => {
@@ -279,23 +302,28 @@ describe("web Markdown link tooltips", () => {
     const fileLink = page.getByRole("link", { name: "file", exact: true });
     expect(fileLink.element().hasAttribute("title")).toBe(false);
     await fileLink.hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     expect(tooltip.element().textContent).toBe("src/index.ts:12");
 
     await page.getByRole("button", { name: "Before" }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip).not.toBeInTheDocument();
 
     const titledFileLink = page.getByRole("link", { name: "titled file", exact: true });
     expect(titledFileLink.element().hasAttribute("title")).toBe(false);
     await titledFileLink.hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip.getByText("Read guide", { exact: true })).toBeVisible();
     await expect.element(tooltip.getByText("guide.md", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Before" }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip).not.toBeInTheDocument();
 
     await page.getByRole("link", { name: "#123", exact: true }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect
       .element(tooltip)
@@ -308,13 +336,16 @@ describe("web Markdown link tooltips", () => {
     const tooltip = page.getByRole("tooltip");
 
     await page.getByRole("link", { name: "www.example.com", exact: true }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("http://www.example.com/");
 
     await page.getByRole("button", { name: "Before" }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip).not.toBeInTheDocument();
 
     await page.getByRole("link", { name: "user@example.com", exact: true }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("mailto:user@example.com");
   });
@@ -329,6 +360,7 @@ describe("web Markdown link tooltips", () => {
     expect(docsLink.element().hasAttribute("title")).toBe(false);
 
     await docsLink.hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect
       .element(tooltip.getByText("Official documentation", { exact: true }))
@@ -336,21 +368,25 @@ describe("web Markdown link tooltips", () => {
     await expect.element(tooltip.getByText("https://paseo.sh/docs", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Before" }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip).not.toBeInTheDocument();
 
     const sameLink = page.getByRole("link", { name: "Same", exact: true });
     expect(sameLink.element().hasAttribute("title")).toBe(false);
 
     await sameLink.hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     expect(tooltip.element().textContent).toBe("https://paseo.sh/same");
 
     await page.getByRole("button", { name: "Before" }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip).not.toBeInTheDocument();
 
     const bareTitledLink = page.getByRole("link", { name: "https://example.com", exact: true });
     expect(bareTitledLink.element().hasAttribute("title")).toBe(false);
     await bareTitledLink.hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip.getByText("Titled bare URL", { exact: true })).toBeVisible();
     await expect.element(tooltip.getByText("https://example.com/", { exact: true })).toBeVisible();
@@ -364,19 +400,23 @@ describe("web Markdown link tooltips", () => {
     const tooltip = page.getByRole("tooltip");
 
     for (const label of ["readme", "docker"]) {
-      await page.getByRole("link", { name: label, exact: true }).hover();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      await expect.element(tooltip).not.toBeInTheDocument();
+      const link = page.getByRole("link", { name: label, exact: true });
+      await link.hover();
+      await flushTooltipVisibility(link.element());
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
     }
 
     await page.getByRole("link", { name: "app", exact: true }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     expect(tooltip.element().textContent).toBe("C:/Users/Me/App.ts");
 
     await page.getByRole("button", { name: "Before" }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip).not.toBeInTheDocument();
 
     await page.getByRole("link", { name: "phone", exact: true }).hover();
+    await vi.advanceTimersByTimeAsync(700);
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("tel:5550100");
   });

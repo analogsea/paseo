@@ -345,9 +345,7 @@ describe("CompactModelSheet on wide viewports (iPad / narrow desktop split pane)
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    await nextPaint();
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(queryTestId("agent-controls-model-sheet")).toBeNull();
+    await expect.poll(() => queryTestId("agent-controls-model-sheet")).toBeNull();
   });
 
   it("scrolls the search results list to keep the keyboard-active row visible", async () => {

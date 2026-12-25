@@ -27,7 +27,6 @@ const LOCAL_LABEL = `localhost:${PORT}`;
 const TUNNEL_HOST = "cool-breeze-demo.trycloudflare.com";
 const AT_HEADER_RIGHT = { position: "absolute", top: 8, right: 8 } as const;
 /** Past the menu's first placement. */
-const PLACED_MS = 400;
 
 const PROVIDERS: TunnelProviderInfo[] = [
   {
@@ -99,8 +98,11 @@ afterEach(() => {
   container = null;
 });
 
-function wait(ms: number): Promise<void> {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+async function placed(testID: string): Promise<HTMLElement> {
+  await expect.poll(() => element(testID).getBoundingClientRect().x).toBeGreaterThan(-1000);
+  const surface = element(testID);
+  surface.getAnimations().forEach((animation) => animation.finish());
+  return surface;
 }
 
 async function openScriptsMenu(script: WorkspaceScriptPayload): Promise<void> {
@@ -115,7 +117,7 @@ async function openScriptsMenu(script: WorkspaceScriptPayload): Promise<void> {
     ),
   );
   act(() => element("workspace-scripts-button").click());
-  await wait(PLACED_MS);
+  await placed("workspace-scripts-menu");
 }
 
 function element(testID: string): HTMLElement {
@@ -174,7 +176,7 @@ describe("Scripts menu tunnel rows", () => {
   it("opens the provider picker beside the menu, not over it", async () => {
     await openScriptsMenu(service(null));
     act(() => element("workspace-scripts-tunnel-web").click());
-    await wait(PLACED_MS);
+    await placed("workspace-scripts-menu-workspace-scripts-tunnel/web");
 
     const menu = element("workspace-scripts-menu").getBoundingClientRect();
     const picker = element("workspace-scripts-menu-workspace-scripts-tunnel/web");

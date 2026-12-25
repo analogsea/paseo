@@ -16,10 +16,6 @@ function file(fileName: string, bytes: number[] = [1, 2, 3]): TerminalFile {
   return { fileName, mimeType: "image/png", bytes: new Uint8Array(bytes) };
 }
 
-function settle(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 class FakeHost implements TerminalFilePasteTarget {
   readonly uploads: TerminalFile[] = [];
   readonly pasted: string[] = [];
@@ -31,9 +27,9 @@ class FakeHost implements TerminalFilePasteTarget {
     return result;
   }
 
-  async upload(input: TerminalFile): Promise<string> {
+  upload(input: TerminalFile): Promise<string> {
     this.uploads.push(input);
-    return this.results.get(input.fileName) ?? `/host/uploads/${input.fileName}`;
+    return this.results.get(input.fileName) ?? Promise.resolve(`/host/uploads/${input.fileName}`);
   }
 
   paste(text: string): void {
@@ -65,15 +61,15 @@ describe("terminal file paste queue", () => {
 
     queue.add(firstRead.promise, host);
     queue.add(Promise.resolve(file("b.png")), host);
-    await settle();
+    await Promise.resolve(); // Start processing the first, still held, gesture.
     expect(host.uploads).toEqual([]);
 
     firstRead.resolve(file("a.png"));
-    await settle();
+    await expect.poll(() => host.uploads).toHaveLength(1);
     expect(host.uploads.map((upload) => upload.fileName)).toEqual(["a.png"]);
 
     firstUpload.resolve("/host/uploads/a.png");
-    await settle();
+    await expect.poll(() => host.pasted).toHaveLength(2);
     expect(host.pasted).toEqual(["'/host/uploads/a.png' ", "'/host/uploads/b.png' "]);
     expect(host.pasted.join("")).toBe("'/host/uploads/a.png' '/host/uploads/b.png' ");
     expect(events).toEqual({ uploading: [true, false, true, false], uploaded: 2, failures: [] });
@@ -84,7 +80,7 @@ describe("terminal file paste queue", () => {
     host.holdUpload("shot.png").resolve("C:\\Users\\Jo Doe\\.paseo\\uploads\\upload_1\\shot.png");
 
     queue.add(Promise.resolve(file("shot.png")), host);
-    await settle();
+    await expect.poll(() => host.pasted).toHaveLength(1);
 
     expect(host.pasted).toEqual(['"C:\\Users\\Jo Doe\\.paseo\\uploads\\upload_1\\shot.png" ']);
   });
@@ -93,7 +89,7 @@ describe("terminal file paste queue", () => {
     const { queue, host } = createQueue();
 
     queue.add(Promise.resolve(file("Screen Shot #1 (it's $HOME).png")), host);
-    await settle();
+    await expect.poll(() => host.pasted).toHaveLength(1);
 
     expect(host.uploads.map((upload) => upload.fileName)).toEqual([
       "Screen_Shot__1__it_s__HOME_.png",
@@ -103,8 +99,10 @@ describe("terminal file paste queue", () => {
   it("does nothing for a gesture that carried no file", async () => {
     const { queue, host, events } = createQueue();
 
-    queue.add(Promise.resolve(null), host);
-    await settle();
+    const read = Promise.resolve(null);
+    queue.add(read, host);
+    await Promise.resolve(); // Give the queue its turn to begin reading.
+    await read;
 
     expect(host.uploads).toEqual([]);
     expect(host.pasted).toEqual([]);
@@ -117,7 +115,7 @@ describe("terminal file paste queue", () => {
 
     queue.add(Promise.resolve(file("a.png")), host);
     queue.add(Promise.resolve(file("b.png")), host);
-    await settle();
+    await expect.poll(() => events.uploaded).toBe(1);
 
     expect(events.failures).toEqual(["disk full"]);
     expect(events.uploaded).toBe(1);
@@ -133,7 +131,7 @@ describe("terminal file paste queue", () => {
 
     queue.add(Promise.reject(new Error("unreadable")), host);
     queue.add(Promise.resolve(oversized), host);
-    await settle();
+    await expect.poll(() => events.failures).toHaveLength(2);
 
     expect(events.failures).toEqual(["unreadable", "big.png exceeds the upload limit"]);
     expect(host.uploads).toEqual([]);
@@ -145,12 +143,13 @@ describe("terminal file paste queue", () => {
 
     queue.add(Promise.resolve(file("a.png")), host);
     queue.add(Promise.resolve(file("b.png")), host);
-    await settle();
+    await expect.poll(() => host.uploads).toHaveLength(1);
     expect(queue.cancel()).toBe(true);
     expect(events.uploading).toEqual([true, false]);
 
     upload.resolve("/host/uploads/a.png");
-    await settle();
+    await upload.promise;
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
     expect(host.pasted).toEqual([]);
     expect(host.uploads.map((entry) => entry.fileName)).toEqual(["a.png"]);
     expect(events.failures).toEqual([]);
@@ -162,10 +161,10 @@ describe("terminal file paste queue", () => {
     host.holdUpload("stuck.png");
 
     queue.add(Promise.resolve(file("stuck.png")), host);
-    await settle();
+    await expect.poll(() => host.uploads).toHaveLength(1);
     queue.cancel();
     queue.add(Promise.resolve(file("next.png")), host);
-    await settle();
+    await expect.poll(() => host.pasted).toHaveLength(1);
 
     expect(host.pasted).toEqual(["'/host/uploads/next.png' "]);
     expect(events.uploading).toEqual([true, false, true, false]);

@@ -161,6 +161,9 @@ export default defineConfig({
   ],
   test: {
     environment: "node",
+    testTimeout: 15_000,
+    // Give layout and I/O time to report readiness, and let the poll fail before its test.
+    expect: { poll: { timeout: 10_000 } },
     exclude: [...configDefaults.exclude, "e2e/**"],
     projects: [
       {

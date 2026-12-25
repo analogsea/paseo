@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { Duplex, PassThrough } from "node:stream";
 import { describe, expect, test, vi } from "vitest";
 import {
@@ -140,8 +141,9 @@ describe("TunnelMuxClient", () => {
     expect(Buffer.concat(received).toString()).toBe("HTTP/1.1 200 OK");
 
     // Client sends EOF -> mux sends HalfClose + Close (both halves closed)
+    const serverEnded = once(server, "end");
     client.end();
-    await new Promise((r) => setTimeout(r, 10));
+    await serverEnded;
     expect(fake.sentFrames.some((f) => f.type === "half_close" && f.streamId === 1)).toBe(true);
   });
 
@@ -227,8 +229,9 @@ describe("TunnelMuxClient", () => {
     );
 
     // Destroy socket before drain fires -> pendingDrainBytes must be credited back to stream 0.
+    const closed = once(stalledSocket, "close");
     stalledSocket.destroy();
-    await new Promise((r) => setTimeout(r, 10));
+    await closed;
 
     expect(stalledSocket.listenerCount("drain")).toBe(0);
     expect(
@@ -260,8 +263,9 @@ describe("TunnelMuxClient", () => {
     expect(await openPromise).toEqual({ ok: true });
 
     // Local side finishes writing (EOF) while remote side stays open.
+    const serverEnded = once(server, "end");
     client.end();
-    await new Promise((r) => setTimeout(r, 10));
+    await serverEnded;
 
     expect(fake.sentFrames.filter((f) => f.type === "half_close" && f.streamId === 1)).toHaveLength(
       1,
@@ -270,7 +274,6 @@ describe("TunnelMuxClient", () => {
     // Subsequent stream-level and connection-level WindowUpdates must not emit duplicate half_close frames.
     fake.injectFrame({ type: "window_update", streamId: 1, creditBytes: 16 });
     fake.injectFrame({ type: "window_update", streamId: 0, creditBytes: 32 });
-    await new Promise((r) => setTimeout(r, 10));
 
     expect(fake.sentFrames.filter((f) => f.type === "half_close" && f.streamId === 1)).toHaveLength(
       1,
@@ -312,14 +315,22 @@ describe("TunnelMuxClient", () => {
     });
     const { server } = createSocketPair();
 
-    const result = await mux.openStream({
-      host: "localhost",
-      port: 3000,
-      socket: server,
-      timeoutMs: 30,
-    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = mux.openStream({
+        host: "localhost",
+        port: 3000,
+        socket: server,
+        timeoutMs: 30,
+      });
 
-    expect(result).toMatchObject({ ok: false, reason: NetworkTunnelCloseReason.Timeout });
-    expect(mux.isClosed()).toBe(true);
+      await vi.advanceTimersByTimeAsync(29);
+      expect(mux.isClosed()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toMatchObject({ ok: false, reason: NetworkTunnelCloseReason.Timeout });
+      expect(mux.isClosed()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

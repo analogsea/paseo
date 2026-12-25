@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,10 +45,29 @@ const counts = new Map();
 const receipts = new Set();
 const lines = createInterface({ input: process.stdin });
 lines.on("line", receive);
+function afterRelease(directory, name, action) {
+  const release = path.join(directory, name);
+  let fired = false;
+  const checkRelease = () => {
+    if (fired || !existsSync(release)) return;
+    fired = true;
+    watcher.close();
+    action();
+  };
+  const watcher = watch(directory, { persistent: false }, checkRelease);
+  checkRelease();
+}
 function receive(line) {
   const parsed = JSON.parse(line);
-  if (parsed.method === "initialize" && process.env.MUSE_TEST_INITIALIZE_DELAY_MS) {
-    setTimeout(() => receiveFrame(line), Number(process.env.MUSE_TEST_INITIALIZE_DELAY_MS));
+  const requests = process.env.MUSE_TEST_REQUESTS;
+  const directory = requests && path.dirname(requests);
+  if (
+    parsed.method === "initialize" &&
+    directory &&
+    existsSync(path.join(directory, "initialize-held"))
+  ) {
+    afterRelease(directory, "initialize-release", () => receiveFrame(line));
+    writeFileSync(path.join(directory, "initialize-started"), "ready");
     return;
   }
   receiveFrame(line);
@@ -89,7 +108,14 @@ function receiveFrame(line) {
   if (process.env.MUSE_TEST_ACK_LAST && frame.method === "turn/start") {
     const terminalFirst = messages.filter((row) => row !== response);
     for (const row of terminalFirst) emitFixtureMessage(row.msg, recorded, frame);
-    setTimeout(() => emitFixtureMessage(response.msg, recorded, frame), 50);
+    const reply = () => emitFixtureMessage(response.msg, recorded, frame);
+    const requests = process.env.MUSE_TEST_REQUESTS;
+    const directory = requests && path.dirname(requests);
+    if (directory && existsSync(path.join(directory, "ack-held"))) {
+      afterRelease(directory, "ack-release", reply);
+    } else {
+      reply();
+    }
   } else for (const row of messages) emitFixtureMessage(row.msg, recorded, frame);
 }
 function controlResponse(frame) {

@@ -1,6 +1,7 @@
+import { once } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import diagnosticsChannel from "node:diagnostics_channel";
-import { existsSync } from "node:fs";
+import { existsSync, watch } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -28,10 +29,30 @@ import {
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true })),
   );
 });
+
+async function waitForFile(file: string): Promise<void> {
+  const signal = AbortSignal.timeout(5_000);
+  const ready = Promise.withResolvers<void>();
+  const check = () => {
+    if (existsSync(file)) ready.resolve();
+  };
+  const watcher = watch(path.dirname(file), check);
+  const abort = () => ready.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    check();
+    await ready.promise;
+  } finally {
+    watcher.close();
+    signal.removeEventListener("abort", abort);
+  }
+}
 
 async function fakeAcp(source: string): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-test-"));
@@ -73,8 +94,9 @@ function openInput(
 async function waitForEvent(
   events: ProviderEvent[],
   predicate: (event: ProviderEvent) => boolean,
+  timeout?: number,
 ): Promise<ProviderEvent> {
-  await expect.poll(() => events.find(predicate), { timeout: 3_000 }).toBeTruthy();
+  await expect.poll(() => events.find(predicate), { timeout }).toBeTruthy();
   return events.find(predicate)!;
 }
 
@@ -252,7 +274,8 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 lines.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
-  else if (message.method === "session/new") setTimeout(() => send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } }), 150);
+  else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
+  else if (message.method === "session/close") send({ jsonrpc: "2.0", id: message.id, result: {} });
   else if (message.method === "session/prompt") send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
 });`;
 
@@ -260,6 +283,9 @@ describe("runAcpProvider", () => {
   it.each(["replay", "skip"] as const)(
     "handles trailing load updates with %s history",
     async (history) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+      });
       const sessionId = "connector-session";
       const notifyUpdate = (runtime: ConnectorInstance, update: unknown) =>
         runtime.notify("session/update", { sessionId, update });
@@ -303,6 +329,7 @@ describe("runAcpProvider", () => {
           history,
           persistence: { version: 1, data: { sessionId } },
         });
+        await vi.advanceTimersByTimeAsync(301);
         await waitForEvent(events, (event) => event.type === "session.ready");
         notifyUpdate(instances[1], {
           sessionUpdate: "agent_message_chunk",
@@ -335,6 +362,9 @@ describe("runAcpProvider", () => {
   );
 
   it("keeps history that streams after session/load for longer than five quiet periods", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
     const sessionId = "connector-session";
     const historyLength = 40;
     let stream: ReturnType<typeof setInterval> | undefined;
@@ -373,6 +403,7 @@ describe("runAcpProvider", () => {
         history: "replay",
         persistence: { version: 1, data: { sessionId } },
       });
+      await vi.advanceTimersByTimeAsync(901);
       await waitForEvent(events, (event) => event.type === "session.ready");
       expect(events.filter((event) => event.type === "timeline.item")).toHaveLength(historyLength);
     } finally {
@@ -382,6 +413,9 @@ describe("runAcpProvider", () => {
   });
 
   it("closes without waiting for history that is still streaming after session/load", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
     const sessionId = "connector-session";
     let stream: ReturnType<typeof setInterval> | undefined;
     const { connector } = connectorHarness({
@@ -416,12 +450,13 @@ describe("runAcpProvider", () => {
         history: "replay",
         persistence: { version: 1, data: { sessionId } },
       });
+      await vi.advanceTimersByTimeAsync(21);
       await waitForEvent(events, (event) => event.type === "timeline.item");
-      const outcome = await Promise.race([
-        connection.close().then(() => "closed"),
-        new Promise((resolve) => setTimeout(() => resolve("still replaying"), 1_000)),
-      ]);
-      expect(outcome).toBe("closed");
+      const closed = vi.fn();
+      const closing = connection.close().then(closed);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(closed).toHaveBeenCalledOnce();
+      await closing;
     } finally {
       clearInterval(stream);
     }
@@ -438,20 +473,12 @@ describe("runAcpProvider", () => {
           content: { type: "text", text },
         },
       });
-    const { connector } = connectorHarness({
+    const { connector, instances } = connectorHarness({
       capabilities: { loadSession: true },
       handleRequest(runtime, request) {
         if (request.method !== "session/load") return false;
         runtime.respond(request, { configOptions: [] });
         notifyAnswer(runtime, "read before the stall");
-        // Stall after the timers phase, so the overdue quiet timer runs before the next I/O poll.
-        const stall = () => {
-          // Like bytes waiting in the agent's pipe: readable only once the loop polls I/O again.
-          setImmediate(() => notifyAnswer(runtime, "unread during the stall"));
-          const stalledUntil = performance.now() + 250;
-          while (performance.now() < stalledUntil);
-        };
-        setTimeout(() => setImmediate(stall), 30);
         return true;
       },
     });
@@ -463,12 +490,31 @@ describe("runAcpProvider", () => {
     }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     try {
       await connection.send({
         ...openInput(),
         history: "replay",
         persistence: { version: 1, data: { sessionId } },
       });
+      await vi.advanceTimersByTimeAsync(1);
+      let continueReading: (() => void) | undefined;
+      const scheduleImmediate = setImmediate;
+      const noop = () => {};
+      const recheck = vi.spyOn(globalThis, "setImmediate");
+      recheck.mockImplementationOnce((callback, ...args) => {
+        continueReading = callback.bind(undefined, ...args);
+        return scheduleImmediate(noop);
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(continueReading).toBeDefined();
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+      notifyAnswer(instances[1]!, "unread during the stall");
+      await vi.advanceTimersByTimeAsync(0);
+      continueReading!();
+      await vi.advanceTimersByTimeAsync(101);
       await waitForEvent(events, (event) => event.type === "session.ready");
       expect(
         events.filter((event) => event.type === "timeline.item").map((event) => event.item),
@@ -482,6 +528,9 @@ describe("runAcpProvider", () => {
   });
 
   it("does not extend the load replay wait for session_info_update notifications", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
     const sessionId = "connector-session";
     let stream: ReturnType<typeof setInterval> | undefined;
     const { connector } = connectorHarness({
@@ -524,11 +573,8 @@ describe("runAcpProvider", () => {
         history: "replay",
         persistence: { version: 1, data: { sessionId } },
       });
-      const outcome = await Promise.race([
-        waitForEvent(events, (event) => event.type === "session.ready").then(() => "ready"),
-        new Promise((resolve) => setTimeout(() => resolve("still waiting"), 1_000)),
-      ]);
-      expect(outcome).toBe("ready");
+      await vi.advanceTimersByTimeAsync(120);
+      expect(events.some((event) => event.type === "session.ready")).toBe(true);
       expect(events.filter((event) => event.type === "timeline.item")).toHaveLength(1);
     } finally {
       clearInterval(stream);
@@ -564,7 +610,7 @@ describe("runAcpProvider", () => {
             },
           });
           if (sid === "crash-session") {
-            setTimeout(() => process.exit(1), 20);
+            process.stdout.write("", () => process.exit(1));
           }
         } else if (msg.method === "session/close") {
           send({ id: msg.id, result: {} });
@@ -581,7 +627,19 @@ describe("runAcpProvider", () => {
       acpOptions: { loadReplayQuietPeriodMs: 1_000 },
     }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
     const events: ProviderEvent[] = [];
+    const closed = Promise.withResolvers<unknown[]>();
+    const guard = AbortSignal.timeout(5_000);
+    const capture = (message: unknown) => {
+      const child = (message as { process: ChildProcess }).process;
+      child.once("spawn", () => {
+        if (!child.spawnargs.includes(script)) return;
+        diagnosticsChannel.unsubscribe("child_process", capture);
+        void once(child, "close", { signal: guard }).then(closed.resolve, closed.reject);
+      });
+    };
+    diagnosticsChannel.subscribe("child_process", capture);
     connection.onEvent((event) => events.push(event));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       await connection.send({
         ...openInput(),
@@ -590,6 +648,8 @@ describe("runAcpProvider", () => {
         history: "replay",
         persistence: { version: 1, data: { sessionId: "crash-session" } },
       });
+      expect(await closed.promise).toEqual([1, null]);
+      await vi.advanceTimersByTimeAsync(1_001);
       await waitForEvent(
         events,
         (event) => event.type === "request.failed" && event.requestId === "req-crash",
@@ -597,6 +657,7 @@ describe("runAcpProvider", () => {
       expect(events.some((event) => event.type === "session.ready")).toBe(false);
 
       // The failed open must not leave a dead session registered under "session-1".
+      const beforeRetry = events.length;
       await connection.send({
         ...openInput(),
         requestId: "req-retry",
@@ -604,11 +665,15 @@ describe("runAcpProvider", () => {
         history: "replay",
         persistence: { version: 1, data: { sessionId: "healthy-session" } },
       });
+      const configured = (event: ProviderEvent) => event.type === "session.config";
+      await expect.poll(() => events.slice(beforeRetry).some(configured)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_001);
       await waitForEvent(
         events,
         (event) => event.type === "session.ready" && event.requestId === "req-retry",
       );
     } finally {
+      diagnosticsChannel.unsubscribe("child_process", capture);
       await connection.close();
       await rm(dir, { recursive: true, force: true });
     }
@@ -618,9 +683,24 @@ describe("runAcpProvider", () => {
     const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-large-stall-replay-"));
     const script = path.join(dir, "large-stall-agent.mjs");
     const outputBytes = 256 * 1024;
+    const first = path.join(dir, "write-first");
+    const last = path.join(dir, "write-last");
+    const partial = path.join(dir, "partial-written");
     await writeFile(
       script,
       `
+      import { existsSync, watch, writeFileSync } from "node:fs";
+      const afterRelease = (file, action) => {
+        let fired = false;
+        const check = () => {
+          if (fired || !existsSync(file)) return;
+          fired = true;
+          watcher.close();
+          action();
+        };
+        const watcher = watch(${JSON.stringify(dir)}, check);
+        check();
+      };
       import { createInterface } from "node:readline";
       const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
       createInterface({ input: process.stdin }).on("line", (line) => {
@@ -642,8 +722,9 @@ describe("runAcpProvider", () => {
             },
           });
           send({ id: msg.id, result: { configOptions: [] } });
-          setTimeout(() => {
-            send({
+          afterRelease(${JSON.stringify(first)}, () => {
+            const tool = JSON.stringify({
+              jsonrpc: "2.0",
               method: "session/update",
               params: {
                 sessionId: sid,
@@ -659,7 +740,9 @@ describe("runAcpProvider", () => {
                 },
               },
             });
-          }, 50);
+            process.stdout.write(tool, () => writeFileSync(${JSON.stringify(partial)}, "ready"));
+            afterRelease(${JSON.stringify(last)}, () => process.stdout.write("\\n"));
+          });
         } else if (msg.method === "session/close") {
           send({ id: msg.id, result: {} });
         }
@@ -673,27 +756,44 @@ describe("runAcpProvider", () => {
       acpOptions: { loadReplayQuietPeriodMs: 200 },
     }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
     const events: ProviderEvent[] = [];
-    let stalled = false;
-    const stallEventLoop = () => {
-      const until = performance.now() + 350;
-      while (performance.now() < until);
-    };
-    const scheduleStall = () => setImmediate(stallEventLoop);
-    connection.onEvent((event) => {
-      events.push(event);
-      if (!stalled && event.type === "session.config") {
-        stalled = true;
-        // Stall after the timers phase so the overdue quiet timer runs before the next I/O poll;
-        // the 256 KiB tool result fills the pipe during the stall and spans multiple stdout reads.
-        setTimeout(scheduleStall, 20);
-      }
-    });
+    connection.onEvent((event) => events.push(event));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       await connection.send({
         ...openInput(),
         history: "replay",
         persistence: { version: 1, data: { sessionId: "large-session" } },
       });
+      await waitForEvent(
+        events,
+        (event) => event.type === "timeline.item" && event.item.type === "assistant_message",
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      let continueReading: (() => void) | undefined;
+      const scheduleImmediate = setImmediate;
+      const noop = () => {};
+      // Hold the quiet recheck while input becomes readable, as when the event loop
+      // resumes from a stall and the first read of a large line is still incomplete.
+      const recheck = vi.spyOn(globalThis, "setImmediate");
+      recheck.mockImplementationOnce((callback, ...args) => {
+        continueReading = callback.bind(undefined, ...args);
+        return scheduleImmediate(noop);
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(recheck).toHaveBeenCalled();
+      await writeFile(first, "");
+      await waitForFile(partial);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(continueReading).toBeDefined();
+      continueReading!();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+      await writeFile(last, "");
+      await waitForEvent(
+        events,
+        (event) => event.type === "timeline.item" && event.item.type === "tool_call",
+      );
+      await vi.advanceTimersByTimeAsync(201);
       await waitForEvent(events, (event) => event.type === "session.ready");
       const items = events
         .filter((event) => event.type === "timeline.item")
@@ -703,6 +803,8 @@ describe("runAcpProvider", () => {
         expect.objectContaining({ type: "tool_call", callId: "shell-large", status: "completed" }),
       ]);
     } finally {
+      await writeFile(first, "");
+      await writeFile(last, "");
       await connection.close();
       await rm(dir, { recursive: true, force: true });
     }
@@ -942,6 +1044,7 @@ lines.on("line", (line) => {
   let result;
   if (message.method === "initialize") result = { protocolVersion: message.params.protocolVersion, agentCapabilities: { sessionCapabilities: { list: {} } } };
   else if (message.method === "session/new") result = { sessionId: "native", configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "resolved", options: [{ value: "resolved", name: require("node:fs").realpathSync(message.params.cwd) === process.cwd() ? (process.env.SESSION_TOKEN || "probe") : "wrong cwd" }] }] };
+  else if (message.method === "session/close") result = {};
   else if (message.method === "session/list") result = { sessions: [] };
   else return;
   send({ jsonrpc: "2.0", id: message.id, result });
@@ -2053,19 +2156,33 @@ lines.on("line", (line) => {
   });
 
   it("acknowledges admission before session creation completes", async () => {
-    const executable = await fakeAcp(basicAgent);
-    const { connection, events } = await connect(executable, ["prompt.message"]);
-    let ready = false;
-    const admission = connection.send(openInput()).then(() => {
-      ready = true;
-      return undefined;
+    const sessionNew = Promise.withResolvers<{
+      runtime: ConnectorInstance;
+      request: AcpRequestMessage;
+    }>();
+    const { connector } = connectorHarness({
+      handleRequest(runtime, request) {
+        if (request.method !== "session/new") return false;
+        sessionNew.resolve({ runtime, request });
+        return true;
+      },
     });
-
-    await admission;
-    expect(ready).toBe(true);
-    expect(events).toEqual([]);
-    await waitForEvent(events, (event) => event.type === "session.ready");
-    await connection.close();
+    const connection = await runAcpProvider({
+      id: "admission",
+      label: "Admission",
+      connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      const { runtime, request } = await sessionNew.promise;
+      expect(events).toEqual([]);
+      runtime.respond(request, { sessionId: "native-1", modes: null, configOptions: [] });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+    } finally {
+      await connection.close();
+    }
   });
 
   it("rejects provider inputs after the ACP connection closes", async () => {
@@ -2157,6 +2274,10 @@ const options = () => [
 ];
 lines.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+    return;
+  }
   if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
   else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: options() } });
   else if (message.method === "session/set_config_option" && message.params.configId === "verbosity") send({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "verbosity rejected" } });
@@ -2198,6 +2319,10 @@ const options = () => [
 ];
 lines.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+    return;
+  }
   if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
   else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: options() } });
   else if (message.method === "session/set_config_option" && message.params.configId === "late") send({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "late rejected" } });
@@ -2360,6 +2485,10 @@ const options = () => [
 ];
 lines.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+    return;
+  }
   if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
   else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes, configOptions: options() } });
   else if (message.method === "session/set_config_option") {
@@ -2416,6 +2545,10 @@ const options = () => [
 ];
 lines.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+    return;
+  }
   if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
   else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", configOptions: options() } });
   else if (message.method === "session/set_config_option") {
@@ -2487,13 +2620,23 @@ lines.on("line", (line) => {
   if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
   else if (message.method === "session/new") {
     send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
-    setTimeout(() => process.exit(17), 20);
+  } else if (message.method === "session/prompt") {
+    process.exit(17);
   }
 });`);
     const { connection, events } = await connect(executable, ["prompt.message"]);
     await connection.send(openInput());
     await waitForEvent(events, (event) => event.type === "session.ready");
 
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "crash",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "crash now" }] },
+      },
+    });
     const failure = await waitForEvent(events, (event) => event.type === "session.runtime_failed");
     expect(failure).toMatchObject({
       sessionId: "session-1",
@@ -2504,22 +2647,53 @@ lines.on("line", (line) => {
 
   it("escalates shutdown when an ACP process ignores SIGTERM", async () => {
     const executable = await fakeAcp(`const readline = require("node:readline");
-process.on("SIGTERM", () => {});
 const lines = readline.createInterface({ input: process.stdin });
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 lines.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+    return;
+  }
   if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
-  else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
+  else if (message.method === "session/new") {
+    process.on("SIGTERM", () => {});
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
+  }
 });`);
-    const { connection, events } = await connect(executable, ["prompt.message"]);
-    await connection.send(openInput());
-    await waitForEvent(events, (event) => event.type === "session.ready");
-
-    const startedAt = Date.now();
-    await connection.close();
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
-    expect(Date.now() - startedAt).toBeLessThan(2_500);
+    let sessionChild!: ChildProcess;
+    const capture = (message: unknown) => {
+      sessionChild = (message as { process: ChildProcess }).process;
+    };
+    diagnosticsChannel.subscribe("child_process", capture);
+    try {
+      const { connection, events } = await connect(executable, ["prompt.message"]);
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const sentSignal = Promise.withResolvers<void>();
+      const kill = sessionChild.kill.bind(sessionChild);
+      const signals = vi.spyOn(sessionChild, "kill").mockImplementation((signal) => {
+        if (signal === "SIGTERM") sentSignal.resolve();
+        return kill(signal);
+      });
+      try {
+        const closing = connection.close();
+        if (process.platform !== "win32") {
+          await sentSignal.promise;
+          await vi.advanceTimersByTimeAsync(999);
+          expect(signals.mock.calls).toEqual([["SIGTERM"]]);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(signals.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+        }
+        await closing;
+        expect(() => process.kill(sessionChild.pid!, 0)).toThrow();
+      } finally {
+        if (sessionChild.exitCode === null && sessionChild.signalCode === null) kill("SIGKILL");
+      }
+    } finally {
+      diagnosticsChannel.unsubscribe("child_process", capture);
+    }
   });
 });
 
@@ -2541,6 +2715,7 @@ lines.on("line", (line) => {
     fs.writeFileSync(path.join(catalogCwd, "probe.pid"), String(process.pid));
   }
   else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
+  else if (message.method === "session/close") send({ jsonrpc: "2.0", id: message.id, result: {} });
   else if (message.method === "session/prompt") send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
 });`);
   return { executable, catalogCwd };
@@ -3320,6 +3495,7 @@ it("rewrites the session-ready, notification and configure-commit config snapsho
 
 describe("deferTurnOnRunningTools", () => {
   it("keeps the turn open across end_turn until a running tool completes and the reply settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -3381,7 +3557,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.status === "running",
       );
       // Give end_turn time to drain; the turn must remain open while cmd-1 is in_progress.
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(501);
       expect(
         events.some(
           (event) =>
@@ -3405,7 +3581,7 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 150, size: 1000 },
       });
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(60);
       expect(
         events.some(
           (event) =>
@@ -3424,13 +3600,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:turn-1" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(32);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-1" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(
         events.filter((event) => event.type === "session.turn").map((event) => event.state),
       ).toEqual(["started", "completed"]);
@@ -3440,6 +3618,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("does not defer when keepsTurnOpen excludes the running tool", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -3509,6 +3688,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("settles via quietLimitMs when a background tool finishes with no follow-up reply", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -3563,19 +3743,22 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "tool_call_update", toolCallId: "silent-1", status: "completed" },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:quiet-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(52);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:quiet-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("preserves running tools across a follow-up prompt without sending session/cancel", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let cancelCount = 0;
     const { connector, instances } = connectorHarness({
@@ -3643,7 +3826,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-1",
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
 
       // Send a follow-up prompt while bg-1 is still running.
       await connection.send({
@@ -3671,7 +3854,7 @@ describe("deferTurnOnRunningTools", () => {
       );
       // No session/cancel was sent, and turn-2 stays deferred while bg-1 is still running.
       expect(cancelCount).toBe(0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.advanceTimersByTimeAsync(501);
       expect(
         events.some(
           (event) =>
@@ -3694,24 +3877,43 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 220, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:turn-2" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-2" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("cancels a deferred turn on interrupt and ignores trailing cancellation tool failures", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cancelWritten = Promise.withResolvers<void>();
     let cancelCount = 0;
-    const { connector, instances } = connectorHarness({
-      handleMessage(_instance, message) {
+    const base = connectorHarness({
+      handleMessage(instance, message) {
         if ("method" in message && message.method === "session/cancel") {
           cancelCount += 1;
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "cancel-me",
+              status: "failed",
+            },
+          });
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [{ name: "echo-sent", description: "Sent cancellation echo" }],
+            },
+          });
           return true;
         }
         return false;
@@ -3732,6 +3934,23 @@ describe("deferTurnOnRunningTools", () => {
         return true;
       },
     });
+    const connector = () => {
+      const stream = base.connector();
+      const writer = stream.writable.getWriter();
+      return {
+        readable: stream.readable,
+        writable: new WritableStream<AcpStreamMessage>({
+          async write(message) {
+            await writer.write(message);
+            if ("method" in message && message.method === "session/cancel") {
+              await cancelWritten.promise;
+            }
+          },
+          close: () => writer.close(),
+          abort: (reason) => writer.abort(reason),
+        }),
+      };
+    };
     const registration = runAcpProvider({
       id: "deferred-cancel",
       label: "Deferred Cancel",
@@ -3765,13 +3984,27 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "cancel-me",
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
 
       await connection.send({
         type: "session.interrupt",
         requestId: "stop-1",
         sessionId: "session-1",
       });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.commands" && event.commands[0]?.name === "echo-sent",
+      );
+      expect(
+        events.some(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.item.type === "tool_call" &&
+            event.item.id === "cancel-me" &&
+            event.item.status === "failed",
+        ),
+      ).toBe(false);
+      cancelWritten.resolve();
       await waitForEvent(
         events,
         (event) =>
@@ -3781,7 +4014,7 @@ describe("deferTurnOnRunningTools", () => {
       );
       await waitForEvent(events, (event) => event.type === "session.closed");
       expect(cancelCount).toBe(1);
-      expect(instances[1].readsCanceled).toBe(true);
+      expect(base.instances[1].readsCanceled).toBe(true);
       const toolEvents = events.filter(
         (event) =>
           event.type === "timeline.item" &&
@@ -3793,11 +4026,13 @@ describe("deferTurnOnRunningTools", () => {
         item: { id: "cancel-me", status: "canceled" },
       });
     } finally {
+      cancelWritten.resolve();
       await connection.close();
     }
   });
 
   it("fails a deferred turn cleanly when the transport closes unexpectedly", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       capabilities: { loadSession: true },
       handleRequest(instance, request) {
@@ -3849,7 +4084,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "crash-1",
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
 
       instances[1].closeFromAgent();
       await waitForEvent(
@@ -3867,6 +4102,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("steers a deferred turn without session/cancel and refuses steering while a wire prompt is in flight", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let cancelCount = 0;
     let holdFirstPrompt: (() => void) | null = null;
@@ -3958,7 +4194,7 @@ describe("deferTurnOnRunningTools", () => {
 
       // Resolve the wire prompt so the turn enters deferred mode.
       holdFirstPrompt!();
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
 
       // Steering while deferred succeeds in-turn without sending session/cancel.
       await connection.send({
@@ -3986,7 +4222,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.text === "Steered ACK",
       );
       expect(cancelCount).toBe(0);
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
       expect(
         events.some(
           (event) =>
@@ -4009,13 +4245,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 300, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:turn-1" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-1" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(cancelCount).toBe(0);
     } finally {
       await connection.close();
@@ -4023,6 +4261,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("keeps the turn open if a new qualifying tool arrives as the settle timer expires", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -4073,7 +4312,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "tool-1",
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
 
       // First tool completes and arms the 30ms settle timer.
       instances[1].notify("session/update", {
@@ -4090,7 +4329,7 @@ describe("deferTurnOnRunningTools", () => {
       });
 
       // Right as the 30ms timer fires, a second qualifying tool starts.
-      await new Promise((resolve) => setTimeout(resolve, 28));
+      await vi.advanceTimersByTimeAsync(28);
       instances[1].notify("session/update", {
         sessionId: "connector-session",
         update: {
@@ -4109,7 +4348,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.id === "tool-2" &&
           event.item.status === "running",
       );
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(501);
       expect(
         events.some(
           (event) =>
@@ -4132,19 +4371,22 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:race-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(32);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:race-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
-  it("suppresses deferred cancel echoes across a new prompt without filtering opt-out providers", async () => {
+  it("keeps deferred tool rows canceled without filtering an opt-out provider’s late updates", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     // Part 1: Opt-out provider (no deferTurnOnRunningTools) still receives late tool updates after cancel.
     let optOutPrompt: AcpRequestMessage | null = null;
     const optOut = connectorHarness({
@@ -4235,7 +4477,7 @@ describe("deferTurnOnRunningTools", () => {
       await optOutConn.close();
     }
 
-    // Part 2: Deferred-canceled tool echo arriving AFTER a new prompt starts is still suppressed.
+    // Part 2: Deferred cancellation closes the connector and leaves its tool row canceled.
     let promptNum = 0;
     const deferred = connectorHarness({
       handleRequest(instance, request) {
@@ -4295,7 +4537,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "late-echo",
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
       await deferredConn.send({
         type: "session.interrupt",
         requestId: "echo-stop",
@@ -4326,6 +4568,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("does not defer when stopReason is not end_turn", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -4382,6 +4625,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("queues back-to-back steers without cancel and waits for a streaming background reply after steer end_turn", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let cancelCount = 0;
     let finishFirstSteer: (() => void) | null = null;
@@ -4470,7 +4714,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-multi",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       // Send two back-to-back steers while steer 1 is still awaiting its wire response.
       await connection.send({
@@ -4519,7 +4763,7 @@ describe("deferTurnOnRunningTools", () => {
       );
 
       // Turn must remain open past settleDelayMs (50ms) until part 2 and usage_update arrive.
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await vi.advanceTimersByTimeAsync(150);
       expect(
         events.some(
           (event) =>
@@ -4536,13 +4780,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 350, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:multi-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(52);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:multi-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(cancelCount).toBe(0);
       expect(events).toContainEqual(
         expect.objectContaining({
@@ -4559,6 +4805,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("delivers a queued steer even when an earlier steer returns max_turn_requests", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let finishFirstSteer: (() => void) | null = null;
     const { connector } = connectorHarness({
@@ -4624,7 +4871,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-drop",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       await connection.send({
         type: "session.prompt",
@@ -4660,13 +4907,15 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "assistant_message" &&
           event.item.text === "Second steer delivered",
       );
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:drop-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:drop-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(promptCount).toBe(3);
     } finally {
       await connection.close();
@@ -4674,6 +4923,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("ignores steer usage_update from before a background tool finishes so the background reply is not cut short", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
@@ -4738,7 +4988,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-usage",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       // Steer completes with its own reply + usage_update while bg-usage is still running.
       await connection.send({
@@ -4763,7 +5013,7 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "tool_call_update", toolCallId: "bg-usage", status: "completed" },
       });
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await vi.advanceTimersByTimeAsync(120);
       expect(
         events.some(
           (event) =>
@@ -4782,19 +5032,22 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 250, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:usage-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(42);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:usage-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("ignores steer usage_update when the background tool completes during the steer request", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
@@ -4867,7 +5120,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-mid-steer",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       await connection.send({
         type: "session.prompt",
@@ -4887,7 +5140,7 @@ describe("deferTurnOnRunningTools", () => {
       );
 
       // Must NOT settle after 40ms settleDelayMs using the steer's usage_update.
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await vi.advanceTimersByTimeAsync(120);
       expect(
         events.some(
           (event) =>
@@ -4906,19 +5159,22 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 260, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:mid-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(42);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:mid-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("reports a notice and still delivers a queued steer when an earlier steer rejects with an RPC error", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let failFirstSteer: (() => void) | null = null;
     const { connector } = connectorHarness({
@@ -4984,7 +5240,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-rpc-err",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       await connection.send({
         type: "session.prompt",
@@ -5021,13 +5277,15 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "assistant_message" &&
           event.item.text === "Second steer succeeded",
       );
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:rpc-err-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:rpc-err-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(promptCount).toBe(3);
     } finally {
       await connection.close();
@@ -5035,6 +5293,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("keeps the background job running when a lone steer rejects and cancels cleanly if Stop raced the rejection", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let rejectHeldSteer: (() => void) | null = null;
     const { connector, instances } = connectorHarness({
@@ -5116,7 +5375,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-keep-alive",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       await connection.send({
         type: "session.prompt",
@@ -5134,7 +5393,7 @@ describe("deferTurnOnRunningTools", () => {
           event.notice.severity === "error" &&
           event.notice.description?.includes("Steer rejected") === true,
       );
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.advanceTimersByTimeAsync(50);
       expect(
         events.some(
           (event) =>
@@ -5160,13 +5419,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:keep-alive-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(27);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:keep-alive-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
 
       // Case 2: Explicit Stop before steer rejects -> turn reports canceled, not failed.
       await connection.send({
@@ -5185,7 +5446,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-cancel-race",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       await connection.send({
         type: "session.prompt",
@@ -5257,6 +5518,7 @@ describe("deferTurnOnRunningTools", () => {
               title: "Background job", status: "in_progress",
             } } });
             send({ id: msg.id, result: { stopReason: "end_turn" } });
+            send({ method: "session/update", params: { sessionId: "wedged-s1", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "initial-prompt-returned", description: "Initial prompt returned" }] } } });
           }
           // Prompt 2 (the steer) is intentionally never answered, even after session/cancel.
         } else if (msg.method === "session/close") {
@@ -5286,6 +5548,7 @@ describe("deferTurnOnRunningTools", () => {
         config: { ...open.config, env: { PID_FILE: pidFile } },
       });
       await waitForEvent(events, (event) => event.type === "session.ready");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const pid = Number((await readFile(pidFile, "utf8")).trim());
       expect(Number.isInteger(pid) && pid > 0).toBe(true);
 
@@ -5305,7 +5568,13 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-wedged",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.commands" &&
+          event.commands[0]?.name === "initial-prompt-returned",
+      );
+      await vi.advanceTimersByTimeAsync(1);
 
       await connection.send({
         type: "session.prompt",
@@ -5372,6 +5641,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("does not let excluded daemon tool updates delay settlement of a completed background job", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -5447,7 +5717,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "build-job",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       // Build completes and sends reply + usage_update while daemon emits updates every 20ms.
       instances[1].notify("session/update", {
@@ -5477,13 +5747,15 @@ describe("deferTurnOnRunningTools", () => {
       }, 20);
 
       // Turn must still settle in ~60ms despite the daemon updates every 20ms.
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:chatty-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(62);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:chatty-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       if (daemonTicker) clearInterval(daemonTicker);
       await connection.close();
@@ -5491,6 +5763,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("releases a deferred turn when a running tool is later reclassified as an excluded daemon", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -5553,7 +5826,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "late-daemon",
       );
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.advanceTimersByTimeAsync(30);
 
       // Late update supplies IsDaemon: true -> leaves qualifying work and arms quietLimitMs.
       instances[1].notify("session/update", {
@@ -5564,19 +5837,22 @@ describe("deferTurnOnRunningTools", () => {
           rawInput: { CommandLine: "npm run dev", IsDaemon: true },
         },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:late-daemon-turn" &&
-          event.state === "completed",
-      );
+      await vi.advanceTimersByTimeAsync(62);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:late-daemon-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("does not delay reply settlement when a completed tool receives late output", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -5630,7 +5906,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "late-out-tool",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       // Tool completes, post-tool reply and usage_update arm the short settleDelayMs timer.
       instances[1].notify("session/update", {
@@ -5659,22 +5935,22 @@ describe("deferTurnOnRunningTools", () => {
         },
       });
 
-      const startedAt = Date.now();
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:late-out-turn" &&
-          event.state === "completed",
-        400,
-      );
-      expect(Date.now() - startedAt).toBeLessThan(400);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:late-out-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("settles on the reply timer when reply text starts before the last background tool completes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -5738,7 +6014,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-b",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       // Job A finishes and assistant starts streaming the reply while Job B is still running.
       instances[1].notify("session/update", {
@@ -5759,22 +6035,22 @@ describe("deferTurnOnRunningTools", () => {
         update: { sessionUpdate: "usage_update", used: 300, size: 1000 },
       });
 
-      const startedAt = Date.now();
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:overlap-turn" &&
-          event.state === "completed",
-        400,
-      );
-      expect(Date.now() - startedAt).toBeLessThan(400);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:overlap-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("keeps the turn open after an interim status reply while another background tool is still running", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -5838,7 +6114,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-interim-2",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       // Job 1 completes and the agent sends an interim status reply + usage while Job 2 is still running.
       instances[1].notify("session/update", {
@@ -5857,7 +6133,7 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 300, size: 1000 },
       });
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(60);
       expect(
         events.some(
           (event) =>
@@ -5876,7 +6152,7 @@ describe("deferTurnOnRunningTools", () => {
           status: "completed",
         },
       });
-      await new Promise((resolve) => setTimeout(resolve, 160));
+      await vi.advanceTimersByTimeAsync(160);
       expect(
         events.some(
           (event) =>
@@ -5898,25 +6174,26 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: textChunk("Review complete and applied."),
       });
-      const startedAt = Date.now();
       instances[1].notify("session/update", {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 450, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:interim-two-tools-turn" &&
-          event.state === "completed",
-      );
-      expect(Date.now() - startedAt).toBeLessThan(400);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:interim-two-tools-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("keeps the turn open after a mid-wait status check reply on a single background tool", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -5970,7 +6247,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-long",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       // Mid-wait notification wakes the agent to inspect task status and send a progress update.
       instances[1].notify("session/update", {
@@ -5999,7 +6276,7 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 250, size: 1000 },
       });
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(60);
 
       // Long background job finally completes; turn must remain open past settleDelayMs for follow-up.
       instances[1].notify("session/update", {
@@ -6010,7 +6287,7 @@ describe("deferTurnOnRunningTools", () => {
           status: "completed",
         },
       });
-      await new Promise((resolve) => setTimeout(resolve, 160));
+      await vi.advanceTimersByTimeAsync(160);
       expect(
         events.some(
           (event) =>
@@ -6025,25 +6302,26 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: textChunk("Long review finished."),
       });
-      const startedAt = Date.now();
       instances[1].notify("session/update", {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 400, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:interim-status-check-turn" &&
-          event.state === "completed",
-      );
-      expect(Date.now() - startedAt).toBeLessThan(400);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:interim-status-check-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("settles on the reply timer when an open tool is reclassified as an excluded daemon after reply usage", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -6102,7 +6380,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "late-daemon",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       // Final reply + usage arrive before rawInput identifies the running tool as a daemon.
       instances[1].notify("session/update", {
@@ -6113,7 +6391,7 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
       });
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(60);
       expect(
         events.some(
           (event) =>
@@ -6124,7 +6402,6 @@ describe("deferTurnOnRunningTools", () => {
       ).toBe(false);
 
       // Reclassifying the still-running tool as a daemon releases the settled reply on settleDelayMs.
-      const startedAt = Date.now();
       instances[1].notify("session/update", {
         sessionId: "connector-session",
         update: {
@@ -6134,20 +6411,22 @@ describe("deferTurnOnRunningTools", () => {
           rawInput: { CommandLine: "npm run dev", IsDaemon: true },
         },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:daemon-reclassify-after-usage-turn" &&
-          event.state === "completed",
-      );
-      expect(Date.now() - startedAt).toBeLessThan(400);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:daemon-reclassify-after-usage-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("defers the turn when a running tool completes immediately after end_turn in the same batch", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -6211,7 +6490,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.id === "bg-race" &&
           event.item.status === "completed",
       );
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(60);
       // Turn must still be open waiting for the post-tool reply.
       expect(
         events.some(
@@ -6231,6 +6510,7 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 250, size: 1000 },
       });
+      await vi.advanceTimersByTimeAsync(1_500);
       await waitForEvent(
         events,
         (event) =>
@@ -6253,6 +6533,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("does not defer when an open tool is reclassified as an excluded daemon immediately after end_turn", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connector } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -6308,7 +6589,6 @@ describe("deferTurnOnRunningTools", () => {
     try {
       await connection.send(openInput());
       await waitForEvent(events, (event) => event.type === "session.ready");
-      const startedAt = Date.now();
       await connection.send({
         type: "session.prompt",
         sessionId: "session-1",
@@ -6318,21 +6598,22 @@ describe("deferTurnOnRunningTools", () => {
           input: { type: "message", content: [{ type: "text", text: "start dev server" }] },
         },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:daemon-race-turn" &&
-          event.state === "completed",
-        400,
-      );
-      expect(Date.now() - startedAt).toBeLessThan(400);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:daemon-race-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("settles on the reply timer when background completion and reply arrive immediately after steer end_turn", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     const { connector } = connectorHarness({
       handleRequest(instance, request) {
@@ -6417,9 +6698,8 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-after-steer",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
-      const startedAt = Date.now();
       await connection.send({
         type: "session.prompt",
         sessionId: "session-1",
@@ -6429,21 +6709,22 @@ describe("deferTurnOnRunningTools", () => {
           input: { type: "message", content: [{ type: "text", text: "status?" }] },
         },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:post-steer-turn" &&
-          event.state === "completed",
-        400,
-      );
-      expect(Date.now() - startedAt).toBeLessThan(400);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:post-steer-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
   });
 
   it("preserves a settled background reply across a second queued steer with no new background work", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let releaseSteer1: (() => void) | null = null;
     const { connector } = connectorHarness({
@@ -6540,7 +6821,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-two-steers",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       // Queue two steers back-to-back.
       await connection.send({
@@ -6561,19 +6842,18 @@ describe("deferTurnOnRunningTools", () => {
           input: { type: "message", content: [{ type: "text", text: "second steer" }] },
         },
       });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
-      const startedAt = Date.now();
       releaseSteer1!();
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:two-steers-turn" &&
-          event.state === "completed",
-        400,
-      );
-      expect(Date.now() - startedAt).toBeLessThan(400);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:two-steers-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
       expect(promptCount).toBe(3);
     } finally {
       await connection.close();
@@ -6581,6 +6861,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("keeps the turn open for a second background tool reply that starts during a second steer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let releaseSteer1: (() => void) | null = null;
     const { connector, instances } = connectorHarness({
@@ -6691,7 +6972,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-s2",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       await connection.send({
         type: "session.prompt",
@@ -6711,7 +6992,7 @@ describe("deferTurnOnRunningTools", () => {
           input: { type: "message", content: [{ type: "text", text: "steer 2" }] },
         },
       });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       releaseSteer1!();
       await waitForEvent(
@@ -6723,7 +7004,7 @@ describe("deferTurnOnRunningTools", () => {
       );
 
       // Pause longer than settleDelayMs (40ms): turn must stay open for Job 2's remaining chunks.
-      await new Promise((resolve) => setTimeout(resolve, 160));
+      await vi.advanceTimersByTimeAsync(160);
       expect(
         events.some(
           (event) =>
@@ -6742,14 +7023,15 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "connector-session",
         update: { sessionUpdate: "usage_update", used: 350, size: 1000 },
       });
-      await waitForEvent(
-        events,
-        (event) =>
-          event.type === "session.turn" &&
-          event.turnId === "acp:two-tool-steer-turn" &&
-          event.state === "completed",
-        400,
-      );
+      await vi.advanceTimersByTimeAsync(42);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:two-tool-steer-turn" &&
+            event.state === "completed",
+        ),
+      ).toBe(true);
     } finally {
       await connection.close();
     }
@@ -6760,13 +7042,13 @@ describe("deferTurnOnRunningTools", () => {
     temporaryDirectories.push(dir);
     const scriptPath = path.join(dir, "slow-exit-acp.mjs");
     const pidFile = path.join(dir, "child.pid");
+    const release = path.join(dir, "release-exit");
     await writeFile(
       scriptPath,
       [
-        `import { writeFileSync } from "node:fs";`,
+        `import { existsSync, watch, writeFileSync } from "node:fs";`,
         `import { createInterface } from "node:readline";`,
         `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
-        `process.on("SIGTERM", () => { setTimeout(() => process.exit(0), 250); });`,
         `const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");`,
         `let prompts = 0;`,
         `createInterface({ input: process.stdin }).on("line", (line) => {`,
@@ -6777,6 +7059,12 @@ describe("deferTurnOnRunningTools", () => {
         `    return;`,
         `  }`,
         `  if (msg.method === "session/new") {`,
+        `process.on("SIGTERM", () => {`,
+        `  const check = () => { if (existsSync(${JSON.stringify(release)})) process.exit(0); };`,
+        `  watch(${JSON.stringify(dir)}, check);`,
+        `  writeFileSync(${JSON.stringify(release + ".started")}, "ready");`,
+        `  check();`,
+        `});`,
         `    write({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "slow-session" } });`,
         `    return;`,
         `  }`,
@@ -6785,6 +7073,7 @@ describe("deferTurnOnRunningTools", () => {
         `    if (prompts === 1) {`,
         `      write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "slow-session", update: { sessionUpdate: "tool_call", toolCallId: "slow-bg", name: "run_command", title: "Job", status: "in_progress" } } });`,
         `      write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });`,
+        `      write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "slow-session", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "initial-prompt-returned", description: "Initial prompt returned" }] } } });`,
         `    }`,
         `  }`,
         `});`,
@@ -6808,6 +7097,7 @@ describe("deferTurnOnRunningTools", () => {
     try {
       await connection.send(openInput());
       await waitForEvent(events, (event) => event.type === "session.ready");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await connection.send({
         type: "session.prompt",
         sessionId: "session-1",
@@ -6824,7 +7114,13 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "slow-bg",
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.commands" &&
+          event.commands[0]?.name === "initial-prompt-returned",
+      );
+      await vi.advanceTimersByTimeAsync(1);
 
       // Start a hung steer so the session is actively awaiting a steer response.
       await connection.send({
@@ -6854,6 +7150,15 @@ describe("deferTurnOnRunningTools", () => {
           sessionId: "session-1",
         }),
       ]);
+      if (process.platform !== "win32") {
+        await waitForFile(release + ".started");
+        expect(
+          events.some(
+            (event) => event.type === "request.completed" && event.requestId.startsWith("int-"),
+          ),
+        ).toBe(false);
+        await writeFile(release, "");
+      }
       await waitForEvent(
         events,
         (event) => event.type === "request.completed" && event.requestId === "int-1",
@@ -6863,8 +7168,7 @@ describe("deferTurnOnRunningTools", () => {
         (event) => event.type === "request.completed" && event.requestId === "int-2",
       );
 
-      // Both interrupts waited for the process to exit. On POSIX it lives 250ms past SIGTERM, so an
-      // interrupt that returned early would find it alive; Windows ends it at once.
+      // Both interrupts waited for the process to exit.
       expect(() => process.kill(childPid, 0)).toThrow();
 
       // Canceled turn and session.closed were each emitted exactly once.
@@ -6878,11 +7182,13 @@ describe("deferTurnOnRunningTools", () => {
       ).toHaveLength(1);
       expect(events.filter((event) => event.type === "session.closed")).toHaveLength(1);
     } finally {
+      await writeFile(release, "");
       await connection.close();
     }
   });
 
   it("lets deferred retirement be the sole emitter of cancellation when a steer returns cancelled during a slow cancel write", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let promptCount = 0;
     let respondSteerCancelled: (() => void) | null = null;
     let releaseCancelWrite: (() => void) | null = null;
@@ -6967,7 +7273,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "bg-slow-cancel",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       // Start an in-flight steer, then initiate Stop while session/cancel write is held open.
       await connection.send({
@@ -6984,14 +7290,14 @@ describe("deferTurnOnRunningTools", () => {
         (event) =>
           event.type === "session.prompt_result" && event.clientMessageId === "slow-cancel-steer",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       const interruptPromise = connection.send({
         type: "session.interrupt",
         requestId: "slow-cancel-int",
         sessionId: "session-1",
       });
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
 
       // Even though steer returned stopReason: "cancelled", retirement has not closed yet:
       // no canceled turn should be emitted yet, and a replacement prompt must be rejected.
@@ -7071,6 +7377,7 @@ describe("deferTurnOnRunningTools", () => {
         `    } else if (msg.method === "session/prompt") {`,
         `      write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "stalled-session", update: { sessionUpdate: "tool_call", toolCallId: "stalled-bg", name: "run_command", title: "Job", status: "in_progress" } } });`,
         `      write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });`,
+        `      write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "stalled-session", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "initial-prompt-returned", description: "Initial prompt returned" }] } } });`,
         `      // Stop reading stdin so a large follow-up steer fills the pipe buffer.`,
         `      process.stdin.off("data", onData);`,
         `      process.stdin.pause();`,
@@ -7100,6 +7407,7 @@ describe("deferTurnOnRunningTools", () => {
     try {
       await connection.send(openInput());
       await waitForEvent(events, (event) => event.type === "session.ready");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await connection.send({
         type: "session.prompt",
         sessionId: "session-1",
@@ -7116,7 +7424,13 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "stalled-bg",
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.commands" &&
+          event.commands[0]?.name === "initial-prompt-returned",
+      );
+      await vi.advanceTimersByTimeAsync(1);
 
       // Fill the child's stdin pipe buffer with a 2 MB steer while the child is paused.
       await connection.send({
@@ -7136,7 +7450,7 @@ describe("deferTurnOnRunningTools", () => {
         (event) =>
           event.type === "session.prompt_result" && event.clientMessageId === "stalled-steer",
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(1);
 
       const childPid = Number((await readFile(pidFile, "utf8")).trim());
       await connection.send({
@@ -7144,6 +7458,7 @@ describe("deferTurnOnRunningTools", () => {
         requestId: "stalled-int",
         sessionId: "session-1",
       });
+      await vi.advanceTimersByTimeAsync(1_000);
       await waitForEvent(
         events,
         (event) => event.type === "request.completed" && event.requestId === "stalled-int",
@@ -7165,6 +7480,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("reports interrupt failure when a connector refuses to confirm shutdown within the deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let releaseStalledWrite: (() => void) | null = null;
     const base = connectorHarness({
       handleRequest(instance, request) {
@@ -7233,13 +7549,17 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "stalled-conn-bg",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       await connection.send({
         type: "session.interrupt",
         requestId: "stalled-conn-int",
         sessionId: "session-1",
       });
+      await expect.poll(() => releaseStalledWrite).toBeTypeOf("function");
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(events.some((event) => event.type === "request.failed")).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       const failed = await waitForEvent(
         events,
         (event) => event.type === "request.failed" && event.requestId === "stalled-conn-int",
@@ -7276,6 +7596,7 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("reports interrupt failure when a connector rejects readable shutdown", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let connectorCall = 0;
     const base = connectorHarness({
       handleRequest(instance, request) {
@@ -7345,7 +7666,7 @@ describe("deferTurnOnRunningTools", () => {
           event.item.type === "tool_call" &&
           event.item.id === "reject-cancel-bg",
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       await connection.send({
         type: "session.interrupt",
@@ -7374,6 +7695,9 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("does not enforce the deferred Stop deadline on non-deferred probe shutdown", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const base = connectorHarness();
     const connector = async () => {
       const inner = await base.connector();
@@ -7381,7 +7705,8 @@ describe("deferTurnOnRunningTools", () => {
       const writable = new WritableStream<AcpStreamMessage>({
         write: (message) => writer.write(message),
         async close() {
-          await new Promise((resolve) => setTimeout(resolve, 1_100));
+          started.resolve();
+          await release.promise;
           await writer.close();
         },
         abort: (reason) => writer.abort(reason),
@@ -7397,7 +7722,16 @@ describe("deferTurnOnRunningTools", () => {
       versions: [1],
       capabilities: ["prompt.message"],
     });
-    await connection.close();
+    const finished = vi.fn();
+    const closing = connection.close().then(finished);
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(finished).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await closing;
+    }
   });
 });
 
@@ -7440,6 +7774,7 @@ describe("runAcpProvider session.close lifetime", () => {
   }
 
   it("keeps the session open to interrupt until close is confirmed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { connection, events, release } = await connectStallableCloseSession();
     try {
       await connection.send({
@@ -7447,13 +7782,13 @@ describe("runAcpProvider session.close lifetime", () => {
         requestId: "close-1",
         sessionId: "session-1",
       });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.advanceTimersByTimeAsync(50);
       await connection.send({
         type: "session.interrupt",
         requestId: "interrupt-1",
         sessionId: "session-1",
       });
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await vi.advanceTimersByTimeAsync(100);
 
       // The provider process may still be alive, so no one may be told the session is gone.
       expect(events.some((event) => event.type === "session.closed")).toBe(false);
@@ -7920,9 +8255,13 @@ describe("ACP tool call rows", () => {
     connection.onEvent((event) => events.push(event));
     const findListing = () =>
       harness.instances.find((instance) => countRequests(instance, "session/list") > 0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       await connection.send({ type: "sessions", requestId: "list", limit: 1 });
-      const listed = await waitForEvent(events, (event) => event.type === "sessions");
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(events.some((event) => event.type === "sessions")).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const listed = events.find((event) => event.type === "sessions");
       expect(listed).toMatchObject({ sessions: [{ title: "First page" }] });
       await expect.poll(findListing).toMatchObject({ readsCanceled: true, writesClosed: true });
       const requests = findListing()?.requests.filter(
@@ -8063,6 +8402,7 @@ lines.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") { record("init"); send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } }); }
   else if (message.method === "session/new") { record("new"); send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-" + Math.random(), modes: null, configOptions: [] } }); }
+  else if (message.method === "session/close") send({ jsonrpc: "2.0", id: message.id, result: {} });
 });`,
       "utf8",
     );
@@ -8776,18 +9116,18 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
       cancelMode: "responsive" | "ignore";
       ignoreSigterm?: boolean;
       loadSession: boolean;
-      responsiveDelayMs?: number;
+      responsiveRelease?: string;
     },
   ): Promise<string> {
     const scriptPath = path.join(dir, "interrupt-acp.mjs");
     await writeFile(
       scriptPath,
       [
-        `import { appendFileSync } from "node:fs";`,
+        `import { appendFileSync, existsSync, watch, writeFileSync } from "node:fs";`,
+        `import { dirname } from "node:path";`,
         `import { createInterface } from "node:readline";`,
         `const cfg = ${JSON.stringify(config)};`,
         `appendFileSync(cfg.pidFile, String(process.pid) + "\\n");`,
-        `if (cfg.ignoreSigterm) { process.on("SIGTERM", () => {}); }`,
         `const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");`,
         `let pendingPromptId = null;`,
         `createInterface({ input: process.stdin }).on("line", (line) => {`,
@@ -8798,10 +9138,11 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
         `    return;`,
         `  }`,
         `  if (msg.method === "session/new") {`,
+        `    if (cfg.ignoreSigterm) process.on("SIGTERM", () => {});`,
         `    write({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "plugin-acp-session" } });`,
         `    return;`,
         `  }`,
-        `  if (msg.method === "session/load") {`,
+        `  if (msg.method === "session/load" || msg.method === "session/close") {`,
         `    write({ jsonrpc: "2.0", id: msg.id, result: {} });`,
         `    return;`,
         `  }`,
@@ -8820,7 +9161,16 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
         `    if (cfg.cancelMode === "responsive" && pendingPromptId !== null) {`,
         `      const id = pendingPromptId;`,
         `      pendingPromptId = null;`,
-        `      setTimeout(() => write({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } }), cfg.responsiveDelayMs ?? 60);`,
+        `      let fired = false;`,
+        `      const reply = () => {`,
+        `        if (fired || !existsSync(cfg.responsiveRelease)) return;`,
+        `        fired = true;`,
+        `        watcher.close();`,
+        `        write({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });`,
+        `      };`,
+        `      const watcher = watch(dirname(cfg.responsiveRelease), reply);`,
+        `      writeFileSync(cfg.responsiveRelease + ".started", "ready");`,
+        `      reply();`,
         `    }`,
         `  }`,
         `});`,
@@ -8834,11 +9184,12 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
     const dir = await mkdtemp(path.join(tmpdir(), "paseo-plugin-acp-responsive-"));
     temporaryDirectories.push(dir);
     const pidFile = path.join(dir, "pids.log");
+    const responsiveRelease = path.join(dir, "cancel-release");
     const scriptPath = await writeAcpInterruptScript(dir, {
       pidFile,
       cancelMode: "responsive",
       loadSession: true,
-      responsiveDelayMs: 80,
+      responsiveRelease,
     });
     const registration = runAcpProvider({
       id: "responsive-interrupt-acp",
@@ -8872,11 +9223,19 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
         (event) => event.type === "timeline.item" && event.item.type === "tool_call",
       );
 
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await connection.send({
         type: "session.interrupt",
         requestId: "stop-resp",
         sessionId: "session-1",
       });
+      await waitForFile(responsiveRelease + ".started");
+      expect(
+        events.some(
+          (event) => event.type === "request.completed" && event.requestId === "stop-resp",
+        ),
+      ).toBe(false);
+      await writeFile(responsiveRelease, "");
       await waitForEvent(
         events,
         (event) => event.type === "request.completed" && event.requestId === "stop-resp",
@@ -8968,10 +9327,14 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
         (event) => event.type === "timeline.item" && event.item.type === "tool_call",
       );
 
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await Promise.all([
         connection.send({ type: "session.interrupt", requestId: "stop-1", sessionId: "session-1" }),
         connection.send({ type: "session.interrupt", requestId: "stop-2", sessionId: "session-1" }),
       ]);
+      await vi.advanceTimersByTimeAsync(119);
+      expect(events.some((event) => event.type === "session.closed")).toBe(false);
+      await vi.advanceTimersByTimeAsync(121);
       await waitForEvent(
         events,
         (event) => event.type === "request.completed" && event.requestId === "stop-1",
@@ -9046,11 +9409,15 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
         (event) => event.type === "timeline.item" && event.item.type === "tool_call",
       );
 
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await connection.send({
         type: "session.interrupt",
         requestId: "stop-nr",
         sessionId: "session-1",
       });
+      await vi.advanceTimersByTimeAsync(119);
+      expect(events.some((event) => event.type === "session.closed")).toBe(false);
+      await vi.advanceTimersByTimeAsync(121);
       await waitForEvent(
         events,
         (event) => event.type === "request.completed" && event.requestId === "stop-nr",
@@ -9229,11 +9596,15 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
         (event) => event.type === "timeline.item" && event.item.type === "tool_call",
       );
 
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await connection.send({
         type: "session.interrupt",
         requestId: "stop-gc",
         sessionId: "session-1",
       });
+      await vi.advanceTimersByTimeAsync(119);
+      expect(events.some((event) => event.type === "session.closed")).toBe(false);
+      await vi.advanceTimersByTimeAsync(121);
       await waitForEvent(
         events,
         (event) => event.type === "request.completed" && event.requestId === "stop-gc",
@@ -9342,12 +9713,14 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
           event.state === "started",
       );
 
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       // First interrupt times out closing the stalled connector.
       await connection.send({
         type: "session.interrupt",
         requestId: "stop-retry-1",
         sessionId: "session-1",
       });
+      await vi.advanceTimersByTimeAsync(160);
       const firstFail = await waitForEvent(
         events,
         (event) => event.type === "request.failed" && event.requestId === "stop-retry-1",
@@ -9594,6 +9967,7 @@ describe("turnEnd transformer hook", () => {
   ])(
     "delivers a queued steer after a failed steer and settles on its reply: $expected.state",
     async ({ secondReply, expected }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const firstSteer = Promise.withResolvers<() => void>();
       const { connector } = connectorHarness({
         handleRequest(instance, request) {
@@ -9652,6 +10026,7 @@ describe("turnEnd transformer hook", () => {
           (event) => event.type === "session.prompt_result" && event.clientMessageId === "steer-2",
         );
         finishFirstSteer();
+        await vi.advanceTimersByTimeAsync(101);
 
         expect(await waitForEvent(events, isTerminalTurn)).toMatchObject(expected);
         expect(events.filter((event) => event.type === "session.notice")).toEqual([
@@ -9794,6 +10169,7 @@ describe("includeToolCall", () => {
   });
 
   it("treats included tool calls as message boundaries that keep the turn open", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const turn = await runTurn({
       acpOptions: {
         includeToolCall: excludeChildCalls,
@@ -9815,7 +10191,7 @@ describe("includeToolCall", () => {
           event.item.type === "assistant_message" &&
           event.item.text === "After",
       );
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.advanceTimersByTimeAsync(501);
       expect(turn.settledTurns()).toEqual([]);
 
       notify(turn.agent(), {
@@ -9824,6 +10200,7 @@ describe("includeToolCall", () => {
         status: "completed",
       });
       notify(turn.agent(), { sessionUpdate: "usage_update", used: 100, size: 1000 });
+      await vi.advanceTimersByTimeAsync(21);
       await waitForEvent(
         turn.events,
         (event) => event.type === "session.turn" && event.state === "completed",
@@ -9948,6 +10325,10 @@ const lines = readline.createInterface({ input: process.stdin });
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 lines.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+    return;
+  }
   if (message.method === "initialize") {
     send({
       jsonrpc: "2.0",
@@ -10039,6 +10420,10 @@ const lines = readline.createInterface({ input: process.stdin });
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 lines.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+    return;
+  }
   if (message.method === "initialize") {
     send({
       jsonrpc: "2.0",
@@ -10133,12 +10518,12 @@ lines.on("line", (line) => {
     });
   } else if (message.method === "session/load") {
     send({ jsonrpc: "2.0", id: message.id, result: { modes: null, configOptions: [] } });
-    setTimeout(() => {
+    {
       const chunk = Buffer.alloc(64 * 1024, "x").toString("utf8");
       process.stdout.write('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"trailing-poisoned","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"');
       for (let index = 0; index < 1025; index += 1) process.stdout.write(chunk);
       process.stdout.write('"}}}}\\n');
-    }, 20);
+    }
   }
 });
 `);
@@ -10153,7 +10538,16 @@ lines.on("line", (line) => {
       capabilities: ["prompt.message", "session.persistence"],
     });
     const events: ProviderEvent[] = [];
+    let sessionChild: ChildProcess | undefined;
+    const capture = (message: unknown) => {
+      const child = (message as { process: ChildProcess }).process;
+      child.once("spawn", () => {
+        if (child.spawnargs.includes(executable)) sessionChild = child;
+      });
+    };
+    diagnosticsChannel.subscribe("child_process", capture);
     connection.onEvent((event) => events.push(event));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       await connection.send({
         type: "session.open",
@@ -10163,6 +10557,9 @@ lines.on("line", (line) => {
         config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
         history: "replay",
       });
+      // Overflow is reported by the stream reader, before process reaping.
+      await expect.poll(() => sessionChild?.stdout?.destroyed).toBe(true);
+      await vi.advanceTimersByTimeAsync(201);
       const failed = await waitForEvent(
         events,
         (event) => event.type === "request.failed" && event.requestId === "open-trailing",
@@ -10176,6 +10573,7 @@ lines.on("line", (line) => {
       });
       expect(events.some((event) => event.type === "session.ready")).toBe(false);
     } finally {
+      diagnosticsChannel.unsubscribe("child_process", capture);
       await connection.close();
     }
   }, 15_000);

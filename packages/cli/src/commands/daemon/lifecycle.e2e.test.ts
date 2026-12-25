@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashDaemonPassword } from "@getpaseo/server/auth";
 import { savePersistedConfig } from "@getpaseo/server/configuration";
 import { startDaemonInstance, readDaemonInstance } from "@getpaseo/server/daemon-control";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { connectToDaemon } from "../../utils/client.js";
 
 const repo = fileURLToPath(new URL("../../../../..", import.meta.url));
@@ -72,22 +72,59 @@ async function stopLogFollower(
   }
 }
 
-async function holdWorkerUntilReleased(root: string) {
+async function holdWorkerUntilReleased(root: string, timeoutMs?: number) {
   const preload = path.join(root, "held-worker.mjs");
   const release = path.join(root, "worker-release");
+  const advance = path.join(root, "advance-deadline");
   await writeFile(
     preload,
     `
-      import { existsSync } from "node:fs";
-      import { setTimeout as pollDelay } from "node:timers/promises";
+      import { existsSync, watch } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import timers from "node:timers/promises";
+      import path from "node:path";
+      const waitForFile = (file, signal) => new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        const done = () => {
+          watcher.close();
+          signal?.removeEventListener("abort", abort);
+        };
+        const abort = () => {
+          done();
+          reject(signal.reason);
+        };
+        const check = () => {
+          if (existsSync(file)) {
+            done();
+            resolve();
+          }
+        };
+        const watcher = watch(path.dirname(file), check);
+        signal?.addEventListener("abort", abort, { once: true });
+        check();
+      });
       if (process.argv[1]?.endsWith("daemon-worker.js")) {
-        const release = ${JSON.stringify(release)};
-        const signal = AbortSignal.timeout(90_000);
-        while (!existsSync(release)) await pollDelay(25, undefined, { signal });
+        await waitForFile(${JSON.stringify(release)}, AbortSignal.timeout(90_000));
+      } else if (process.argv[1] === ${JSON.stringify(cli)} && ${timeoutMs ?? 0} > 0) {
+        let offset = 0;
+        const now = Date.now();
+        Date.now = () => now + offset;
+        const delay = timers.setTimeout;
+        timers.setTimeout = async (ms, value, options) => {
+          if (ms !== 100 || !options?.signal) return delay(ms, value, options);
+          await waitForFile(${JSON.stringify(advance)}, options.signal);
+          offset = ${timeoutMs ?? 0};
+          return value;
+        };
+        syncBuiltinESMExports();
       }
     `,
   );
-  return { env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }, release };
+  return {
+    env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    release,
+    advance: () => writeFile(advance, ""),
+  };
 }
 
 async function port() {
@@ -108,29 +145,20 @@ function isFree(value: number) {
   });
 }
 
-// Vitest's global `expect.poll` loses track of the active test inside `describe.concurrent`.
 async function pollUntil<T>(
   read: () => Promise<T> | T,
   predicate: (value: T) => boolean,
-  timeoutMs: number,
+  timeout: number,
   description: string,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  let lastValue: T | undefined;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      lastValue = await read();
-      lastError = undefined;
-      if (predicate(lastValue)) return lastValue;
-    } catch (error) {
-      lastError = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  if (lastError) throw lastError;
-  throw new Error(
-    `Timed out after ${timeoutMs}ms waiting for ${description} (last value: ${JSON.stringify(lastValue)})`,
+  return await vi.waitFor(
+    async () => {
+      const value = await read();
+      if (!predicate(value))
+        throw new Error(`Waiting for ${description}: ${JSON.stringify(value)}`);
+      return value;
+    },
+    { timeout },
   );
 }
 
@@ -152,9 +180,10 @@ async function fixture() {
   };
   const homes = [path.join(root, "a"), path.join(root, "b")];
   const owned = new Map<string, { pid: number; startedAt: string }>();
-  async function run(args: string[], overrides: NodeJS.ProcessEnv = {}) {
+  async function run(args: string[], overrides: NodeJS.ProcessEnv = {}, signal?: AbortSignal) {
     const child = spawn(process.execPath, [cli, ...args], {
       cwd: root,
+      signal,
       env: { ...env, ...overrides },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -187,8 +216,8 @@ async function fixture() {
     }
     return { code, stdout, stderr, json: () => JSON.parse(stdout) };
   }
-  async function ok(args: string[], overrides?: NodeJS.ProcessEnv) {
-    const result = await run(["--json", ...args], overrides);
+  async function ok(args: string[], overrides?: NodeJS.ProcessEnv, signal?: AbortSignal) {
+    const result = await run(["--json", ...args], overrides, signal);
     expect(result.code, `${args.join(" ")}\n${result.stdout}\n${result.stderr}`).toBe(0);
     return result.json();
   }
@@ -430,10 +459,13 @@ describe.concurrent("daemon lifecycle", () => {
     const home = f.homes[0]!;
     try {
       await f.configure(home, `127.0.0.1:${await port()}`);
-      const heldWorker = await holdWorkerUntilReleased(f.root);
-      const launch = await f.run(["--json", "start", "--home", home, "--timeout", "1"], {
+      const heldWorker = await holdWorkerUntilReleased(f.root, 1_000);
+      const start = f.run(["--json", "start", "--home", home, "--timeout", "1"], {
         ...heldWorker.env,
       });
+      await pollUntil(() => readDaemonInstance(home), Boolean, 10_000, "supervisor lock");
+      await heldWorker.advance();
+      const launch = await start;
       expect(launch.code).toBe(1);
       expect(launch.stderr).toContain("DAEMON_NOT_READY");
       expect(launch.stderr).toContain("remains running");
@@ -561,10 +593,13 @@ describe.concurrent("daemon lifecycle", () => {
       const home = f.homes[0]!;
       try {
         await f.configure(home, `127.0.0.1:${await port()}`);
-        const heldWorker = await holdWorkerUntilReleased(f.root);
-        const pending = await f.run(["--json", "start", "--home", home, "--timeout", "1"], {
+        const heldWorker = await holdWorkerUntilReleased(f.root, 1_000);
+        const start = f.run(["--json", "start", "--home", home, "--timeout", "1"], {
           ...heldWorker.env,
         });
+        await pollUntil(() => readDaemonInstance(home), Boolean, 10_000, "supervisor lock");
+        await heldWorker.advance();
+        const pending = await start;
         expect(pending.stderr).toContain("DAEMON_NOT_READY");
         const refused = await f.run(["--json", "daemon", "stop", "--home", home]);
         expect(refused.code).toBe(1);
@@ -609,12 +644,38 @@ describe.concurrent("daemon lifecycle", () => {
     async () => {
       const f = await fixture();
       const home = f.homes[0]!;
+      const release = path.join(f.root, "probe-release");
+      const tick = path.join(f.root, "advance-status-clock");
+      let restarting: Promise<unknown> | undefined;
+      const restartControl = new AbortController();
       try {
         await f.configure(home, `127.0.0.1:${await port()}`);
         const provider = path.join(f.root, "slow-provider");
+        const marker = path.join(f.root, "probe-started");
+        const original = path.join(f.root, "original-worker");
+        const checkpoint = path.join(f.root, "status-checkpoint");
+        const preload = path.join(f.root, "restart-status-clock.mjs");
         await writeFile(
           provider,
-          `#!${process.execPath}\nsetTimeout(() => console.log("provider 1.0.0"), 1800);\n`,
+          `#!${process.execPath}
+const { existsSync, readFileSync, watch, writeFileSync } = require("node:fs");
+const original = ${JSON.stringify(original)};
+const release = ${JSON.stringify(release)};
+if (!existsSync(original) || String(process.ppid) === readFileSync(original, "utf8")) {
+  console.log("provider 1.0.0");
+} else {
+  let fired = false;
+  const reply = () => {
+    if (fired || !existsSync(release)) return;
+    fired = true;
+    watcher.close();
+    console.log("provider 1.0.0");
+  };
+  const watcher = watch(${JSON.stringify(f.root)}, reply);
+  writeFileSync(${JSON.stringify(marker)}, String(process.ppid));
+  reply();
+}
+`,
           { mode: 0o700 },
         );
         const configPath = path.join(home, "config.json");
@@ -625,10 +686,78 @@ describe.concurrent("daemon lifecycle", () => {
         };
         await writeFile(configPath, JSON.stringify(config));
         const launch = await f.ok(["start", "--home", home, "--timeout", "30"]);
-        const restarted = await f.ok(["restart", "--home", home, "--timeout", "30"]);
+        const before = await f.liveStatus(home);
+        await writeFile(original, String(before.workerPid));
+        await writeFile(
+          preload,
+          `
+import { existsSync, watch, writeFileSync } from "node:fs";
+// Only the restart's post-request status deadlines use this manual clock.
+const nativeSet = globalThis.setTimeout;
+const nativeClear = globalThis.clearTimeout;
+const clocks = new Map();
+let statusCalls = 0;
+globalThis.setTimeout = (callback, timeout, ...args) => {
+  if (!new Error().stack?.includes(".getDaemonStatus") || ++statusCalls === 1) {
+    return nativeSet(callback, timeout, ...args);
+  }
+  const checkpoint = ${JSON.stringify(checkpoint)};
+  if (existsSync(checkpoint)) return nativeSet(callback, timeout, ...args);
+  const handle = {};
+  let advanced = false;
+  const advance = () => {
+    if (advanced || !existsSync(${JSON.stringify(tick)})) return;
+    advanced = true;
+    const expired = timeout <= 1_500;
+    writeFileSync(checkpoint, expired ? "settled" : "pending");
+    if (expired) queueMicrotask(() => callback(...args));
+  };
+  const watcher = watch(${JSON.stringify(f.root)}, advance);
+  clocks.set(handle, watcher);
+  advance();
+  return handle;
+};
+globalThis.clearTimeout = (handle) => {
+  const watcher = clocks.get(handle);
+  if (!watcher) return nativeClear(handle);
+  clocks.delete(handle);
+  watcher.close();
+};
+`,
+        );
+        const restart = f.ok(
+          ["restart", "--home", home, "--timeout", "30"],
+          {
+            NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+          },
+          restartControl.signal,
+        );
+        restarting = restart;
+        void restart.catch(() => undefined);
+        const probe = await pollUntil(
+          () => readFile(marker, "utf8").then(Number),
+          (pid) => pid > 0 && pid !== before.workerPid,
+          10_000,
+          "replacement provider probe",
+        );
+        await writeFile(tick, "");
+        const outcome = await pollUntil(
+          () => readFile(checkpoint, "utf8"),
+          Boolean,
+          5_000,
+          "virtual replacement status deadline check",
+        );
+        expect(outcome).toBe("pending");
+        await writeFile(release, "");
+        const restarted = await restart;
+        expect(restarted.workerPid).toBe(probe);
         expect(restarted.supervisorPid).toBe(launch.pid);
         expect(restarted.workerPid).not.toBe(restarted.previousWorkerPid);
       } finally {
+        restartControl.abort();
+        await writeFile(tick, "");
+        await writeFile(release, "");
+        await restarting?.catch(() => undefined);
         await f.close();
       }
     },
@@ -796,17 +925,13 @@ describe.concurrent("daemon lifecycle", () => {
       await f.configure(home, `127.0.0.1:${await port()}`);
       const configPath = path.join(home, "config.json");
       const saved = await readFile(configPath, "utf8");
-      const preload = path.join(f.root, "slow-worker.mjs");
-      await writeFile(
-        preload,
-        'if (process.argv[1]?.endsWith("daemon-worker.js")) await new Promise(resolve => setTimeout(resolve, 30000));',
-      );
+      const heldWorker = await holdWorkerUntilReleased(f.root, 2_000);
       starter = spawn(
         process.execPath,
         [cli, "--json", "start", "--home", home, "--timeout", "2"],
         {
           cwd: f.root,
-          env: { ...f.env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+          env: { ...f.env, ...heldWorker.env },
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
@@ -824,6 +949,7 @@ describe.concurrent("daemon lifecycle", () => {
       const captured = (await readDaemonInstance(home))!;
       await f.ok(["status", "--home", home]);
       await writeFile(configPath, "{");
+      await heldWorker.advance();
       await exited;
       expect(errors).toContain("DAEMON_NOT_READY");
       expect(errors).toContain(path.join(home, "daemon.log"));

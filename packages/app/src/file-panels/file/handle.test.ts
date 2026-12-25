@@ -3,7 +3,7 @@ import {
   PluginFileDeletedError,
   type PluginFileEvent,
 } from "@getpaseo/plugin/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FileHandle } from "./handle";
 import { InMemoryFileSession } from "./testing";
 
@@ -12,14 +12,10 @@ async function openFile(content: string | Uint8Array = "first\n") {
   session.put("notes.md", content);
   const handle = new FileHandle(session, { cwd: "/repo", path: "notes.md" }, "/repo/notes.md");
   handle.setObserving(true);
-  await settle();
+  await expect.poll(() => handle.getSnapshot().status).toBe("ready");
   const events: PluginFileEvent["type"][] = [];
   handle.file.watch((event) => events.push(event.type));
   return { session, handle, file: handle.file, events };
-}
-
-function settle(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 describe("FileHandle", () => {
@@ -101,17 +97,17 @@ describe("FileHandle", () => {
     await file.readText();
     session.remove("notes.md");
     session.remove("notes.md");
-    await settle();
+    await expect.poll(() => events).toContain("deleted");
     session.put("notes.md", "restored\n");
 
     expect(events).toEqual(["changed", "deleted", "changed"]);
   });
 
   it("keeps the stat of a deleted file, so its panel stays mounted", async () => {
-    const { session, handle } = await openFile();
+    const { session, handle, events } = await openFile();
 
     session.remove("notes.md");
-    await settle();
+    await expect.poll(() => events).toContain("deleted");
 
     expect(handle.getSnapshot()).toMatchObject({ status: "ready", kind: "text" });
   });
@@ -119,9 +115,10 @@ describe("FileHandle", () => {
   it("does not report a deletion when the file is back before a read confirms it", async () => {
     const { session, events } = await openFile();
 
+    const read = vi.spyOn(session, "read");
     session.remove("notes.md");
     session.put("notes.md", "first\n");
-    await settle();
+    await expect(read.mock.results[0].value).rejects.toThrow("File not found");
 
     expect(events).toEqual(["changed"]);
   });
@@ -133,7 +130,7 @@ describe("FileHandle", () => {
     session.put("notes.md", "while hidden\n");
     expect(events).toEqual([]);
     handle.setObserving(true);
-    await settle();
+    await expect.poll(() => events).toHaveLength(1);
 
     expect(events).toEqual(["changed"]);
     expect(session.observerCount()).toBe(1);
@@ -156,7 +153,7 @@ describe("FileHandle", () => {
 
     const resume = handle.holdWrites();
     const kept = file.writeText("kept\n");
-    await settle();
+    await Promise.resolve(); // The queued write gets its turn while the hold is active.
     expect(session.text("notes.md")).toBe("first\n");
     resume();
     await kept;

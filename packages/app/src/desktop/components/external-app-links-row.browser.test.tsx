@@ -157,7 +157,7 @@ describe("ExternalAppLinksRow", () => {
     await vi.waitFor(() => {
       expect(container?.textContent).toContain("Ask before opening custom app links");
     });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await act(async () => {});
 
     expect(listCalls).toBe(1);
 
@@ -171,7 +171,7 @@ describe("ExternalAppLinksRow", () => {
     await vi.waitFor(() => {
       expect(listCalls).toBe(2);
     });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await act(async () => {});
     expect(listCalls).toBe(2);
   });
 });

@@ -1,6 +1,6 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { HtmlFrame } from "./index.web";
 import type { HtmlFrameErrorEvent, HtmlFrameHandle, HtmlFrameProps } from "./types";
@@ -21,6 +21,8 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   act(() => root?.unmount());
   container?.remove();
   root = null;
@@ -41,17 +43,48 @@ async function rerender(props: HtmlFrameProps, ref?: React.Ref<HtmlFrameHandle>)
   await act(async () => root?.render(<HtmlFrame ref={ref} {...props} />));
 }
 
-function until<T>(read: () => T | undefined | false, what: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const started = Date.now();
-    const tick = () => {
-      const value = read();
-      if (value) return resolve(value);
-      if (Date.now() - started > 5000) return reject(new Error(`Timed out waiting for ${what}`));
-      setTimeout(tick, 20);
-    };
-    tick();
+async function until<T>(read: () => T | undefined | false, what: string): Promise<T> {
+  let value: T | undefined | false;
+  await expect.poll(() => Boolean((value = read())), { message: what, timeout: 5000 }).toBe(true);
+  return value as T;
+}
+
+// The sandbox has a separate global clock. Drive its viewport-feedback probe after the
+// browser delivers layout, then wait for a reply ordered after the resulting height reports.
+const FRAME_CLOCK = `<script>
+  let now = 0, nextId = 0;
+  const timers = new Map();
+  window.setTimeout = (callback, delay) => {
+    const id = ++nextId;
+    timers.set(id, { callback, deadline: now + delay });
+    return id;
+  };
+  window.clearTimeout = (id) => timers.delete(id);
+  window.addEventListener("message", ({data}) => {
+    if (data?.type !== "advance") return;
+    const target = document.getElementById("tick");
+    if (target) {
+      target.textContent = String(data.step);
+      document.getElementById("btn").classList.toggle("on");
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      now += data.ms;
+      for (const [id, timer] of timers) {
+        if (timer.deadline > now) continue;
+        timers.delete(id);
+        timer.callback();
+      }
+      window.parent.postMessage(data.step, "*");
+    }));
   });
+</script>`;
+
+async function driveHeightChecks(ref: React.RefObject<HtmlFrameHandle | null>, replies: unknown[]) {
+  for (let step = 1; step <= 8; step += 1) {
+    // eslint-disable-next-line unicorn/require-post-message-target-origin -- HtmlFrame owns the sandbox target.
+    ref.current!.postMessage({ type: "advance", ms: 40, step });
+    await until(() => replies.includes(step), `height measurement ${step}`);
+  }
 }
 
 describe("HtmlFrame on web", () => {
@@ -142,16 +175,18 @@ describe("HtmlFrame on web", () => {
 
   it("caps forged page error envelopes on the host side", async () => {
     const errors: HtmlFrameErrorEvent[] = [];
+    const messages: unknown[] = [];
     await mount({
       html: `<script>
         for (var i = 0; i < 40; i++) {
           window.parent.postMessage({ __paseoHtmlFrame: { type: "error", message: "spam-" + i } }, "*");
         }
+        window.parent.postMessage("errors sent", "*");
       </script>`,
       onError: (event) => errors.push(event),
+      onMessage: (message) => messages.push(message),
     });
-    await until(() => errors.length >= 20, "capped errors");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await until(() => messages.includes("errors sent"), "ordered message after error burst");
     expect(errors.filter((event) => event.type === "script")).toHaveLength(20);
   });
 
@@ -172,10 +207,16 @@ describe("HtmlFrame on web", () => {
 
   it("refuses a page that navigates itself and replaces it with an empty page", async () => {
     const errors: HtmlFrameErrorEvent[] = [];
-    const frame = await mount({
-      html: '<script>setTimeout(function () { location.href = "about:blank#x"; location.replace("data:text/html,<p>away</p>"); }, 50)</script>',
-      onError: (event) => errors.push(event),
-    });
+    const ref = createRef<HtmlFrameHandle>();
+    const frame = await mount(
+      {
+        html: '<script>window.addEventListener("message", () => { location.href = "about:blank#x"; location.replace("data:text/html,<p>away</p>"); });</script>',
+        onError: (event) => errors.push(event),
+      },
+      ref,
+    );
+    // eslint-disable-next-line unicorn/require-post-message-target-origin -- HtmlFrame owns the sandbox target.
+    ref.current!.postMessage("navigate");
     await until(
       () => hasNavigationError(errors) && mentions(errors, "navigate"),
       "navigation refusal",
@@ -190,10 +231,16 @@ describe("HtmlFrame on web", () => {
   it("does not follow link clicks", async () => {
     const messages: unknown[] = [];
     const frame = await mount({
-      html: '<a id="a" href="https://example.com/">x</a><script>document.getElementById("a").click(); setTimeout(function(){window.parent.postMessage("still here","*")}, 100)</script>',
+      html: `<a id="a" href="https://example.com/">x</a>
+        <script>
+          const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+          document.getElementById("a").dispatchEvent(click);
+          window.parent.postMessage({ canceled: click.defaultPrevented }, "*");
+        </script>`,
       onMessage: (message) => messages.push(message),
     });
-    await until(() => messages.includes("still here"), "page after click");
+    await until(() => messages.length > 0, "HTML link click result");
+    expect(messages).toEqual([{ canceled: true }]);
     expect(container?.querySelector("iframe")).toBe(frame);
   });
 
@@ -201,6 +248,8 @@ describe("HtmlFrame on web", () => {
     const ref = createRef<HtmlFrameHandle>();
     const errors: HtmlFrameErrorEvent[] = [];
     const received: unknown[] = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timer = vi.spyOn(window, "setTimeout");
     const attacker =
       '<!doctype html><script>window.addEventListener("message",function(e){window.parent.postMessage({stolen:e.data},"*");});window.parent.postMessage("attacker-loaded","*");</script>';
     const attackerUrl = `data:text/html,${encodeURIComponent(attacker)}`;
@@ -214,6 +263,12 @@ describe("HtmlFrame on web", () => {
     );
     // Queue a secret before the frame loads; it must never reach the navigated document.
     ref.current?.postMessage({ secret: "workspace-token" });
+    const unverifiedFrameLoaded = () => timer.mock.calls.some(([, delay]) => delay === 50);
+    await until(
+      () => hasNavigationError(errors) || unverifiedFrameLoaded(),
+      "unverified iframe load",
+    );
+    await act(() => vi.advanceTimersByTimeAsync(50));
     await until(() => hasNavigationError(errors), "navigation error");
     const blank = await until(() => {
       const current = container?.querySelector("iframe");
@@ -231,29 +286,40 @@ describe("HtmlFrame on web", () => {
       html: `<svg width="40" height="40"><a id="svg-link" href="https://example.com/"><rect width="40" height="40"/></a></svg>
         <map name="m"><area id="area-link" shape="rect" coords="0,0,10,10" href="https://example.com/"/></map>
         <script>
-          document.getElementById("svg-link").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-          document.getElementById("area-link").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-          setTimeout(function () { window.parent.postMessage("still here", "*"); }, 120);
+          for (const id of ["svg-link", "area-link"]) {
+            const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+            document.getElementById(id).dispatchEvent(click);
+            window.parent.postMessage({ id, canceled: click.defaultPrevented }, "*");
+          }
         </script>`,
       onMessage: (message) => messages.push(message),
     });
-    await until(() => messages.includes("still here"), "page after svg/area click");
+    await until(() => messages.length >= 2, "SVG and area click results");
+    expect(messages).toEqual([
+      { id: "svg-link", canceled: true },
+      { id: "area-link", canceled: true },
+    ]);
     expect(container?.querySelector("iframe")).toBe(frame);
   });
 
   it("does not enter a growth loop on height:100% + padding and shrinks when content collapses", async () => {
     const heights: number[] = [];
-    const frame = await mount({
-      html: `<style>html,body{height:100%;padding:16px;margin:0}</style><p>Hello</p>`,
-      autoHeight: { min: 80, max: 600 },
-      onContentHeight: ({ height }) => heights.push(height),
-    });
+    const replies: unknown[] = [];
+    const ref = createRef<HtmlFrameHandle>();
+    const frame = await mount(
+      {
+        html: `<style>html,body{height:100%;padding:16px;margin:0}</style><p>Hello</p>${FRAME_CLOCK}`,
+        onMessage: (message) => replies.push(message),
+        autoHeight: { min: 80, max: 600 },
+        onContentHeight: ({ height }) => heights.push(height),
+      },
+      ref,
+    );
     await until(() => heights.length > 0, "initial height");
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await driveHeightChecks(ref, replies);
     expect(Number.parseInt(frame?.style.height ?? "0", 10)).toBeLessThan(200);
 
     // Expand then collapse inside a height:100% document and verify the frame shrinks back.
-    const ref = createRef<HtmlFrameHandle>();
     const shrinkHeights: number[] = [];
     await rerender(
       {
@@ -284,7 +350,9 @@ describe("HtmlFrame on web", () => {
         </style>
         <div id="box"></div>
         <script>
-          setTimeout(function () { document.getElementById("box").classList.add("open"); }, 40);
+          var box = document.getElementById("box");
+          box.getBoundingClientRect();
+          requestAnimationFrame(() => box.classList.add("open"));
         </script>`,
       autoHeight: BOUNDED,
       onContentHeight: ({ height }) => transitionHeights.push(height),
@@ -306,27 +374,26 @@ describe("HtmlFrame on web", () => {
     await until(() => hasHeightAtLeast(keyframeHeights, 295), "keyframes final height");
 
     const vhHeights: number[] = [];
-    await rerender({
-      html: `<style>
+    const vhReplies: unknown[] = [];
+    const vhRef = createRef<HtmlFrameHandle>();
+    await rerender(
+      {
+        html: `<style>
         body{margin:0}
         .wrap{min-height:100vh;padding:16px}
         #btn{background:#222;transition:background-color 50ms ease}
         #btn.on{background:#444}
       </style>
       <div class="wrap"><p id="tick">0</p><button id="btn" type="button">Hover</button></div>
-      <script>
-        var n = 0;
-        setInterval(function () {
-          n += 1;
-          document.getElementById("tick").textContent = String(n);
-          document.getElementById("btn").classList.toggle("on");
-        }, 70);
-      </script>`,
-      autoHeight: BOUNDED,
-      onContentHeight: ({ height }) => vhHeights.push(height),
-    });
+      ${FRAME_CLOCK}`,
+        autoHeight: BOUNDED,
+        onContentHeight: ({ height }) => vhHeights.push(height),
+        onMessage: (message) => vhReplies.push(message),
+      },
+      vhRef,
+    );
     await until(() => vhHeights.length > 0, "100vh initial height");
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await driveHeightChecks(vhRef, vhReplies);
     const vhFrame = container?.querySelector("iframe");
     expect(Number.parseInt(vhFrame?.style.height ?? "0", 10)).toBeLessThan(200);
 
@@ -339,7 +406,9 @@ describe("HtmlFrame on web", () => {
         </style>
         <div id="box"></div>
         <script>
-          setTimeout(function () { document.getElementById("box").classList.add("open"); }, 40);
+          var box = document.getElementById("box");
+          box.getBoundingClientRect();
+          requestAnimationFrame(() => box.classList.add("open"));
         </script>`,
       autoHeight: BOUNDED,
       onContentHeight: ({ height }) => fixedBodyTransitionHeights.push(height),

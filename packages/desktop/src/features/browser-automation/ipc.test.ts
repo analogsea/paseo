@@ -39,6 +39,10 @@ class FakeDebugger {
   private detachListener: (() => void) | null = null;
   private readonly blockedCommands: Array<() => void> = [];
 
+  public async waitForCommands(count: number): Promise<void> {
+    await vi.waitFor(() => expect(this.commands).toHaveLength(count));
+  }
+
   public isAttached(): boolean {
     return this.attachedProtocolVersions.length > 0;
   }
@@ -414,14 +418,14 @@ describe("browser automation IPC adapter", () => {
 
     const first = tab.sendDebugCommand?.("Input.dispatchMouseEvent", { type: "mouseMoved" });
     const second = tab.sendDebugCommand?.("Page.captureScreenshot", { format: "png" });
-    await flushMicrotasks();
+    await contents.debugger.waitForCommands(1);
 
     expect(contents.debugger.commands).toEqual([
       { command: "Input.dispatchMouseEvent", params: { type: "mouseMoved" } },
     ]);
 
     contents.debugger.finishNextCommand();
-    await flushMicrotasks();
+    await contents.debugger.waitForCommands(2);
 
     expect(contents.debugger.commands).toEqual([
       { command: "Input.dispatchMouseEvent", params: { type: "mouseMoved" } },
@@ -440,13 +444,13 @@ describe("browser automation IPC adapter", () => {
     const captured = tab.captureDialogs?.(async () => {
       contents.debugger.blockCommands = true;
       const input = tab.sendDebugCommand?.("Input.dispatchMouseEvent", { type: "mouseReleased" });
-      await flushMicrotasks();
+      await contents.debugger.waitForCommands(3);
 
       contents.debugger.emitMessage("Page.javascriptDialogOpening", {
         type: "confirm",
         message: "Delete item?",
       });
-      await flushMicrotasks();
+      await contents.debugger.waitForCommands(4);
 
       expect(contents.debugger.commands).toEqual([
         { command: "Page.enable", params: {} },
@@ -461,7 +465,6 @@ describe("browser automation IPC adapter", () => {
       contents.debugger.blockCommands = false;
       contents.debugger.finishNextCommand();
       await input;
-      await flushMicrotasks();
       return "done";
     });
 
@@ -502,13 +505,13 @@ describe("browser automation IPC adapter", () => {
     const captured = tab.captureDialogs?.(async () => {
       contents.debugger.blockedCommandNames.add("Input.dispatchMouseEvent");
       const input = tab.sendDebugCommand?.("Input.dispatchMouseEvent", { type: "mousePressed" });
-      await flushMicrotasks();
+      await contents.debugger.waitForCommands(3);
 
       contents.debugger.emitMessage("Page.javascriptDialogOpening", {
         type: "alert",
         message: "Saved",
       });
-      await flushMicrotasks();
+      await contents.debugger.waitForCommands(4);
 
       expect(contents.debugger.commands).toEqual([
         { command: "Page.enable", params: {} },
@@ -655,7 +658,6 @@ describe("browser automation IPC adapter", () => {
       type: "confirm",
       message: "Unsaved changes?",
     });
-    await flushMicrotasks();
 
     expect(contents.debugger.commands).not.toContainEqual({
       command: "Page.handleJavaScriptDialog",
@@ -815,13 +817,6 @@ class FakeHostWebContents {
   public destroy(): void {
     this.destroyedListener?.();
   }
-}
-
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function deferred<T>() {

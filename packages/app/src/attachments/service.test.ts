@@ -188,7 +188,7 @@ describe("attachment service", () => {
       ],
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect.poll(() => events).toContain("start:first.jpg");
     // Second photo must NOT start uploading until first photo's response has resolved.
     expect(events).toEqual(["start:first.jpg"]);
     firstGate.release();

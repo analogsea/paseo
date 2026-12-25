@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
 
@@ -107,17 +107,8 @@ const tick = async () => {
   await Promise.resolve();
 };
 
-const promiseOutcome = async <T>(promise: Promise<T>, timeoutMs: number) => {
-  return Promise.race([
-    promise.then(
-      () => "resolved" as const,
-      () => "rejected" as const,
-    ),
-    new Promise<"timed-out">((resolve) => setTimeout(() => resolve("timed-out"), timeoutMs)),
-  ]);
-};
-
 describe("DictationStreamSender", () => {
+  afterEach(() => vi.useRealTimers());
   it("enqueues segments and sends them after stream start", async () => {
     const client = new FakeDaemonClient();
     const ids = ["d1"];
@@ -266,7 +257,7 @@ describe("DictationStreamSender", () => {
   });
 
   it("fails finish after a transport transition without losing buffered audio", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const client = new FakeDaemonClient();
       client.setConnected(false);
@@ -283,13 +274,17 @@ describe("DictationStreamSender", () => {
 
       client.setConnected(true);
       const finish = sender.finish(sender.getFinalSeq());
-      const outcome = promiseOutcome(finish, 1);
+      const outcome = vi.fn();
+      void finish.then(
+        () => outcome("resolved"),
+        () => outcome("rejected"),
+      );
 
       await tick();
       client.setConnected(false);
       await vi.advanceTimersByTimeAsync(1);
 
-      await expect(outcome).resolves.toBe("rejected");
+      expect(outcome).toHaveBeenCalledExactlyOnceWith("rejected");
       expect(sender.getSegmentCount()).toBe(129);
       expect(sender.getFinalSeq()).toBe(128);
 
@@ -304,6 +299,7 @@ describe("DictationStreamSender", () => {
   });
 
   it("waits for server delivery acknowledgement before finishing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const client = new FakeDaemonClient();
     client.autoAck = false;
     const sender = new DictationStreamSender({
@@ -321,6 +317,7 @@ describe("DictationStreamSender", () => {
     expect(client.finishes).toEqual([]);
 
     client.emitAck("d1", 1);
+    await vi.runAllTimersAsync();
     await expect(finish).resolves.toEqual({ dictationId: "d1", text: "ok" });
   });
 
@@ -341,13 +338,13 @@ describe("DictationStreamSender", () => {
     await tick();
 
     const finish = sender.finish(1);
-    await expect(promiseOutcome(finish, 1000)).resolves.toBe("rejected");
     await expect(finish).rejects.toThrow("Local speech worker request timed out");
     expect(client.finishes).toEqual([]);
     expect(sender.getSegmentCount()).toBe(2);
   });
 
   it("does not replay long buffered native dictation in one synchronous burst", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const client = new FakeDaemonClient();
     client.isConnected = false;
     const sender = new DictationStreamSender({
@@ -366,6 +363,7 @@ describe("DictationStreamSender", () => {
     await tick();
 
     expect(client.chunks.length).toBeLessThanOrEqual(128);
+    await vi.runAllTimersAsync();
     await expect(finish).resolves.toEqual({
       dictationId: "d1",
       text: "ok",

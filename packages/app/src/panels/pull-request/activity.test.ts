@@ -26,10 +26,8 @@ it("stops retained PR summary and timeline demand, then catches up once on reope
   expect(calls).toEqual({ status: 1, timeline: 1 });
   status.setOptions(options("status", true, "rail"));
   timeline.setOptions(options("timeline", true, "rail"));
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(calls).toEqual({ status: 2, timeline: 1 });
   timeline.setOptions(options("timeline", true, "content"));
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(calls).toEqual({ status: 2, timeline: 2 });
   unsubscribe.forEach((stop) => stop());
   client.clear();

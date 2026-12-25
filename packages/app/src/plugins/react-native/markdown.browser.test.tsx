@@ -3,7 +3,12 @@ import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render as renderInBrowser,
+  waitFor,
+  type RenderOptions,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AssistantFileLinkResolverProvider,
@@ -13,6 +18,7 @@ import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-co
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
 import { PENDING_MARKDOWN_IMAGE } from "@/components/markdown/source";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import {
   getHostRuntimeStore,
@@ -34,6 +40,10 @@ const TINY_PNG_DATA_URI = `data:image/png;base64,${TINY_PNG_BASE64}`;
 const TINY_PNG_BYTES = Uint8Array.from(atob(TINY_PNG_BASE64), (character) =>
   character.charCodeAt(0),
 );
+
+function render(node: ReactNode, options?: RenderOptions) {
+  return renderInBrowser(node, { ...options, wrapper: CoreRegistriesProvider });
+}
 
 function createMemoryAttachmentStore(): AttachmentStore {
   const bytesById = new Map<string, { bytes: Uint8Array<ArrayBuffer>; mimeType: string }>();
@@ -433,6 +443,15 @@ describe("plugin Markdown local images", () => {
   });
 
   it("revalidates unchanged images with 0 binary transfers on plugin remount and reuses in-memory cache in portals", async () => {
+    const unmountAndExpire = (unmount: () => void) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        unmount();
+        vi.advanceTimersByTime(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    };
     const serverId = "srv_plugin_markdown_remount";
     seedSessionHosts([serverId]);
     const host = createFakeHostClient();
@@ -449,8 +468,7 @@ describe("plugin Markdown local images", () => {
     expect(host.fullTransfers).toEqual([
       { cwd: "/", path: "/tmp/screenshots/decision-before.png", revision: "rev-plugin-1" },
     ]);
-    firstMount.unmount();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    unmountAndExpire(firstMount.unmount);
 
     const secondMount = render(
       <PluginInstallationProvider plugin={plugin}>
@@ -463,8 +481,7 @@ describe("plugin Markdown local images", () => {
 
     // Host updates the file -> next reopen detects revision change and downloads updated bytes.
     host.setRevision("rev-plugin-2");
-    secondMount.unmount();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    unmountAndExpire(secondMount.unmount);
 
     const thirdMount = render(
       <PluginInstallationProvider plugin={plugin}>

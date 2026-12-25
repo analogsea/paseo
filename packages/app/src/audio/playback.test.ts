@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createPlaybackQueue } from "./playback";
 
 function harness() {
@@ -67,7 +67,10 @@ test("a failed file does not block the queue", async () => {
 
 test("ending the voice waiting cue leaves a plugin's active audio playing", async () => {
   const { createVoiceRuntime } = await import("../voice/voice-runtime");
+  const { loadThinkingCue } = await import("../voice/thinking-cue");
+  const thinkingCue = await loadThinkingCue();
   let finishPlugin!: () => void;
+  let queuedCues = 0;
   let cueQueued!: () => void;
   const queued = new Promise<void>((resolve) => {
     cueQueued = resolve;
@@ -91,7 +94,10 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
     toggleMute: () => false,
     isMuted: () => false,
     play(source: { type: string }, signal?: AbortSignal) {
-      if (source.type.startsWith("audio/pcm")) cueQueued();
+      if (source.type.startsWith("audio/pcm")) {
+        queuedCues += 1;
+        cueQueued();
+      }
       return output.play(source, signal);
     },
     stop: output.stop,
@@ -110,7 +116,7 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
     }),
     activateKeepAwake: async () => {},
     deactivateKeepAwake: async () => {},
-    loadThinkingCue: async () => (await import("../voice/thinking-cue")).loadThinkingCue(),
+    loadThinkingCue: async () => thinkingCue,
   });
   runtime.registerSession({
     serverId: "host",
@@ -126,12 +132,20 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
       () => "finished",
       () => "stopped",
     );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     runtime.onTurnEvent("host", "agent", "turn_started");
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(queuedCues).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
     await queued;
     runtime.onAssistantAudioStarted("host");
     finishPlugin();
     expect(await result).toBe("finished");
   } finally {
-    await runtime.destroy();
+    try {
+      await runtime.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   }
 });

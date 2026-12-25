@@ -1,10 +1,16 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { execCommand } from "@getpaseo/plugin/server";
 import { inputSchema } from "../shared/input.js";
 import { installedOpenCode, type OpenCodeInstall } from "./opencode.js";
 import { discover, discoverSession, fetchUsage } from "./usage.js";
+
+vi.mock("@getpaseo/plugin/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@getpaseo/plugin/server")>();
+  return { ...actual, execCommand: vi.fn(actual.execCommand) };
+});
 
 // Stands in for the OpenCode CLI: it answers the two commands the source runs, the way the real
 // OpenCode 1.19.5 and 2.4.1 answer them, and logs every call.
@@ -14,8 +20,7 @@ const state = JSON.parse(readFileSync(new URL("./opencode-state.json", import.me
 const command = process.argv.slice(2).join(" ");
 const colors = process.env.FORCE_COLOR && !process.env.NO_COLOR;
 appendFileSync(new URL("./opencode-calls.log", import.meta.url), command + "\\n");
-if (command === "--version" && state.hangs) setInterval(() => {}, 60_000);
-else if (command === "--version" && state.version)
+if (command === "--version" && state.version)
   console.log(colors && state.coloredVersion ? state.coloredVersion : state.version);
 else if (command === "auth export --standalone" && state.exported !== undefined)
   process.stdout.write(state.exported);
@@ -34,12 +39,7 @@ let fixtureDirectory: string;
 let authFile: string;
 let install: OpenCodeInstall;
 
-function installState(state: {
-  version?: string;
-  coloredVersion?: string;
-  exported?: string;
-  hangs?: boolean;
-}) {
+function installState(state: { version?: string; coloredVersion?: string; exported?: string }) {
   return writeFile(join(fixtureDirectory, "opencode-state.json"), JSON.stringify(state));
 }
 /** OpenCode 1 keeps logins in auth.json and has no `auth export`. */
@@ -165,9 +165,20 @@ test("reads auth.json when OpenCode fails its version check", async () => {
 // A check that is cut off does not show which store OpenCode uses. Reading auth.json here would
 // drop the card of a login that only OpenCode 2 has.
 test("fails instead of reading auth.json when OpenCode does not answer its version check", async () => {
-  await installState({ hangs: true });
+  // Node's execFile owns its timeout internally. Drive the same timeout result
+  // at the command boundary while checking that the provider supplies its deadline.
+  const exec = vi.mocked(execCommand);
+  exec.mockClear();
+  exec.mockRejectedValueOnce(
+    Object.assign(new Error("version check terminated"), { killed: true }),
+  );
   await expect(discover(install)).rejects.toThrow("OpenCode did not report its version in time");
-}, 15_000);
+  expect(exec).toHaveBeenCalledExactlyOnceWith(
+    install.command,
+    [...install.args, "--version"],
+    expect.objectContaining({ timeout: 5_000 }),
+  );
+});
 
 test("uses the Go key OpenCode 2 marks active instead of a stale auth.json key", async () => {
   await openCode2([goKey("inactive-key", false), goKey("active-key")]);
@@ -648,18 +659,35 @@ test("keeps the card on the Console sign-in through a temporary failure", async 
 });
 
 test("reads a key's usage within the refresh deadline when the Console does not answer", async () => {
-  const fetchApi = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url) === USAGE_URL) return Response.json(upstreamResponse);
-    // The Console holds the request open until the caller gives up on it.
-    return new Promise<Response>((_resolve, reject) => {
-      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+  const consoleStarted = Promise.withResolvers<void>();
+  const realTimeout = AbortSignal.timeout;
+  const consoleDeadline = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    if (ms !== 3_000) return realTimeout(ms);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error("Console deadline")), ms);
+    return controller.signal;
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const fetchApi = vi.fn<typeof fetch>((url, init) => {
+      if (String(url) === USAGE_URL) return Promise.resolve(Response.json(upstreamResponse));
+      consoleStarted.resolve();
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
     });
-  }) as typeof fetch;
-  const started = Date.now();
-  const report = await fetchUsage({ store: "file" }, fetchApi, install);
-  expect(report.status).toBe("available");
-  // The daemon gives a usage refresh 20 seconds, and the usage API keeps 15 of them.
-  expect(Date.now() - started).toBeLessThan(5_000);
+    const refresh = fetchUsage({ store: "file" }, fetchApi, install);
+    await consoleStarted.promise;
+    expect(consoleDeadline).toHaveBeenCalledWith(3_000);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(fetchApi).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await refresh).status).toBe("available");
+    expect(fetchApi).toHaveBeenCalledTimes(2);
+  } finally {
+    consoleDeadline.mockRestore();
+    vi.useRealTimers();
+  }
 }, 20_000);
 
 test("session discovery matches opencode-go models on opencode and ignores other models and providers", async () => {

@@ -19,10 +19,6 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-function flushMicrotasks(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 describe("resolveOpenProjectHostChoiceMode", () => {
   it("waits while startup is still waiting for host sources even if a remote host already loaded", () => {
     expect(
@@ -194,7 +190,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
       chooseHost,
       openProject,
     });
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
     expect(addedPaths).toEqual(["C:\\Projects\\demo"]);
     expect(coordinator.getState()).toEqual({ kind: "idle" });
   });
@@ -253,7 +249,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
         addedPaths.push(path);
       },
     });
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
     expect(addedPaths).toEqual(["C:\\Projects\\local-failed"]);
     expect(coordinator.getState()).toEqual({ kind: "idle" });
   });
@@ -332,7 +328,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
       chooseHost,
       openProject,
     });
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
     expect(addedPaths).toEqual(["C:\\Projects\\manual-host"]);
     expect(coordinator.getState()).toEqual({ kind: "idle" });
   });
@@ -557,7 +553,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
 
     // After the original call settles, a later reconnect also does not re-send.
     deferred.resolve(undefined);
-    await flushMicrotasks();
+    await deferred.promise.catch(() => undefined);
     expect(coordinator.getState()).toEqual({ kind: "idle" });
 
     coordinator.sync({
@@ -608,7 +604,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
 
     // Transport drops and rejects BEFORE React renders isHostConnected=false.
     firstAttempt.reject(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("awaiting-reconnect");
     expect(coordinator.getState()).toMatchObject({
       kind: "awaiting-reconnect",
       serverId: "host-1",
@@ -651,7 +647,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
         addedPaths.push(path);
       },
     });
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
     expect(addedPaths).toEqual(["/repo/dropped-before-offline", "/repo/dropped-before-offline"]);
     expect(coordinator.getState()).toEqual({ kind: "idle" });
   });
@@ -698,7 +694,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
         outcome: "unknown",
       }),
     );
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("awaiting-connection");
     expect(coordinator.getState()).toMatchObject({
       kind: "awaiting-connection",
       serverId: "host-1",
@@ -714,7 +710,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
         addedPaths.push(path);
       },
     });
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
     expect(addedPaths).toEqual(["/repo/dropped-after-offline", "/repo/dropped-after-offline"]);
     expect(coordinator.getState()).toEqual({ kind: "idle" });
   });
@@ -748,7 +744,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
       },
     });
     firstAttempt.reject(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("awaiting-reconnect");
     expect(coordinator.getState().kind).toBe("awaiting-reconnect");
 
     coordinator.sync({
@@ -773,7 +769,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
     secondAttempt.reject(
       new DaemonConnectionError("Connection lost again", "DAEMON_CONNECTION_LOST"),
     );
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
     expect(coordinator.getState()).toEqual({ kind: "idle" });
 
     coordinator.sync({
@@ -829,7 +825,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
     expect(addedPaths).toEqual(["/repo/timeout"]);
 
     deferred.reject(new DaemonConnectionError("Timed out", "DAEMON_REQUEST_TIMEOUT"));
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
     expect(coordinator.getState()).toEqual({ kind: "idle" });
 
     coordinator.sync({
@@ -912,7 +908,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
 
     coordinator.queuePath("/repo/second");
     firstDeferred.resolve(undefined);
-    await flushMicrotasks();
+    await firstDeferred.promise.catch(() => undefined);
 
     expect(coordinator.getState()).toMatchObject({
       kind: "awaiting-host",
@@ -938,7 +934,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
         addedPaths.push(path);
       },
     });
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
 
     expect(addedPaths).toEqual(["/repo/first", "/repo/second"]);
     expect(coordinator.getState()).toEqual({ kind: "idle" });
@@ -970,7 +966,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
 
     coordinator.queuePath("/repo/fresh");
     first.reject(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
-    await flushMicrotasks();
+    await first.promise.catch(() => undefined);
 
     expect(coordinator.getState()).toMatchObject({
       kind: "awaiting-host",
@@ -1069,7 +1065,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
     });
 
     first.reject(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
-    await flushMicrotasks();
+    await first.promise.catch(() => undefined);
 
     expect(coordinator.getState()).toMatchObject({
       kind: "submitting",
@@ -1098,7 +1094,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
     });
 
     second.resolve(undefined);
-    await flushMicrotasks();
+    await second.promise.catch(() => undefined);
     expect(coordinator.getState()).toMatchObject({
       kind: "submitting",
       serverId: "host-3",
@@ -1106,7 +1102,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
     });
 
     third.resolve(undefined);
-    await flushMicrotasks();
+    await expect.poll(() => coordinator.getState().kind).toBe("idle");
     expect(coordinator.getState()).toEqual({ kind: "idle" });
   });
 });
