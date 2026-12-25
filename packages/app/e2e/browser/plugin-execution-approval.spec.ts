@@ -225,9 +225,8 @@ test("lets Settings -> General toggle bypass client plugin approval, persists ac
       await install(GAMMA);
       await expectExecutedPluginMarkersContain(page, GAMMA.markerKey);
       await expect(pluginApprovalSheet(page)).toHaveCount(0);
-      // Let the 180ms switch track animation settle before capturing the ON screenshot.
-      await page.waitForTimeout(300);
       await page.screenshot({
+        animations: "disabled",
         path: path.join(artifacts, "settings-general-plugin-bypass-on-desktop.png"),
       });
     });

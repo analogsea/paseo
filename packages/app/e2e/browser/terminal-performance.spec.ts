@@ -91,7 +91,7 @@ terminalPerfDescribe("Terminal wire performance", () => {
       // Ensure clean prompt state
       const terminal = harness.terminalSurface(page);
       await terminal.press("Control+c");
-      await page.waitForTimeout(200);
+      await harness.setupPrompt(page);
 
       const samples: LatencySample[] = [];
       const chars = "abcdefghijklmnopqrst";
