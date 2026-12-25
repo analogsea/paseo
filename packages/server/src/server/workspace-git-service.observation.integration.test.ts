@@ -1,5 +1,6 @@
 import { flushGitCommandTrace } from "../utils/git-command-trace.js";
 import {
+  getGitCommandMetrics,
   runWithGitCommandPriority,
   startGitCommandMetrics,
   stopGitCommandMetrics,
@@ -21,6 +22,7 @@ import {
 import { createGitHubService, GitHubCommandError } from "../services/github-service.js";
 import { createFileObserver } from "./file-observer/index.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 import type { FileChange, FileObserver, SubscribeToFileChanges } from "./file-observer/index.js";
 
 function createLogger(): pino.Logger {
@@ -1805,6 +1807,16 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
     rmSync(root, { recursive: true, force: true });
   });
 
+  const waitForCommands = () =>
+    expect
+      .poll(
+        () => {
+          const { submitted, completed } = getGitCommandMetrics();
+          return submitted - completed;
+        },
+        { interval: 0 },
+      )
+      .toBe(0);
   startGitCommandMetrics();
   try {
     await Promise.all([
@@ -1821,59 +1833,49 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
         fetchInFlightCount: 0,
         fileObserver: expect.objectContaining({ activeObservationCount: 3 }),
       });
-    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    await waitForCommands();
     stopGitCommandMetrics();
 
-    // 1. Delete an unrelated packed branch ref and re-pack: neither active worktree should refresh.
-    startGitCommandMetrics();
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const applied = Promise.withResolvers<void>();
     const serviceRefDispatch = service as unknown as {
       applyPackedRefsSnapshot: WorkspaceGitServiceImpl["applyPackedRefsSnapshot"];
     };
-    const apply = serviceRefDispatch.applyPackedRefsSnapshot.bind(serviceRefDispatch);
-    const observeRefs = vi
-      .spyOn(serviceRefDispatch, "applyPackedRefsSnapshot")
-      .mockImplementation((target, reason, after, skipRefresh) => {
-        apply(target, reason, after, skipRefresh);
-        if (after && !after.has("refs/heads/unused-packed")) applied.resolve();
-      });
+    const observeRefs = vi.spyOn(serviceRefDispatch, "applyPackedRefsSnapshot");
+    const waitForRefs = (match: (refs: Map<string, string>) => boolean) =>
+      expect
+        .poll(() => observeRefs.mock.calls.some(([, , refs]) => refs !== null && match(refs)), {
+          interval: 0,
+          timeout: 10_000,
+        })
+        .toBe(true);
+    const clock = installTimeoutClock([1_000], { date: true });
     try {
+      // Repacking an unrelated ref must not refresh either observed worktree.
+      startGitCommandMetrics();
       runGit(repo, "update-ref", "-d", "refs/heads/unused-packed");
       runGit(repo, "pack-refs", "--all");
-      // Observe the changed ref set before advancing through the refresh debounce.
-      let appliedRefSet = false;
-      void applied.promise.then(() => {
-        appliedRefSet = true;
-        return undefined;
-      });
-      await expect.poll(() => appliedRefSet, { timeout: 5_000 }).toBe(true);
-      await vi.advanceTimersByTimeAsync(600);
-      await vi.waitFor(() => {
-        expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
-      });
+      await waitForRefs((refs) => !refs.has("refs/heads/unused-packed"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitForCommands();
+      const unusedBranchRefreshCmds = stopGitCommandMetrics().submissions.filter(
+        (cmd) =>
+          cmd.args[0] !== "for-each-ref" &&
+          (realpathSync(cmd.cwd) === wtA || realpathSync(cmd.cwd) === wtB),
+      );
+      expect(unusedBranchRefreshCmds).toEqual([]);
+
+      // Move only the pinned ref. Both share the observer but only wtA should refresh.
+      observeRefs.mockClear();
+      startGitCommandMetrics();
+      runGit(repo, "update-ref", "refs/heads/feat-a", nextSha);
+      runGit(repo, "pack-refs", "--all");
+      await waitForRefs((refs) => refs.get("refs/heads/feat-a") === nextSha);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect.poll(() => wtSnapshots.a.at(-1), { interval: 0 }).toBe(nextSha);
+      await waitForCommands();
     } finally {
       observeRefs.mockRestore();
-      vi.useRealTimers();
+      clock.restore();
     }
-    await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 10_000 });
-    const unusedBranchRefreshCmds = stopGitCommandMetrics().submissions.filter(
-      (cmd) =>
-        cmd.args[0] !== "for-each-ref" &&
-        (realpathSync(cmd.cwd) === wtA || realpathSync(cmd.cwd) === wtB),
-    );
-    expect(unusedBranchRefreshCmds).toEqual([]);
-
-    // 2. Move only refs/heads/feat-a in packed-refs: only wtA updates, wtB stays idle.
-    startGitCommandMetrics();
-    runGit(repo, "update-ref", "refs/heads/feat-a", nextSha);
-    runGit(repo, "pack-refs", "--all");
-    await expect
-      .poll(async () => (await service.getSnapshot(wtA, { includeForge: false })).git.headSha, {
-        timeout: 10_000,
-      })
-      .toBe(nextSha);
-    await waitForGitCommandMetricsIdle({ quietMs: 400, timeoutMs: 10_000 });
     const moveCmds = stopGitCommandMetrics().submissions;
     const wtARefreshCmds = moveCmds.filter(
       (cmd) => cmd.args[0] !== "for-each-ref" && realpathSync(cmd.cwd) === wtA,

@@ -3,6 +3,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { WorkspaceAutoName } from "./workspace-auto-name.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 import { DaemonClient } from "./test-utils/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
@@ -376,6 +378,11 @@ test("local workspace auto-title does not broadcast provider snapshot warm-up to
     appVersion: "0.1.82",
   });
   const snapshotUpdates = collectProviderSnapshotUpdateBytes(client);
+  const directoryNaming = WorkspaceAutoName.prototype as unknown as {
+    maybeAutoNameDirectoryWorkspaceTitle: WorkspaceAutoName["maybeAutoNameDirectoryWorkspaceTitle"];
+  };
+  const naming = vi.spyOn(directoryNaming, "maybeAutoNameDirectoryWorkspaceTitle");
+  let clock: ReturnType<typeof installTimeoutClock> | undefined;
 
   try {
     await client.connect();
@@ -393,7 +400,7 @@ test("local workspace auto-title does not broadcast provider snapshot warm-up to
       .toBe(0);
     await client.ping();
     snapshotUpdates.sizes.length = 0;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    clock = installTimeoutClock([0]);
 
     const created = await client.createWorkspace({
       source: { kind: "directory", path: cwd },
@@ -407,13 +414,25 @@ test("local workspace auto-title does not broadcast provider snapshot warm-up to
       throw new Error(created.error ?? "Expected workspace to be created");
     }
 
-    await expect.poll(() => workspaceName(client, workspaceId), { timeout: 10_000 }).toBe("hello");
-    await vi.advanceTimersByTimeAsync(500);
+    await clock.advance(0);
+    expect(naming).toHaveBeenCalledTimes(1);
+    // A provisional title is already visible before generation completes.
+    // Await the real naming task before fencing the outbound socket messages.
+    const completed = naming.mock.results[0]!.value;
+    let named = false;
+    void completed.then(
+      () => (named = true),
+      () => {},
+    );
+    await expect.poll(() => named, { timeout: 10_000 }).toBe(true);
+    await completed;
+    expect(await workspaceName(client, workspaceId)).toBe("hello");
     await client.ping();
 
     expect(snapshotUpdates.sizes).toEqual([]);
   } finally {
-    vi.useRealTimers();
+    clock?.restore();
+    naming.mockRestore();
     initialCatalogs.resolve();
     snapshotUpdates.unsubscribe();
     await client.close().catch(() => undefined);

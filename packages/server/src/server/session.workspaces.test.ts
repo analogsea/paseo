@@ -9308,6 +9308,28 @@ test("workspace.title.set.request returns accepted=false when workspace is not f
   expect(response?.payload.error).toBeTruthy();
 });
 
+async function createReadyTerminal(
+  manager: TerminalManager,
+  options: Parameters<TerminalManager["createTerminal"]>[0],
+) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    const terminal = manager.createTerminal(options);
+    void terminal.catch(() => {});
+    // Windows may still be waiting for the native PTY to report its PID. The 50 ms
+    // shell startup timer is only armed once that check has passed.
+    await vi.waitFor(() => expect(timers.mock.calls.some(([, delay]) => delay === 50)).toBe(true), {
+      interval: 1,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    return await terminal;
+  } finally {
+    timers.mockRestore();
+    vi.useRealTimers();
+  }
+}
+
 async function createSessionWithTerminalManager(options: {
   workspaces: PersistedWorkspaceRecord[];
   projects: PersistedProjectRecord[];
@@ -9490,16 +9512,21 @@ test("title-only terminal change does not build workspace descriptors or emit wo
   const listAgentPayloadsSpy = vi.fn(async () => []);
   session.listAgentPayloads = listAgentPayloadsSpy;
 
-  const terminal = await terminalManager.createTerminal({
+  const terminal = await createReadyTerminal(terminalManager, {
     cwd,
     workspaceId: workspace.workspaceId,
   });
-  terminalManager.setTerminalTitle(terminal.id, "New title");
-  await flushTerminalContributionWork();
-
-  expect(buildDescriptorMapSpy).not.toHaveBeenCalled();
-  expect(listAgentPayloadsSpy).not.toHaveBeenCalled();
-  expect(filterByType(emitted, "workspace_update")).toHaveLength(0);
+  const contribution = vi.fn();
+  const unsubscribe = terminalManager.subscribeTerminalWorkspaceContributionChanged(contribution);
+  try {
+    expect(terminalManager.setTerminalTitle(terminal.id, "New title")).toBe(true);
+    expect(contribution).not.toHaveBeenCalled();
+    expect(buildDescriptorMapSpy).not.toHaveBeenCalled();
+    expect(listAgentPayloadsSpy).not.toHaveBeenCalled();
+    expect(filterByType(emitted, "workspace_update")).toHaveLength(0);
+  } finally {
+    unsubscribe();
+  }
 });
 
 test("terminal activity contribution change updates the correct workspace", async () => {
@@ -9528,7 +9555,7 @@ test("terminal activity contribution change updates the correct workspace", asyn
     onMessage: (message) => emitted.push(message),
   });
 
-  const terminal = await terminalManager.createTerminal({
+  const terminal = await createReadyTerminal(terminalManager, {
     cwd,
     workspaceId: workspace.workspaceId,
   });
@@ -9577,7 +9604,7 @@ async function createWorkspaceWithTerminals(name: string) {
     onMessage: (message) => emitted.push(message),
   });
   const createTerminal = () =>
-    terminalManager.createTerminal({ cwd, workspaceId: workspace.workspaceId });
+    createReadyTerminal(terminalManager, { cwd, workspaceId: workspace.workspaceId });
   return { emitted, workspace, session, terminalManager, createTerminal };
 }
 
@@ -9668,7 +9695,7 @@ test("same-cwd terminal activity updates only the workspace that owns the termin
     onMessage: (message) => emitted.push(message),
   });
 
-  const terminal = await terminalManager.createTerminal({
+  const terminal = await createReadyTerminal(terminalManager, {
     cwd,
     workspaceId: workspaceB.workspaceId,
   });
@@ -9735,7 +9762,7 @@ test("a worktree terminal updates only the workspace that owns it", async () => 
   // The terminal is stamped with the worktree workspace at creation. Its cwd is
   // a subdirectory, but ownership is the workspaceId, so only the worktree
   // workspace (never the enclosing root) reflects the activity.
-  const terminal = await terminalManager.createTerminal({
+  const terminal = await createReadyTerminal(terminalManager, {
     cwd: terminalCwd,
     workspaceId: workspaceWorktree.workspaceId,
   });
@@ -9787,15 +9814,21 @@ test("removing an idle terminal does not update workspace status", async () => {
   const buildDescriptorMapSpy = vi.fn(async () => new Map());
   session.buildWorkspaceDescriptorMap = buildDescriptorMapSpy;
 
-  const terminal = await terminalManager.createTerminal({
+  const terminal = await createReadyTerminal(terminalManager, {
     cwd,
     workspaceId: workspace.workspaceId,
   });
-  terminalManager.killTerminal(terminal.id);
-  await flushTerminalContributionWork();
-
-  expect(buildDescriptorMapSpy).not.toHaveBeenCalled();
-  expect(filterByType(emitted, "workspace_update")).toHaveLength(0);
+  const contribution = vi.fn();
+  const unsubscribe = terminalManager.subscribeTerminalWorkspaceContributionChanged(contribution);
+  try {
+    terminalManager.killTerminal(terminal.id);
+    expect(terminalManager.getTerminal(terminal.id)).toBeUndefined();
+    expect(contribution).not.toHaveBeenCalled();
+    expect(buildDescriptorMapSpy).not.toHaveBeenCalled();
+    expect(filterByType(emitted, "workspace_update")).toHaveLength(0);
+  } finally {
+    unsubscribe();
+  }
 });
 
 test("removing a contributing terminal clears workspace status", async () => {
@@ -9824,7 +9857,7 @@ test("removing a contributing terminal clears workspace status", async () => {
     onMessage: (message) => emitted.push(message),
   });
 
-  const terminal = await terminalManager.createTerminal({
+  const terminal = await createReadyTerminal(terminalManager, {
     cwd,
     workspaceId: workspace.workspaceId,
   });
