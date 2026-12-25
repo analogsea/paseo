@@ -72,7 +72,7 @@ Use `--provider <provider/model>`, `--mode`, `--thinking`, and `--cwd` for expli
 
 ### Explicit replacement
 
-Creation always creates a new record unless you pass `--replace`. For named schedules, replacement matches the name and the entire new-agent target configuration. Changing that configuration creates another schedule; use `schedule update <id>` to change an existing target. Heartbeat replacement matches name and current agent ID. Without a matching name/target it creates a record. Unnamed creation never replaces another record.
+Creation always creates a new record unless you pass `--replace`. For named schedules, replacement matches the name and the entire new-agent target configuration. Changing that configuration creates another schedule; use `schedule update <id>` to change an existing target. Heartbeat replacement matches name and target agent ID. Without a matching name/target it creates a record. Unnamed creation never replaces another record.
 
 Replacement keeps the matching record's ID and history, replaces its prompt and cadence, reactivates it, and recomputes its next run. Omitted limits and expiration are cleared. Use `schedule update <id>` to patch a schedule without resetting omitted fields. To clear overrides explicitly:
 
@@ -92,15 +92,18 @@ paseo heartbeat create \
   "Check the current task state and continue with the next useful step."
 ```
 
-The heartbeat interface is deliberately small:
+List and manage heartbeats:
 
 ```bash
+paseo heartbeat ls --all
 paseo heartbeat update <id> --cron "*/10 * * * *"
+paseo heartbeat pause <id>
+paseo heartbeat resume <id>
 paseo heartbeat run-once <id>
 paseo heartbeat delete <id>
 ```
 
-Updating a heartbeat changes only its cron cadence and optional time zone. Its target and prompt stay fixed. Heartbeat commands require `PASEO_AGENT_ID`, which Paseo sets inside agent sessions. `create` and `ls` act on the current agent. The other commands accept any agent's heartbeat ID.
+Updating a heartbeat changes only its cron cadence and optional time zone. Its target and prompt stay fixed. `create` and `ls` act on the current agent, which Paseo identifies through `PASEO_AGENT_ID`. Pass `--agent <id>` to choose another agent or to run them from your own terminal. `ls --all` lists every agent's heartbeats. The other commands accept any agent's heartbeat ID.
 
 To replace the prompt or limits of a named heartbeat, explicitly recreate it with `--replace`:
 
@@ -108,7 +111,7 @@ To replace the prompt or limits of a named heartbeat, explicitly recreate it wit
 paseo heartbeat create --replace --name heartbeat --cron "*/10 * * * *" --max-runs 12 "Check this task and report actionable changes"
 ```
 
-Use `heartbeat run-once <id>` to send a heartbeat's prompt now. Find the ID with `heartbeat ls` in the target agent's shell. A busy target rejects the trigger, including an agent that triggers its own heartbeat during a turn. A manual run records its outcome and leaves the next scheduled run in place. The daemon must support heartbeat runs.
+Use `heartbeat run-once <id>` to send a heartbeat's prompt now. Find the ID with `heartbeat ls --all`. A busy target rejects the trigger, including an agent that triggers its own heartbeat during a turn. A manual run records its outcome and leaves the next scheduled run in place. The daemon must support heartbeat runs.
 
 Heartbeats require a raw `--cron` expression. The `--every` presets below are available only for new-agent schedules.
 

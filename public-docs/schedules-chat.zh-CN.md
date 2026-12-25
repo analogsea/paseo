@@ -16,4 +16,4 @@ nav: 聊天
 
 Agent 会根据你的要求选择 cron 频率、Agent 设置和提示词，创建定时任务并向你汇报。你也可以用同样的方式管理新建 Agent 类的定时任务，比如“暂停分拣任务”“把构建检查改成每 2 分钟运行一次”“现在运行一次”或“删除它”；也可以在[定时任务视图](/docs/schedules)和 [CLI](/docs/schedules-cli) 中管理。
 
-Agent 为自己安排稍后唤醒，称为 **heartbeat**。Agent 可以创建或删除自己的 heartbeat，也可以更新它的周期和时区。修改提示词需要显式命名替换，即使用 `heartbeat create --replace`，或者先删除再重新创建。参阅 [heartbeat 命令](/docs/schedules-cli#heartbeats)。
+Agent 为自己安排稍后唤醒，称为 **heartbeat**。Agent 可以管理自己和其他 Agent 的 heartbeat。更新只会改变周期和时区。修改提示词需要显式命名替换，即使用 `heartbeat create --replace`，或者先删除再重新创建。参阅 [heartbeat 命令](/docs/schedules-cli#heartbeats)。

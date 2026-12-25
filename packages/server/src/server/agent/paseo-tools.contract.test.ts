@@ -7215,6 +7215,56 @@ describe("create_heartbeat native tool", () => {
     );
   });
 
+  it.each([
+    { agentId: "other-agent", error: null },
+    { agentId: "missing-agent", error: "Agent missing-agent not found" },
+    { agentId: "archived-agent", error: "Agent archived-agent is archived" },
+  ])("resolves the requested target $agentId", async ({ agentId, error }) => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockImplementation((id: string) =>
+      id === "missing-agent" || id === "archived-agent"
+        ? null
+        : createManagedAgent({
+            id,
+            provider: "codex",
+            cwd: REPO_CWD,
+            lifecycle: "idle",
+            currentModeId: "build",
+            availableModes: [],
+            config: { title: id },
+          }),
+    );
+    spies.agentStorage.get.mockImplementation(async (id: string) =>
+      id === "archived-agent" ? { id, archivedAt: "2026-01-01T00:00:00.000Z" } : null,
+    );
+    const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
+      createStoredSchedule(input),
+    );
+    const server = await createAgentToolCatalog({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: { createOrReplace } as unknown as ScheduleService,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+    const created = invokeToolWithParsedInput(registeredTool(server, "create_heartbeat"), {
+      prompt: "check status",
+      cron: "*/15 * * * *",
+      agentId,
+    });
+
+    if (error) {
+      await expect(created).rejects.toThrow(error);
+      expect(createOrReplace).not.toHaveBeenCalled();
+    } else {
+      await created;
+      expect(createOrReplace).toHaveBeenCalledWith(
+        expect.objectContaining({ target: { type: "agent", agentId } }),
+      );
+    }
+  });
+
   it("requires an agent-scoped session", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const createOrReplace = vi.fn();

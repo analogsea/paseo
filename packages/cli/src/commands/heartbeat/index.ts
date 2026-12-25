@@ -12,6 +12,8 @@ import {
 import { scheduleSchema } from "../schedule/schema.js";
 
 interface HeartbeatOptions extends CommandOptions {
+  agent?: string;
+  all?: boolean;
   cron?: string;
   timezone?: string;
   name?: string;
@@ -33,18 +35,23 @@ const heartbeatDeleteSchema: OutputSchema<HeartbeatDeleteRow> = {
   ],
 };
 
-async function requireCallerAgentId(
+async function resolveTargetAgent(
   client: Awaited<ReturnType<typeof connectScheduleClient>>["client"],
-): Promise<string> {
-  const agentId = process.env.PASEO_AGENT_ID?.trim();
+  requested: string | undefined,
+): Promise<{ id: string; archivedAt?: string | null }> {
+  const agentId = (requested ?? process.env.PASEO_AGENT_ID)?.trim();
   if (!agentId) {
-    throw new Error("Heartbeat commands must run inside a Paseo agent");
+    throw new Error(
+      requested === undefined
+        ? "Pass --agent <id>, or run this command inside a Paseo agent"
+        : "--agent needs an agent ID",
+    );
   }
-  const caller = await client.fetchAgent({ agentId });
-  if (caller?.agent.id !== agentId) {
+  const found = await client.fetchAgent({ agentId });
+  if (!found) {
     throw new Error(`Agent ${agentId} is not available on the selected daemon`);
   }
-  return agentId;
+  return found.agent;
 }
 
 async function requireHeartbeat(
@@ -72,7 +79,8 @@ async function runCreateHeartbeat(
   if (options.expiresIn) parseDuration(options.expiresIn);
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const agentId = await requireCallerAgentId(client);
+    const agent = await resolveTargetAgent(client, options.agent);
+    if (agent.archivedAt) throw new Error(`Agent ${agent.id} is archived`);
     const maxRuns = options.maxRuns ? Number.parseInt(options.maxRuns, 10) : undefined;
     if (maxRuns !== undefined && (!Number.isSafeInteger(maxRuns) || maxRuns <= 0)) {
       throw new Error("--max-runs must be a positive integer");
@@ -84,8 +92,7 @@ async function runCreateHeartbeat(
         expression: cron,
         ...(options.timezone?.trim() ? { timezone: options.timezone.trim() } : {}),
       },
-      target: { type: "agent", agentId },
-      callerAgentId: agentId,
+      target: { type: "agent", agentId: agent.id },
       ...(options.replace ? { replaceExisting: true } : {}),
       ...(options.name?.trim() ? { name: options.name.trim() } : {}),
       ...(maxRuns ? { maxRuns } : {}),
@@ -113,7 +120,6 @@ async function runUpdateHeartbeat(
   }
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    await requireCallerAgentId(client);
     await requireHeartbeat(client, id);
     const payload = await client.scheduleUpdate({
       id,
@@ -141,7 +147,6 @@ async function runDeleteHeartbeat(
 ): Promise<SingleResult<HeartbeatDeleteRow>> {
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    await requireCallerAgentId(client);
     await requireHeartbeat(client, id);
     const payload = await client.scheduleDelete({ id });
     if (payload.error) {
@@ -165,11 +170,13 @@ async function runListHeartbeats(
 ): Promise<ListResult<ScheduleRow>> {
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const agentId = await requireCallerAgentId(client);
+    if (options.all && options.agent !== undefined)
+      throw new Error("Use --all or --agent, not both");
+    const agent = options.all ? null : await resolveTargetAgent(client, options.agent);
     const payload = await client.scheduleList();
     if (payload.error) throw new Error(payload.error);
     const schedules = payload.schedules.filter(
-      (schedule) => schedule.target.type === "agent" && schedule.target.agentId === agentId,
+      ({ target }) => target.type === "agent" && (agent === null || target.agentId === agent.id),
     );
     return { type: "list", data: schedules.map(toScheduleRow), schema: scheduleSchema };
   } catch (error) {
@@ -186,7 +193,6 @@ async function runHeartbeatState(
 ): Promise<SingleResult<ScheduleRow>> {
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    await requireCallerAgentId(client);
     await requireHeartbeat(client, id);
     const payload =
       operation === "pause"
@@ -209,9 +215,8 @@ async function runHeartbeatOnce(
 ): Promise<SingleResult<ScheduleRow>> {
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const agentId = await requireCallerAgentId(client);
     await requireHeartbeat(client, id);
-    const payload = await client.scheduleRunOnce({ id, callerAgentId: agentId });
+    const payload = await client.scheduleRunOnce({ id });
     if (payload.error || !payload.schedule) {
       throw new Error(payload.error ?? `Failed to run heartbeat: ${id}`);
     }
@@ -232,14 +237,15 @@ export function createHeartbeatCommand(): Command {
   addJsonAndDaemonHostOptions(
     heartbeat
       .command("create")
-      .description("Create a recurring prompt for this agent")
+      .description("Create a recurring prompt for an agent")
       .argument("<prompt>", "Prompt to send")
       .requiredOption("--cron <expr>", "Five-field cron cadence")
+      .option("--agent <id>", "Agent to prompt (default: the current agent)")
       .option("--timezone <iana>", "IANA time zone")
       .option("--name <name>", "Heartbeat name")
       .option("--max-runs <n>", "Maximum number of runs")
       .option("--expires-in <duration>", "Time to live (e.g., 30s, 5m, 1h, 7d)")
-      .option("--replace", "Replace an existing named heartbeat for this agent"),
+      .option("--replace", "Replace the target agent's heartbeat with the same name"),
   ).action(withOutput(runCreateHeartbeat));
   addJsonAndDaemonHostOptions(
     heartbeat
@@ -253,7 +259,11 @@ export function createHeartbeatCommand(): Command {
     heartbeat.command("delete").description("Delete a heartbeat").argument("<id>", "Heartbeat ID"),
   ).action(withOutput(runDeleteHeartbeat));
   addJsonAndDaemonHostOptions(
-    heartbeat.command("ls").description("List this agent's heartbeats"),
+    heartbeat
+      .command("ls")
+      .description("List an agent's heartbeats")
+      .option("--agent <id>", "Agent to list (default: the current agent)")
+      .option("--all", "List every agent's heartbeats"),
   ).action(withOutput(runListHeartbeats));
   addJsonAndDaemonHostOptions(
     heartbeat

@@ -100,10 +100,11 @@ paseo schedule ls
 paseo schedule update <id> --clear-model --clear-mode
 paseo heartbeat create --cron "*/15 * * * *" --name build-watch "Check this task"
 paseo heartbeat update <id> --cron "*/30 * * * *"
+paseo heartbeat ls --all
 paseo heartbeat delete <id>
 ```
 
-Schedules start fresh agents; in a managed caller they inherit runtime settings unless overridden. Outside an agent, supply `--provider` and an appropriate `--cwd`. `--isolation worktree` isolates each schedule run. Heartbeats prompt the current conversation and require caller context. Updating a heartbeat changes cadence/timezone only. To change its prompt, explicitly use `heartbeat create --replace --name <same-name> ...` or delete and recreate it. Named creation does not imply replacement: both schedule and heartbeat creation require `--replace` to replace a matching named target. Schedule list/inspect/update/pause/resume/run-once/logs/delete do not manage heartbeats.
+Schedules start fresh agents; in a managed caller they inherit runtime settings unless overridden. Outside an agent, supply `--provider` and an appropriate `--cwd`. `--isolation worktree` isolates each schedule run. Heartbeats prompt the current conversation, or another agent with `heartbeat create --agent <id>`. Any agent can manage any heartbeat by ID. Updating a heartbeat changes cadence/timezone only. To change its prompt, explicitly use `heartbeat create --replace --name <same-name> ...` or delete and recreate it. Named creation does not imply replacement: both schedule and heartbeat creation require `--replace` to replace a matching named target. Schedule list/inspect/update/pause/resume/run-once/logs/delete do not manage heartbeats.
 
 ## Browser, speech, and permissions
 

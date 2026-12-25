@@ -15,7 +15,7 @@ Paseo also has **heartbeats**. A heartbeat sends a recurring prompt back into on
 Both concepts use the same cron engine, but their product surfaces stay separate:
 
 - **Schedules** create a new agent each run. You can inspect, pause, resume, run once, update, or delete them.
-- **Heartbeats** target one existing agent. They are intentionally lightweight: create or delete them with the CLI, or update only their cron period and time zone.
+- **Heartbeats** target one existing agent. Manage any agent's heartbeats with the CLI. Updates change only their cron period and time zone.
 
 Cron is the canonical cadence. The CLI accepts simple presets such as `5m` or `1h`, but compiles them to cron rather than storing a separate interval type.
 

@@ -128,9 +128,9 @@ paseo git stash save --branch <branch> --cwd <path> --workspace <id>
 paseo git status --cwd <path> --workspace <id>
 paseo git switch <branch> --cwd <path> --workspace <id>
 paseo heartbeat -v, --version
-paseo heartbeat create <prompt> --cron <expr> --expires-in <duration> --max-runs <n> --name <name> --replace --timezone <iana>
+paseo heartbeat create <prompt> --agent <id> --cron <expr> --expires-in <duration> --max-runs <n> --name <name> --replace --timezone <iana>
 paseo heartbeat delete <id>
-paseo heartbeat ls
+paseo heartbeat ls --agent <id> --all
 paseo heartbeat pause <id>
 paseo heartbeat resume <id>
 paseo heartbeat run-once <id>
