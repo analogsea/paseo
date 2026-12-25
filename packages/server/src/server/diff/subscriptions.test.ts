@@ -104,13 +104,15 @@ test("a cold diff finishes ahead of a queued background Git burst", async () => 
   const clock = installTimeoutClock([], { date: true, includeTimeoutsFrom: "p-throttle" });
   const completed: string[] = [];
   try {
-    const burst = runWithGitCommandPriority("background", () =>
-      Promise.all(
-        Array.from({ length: 200 }, () =>
-          runGitCommand(["rev-parse", "HEAD"], { cwd: fixture.cwd }),
-        ),
-      ),
-    ).then(() => completed.push("burst"));
+    const readHead = () => runGitCommand(["rev-parse", "HEAD"], { cwd: fixture.cwd });
+    const burst = (async () => {
+      const results = await runWithGitCommandPriority("background", () =>
+        Promise.allSettled(Array.from({ length: 200 }, readHead)),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+      completed.push("burst");
+    })();
     const readDiff = (async () => {
       const subscription = await fixture.subscriptions.subscribe(fixture.compare, async (frame) => {
         if (frame.opcode === DiffOpcode.End && frame.error === null) completed.push("diff");

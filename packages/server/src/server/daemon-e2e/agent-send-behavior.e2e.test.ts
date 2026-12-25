@@ -224,11 +224,16 @@ test("omitted finish notifications only subscribe the recipient's parent", async
         requireParentOwnership: true,
       }),
     ]);
-    await expect.poll(() => clock!.pendingCount(2_000), { interval: 0 }).toBeGreaterThanOrEqual(2);
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(notifications).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
-    await expect.poll(() => taskStarted, { interval: 0 }).toBe(true);
+    // Close quiet windows until the task starts; the two recipients may release at different times.
+    await expect
+      .poll(
+        async () => {
+          if (!taskStarted && clock!.pendingCount(2_000)) await vi.advanceTimersByTimeAsync(2_000);
+          return taskStarted;
+        },
+        { interval: 0, message: "the delegated task never started" },
+      )
+      .toBe(true);
     await expect
       .poll(async () => (await client.fetchAgent(child.id))?.agent.status, { interval: 0 })
       .toBe("running");
@@ -241,6 +246,7 @@ test("omitted finish notifications only subscribe the recipient's parent", async
         { interval: 0 },
       )
       .toBe(false);
+    expect(notifications).toEqual([]);
     finishTask.resolve();
     // The parent's report turn could settle and admit the finish notice without another window.
     await expect

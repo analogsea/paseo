@@ -1816,10 +1816,9 @@ test.each(["reject", "stall"] as const)(
       armed = true;
       clock = installTimeoutClock([5_000], { includeTimeoutsFrom: "tree-kill." });
       const exited = once(child!, "exit");
-      stopping = (async () => {
-        await handle.daemon.stop();
+      stopping = handle.daemon.stop().finally(() => {
         stopped = true;
-      })();
+      });
       void stopping.catch(() => {});
       await within("the peer close", peerClosing.promise);
       if (!isPlatform("win32")) {
@@ -1860,13 +1859,14 @@ test.each(["reject", "stall"] as const)(
             )
             .toBe(true);
         }
+        clock?.restore();
+        if (!stopping) await handle.daemon.stop();
+        await Promise.all([run, peerRun]);
       } finally {
         clock?.restore();
+        await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
+        await rm(handle.workDir, { recursive: true, force: true });
       }
-      if (!stopping) await handle.daemon.stop();
-      await Promise.all([run, peerRun]);
-      await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
-      await rm(handle.workDir, { recursive: true, force: true });
     }
   },
   30_000,
