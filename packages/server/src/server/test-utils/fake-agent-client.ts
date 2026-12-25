@@ -897,6 +897,16 @@ class FakeAgentSession implements AgentSession {
         return;
       }
 
+      if (textPrompt.toLowerCase().includes("think step by step")) {
+        const reasoning: AgentStreamEvent = {
+          type: "timeline",
+          provider: this.providerName,
+          item: { type: "reasoning", text: "Two and two make four." },
+        };
+        await this.appendHistoryEvent(reasoning);
+        this.notifySubscribers(reasoning);
+      }
+
       const tool = buildToolCallForPrompt(this.providerName, textPrompt);
       if (tool) {
         const returnedEarly = await this.emitToolCallTurn(tool, textPrompt);

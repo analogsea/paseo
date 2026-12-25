@@ -62,15 +62,17 @@ import type {
   CheckoutRenameBranchResponseSchema,
   RenameTerminalResponseSchema,
   RestartRequestedStatusPayloadSchema,
-  ShutdownRequestedStatusPayloadSchema,
-  ShutdownDeclinedStatusPayloadSchema,
   DaemonUpdateResponseSchema,
   ActiveTurnBehavior,
   AgentActiveTurnBehavior,
   ServerInfoStatusPayload,
   TerminalDefaultColors,
 } from "@getpaseo/protocol/messages";
-import type { DaemonProtocolCodec, OutboundValidationResult } from "./daemon-protocol-codec.js";
+import type {
+  DaemonProtocolCodec,
+  OutboundValidationResult,
+  ShutdownStatusPayload,
+} from "./daemon-protocol-codec.js";
 import { leanProtocolCodec } from "./daemon-protocol-codec-lean.js";
 import type {
   AgentStreamEventPayload,
@@ -1196,8 +1198,6 @@ export interface AgentForkContextOptions {
 
 type AgentRefreshedStatusPayload = z.infer<typeof AgentRefreshedStatusPayloadSchema>;
 type RestartRequestedStatusPayload = z.infer<typeof RestartRequestedStatusPayloadSchema>;
-type ShutdownRequestedStatusPayload = z.infer<typeof ShutdownRequestedStatusPayloadSchema>;
-type ShutdownDeclinedStatusPayload = z.infer<typeof ShutdownDeclinedStatusPayloadSchema>;
 export interface ShutdownServerOptions {
   requestId?: string;
   timeout?: number;
@@ -5914,9 +5914,7 @@ export class DaemonClientCore {
     });
   }
 
-  async shutdownServer(
-    options?: ShutdownServerOptions,
-  ): Promise<ShutdownRequestedStatusPayload | ShutdownDeclinedStatusPayload> {
+  async shutdownServer(options?: ShutdownServerOptions): Promise<ShutdownStatusPayload> {
     if (options?.onlyIfIdle) requireIdleShutdownCapability(this, "this connection");
     const resolvedRequestId = this.createRequestId(options?.requestId);
     const message = this.codec.parseInbound({
@@ -5934,7 +5932,7 @@ export class DaemonClientCore {
         if (msg.type !== "status") {
           return null;
         }
-        const shutdown = this.codec.parseShutdownRequestedStatus(msg.payload);
+        const shutdown = this.codec.parseShutdownStatus(msg.payload);
         if (!shutdown) {
           return null;
         }

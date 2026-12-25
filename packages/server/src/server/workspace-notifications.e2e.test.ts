@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
-import { render } from "../../../cli/src/output/index.js";
+import { renderAsync } from "../../../cli/src/output/index.js";
 import { runCreateCommand } from "../../../cli/src/commands/workspace/create.js";
 import { runLsCommand } from "../../../cli/src/commands/workspace/ls.js";
 import { runUpdateCommand } from "../../../cli/src/commands/workspace/update.js";
@@ -131,7 +131,14 @@ test("CLI creates and updates durable workspace notification policies", async ()
       ]),
     );
     expect(
-      JSON.parse(render(listed, { format: "json", quiet: false, noHeaders: false, noColor: true })),
+      JSON.parse(
+        await renderAsync(listed, {
+          format: "json",
+          quiet: false,
+          noHeaders: false,
+          noColor: true,
+        }),
+      ),
     ).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ workspaceId: local.data.workspaceId, notifications: "on" }),

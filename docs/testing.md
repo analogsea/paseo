@@ -95,6 +95,12 @@ that own it, for example `vi.useFakeTimers({ toFake: ["Date", "setInterval", "cl
 Routine CI runs every `*.e2e.test.ts` in `packages/server` except `.real`, `.local` and the files
 named in `.github/e2e-excluded.json`, each with a reason.
 
+The checkout tests that create and delete a private repository on the signed-in GitHub account run
+only with `PASEO_GITHUB_E2E=1`.
+
+Agents reach the daemon through native tools or the CLI. In a test, call the tools with
+`daemon.nativeTools(callerAgentId)`.
+
 Use wall-clock timeouts only as generous hang guards. For example, give the PTY
 30 seconds to reach the sentinel before reporting a hang. Assert on behavior
 after advancing the clock or observing the signal. For a negative timer assertion,

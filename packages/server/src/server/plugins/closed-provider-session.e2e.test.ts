@@ -202,7 +202,7 @@ async function createFlakyCloseProviderPlugin(root: string): Promise<string> {
     path.join(directory, "paseo-plugin.json"),
     JSON.stringify({
       id: PLUGIN_ID,
-      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+      requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` },
     }),
   );
   await writeFile(

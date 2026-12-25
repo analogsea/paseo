@@ -1039,11 +1039,13 @@ test("a refresh that reruns a plugin lets that plugin's running tool call finish
   const entered = path.join(scratch, "entered");
   const gate = path.join(scratch, "gate");
   const h = await setup(false, openCounterSource);
+  let held: Promise<unknown> | undefined;
   try {
     await h.install("a-hint", hintSource("red"));
     await h.install("b-hint-reader", slowHintReaderSource(entered, gate));
     const a = await h.create();
     const running = h.nativeTools(a.id).callTool({ name: "read_tool_hint", arguments: {} });
+    held = running;
     await expect.poll(() => existsSync(entered)).toBe(true);
     await writePluginSource(h, "a-hint", hintSource("green"));
     await h.client.reloadPlugin("a-hint");
@@ -1053,6 +1055,8 @@ test("a refresh that reruns a plugin lets that plugin's running tool call finish
     await writeFile(gate, "");
     expect(await running).toMatchObject({ content: [{ type: "text", text: "red" }] });
   } finally {
+    await writeFile(gate, "");
+    await held?.catch(() => {});
     await h.close();
     await rm(scratch, { recursive: true, force: true });
   }
@@ -1077,11 +1081,13 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
   const entered = path.join(scratch, "entered");
   const gate = path.join(scratch, "gate");
   const h = await setup(false, gatedStartSource(arm, entered, gate));
+  let held: Promise<unknown> | undefined;
   try {
     const a = await h.create();
     await sendAndFinish(h, a.id, "Emit a provider child");
     await writeFile(arm, "");
     const reloading = h.client.reloadPlugin("tools-test");
+    held = reloading;
     await expect.poll(() => existsSync(entered)).toBe(true);
     const prompting = sendAndFinish(h, a.id, "during restart");
     // Room for a prompt that does not wait for the restart to reopen the session first.
@@ -1095,6 +1101,8 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
       await h.nativeTools(a.id).callTool({ name: "other_opens", arguments: {} }),
     ).toMatchObject({ content: [{ type: "text", text: "1" }] });
   } finally {
+    await writeFile(gate, "");
+    await held?.catch(() => {});
     await h.close();
     await rm(scratch, { recursive: true, force: true });
   }
@@ -1182,6 +1190,7 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
   const arm = path.join(h.directory, "replay-arm");
   const entered = path.join(h.directory, "replay-entered");
   const gate = path.join(h.directory, "replay-gate");
+  let held: Promise<unknown> | undefined;
   try {
     await h.install("gated", gatedOpenSource(arm, entered, gate));
     const a = await h.create();
@@ -1189,6 +1198,7 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
     await h.client.reloadPlugin("gated");
     // The restarted process counts from zero, so its first open is the replay. Hold it at the gate.
     const replaying = h.nativeTools(a.id).listTools();
+    held = replaying;
     await expect.poll(() => existsSync(entered)).toBe(true);
     // The restarted plugin attaches the same definition, so only an explicit reload reopens the session here.
     const reopening = h.daemon.daemon.agentManager.reloadAgentSession(a.id);
@@ -1206,6 +1216,8 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
       content: [{ type: "text", text: "open 2" }],
     });
   } finally {
+    await writeFile(gate, "");
+    await held?.catch(() => {});
     await h.close();
   }
 }, 60_000);
@@ -1910,7 +1922,7 @@ export default function contribute(server) {
     });
 
     const a = await h.create();
-    const mcpA = await h.mcp();
+    const mcpA = h.nativeTools(a.id);
     const result = await mcpA.callTool({
       name: "notify_done",
       arguments: { message: "Deployment finished" },
@@ -2123,9 +2135,10 @@ export default function contribute(server) {
       return caps;
     };
 
+    // `tools` means Paseo's native tools, so a provider that only takes MCP servers reports false.
     // 1. Tools enabled + HTTP MCP provider
     expect(await openFor("codex")).toEqual({
-      tools: true,
+      tools: false,
       disabledTools: [],
       appendSystemPrompt: true,
       mcpServers: true,
@@ -2141,7 +2154,7 @@ export default function contribute(server) {
 
     // 3. ACP default: supports HTTP MCP, does NOT apply appendSystemPrompt
     expect(await openFor("acp-default")).toEqual({
-      tools: true,
+      tools: false,
       disabledTools: [],
       appendSystemPrompt: false,
       mcpServers: true,
@@ -2171,7 +2184,7 @@ export default function contribute(server) {
 
     // 5. Provider disabledTools populated
     expect(await openFor("claude")).toEqual({
-      tools: true,
+      tools: false,
       disabledTools: ["list_agents", "create_agent"],
       appendSystemPrompt: true,
       mcpServers: true,
@@ -2251,7 +2264,7 @@ export default function contribute(server) {
       `export default function contribute(server) {
   server.addHook("agent.open.before", async ({ request }) => ({
     ...request,
-    capabilities: { ...request.capabilities, tools: false },
+    capabilities: { ...request.capabilities, tools: !request.capabilities.tools },
   }));
   return () => {};
 }`,

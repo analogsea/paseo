@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import type { AgentPromptInput } from "../agent/agent-sdk-types.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createMessageCollector, type MessageCollector } from "../test-utils/message-collector.js";
 
 function tmpCwd(): string {
@@ -11,9 +13,19 @@ function tmpCwd(): string {
 
 let ctx: DaemonTestContext;
 let collector: MessageCollector;
+let prompts: AgentPromptInput[];
+
+function sentImages() {
+  return prompts.flatMap((prompt) =>
+    typeof prompt === "string" ? [] : prompt.filter((block) => block.type === "image"),
+  );
+}
 
 beforeEach(async () => {
-  ctx = await createDaemonTestContext();
+  prompts = [];
+  ctx = await createDaemonTestContext({
+    agentClients: createTestAgentClients({ onStartTurn: (prompt) => prompts.push(prompt) }),
+  });
   collector = createMessageCollector(ctx.client);
 });
 
@@ -40,6 +52,8 @@ describe("sendImages", () => {
 
     expect(agent.id).toBeTruthy();
     expect(agent.provider).toBe("claude");
+
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
 
     // Send message with image attachment
     await ctx.client.sendMessage(
@@ -86,6 +100,11 @@ describe("sendImages", () => {
     });
     expect(hasAssistantMessage).toBe(true);
 
+    // The provider received the image itself, not only the text.
+    expect(sentImages()).toEqual([
+      { type: "image", data: MINIMAL_PNG_BASE64, mimeType: "image/png" },
+    ]);
+
     // Cleanup
     await ctx.client.deleteAgent(agent.id);
     rmSync(cwd, { recursive: true, force: true });
@@ -102,6 +121,8 @@ describe("sendImages", () => {
     });
 
     expect(agent.id).toBeTruthy();
+
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
 
     // Send message with two image attachments
     await ctx.client.sendMessage(
@@ -136,6 +157,12 @@ describe("sendImages", () => {
         m.payload.event.type === "turn_completed",
     );
     expect(hasTurnCompleted).toBe(true);
+
+    expect(sentImages()).toEqual([
+      { type: "image", data: MINIMAL_PNG_BASE64, mimeType: "image/png" },
+      // Sent as image/jpeg; the daemon reads the type from the bytes.
+      { type: "image", data: MINIMAL_PNG_BASE64, mimeType: "image/png" },
+    ]);
 
     // Cleanup
     await ctx.client.deleteAgent(agent.id);

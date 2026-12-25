@@ -7,7 +7,6 @@ import { afterEach, expect, test } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
@@ -18,18 +17,6 @@ import {
 } from "@getpaseo/protocol/network-tunnel";
 
 const cleanup: (() => Promise<unknown>)[] = [];
-
-function mcpTransport(
-  host: Pick<TestPaseoDaemon, "port" | "paseoHome">,
-  callerAgentId?: string,
-): StreamableHTTPClientTransport {
-  const url = new URL(`http://127.0.0.1:${host.port}/mcp/agents`);
-  if (callerAgentId) url.searchParams.set("callerAgentId", callerAgentId);
-  const token = readLocalCredential(host.paseoHome);
-  return new StreamableHTTPClientTransport(url, {
-    requestInit: { headers: { Authorization: `Bearer ${token!}` } },
-  });
-}
 
 // These asynchronous failures otherwise disappear into the fixture's silent logger.
 // Only completion errors and filesystem metadata belong in CI, never prompts or credentials.
@@ -1991,7 +1978,7 @@ test(
     expect(parentPrompts).toHaveLength(2);
 
     // A follow-up turn that finishes without calling send_agent_prompt still sends automatic completion.
-    const followUp = await parentMcp.callTool({
+    const followUp = await parentTools.callTool({
       name: "send_agent_prompt",
       arguments: { serverId: bId, agentId: child.id, prompt: "Finish without reporting" },
     });
@@ -2246,7 +2233,7 @@ test(
       const listed = await catalog(options);
       return { ...listed, modes: [...listed.modes, { id: "careful", label: "Careful" }] };
     };
-    const a = await daemon({ mcpEnabled: true });
+    const a = await daemon({ agentToolsEnabled: true });
     const b = await daemon({ agentClients: clients });
     const origin = await api(a);
     const destination = await api(b);
@@ -2262,9 +2249,7 @@ test(
       config: { provider: "claude/claude-test", modeId: "default" },
       title: "Constrained parent",
     });
-    const mcp = new Client({ name: "constrained-parent", version: "1" });
-    cleanup.push(() => mcp.close());
-    await mcp.connect(mcpTransport(a, parent.id));
+    const mcp = a.nativeTools(parent.id);
 
     const created = await mcp.callTool({
       name: "create_agent",
@@ -3034,8 +3019,9 @@ test(
     const parentPrompts: string[] = [];
     const a = await daemon({
       agentClients: createTestAgentClients({
-        onStartTurn: (prompt, config) => {
-          if (config.title === "ShortId remote parent") parentPrompts.push(JSON.stringify(prompt));
+        onStartTurn: (prompt) => {
+          if (String(prompt).includes('kind="agent-notification"'))
+            parentPrompts.push(String(prompt));
         },
       }),
     });
@@ -3060,9 +3046,7 @@ test(
     });
     const shortId = child.id.slice(0, 7);
 
-    const mcp = new Client({ name: "remote-shortid-caller", version: "1" });
-    cleanup.push(() => mcp.close());
-    await mcp.connect(mcpTransport(a, parent.id));
+    const mcp = a.nativeTools(parent.id);
 
     const status = await mcp.callTool({
       name: "get_agent_status",
@@ -3076,7 +3060,12 @@ test(
 
     const prompted = await mcp.callTool({
       name: "send_agent_prompt",
-      arguments: { serverId, agentId: shortId, prompt: "REMOTE_SHORTID_MARKER" },
+      arguments: {
+        serverId,
+        agentId: shortId,
+        prompt: "REMOTE_SHORTID_MARKER",
+        notifyOnFinish: true,
+      },
     });
     expect(prompted.isError, JSON.stringify(prompted)).not.toBe(true);
     await destination.client.waitForFinish(child.id, 10000);
@@ -3092,9 +3081,9 @@ test(
       content: expect.stringContaining("REMOTE_SHORTID_MARKER"),
     });
 
-    await expect
-      .poll(() => parentPrompts.join("\n"), { timeout: 10000 })
-      .toContain(`Agent ${child.id}`);
-    expect(parentPrompts.join("\n")).toContain(`Server: ${serverId}`);
+    await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
+    expect(parentPrompts[0]).toContain('event="finished"');
+    expect(parentPrompts[0]).toContain(`source-agent-id="${child.id}"`);
+    expect(parentPrompts[0]).toContain(serverId);
   },
 );

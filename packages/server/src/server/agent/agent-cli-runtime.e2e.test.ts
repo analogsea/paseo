@@ -129,6 +129,7 @@ test("managed agent context exposes a callable CLI scoped to its daemon and call
         "bypassPermissions",
         "--cwd",
         callerCwd,
+        "--wait",
         "--json",
       ],
       { cwd: callerCwd, env: childEnv },

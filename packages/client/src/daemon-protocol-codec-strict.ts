@@ -8,11 +8,16 @@ import {
   DaemonUpdateResponseSchema,
   RestartRequestedStatusPayloadSchema,
   SessionInboundMessageSchema,
+  ShutdownDeclinedStatusPayloadSchema,
   ShutdownRequestedStatusPayloadSchema,
   parseServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
 import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 import type { DaemonProtocolCodec } from "./daemon-protocol-codec.js";
+
+const ShutdownStatusPayloadSchema = ShutdownRequestedStatusPayloadSchema.or(
+  ShutdownDeclinedStatusPayloadSchema,
+);
 
 export const strictProtocolCodec: DaemonProtocolCodec = {
   validateOutbound(input) {
@@ -44,8 +49,8 @@ export const strictProtocolCodec: DaemonProtocolCodec = {
     const parsed = RestartRequestedStatusPayloadSchema.safeParse(payload);
     return parsed.success ? parsed.data : null;
   },
-  parseShutdownRequestedStatus(payload) {
-    const parsed = ShutdownRequestedStatusPayloadSchema.safeParse(payload);
+  parseShutdownStatus(payload) {
+    const parsed = ShutdownStatusPayloadSchema.safeParse(payload);
     return parsed.success ? parsed.data : null;
   },
   parseDaemonUpdateResponse(message) {

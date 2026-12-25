@@ -1,3 +1,5 @@
+import { leanProtocolCodec } from "./daemon-protocol-codec-lean.js";
+import { strictProtocolCodec } from "./daemon-protocol-codec-strict.js";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { z } from "zod";
@@ -6814,6 +6816,18 @@ test("sends explicit shutdown_server_request via shutdownServer", async () => {
     clientId: "clsk_unit_test",
     requestId: "req-shutdown-1",
   });
+});
+
+test.each([
+  ["strict", strictProtocolCodec],
+  ["lean", leanProtocolCodec],
+])("the %s codec reads both replies to a shutdown request", (_name, codec) => {
+  const requested = { status: "shutdown_requested", clientId: "c", requestId: "r" };
+  const declined = { ...requested, status: "shutdown_declined", reason: "busy" };
+  expect(codec.parseShutdownStatus(requested)).toEqual(requested);
+  expect(codec.parseShutdownStatus(declined)).toEqual(declined);
+  expect(codec.parseShutdownStatus({ ...requested, status: "restart_requested" })).toBeNull();
+  expect(codec.parseShutdownStatus({ ...requested, status: "shutdown_declined" })).toBeNull();
 });
 
 test("restartServer remains restart-only and sends restart_server_request", async () => {

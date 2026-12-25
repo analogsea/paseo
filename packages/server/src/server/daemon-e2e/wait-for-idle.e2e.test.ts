@@ -61,6 +61,8 @@ test("rapid fire messages then single wait", async () => {
     modeId: "bypassPermissions",
   });
 
+  await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
+
   // Send 3 messages without waiting - tests that waitForFinish
   // finds the idle AFTER the last running state
   collector.clear();

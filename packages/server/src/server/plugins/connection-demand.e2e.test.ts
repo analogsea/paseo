@@ -3,26 +3,31 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
+import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 test("an RPC-only plugin receives no agent, project or provider data", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-quiet-plugin-"));
-  await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id: "quiet" }));
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id: "quiet", requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` } }),
+  );
   await writeFile(
     path.join(directory, "index.server.ts"),
     `
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+// At module scope, so it also sees what arrives while the plugin connects.
+const counts = {};
+const observe = message => {
+  if (message.type !== "paseo_frame" || typeof message.data !== "string") return;
+  const frame = JSON.parse(message.data);
+  const type = frame.message?.type;
+  if (type) counts[type] = (counts[type] ?? 0) + 1;
+};
+process.on("message", observe);
 export default function contribute(server) {
-  const counts = {};
-  const observe = message => {
-    if (message.type !== "paseo_frame" || typeof message.data !== "string") return;
-    const frame = JSON.parse(message.data);
-    const type = frame.message?.type;
-    if (type) counts[type] = (counts[type] ?? 0) + 1;
-  };
-  process.on("message", observe);
   server.handle(defineRpc({name:"counts", input:z.object({}), output:z.record(z.string(),z.number())}), () => counts);
   return () => process.off("message", observe);
 }`,
@@ -33,6 +38,7 @@ export default function contribute(server) {
   const legacy = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     capabilities: {
+      owned_subscriptions: false,
       selective_agent_timeline: false,
       explicit_event_subscriptions: false,
       provider_snapshot_references: false,
@@ -65,6 +71,7 @@ export default function contribute(server) {
     await client.waitForFinish(agent.id);
     await client.refreshProvidersSnapshot({ cwd: directory });
     const counts = await client.invokePluginRpc("quiet", "counts", {});
+    // Only the handshake: its status message shows the observer was listening.
     expect(counts).toEqual({ status: 1 });
     await legacy.getDaemonConfig();
     expect(legacyTypes).toEqual(

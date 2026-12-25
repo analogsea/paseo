@@ -753,7 +753,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     }
     expect(staleEditOutcome.status).toBe("rejected");
     if (staleEditOutcome.status === "rejected") {
-      expect(String(staleEditOutcome.error)).toMatch(/provider 'claude'.*now using 'codex'/i);
+      expect(String(staleEditOutcome.error)).toMatch(
+        /Agent provider changed during model selection/,
+      );
     }
     expect(legacyEditOutcome.status).toBe("rejected");
     if (legacyEditOutcome.status === "rejected") {
@@ -940,7 +942,7 @@ describe("Provider switching with the daemon message queue", () => {
     expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
   });
 
-  it("takes a queue held by Stop along with the prompt that switches", async () => {
+  it("runs a queue held by Stop on its own provider before the switch", async () => {
     const chat = await startClaudeChat();
     const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
@@ -966,9 +968,9 @@ describe("Provider switching with the daemon message queue", () => {
 
     await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
     expect(promptsOn(codex)).toHaveLength(1);
-    expect(promptsOn(codex)[0]).toContain("Held before Stop");
     expect(promptsOn(codex)[0]).toContain("Carry on here");
-    expect(promptsOn(claude).join("\n")).not.toContain("Held before Stop");
+    // The held message was meant for Claude, so the switch queues behind it.
+    expect(promptsOn(claude).at(-1)).toContain("Held before Stop");
   });
 
   it("holds a switch queued mid-turn until the turn ends, then runs it on the target", async () => {

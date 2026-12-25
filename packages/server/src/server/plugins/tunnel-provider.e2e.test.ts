@@ -8,7 +8,7 @@ import type {
   TunnelProviderInfo,
 } from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test } from "vitest";
-import { resolveDaemonVersion } from "../daemon-version.js";
+import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -30,7 +30,7 @@ async function writeTunnelPlugin(options: {
     path.join(dir, "paseo-plugin.json"),
     JSON.stringify({
       id: options.pluginId,
-      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+      requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` },
     }),
   );
   await writeFile(

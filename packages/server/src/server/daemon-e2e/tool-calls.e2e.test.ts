@@ -139,6 +139,7 @@ describe("tool call structure", () => {
       modeId: "bypassPermissions",
     });
 
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
     collector.clear();
 
     await ctx.client.sendMessage(
@@ -181,6 +182,7 @@ describe("tool call structure", () => {
       modeId: "bypassPermissions",
     });
 
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
     collector.clear();
 
     await ctx.client.sendMessage(
@@ -225,6 +227,7 @@ describe("tool call structure", () => {
       modeId: "bypassPermissions",
     });
 
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
     collector.clear();
 
     await ctx.client.sendMessage(
@@ -271,6 +274,7 @@ describe("tool call structure", () => {
       modeId: "full-access",
     });
 
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
     collector.clear();
 
     await ctx.client.sendMessage(
@@ -314,6 +318,7 @@ describe("tool call structure", () => {
       modeId: "full-access",
     });
 
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
     collector.clear();
 
     await ctx.client.sendMessage(
@@ -330,11 +335,8 @@ describe("tool call structure", () => {
       logToolCall("CODEX_READ", tc);
     }
 
-    // Codex may use shell cat or file read
-    const readCall = toolCalls.find((tc) => tc.type === "tool_call" && tc.name === "read_file");
-    if (readCall) {
-      expect(readCall.name).toBe("read_file");
-    }
+    const readCall = toolCalls.find((tc) => tc.name === "read_file");
+    expect(readCall && pathFromToolCallDetail(readCall.detail)).toBe("/etc/hosts");
 
     await ctx.client.deleteAgent(agent.id);
     collector.unsubscribe();
@@ -356,6 +358,7 @@ describe("tool call structure", () => {
       modeId: "full-access",
     });
 
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
     collector.clear();
 
     await ctx.client.sendMessage(
@@ -372,11 +375,10 @@ describe("tool call structure", () => {
       logToolCall("CODEX_EDIT", tc);
     }
 
-    // Codex uses apply_patch for edits
-    const editCall = toolCalls.find((tc) => tc.type === "tool_call" && tc.name === "apply_patch");
-    if (editCall) {
-      expect(editCall.name).toBe("apply_patch");
-    }
+    const editCall = toolCalls.find((tc) => tc.name === "apply_patch");
+    expect(editCall?.detail).toMatchObject({
+      input: { patch: expect.stringContaining("*** Begin Patch") },
+    });
 
     await ctx.client.deleteAgent(agent.id);
     collector.unsubscribe();
