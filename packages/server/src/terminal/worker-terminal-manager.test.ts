@@ -2502,14 +2502,11 @@ it.each([true, false])(
         expect(viewers.ended(phone)).toHaveLength(0);
 
         session.send({ type: "input", data: "AFTER-DEADLINE\r" });
+        // Live output reaches the phone while its replay delivery is still blocked. The deadline has
+        // passed, so polling may move the clock to flush batched output.
         await expect
-          .poll(async () => (await manager!.captureTerminal(session.id)).lines.join(""), {
-            interval: 0,
-          })
+          .poll(() => viewers.text(phone), { interval: 10 })
           .toContain("ECHO:AFTER-DEADLINE");
-        expect(viewers.text(phone)).not.toContain("ECHO:AFTER-DEADLINE");
-        viewers.finish();
-        await expect.poll(() => viewers.text(phone)).toContain("ECHO:AFTER-DEADLINE");
       } finally {
         replay.mockRestore();
         vi.useRealTimers();
