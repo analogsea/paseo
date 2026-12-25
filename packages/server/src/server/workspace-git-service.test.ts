@@ -605,7 +605,7 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
-  test("past the 90s release grace, getSnapshot returns the retained snapshot immediately while refreshing in the background", async () => {
+  test("reconnecting past the 90s release grace, getSnapshot returns the retained snapshot immediately while refreshing in the background", async () => {
     const delayedRefresh = createDeferred<CheckoutStatusGit>();
     const delayedStarted = createDeferred<void>();
     let delayNextRefresh = false;
@@ -631,6 +631,7 @@ describe("WorkspaceGitServiceImpl", () => {
       // Reconnecting past the 90s grace must return the retained snapshot immediately
       // without waiting on the slow background Git refresh.
       delayNextRefresh = true;
+      service.registerWorkspace({ cwd: REPO_CWD }, () => {});
       const stale = await service.getSnapshot(REPO_CWD);
       expect(stale).toEqual(initial);
 
@@ -649,6 +650,63 @@ describe("WorkspaceGitServiceImpl", () => {
       delayedRefresh.resolve(
         createCheckoutStatus(REPO_CWD, { currentBranch: "feature/revalidated" }),
       );
+      await service.dispose();
+    }
+  });
+
+  test("a directory nobody watches is read again instead of served from an old snapshot", async () => {
+    let branch = "main";
+    const getCheckoutStatus = vi.fn(async (cwd: string) =>
+      createCheckoutStatus(cwd, { currentBranch: branch }),
+    );
+    const service = createService({ getCheckoutStatus, now: () => new Date() });
+    try {
+      await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+        git: { currentBranch: "main" },
+      });
+
+      // Reads closer together than the release grace must not keep the first answer alive.
+      for (const next of ["feature/a", "feature/b", "feature/c"]) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        branch = next;
+        await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+          git: { currentBranch: next },
+        });
+      }
+
+      // A burst of reads still shares one Git refresh.
+      const reads = getCheckoutStatus.mock.calls.length;
+      await Promise.all([service.getSnapshot(REPO_CWD), service.getSnapshot(REPO_CWD)]);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(reads);
+
+      // Past the grace the old snapshot is retained, but nobody would hear about its replacement.
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      branch = "feature/d";
+      await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+        git: { currentBranch: "feature/d" },
+      });
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  test("a read before forge data is loaded still reads Git again in a directory nobody watches", async () => {
+    let branch = "main";
+    const service = createService({
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, { currentBranch: branch }),
+      ),
+      now: () => new Date(),
+    });
+    try {
+      await service.getSnapshot(REPO_CWD, { includeForge: false });
+      await vi.advanceTimersByTimeAsync(60_000);
+      branch = "feature/a";
+      await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+        git: { currentBranch: "feature/a" },
+      });
+    } finally {
       await service.dispose();
     }
   });
@@ -743,8 +801,9 @@ describe("WorkspaceGitServiceImpl", () => {
       staleStatus.resolve(createCheckoutStatus(REPO_CWD, { currentBranch: "feature/stale" }));
       await staleRefresh;
 
-      // Non-forced read gets the newer retained snapshot, not the stale one.
+      // A reconnecting client gets the newer retained snapshot, not the stale one.
       mode = "forced";
+      service.registerWorkspace({ cwd: REPO_CWD }, () => {});
       await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
         git: { currentBranch: "feature/newer" },
       });
@@ -4200,7 +4259,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
   test("evicts orphan workspaceTargets created by getSnapshot after releaseGraceMs and resets grace on fresh access", async () => {
     vi.useFakeTimers();
     const getCheckoutStatus = vi.fn(buildDefaultTestServiceDeps().getCheckoutStatus);
-    const service = createService({ getCheckoutStatus });
+    const service = createService({ getCheckoutStatus, now: () => new Date() });
     try {
       const cwdA = "/tmp/orphan-repo-a";
       const cwdB = "/tmp/orphan-repo-b";
@@ -4209,11 +4268,11 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
       expect(service.getMetrics().workspaceTargetCount).toBe(2);
       expect(service.getMetrics().workspaceListenerCount).toBe(0);
 
-      // Fresh access at +45s reuses cached snapshot and resets cwdA's grace timer.
+      // Fresh access at +45s reads Git again and resets cwdA's grace timer.
       await vi.advanceTimersByTimeAsync(45_000);
       const readsBefore = getCheckoutStatus.mock.calls.length;
       await expect(service.getSnapshot(cwdA)).resolves.toEqual(snapA);
-      expect(getCheckoutStatus).toHaveBeenCalledTimes(readsBefore);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(readsBefore + 1);
 
       // At +90s, cwdB has been idle for 90s and evicts, while cwdA stays warm until +135s.
       await vi.advanceTimersByTimeAsync(45_000);

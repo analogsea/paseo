@@ -146,14 +146,16 @@ const WATCH_RECOVERY_MAX_BACKOFF_STEPS = 4;
 // keep doubling the recovery delay past the ladder cap, up to an hour.
 const WATCH_SETUP_TIMEOUT_RECOVERY_MAX_DELAY_MS = 3_600_000;
 const WATCH_SETUP_TIMEOUT_CACHE_MAX = 1_024;
-// Auxiliary reads may reuse cached values within this window; snapshots do not expire on read.
+// Auxiliary reads may reuse cached values within this window. A snapshot does not expire on read
+// while a listener or a live watcher keeps it current; see `isWorkspaceSnapshotKeptCurrent`.
 const WORKSPACE_GIT_AUXILIARY_READ_TTL_MS = 15_000;
 // Non-forced refresh triggers share this minimum gap to absorb watcher/self-heal bursts; force bypasses it.
 const WORKSPACE_GIT_INTERNAL_MIN_GAP_MS = 2_000;
 // Small values (booleans, short strings, small arrays); generous cap.
 const WORKSPACE_GIT_AUXILIARY_CACHE_MAX = 256;
 // Retain the last-known snapshot after a target ages past the 90s warm release grace so
-// reconnects serve stale-while-revalidate instead of blocking on cold Git bursts.
+// reconnects serve stale-while-revalidate instead of blocking on cold Git bursts. Only a
+// registered listener is served this way: it hears about the revalidated snapshot.
 const WORKSPACE_GIT_RETAINED_SNAPSHOT_MAX = 2_000;
 
 export function computeBackgroundGitFetchDelayMs(consecutiveErrors: number): number {
@@ -1090,7 +1092,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (!request.force && this.snapshotSatisfiesRequest(target, request)) {
         return target.latestSnapshot!;
       }
-      if (!request.force && !target.folderMissing && !target.latestSnapshot) {
+      if (
+        !request.force &&
+        !target.folderMissing &&
+        !target.latestSnapshot &&
+        target.listeners.size > 0
+      ) {
         const retained = this.retainedSnapshots.get(cwd);
         if (retained) {
           this.scheduleBackgroundRevalidation(target, request);
@@ -1114,12 +1121,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
   ): boolean {
-    if (!target.latestSnapshot) {
+    if (!target.latestSnapshot || !this.isWorkspaceSnapshotKeptCurrent(target)) {
       return false;
     }
     return (
       !request.includeForge || !target.latestGit?.isGit || target.latestForgeLoadedAtMs !== null
     );
+  }
+
+  /**
+   * Whether something refreshes this snapshot when the checkout changes. Without a listener or a
+   * live watcher nothing does, so a read asks Git again, at most once per minimum refresh gap.
+   */
+  private isWorkspaceSnapshotKeptCurrent(target: WorkspaceGitTarget): boolean {
+    return target.listeners.size > 0 || this.isWorkspaceObservationEstablished(target);
   }
 
   private needsInitialForgeHydration(
@@ -1141,6 +1156,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       !request.force &&
       target.latestSnapshot !== null &&
       target.latestFacts?.isGit === true &&
+      (this.isWorkspaceSnapshotKeptCurrent(target) ||
+        this.shouldThrottleNonForcedRefresh(target)) &&
       this.needsInitialForgeHydration(target, request)
     );
   }
@@ -1332,7 +1349,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   async resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
-    const snapshot = await this.getSnapshot(cwd, options);
+    const snapshot = await this.getSnapshot(cwd, { ...options, includeForge: false });
     if (!snapshot.git.isGit) {
       throw new Error("Create worktree requires a git repository");
     }
@@ -1356,7 +1373,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   async getProjectSlug(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
-    const snapshot = await this.getSnapshot(cwd, options);
+    const snapshot = await this.getSnapshot(cwd, { ...options, includeForge: false });
     return deriveProjectSlug(resolve(cwd), snapshot.git.isGit ? snapshot.git.remoteUrl : null);
   }
 
@@ -1364,7 +1381,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd: string,
     options?: WorkspaceGitReadOptions,
   ): Promise<string | null> {
-    const snapshot = await this.getSnapshot(cwd, options);
+    const snapshot = await this.getSnapshot(cwd, { ...options, includeForge: false });
     return snapshot.git.remoteUrl;
   }
 

@@ -834,7 +834,7 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      const snapshot = await this.workspaceGitService.getSnapshot(cwd);
+      const snapshot = await this.workspaceGitService.getSnapshot(cwd, { includeForge: false });
       if (!snapshot.git.isGit) {
         throw new Error(`Not a git repository: ${cwd}`);
       }
@@ -896,7 +896,7 @@ export class CheckoutSession {
 
     try {
       if (msg.requireCleanTarget ?? true) {
-        const snapshot = await this.workspaceGitService.getSnapshot(cwd);
+        const snapshot = await this.workspaceGitService.getSnapshot(cwd, { includeForge: false });
         if (snapshot.git.isDirty) {
           throw new Error("Working directory has uncommitted changes.");
         }
