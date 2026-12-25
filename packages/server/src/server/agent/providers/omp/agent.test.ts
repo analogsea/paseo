@@ -1,5 +1,5 @@
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -833,14 +833,19 @@ describe("OMP agent client and session", () => {
   });
 
   test("does not accept a follow-up until OMP reports stable idle", async () => {
-    const omp = new OmpHarness();
+    const scheduler = new ManualIdleScheduler();
+    const omp = new OmpHarness({ providerIdleScheduler: scheduler });
     await omp.start();
 
-    await omp.runPrompt("first", "first done", [
-      { isStreaming: true, isCompacting: false },
-      { isStreaming: false, isCompacting: false },
-      { isStreaming: false, isCompacting: false },
-    ]);
+    const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", {
+      isStreaming: true,
+      isCompacting: false,
+    });
+    await scheduler.waitForWaits(1);
+    expect(omp.completedTurnCount()).toBe(0);
+    omp.reportProviderState({ isStreaming: false, isCompacting: false });
+    scheduler.retry();
+    await expect(completion).resolves.toMatchObject({ finalText: "first done" });
     await expect(omp.runPrompt("follow-up", "follow-up done")).resolves.toMatchObject({
       finalText: "follow-up done",
     });
@@ -921,7 +926,6 @@ describe("OMP agent client and session", () => {
     await omp.start();
     const { completion } = await omp.startPromptWithNonTerminalEnd("first", "first done");
 
-    await delay(70);
     expect(scheduler.waits()).toBe(0);
     expect(omp.completedTurnCount()).toBe(0);
 
@@ -971,9 +975,11 @@ describe("OMP agent client and session", () => {
     });
     await scheduler.waitForWaits(1);
 
+    const clock = freezeProviderClock();
     omp.requestToolApproval({ id: "approval-1", tool: "bash", detail: "echo hi" });
+    clock.advance(70);
     scheduler.retry();
-    await delay(70);
+    await waitForImmediate();
 
     expect(omp.completedTurnCount()).toBe(0);
 

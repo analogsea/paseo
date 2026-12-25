@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import { PiChildSessionFollower } from "./child-session.js";
+import { describe, expect, test, vi } from "vitest";
 import { mkdtemp, appendFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,6 +50,8 @@ describe("Pi extension host", () => {
         }),
       },
     ]);
+    const reads = vi.spyOn(PiChildSessionFollower.prototype, "readNew");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       host.follow((event) => {
         if (event.type === "provider_subagent" && event.event.type === "timeline") {
@@ -66,18 +69,29 @@ describe("Pi extension host", () => {
         file,
         '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"BEGIN"}]}}\n',
       );
-      await expect.poll(() => received.length).toBe(1);
+      await vi.advanceTimersByTimeAsync(250);
+      await reads.mock.results.at(-1)?.value;
+      expect(received).toHaveLength(1);
       await appendFile(
         file,
         '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"DO',
       );
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await vi.advanceTimersByTimeAsync(250);
+      await reads.mock.results.at(-1)?.value;
       expect(received).toHaveLength(1);
-      await appendFile(file, 'NE"}]}}\n');
-      await expect.poll(() => received.length).toBe(2);
+      await appendFile(file, 'NE"}]}}');
+      await vi.advanceTimersByTimeAsync(250);
+      await reads.mock.results.at(-1)?.value;
+      expect(received).toHaveLength(1);
+      await appendFile(file, "\n");
+      await vi.advanceTimersByTimeAsync(250);
+      await reads.mock.results.at(-1)?.value;
+      expect(received).toHaveLength(2);
       expect(received.join(" ")).toContain("DONE");
     } finally {
       host.close();
+      reads.mockRestore();
+      vi.useRealTimers();
       await rm(dir, { recursive: true, force: true });
     }
   });

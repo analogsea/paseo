@@ -321,8 +321,8 @@ test("repeated content is reused without rewriting the attachment", async () => 
     mimeType: "image/png",
   };
   const first = await materializeProviderImage(image);
+  utimesSync(first.path, 946684800, 946684800);
   const before = statSync(first.path, { bigint: true });
-  await new Promise((resolve) => setTimeout(resolve, 20));
   const second = await materializeProviderImage(image);
   expect(second.path).toBe(first.path);
   expect(statSync(second.path, { bigint: true }).mtimeNs).toBe(before.mtimeNs);
@@ -475,18 +475,31 @@ test("six concurrent 8 MiB images share the main-thread CPU budget", async () =>
   };
   let previous = threadCpuMs();
   let longest = 0;
-  const probe = setInterval(() => {
+  const sampleCpu = () => {
     const now = threadCpuMs();
     longest = Math.max(longest, now - previous);
     previous = now;
-  }, 1);
+  };
+  const loopCallbacks = new Set<number>();
+  const hook = createHook({
+    init(id, type) {
+      if (type === "Immediate" || type === "FSREQPROMISE") loopCallbacks.add(id);
+    },
+    before(id) {
+      if (loopCallbacks.has(id)) sampleCpu();
+    },
+    destroy(id) {
+      loopCallbacks.delete(id);
+    },
+  });
+  hook.enable();
   try {
     const images = await Promise.all(inputs.map(materializeProviderImage));
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    sampleCpu();
     for (const image of images) rmSync(image.path, { force: true });
     expect(longest).toBeLessThan(50);
   } finally {
-    clearInterval(probe);
+    hook.disable();
   }
 });
 

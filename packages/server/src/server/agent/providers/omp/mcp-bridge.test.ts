@@ -122,22 +122,35 @@ describe("OMP MCP host tools", () => {
     await mkdir("/tmp/paseo-omp-agent-test", { recursive: true });
     const serverTimeoutMs = 2_000;
     const omp = new OmpHarness({ mcpServerTimeoutMs: serverTimeoutMs });
-    const started = Date.now();
-    await omp.start({
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const cleared = vi.spyOn(globalThis, "clearTimeout");
+    const starting = omp.start({
       mcpServers: {
         silent: {
           type: "stdio",
           command: process.execPath,
-          args: ["-e", "process.stdin.resume();setInterval(()=>{},1<<30)"],
+          args: ["-e", "process.stdin.resume()"],
         },
         local: healthy,
       },
     });
     try {
-      // The silent server is abandoned at the per-server timeout, not skipped and not waited out.
-      const elapsedMs = Date.now() - started;
-      expect(elapsedMs).toBeGreaterThanOrEqual(serverTimeoutMs - 100);
-      expect(elapsedMs).toBeLessThan(serverTimeoutMs + 5_000);
+      // Both servers start together. Let the healthy child finish its real handshake before
+      // advancing the deadline for the silent child.
+      const deadlines = () =>
+        timers.mock.calls.flatMap(([, ms], index) =>
+          ms === serverTimeoutMs ? [timers.mock.results[index]?.value] : [],
+        );
+      const clearedDeadlines = () => {
+        const clearedTimers = new Set(cleared.mock.calls.flat());
+        return deadlines().filter((timer) => clearedTimers.has(timer));
+      };
+      await expect.poll(clearedDeadlines).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(serverTimeoutMs - 1);
+      expect(omp.registeredHostTools()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await starting;
       expect(
         omp
           .registeredHostTools()
@@ -145,6 +158,9 @@ describe("OMP MCP host tools", () => {
           ?.map((tool) => tool.name),
       ).toEqual([expect.stringMatching(/^mcp_local__echo_secret/)]);
     } finally {
+      timers.mockRestore();
+      cleared.mockRestore();
+      vi.useRealTimers();
       await omp.close();
     }
   }, 20_000);
