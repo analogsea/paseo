@@ -79,6 +79,7 @@ test("a cold worktree diff over existing files is complete at its first revision
     await clock.advance(150);
     await expect
       .poll(() => frames.filter((frame) => frame.opcode === DiffOpcode.End).length, {
+        interval: 0,
         timeout: 10_000,
       })
       .toBe(2);
@@ -190,6 +191,7 @@ test("shares computation, highlights only the changed file, recovers refs and re
     await clock.advance(150);
     await expect
       .poll(() => first.filter((frame) => frame.opcode === DiffOpcode.End).length, {
+        interval: 0,
         timeout: 10000,
       })
       .toBeGreaterThan(0);
@@ -202,7 +204,7 @@ test("shares computation, highlights only the changed file, recovers refs and re
     expect(bodies).toHaveLength(1);
     expect(second).toEqual(first);
     await expect
-      .poll(() => subscriptions.getMetrics().highlightCalls, { timeout: 10000 })
+      .poll(() => subscriptions.getMetrics().highlightCalls, { interval: 0, timeout: 10000 })
       .toBe(previousHighlightCalls + 1);
     const artifactDirectory = join(
       import.meta.dirname,
@@ -249,7 +251,7 @@ test("shares computation, highlights only the changed file, recovers refs and re
     await expect
       .poll(
         () => missing.some((frame) => frame.opcode === DiffOpcode.End && frame.error === null),
-        { timeout: 10_000 },
+        { interval: 0, timeout: 10_000 },
       )
       .toBe(true);
     await recovery.release();
@@ -380,7 +382,10 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
     git("update-ref", "refs/heads/compare", head);
     await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
       baseSha: head,
@@ -395,7 +400,7 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
           frames.some(
             (frame) => frame.opcode === DiffOpcode.End && frame.error?.code === "REF_NOT_FOUND",
           ),
-        { timeout: 10000 },
+        { interval: 0, timeout: 10000 },
       )
       .toBe(true);
     frames.length = 0;
@@ -403,6 +408,7 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
     await clock.advance(150);
     await expect
       .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End && frame.error === null), {
+        interval: 0,
         timeout: 10000,
       })
       .toBe(true);
@@ -422,7 +428,10 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
     git("add", "staged.ts");
     await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     const changed = frames.find((frame) => frame.opcode === DiffOpcode.Begin);
     if (!changed || changed.opcode !== DiffOpcode.Begin) throw new Error("Missing staged revision");
@@ -559,7 +568,10 @@ test("submodule commits invalidate cached worktree gitlink bodies", async () => 
     await streams.invalidateForCwd(cwd);
     await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 5000,
+      })
       .toBe(true);
     const bodies = frames.flatMap((frame) =>
       frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -619,7 +631,10 @@ test.each(uninitializedSubmodulePaths)(
       await streams.invalidateForCwd(cwd);
       await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 5000,
+        })
         .toBe(true);
       const bodies = frames.flatMap((frame) =>
         frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -731,7 +746,10 @@ test("staging unchanged worktree content reuses its cached body", async () => {
     await streams.invalidateForCwd(cwd);
     await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 5000,
+      })
       .toBe(true);
     expect(frames.filter((frame) => frame.opcode === DiffOpcode.Bodies)).toHaveLength(0);
     expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
@@ -788,7 +806,10 @@ test.skipIf(process.platform === "win32")(
       await streams.invalidateForCwd(cwd);
       await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 5000,
+        })
         .toBe(true);
       expect(frames.filter((frame) => frame.opcode === DiffOpcode.Bodies)).toHaveLength(0);
       await subscription.release();
@@ -849,7 +870,10 @@ test.skipIf(process.platform === "win32")(
       await streams.invalidateForCwd(cwd);
       await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 5000,
+        })
         .toBe(true);
       const bodies = frames.flatMap((frame) =>
         frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -922,7 +946,10 @@ test.each([true, false])(
       await streams.invalidateForCwd(cwd);
       await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 5000,
+        })
         .toBe(true);
       const files = frames.flatMap((frame) =>
         frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -1038,7 +1065,10 @@ test("explicit refresh accepts an equivalent worktree path alias", async () => {
     await streams.invalidateForCwd(alias);
     await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(frames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, revision: 2, error: null });
     await subscription.release();
@@ -1085,7 +1115,10 @@ test("attribute changes refresh interpreted content without rewriting the tracke
     await streams.invalidateForCwd(cwd);
     await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     const files = frames.flatMap((frame) =>
       frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -1158,7 +1191,10 @@ test("explicit refresh resolves subdirectories without refreshing a nested repos
     await streams.invalidateForCwd(directory);
     await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(frames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, error: null, revision: 2 });
     const nestedFrames: DiffFrame[] = [];
@@ -1174,7 +1210,10 @@ test("explicit refresh resolves subdirectories without refreshing a nested repos
     await streams.invalidateForCwd(nested);
     await clock.advance(150);
     await expect
-      .poll(() => nestedFrames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => nestedFrames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(streams.getMetrics().computations).toBe(before + 1);
     await sibling.release();
@@ -1248,7 +1287,10 @@ test.each(["main", "linked"] as const)(
       await writeFile(attributesPath, "a.ts -diff\n");
       await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 10000,
+        })
         .toBe(true);
       expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
         entries: [{ path: "a.ts", content: "binary" }],
@@ -1258,7 +1300,10 @@ test.each(["main", "linked"] as const)(
       await writeFile(attributesPath, "");
       await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 10000,
+        })
         .toBe(true);
       const restoredFiles = frames.flatMap((frame) =>
         frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -1272,7 +1317,10 @@ test.each(["main", "linked"] as const)(
       await writeFile(configPath, changedConfig);
       await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 10000,
+        })
         .toBe(true);
       expect(frames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, error: null });
       const updatedFiles = frames.flatMap((frame) =>
@@ -1332,7 +1380,10 @@ test("pinned comparisons refresh Git interpretation before replaying to a joinin
     await writeFile(join(cwd, ".git", "info", "attributes"), "a.ts -diff\n");
     await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
       entries: [{ path: "a.ts", content: "binary" }],
@@ -1404,7 +1455,10 @@ test.each(["pinned", "HEAD"] as const)(
       await writeFile(join(cwd, ".gitattributes"), "a.ts -diff\n");
       await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 10000,
+        })
         .toBe(true);
       expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
         entries: [{ path: "a.ts", content: "binary" }],
