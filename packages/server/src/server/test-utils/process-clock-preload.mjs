@@ -6,16 +6,23 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PASEO_ENTRIES = /^(supervisor-entrypoint|daemon-worker|terminal-worker-process)\.[jt]s$/;
+const PASEO_ENTRIES =
+  /^(supervisor-entrypoint|daemon-worker|terminal-worker-process|finish-subscription-daemon)\.[jt]s$/;
 
 // Programs started by these processes inherit NODE_OPTIONS too. They keep the real clock.
-if (PASEO_ENTRIES.test(path.basename(process.argv[1] ?? ""))) await installClock();
+const params = new URL(import.meta.url).searchParams;
+const holdSetBy = params.get("holdSetBy");
+const entrypoint = path.basename(process.argv[1] ?? "");
+if (PASEO_ENTRIES.test(entrypoint) || (holdSetBy && /^plugin-process\.[jt]s$/.test(entrypoint))) {
+  await installClock();
+}
 
 async function installClock() {
   const real = { setTimeout, clearTimeout, now: Date.now };
   const pending = new Map();
   const waiters = new Set();
   let offset = 0;
+  let holding = holdSetBy !== null;
   Date.now = () => real.now() + offset;
 
   const patched = (callback, ms, ...args) => {
@@ -23,8 +30,10 @@ async function installClock() {
       pending.delete(timer);
       callback(...args);
     };
-    const timer = real.setTimeout(fire, ms);
-    pending.set(timer, { ms, setBy: new Error().stack ?? "", fire });
+    const setBy = new Error().stack ?? "";
+    const held = holding && setBy.includes(holdSetBy);
+    const timer = held ? {} : real.setTimeout(fire, ms);
+    pending.set(timer, { ms, setBy, fire, held });
     for (const waiter of waiters) waiter();
     return timer;
   };
@@ -33,16 +42,38 @@ async function installClock() {
     Object.getOwnPropertyDescriptors(real.setTimeout),
   );
   globalThis.clearTimeout = (timer) => {
-    for (const known of pending.keys()) {
+    for (const [known, entry] of pending) {
       if (known === timer || (typeof timer !== "object" && Number(known) === Number(timer))) {
         pending.delete(known);
+        if (entry.held) return;
       }
     }
     real.clearTimeout(timer);
   };
 
-  const find = ({ ms, setBy }) =>
-    [...pending].find(([, entry]) => entry.ms === ms && entry.setBy.includes(setBy));
+  if (holding) {
+    const releaseOnMessage = params.get("releaseOnMessage");
+    const release = (message) => {
+      if (message?.type !== releaseOnMessage) return;
+      process.off("message", release);
+      // Let the worker's IPC handler enter shutdown before the pending callbacks resume.
+      setImmediate(() => {
+        holding = false;
+        for (const entry of pending.values()) {
+          if (entry.held) entry.fire();
+        }
+      });
+    };
+    process.on("message", release);
+  }
+
+  const find = ({ ms, setBy, observe }) =>
+    [...pending].find(
+      ([, entry]) =>
+        (!observe || entry.held) &&
+        (ms === undefined || entry.ms === ms) &&
+        entry.setBy.includes(setBy),
+    );
 
   // Runs off the arming call's stack: its caller has not stored the timer yet. The timer may be
   // cleared by then, so look again and keep waiting if it is gone.
@@ -51,9 +82,11 @@ async function installClock() {
     if (!found) return;
     waiters.delete(attempt);
     const [timer, entry] = found;
-    real.clearTimeout(timer);
-    offset += request.ms;
-    entry.fire();
+    if (!request.observe) {
+      if (!entry.held) real.clearTimeout(timer);
+      offset += entry.ms;
+      entry.fire();
+    }
     done();
   };
 
@@ -84,9 +117,13 @@ async function installClock() {
     socket.once("data", (data) => serve(socket, JSON.parse(String(data))));
   });
   // The process starts only once the test can reach it.
+  const address =
+    process.platform === "win32"
+      ? String.raw`\\.\pipe\paseo-${path.basename(directory)}-${process.pid}`
+      : path.join(directory, `${process.pid}.sock`);
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(path.join(directory, `${process.pid}.sock`), resolve);
+    server.listen(address, resolve);
   });
   server.unref();
 }

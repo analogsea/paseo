@@ -250,6 +250,7 @@ import {
 } from "./hub/relationship-remote.js";
 import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { PluginService } from "./plugins/index.js";
+import type { spawnPluginChild } from "./plugins/runtime.js";
 import {
   closeWorkspaceServiceTunnels,
   parseServiceTunnelExposureId,
@@ -453,6 +454,7 @@ export interface PaseoDaemonDependencies {
   onAgentToolCatalog?: (factory: PaseoToolCatalogFactory) => void;
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
+  spawnPluginChild?: () => ReturnType<typeof spawnPluginChild>;
   getTailscaleNetwork?: () => TailscaleNetwork;
   hubRelationshipRemote?: HubRelationshipRemote;
   hubRelationshipClock?: HubRelationshipClock;
@@ -695,6 +697,7 @@ async function assemblePaseoDaemon({
   const browserToolsBroker = new BrowserToolsBroker({});
   const tunnelManager = new TunnelManager({ logger });
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
+    spawnChild: dependencies.spawnPluginChild,
     tunnelManager,
     compatibilityVersion: PASEO_PLUGIN_API_VERSION,
     usageAgents: {

@@ -1,6 +1,6 @@
 // An ACP peer that returns sessions in storage order, with an optional page boundary.
 const readline = require("node:readline");
-const { existsSync, renameSync, writeFileSync } = require("node:fs");
+const { existsSync, renameSync, watch, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const stalledListing = process.argv.indexOf("--stall-after-first-page");
 const controlDir = stalledListing === -1 ? null : process.argv[stalledListing + 1];
@@ -37,11 +37,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         return;
       }
       const marker = path.join(controlDir, "first-page");
-      writeFileSync(marker + ".tmp", String(process.pid));
-      renameSync(marker + ".tmp", marker);
-      const gate = setInterval(() => {
-        if (!existsSync(path.join(controlDir, "release-first-page"))) return;
-        clearInterval(gate);
+      let released = false;
+      const gate = watch(controlDir, () => {
+        if (released || !existsSync(path.join(controlDir, "release-first-page"))) return;
+        released = true;
+        gate.close();
         process.stdout.write(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -49,7 +49,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             result: { sessions: sessions.slice(0, 42), nextCursor: "next" },
           }) + "\n",
         );
-      }, 10);
+      });
+      gate.on("error", (error) => process.stderr.write(String(error)));
+      process.stdin.once("end", () => gate.close());
+      writeFileSync(marker + ".tmp", String(process.pid));
+      renameSync(marker + ".tmp", marker);
       return;
     }
     const pageSize = process.argv.includes("--paginated") ? 42 : sessions.length;

@@ -1,16 +1,25 @@
 import { flushGitCommandTrace } from "../utils/git-command-trace.js";
 import {
+  getGitCommandMetrics,
+  runGitCommand as runRealGitCommand,
   runWithGitCommandPriority,
   startGitCommandMetrics,
   stopGitCommandMetrics,
   waitForGitCommandMetricsIdle,
 } from "../utils/run-git-command.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import {
@@ -21,7 +30,9 @@ import {
 } from "../utils/checkout-git.js";
 import { createGitHubService, GitHubCommandError } from "../services/github-service.js";
 import { createFileObserver } from "./file-observer/index.js";
+import { parseWorkspaceGitRefs } from "./workspace-git-fetch.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 import type { FileChange, FileObserver, SubscribeToFileChanges } from "./file-observer/index.js";
 
 function createLogger(): pino.Logger {
@@ -678,19 +689,12 @@ test("Git refresh, command tracing and 10,000 ignored alias events do no synchro
       });
       assert.equal(unrelatedWorkStarted, false, 'control work must not contaminate the cold filter');
       hook.enable();
-      let blockingMs;
-      let elapsedMs;
       let cpu;
       try {
-        // This callback is synchronous: measure its own span, without waiting
-        // for marker IO, loader messages or other event-loop callbacks.
-        const startedAt = performance.now();
+        // Charge only main-thread CPU consumed within this synchronous callback.
         const startedCpu = threadCpuUsage();
         callback(null, events);
         cpu = threadCpuUsage(startedCpu);
-        // Cap coarse Windows CPU accounting by elapsed time; exclude descheduling.
-        elapsedMs = performance.now() - startedAt;
-        blockingMs = Math.min(elapsedMs, (cpu.user + cpu.system) / 1000);
       } finally {
         hook.disable();
         await marker('FILTER_END');
@@ -699,8 +703,9 @@ test("Git refresh, command tracing and 10,000 ignored alias events do no synchro
       assert.equal(unrelatedWorkStarted, true, 'control work must run outside the filter span');
       assert.equal(fsCalls, 0, "filesystem calls");
       assert.equal(notifications, 0, "ignored event notification");
-      assert.ok(blockingMs < 20, 'blocking filter work: ' + JSON.stringify({ blockingMs, elapsedMs, cpu }));
-      console.log(JSON.stringify({ blockingMs, fsCalls }));
+      const cpuMs = (cpu.user + cpu.system) / 1000;
+      assert.ok(cpuMs < 20, 'filter CPU budget: ' + JSON.stringify(cpu));
+      console.log(JSON.stringify({ cpuMs, fsCalls }));
       // Alias identity remains useful after deletion: no per-event realpath can recover this file.
       callback(null, [{ type: 'delete', path: join(worktree, 'tracked.txt') }]);
       assert.equal(notifications, 1);
@@ -868,7 +873,7 @@ test.skipIf(process.platform !== "linux")(
         },
       },
     );
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const clock = installTimeoutClock([5_000, 10_000, 20_000]);
     const service = new WorkspaceGitServiceImpl({ logger, paseoHome: path.join(root, "home") });
     const subscription = service.registerWorkspace({ cwd }, () => {});
     const commandCount = async () => {
@@ -884,11 +889,14 @@ test.skipIf(process.platform !== "linux")(
           expect(metrics.workspaceRefreshInFlightCount).toBe(0);
           expect(metrics.workspaceObservationSetupInFlightCount).toBe(0);
         },
-        { timeout: 15_000 },
+        { interval: 0, timeout: 15_000 },
       );
       rmSync(cwd, { recursive: true, force: true });
-      await vi.waitFor(() => expect(suspended).toBe(true), { timeout: 15_000 });
-      await expect.poll(() => service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
+      await clock.advance(5_000);
+      await vi.waitFor(() => expect(suspended).toBe(true), { interval: 0, timeout: 15_000 });
+      await expect
+        .poll(() => service.getMetrics().workspaceRefreshInFlightCount, { interval: 0 })
+        .toBe(0);
       const commandsWhileMissing = await commandCount();
       await service.getSnapshot(cwd, {
         force: true,
@@ -900,7 +908,7 @@ test.skipIf(process.platform !== "linux")(
       // Drive multiple degraded poll intervals while the directory stays missing.
       await vi.advanceTimersByTimeAsync(16_000);
       await expect
-        .poll(() => service.getMetrics(), { timeout: 15_000 })
+        .poll(() => service.getMetrics(), { interval: 0, timeout: 15_000 })
         .toMatchObject({
           workspaceRefreshInFlightCount: 0,
           workspaceRefreshQueuedCount: 0,
@@ -915,7 +923,7 @@ test.skipIf(process.platform !== "linux")(
       });
       expect(snapshot.git).toMatchObject({ isGit: true, currentBranch: "restored" });
       await expect
-        .poll(() => service.getMetrics(), { timeout: 15_000 })
+        .poll(() => service.getMetrics(), { interval: 0, timeout: 15_000 })
         .toMatchObject({
           repositoryWorkspaceLinkCount: 1,
           workspaceObservationSetupInFlightCount: 0,
@@ -923,7 +931,7 @@ test.skipIf(process.platform !== "linux")(
     } finally {
       subscription.unsubscribe();
       await service.dispose();
-      vi.useRealTimers();
+      clock.restore();
       // The diagnostic sink outlives Git commands and owns writes into this fixture.
       await flushGitCommandTrace();
       if (previousTrace === undefined) delete process.env.PASEO_GIT_TRACE_FILE;
@@ -1700,38 +1708,81 @@ test("working-tree observation stays responsive with thousands of ignored direct
     writeFileSync(path.join(trackedDir, `file-${i}.txt`), "x");
   }
 
+  const observer = createFileObserver();
+  const fencePath = path.join(repo, "observer-fence");
+  const fenceSeen = Promise.withResolvers<void>();
+  const ignoredPath = path.join(repo, "ig-0");
+  const ignoredOptions = new Set<string>();
+  const fileObserver: FileObserver = {
+    subscribe: (directory, callback, options) => {
+      for (const dir of options?.ignore ?? []) ignoredOptions.add(dir);
+      return observer.subscribe(
+        directory,
+        (error, changes) => {
+          const relevant = changes.filter((change) => change.path !== fencePath);
+          if (relevant.length < changes.length) {
+            relevant.push({ type: "update", path: path.join(ignoredPath, "out.bin") });
+            fenceSeen.resolve();
+          }
+          if (error || relevant.length) callback(error, relevant);
+        },
+        options,
+      );
+    },
+    getDiagnostics: () => observer.getDiagnostics(),
+    close: () => observer.close(),
+  };
   const service = new WorkspaceGitServiceImpl({
     logger: pino({ enabled: false }),
     paseoHome: path.join(root, "home"),
+    fileObserver,
   });
   cleanup.push(() => service.dispose());
 
   let notifications = 0;
-  const eld = monitorEventLoopDelay({ resolution: 10 });
-  eld.enable();
   let watch: Awaited<ReturnType<WorkspaceGitServiceImpl["requestWorkingTreeWatch"]>> | null = null;
   try {
-    watch = await service.requestWorkingTreeWatch(repo, () => {
-      notifications += 1;
-    });
+    const readdir = vi.spyOn(fs, "readdirSync");
+    const stat = vi.spyOn(fs, "statSync");
+    const lstat = vi.spyOn(fs, "lstatSync");
+    syncBuiltinESMExports();
+    try {
+      const cpuBeforeSetup = process.cpuUsage();
+      watch = await service.requestWorkingTreeWatch(repo, () => {
+        notifications += 1;
+      });
+      const { user, system } = process.cpuUsage(cpuBeforeSetup);
+      expect(user + system).toBeLessThan(1_000_000);
+      const synchronousInventory = [...readdir.mock.calls, ...stat.mock.calls, ...lstat.mock.calls]
+        .map(([entry]) => String(entry))
+        .filter((entry) => entry === repo || entry.startsWith(repo + path.sep));
+      expect(synchronousInventory).toEqual([]);
+    } finally {
+      readdir.mockRestore();
+      stat.mockRestore();
+      lstat.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(ignoredOptions.has(ignoredPath)).toBe(true);
     expect(service.getMetrics().fileObserver.activeObservationCount).toBe(1);
-    // Allow one timer tick to capture any event-loop stall from setup.
-    await new Promise<void>((resolve) => setTimeout(resolve, 30));
-    eld.disable();
 
-    // Even under CI scheduling jitter, setup must not block the event loop for seconds.
-    expect(eld.max / 1e6).toBeLessThan(1_000);
-
-    // Ignored writes stay silent while tracked writes still notify.
     notifications = 0;
     writeFileSync(path.join(repo, "ig-0", "out.bin"), "ignored-change");
-    await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    mkdirSync(fencePath);
+    await fenceSeen.promise;
+    await expect
+      .poll(() => observer.getDiagnostics())
+      .toMatchObject({
+        pendingEventCount: 0,
+        pendingClassificationCount: 0,
+        pendingReconciliationWorkCount: 0,
+        reconciliationInFlightCount: 0,
+      });
     expect(notifications).toBe(0);
 
     writeFileSync(trackedFile, "updated\n");
     await expect.poll(() => notifications, { timeout: 5_000 }).toBeGreaterThan(0);
   } finally {
-    eld.disable();
     watch?.unsubscribe();
   }
 }, 30_000);
@@ -1768,9 +1819,23 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
   const nextSha = runGit(repo, "rev-parse", "HEAD");
   runGit(repo, "pack-refs", "--all");
 
+  const readRefs: Map<string, string>[] = [];
   const service = new WorkspaceGitServiceImpl({
     logger: pino({ enabled: false }),
     paseoHome: path.join(root, "home"),
+    deps: {
+      runGitCommand: async (args, options) => {
+        const result = await runRealGitCommand(args, options);
+        if (
+          args[0] === "for-each-ref" &&
+          args[1] === "--format=%(refname)%00%(objectname)" &&
+          result.exitCode === 0
+        ) {
+          readRefs.push(parseWorkspaceGitRefs(result.stdout));
+        }
+        return result;
+      },
+    },
   });
   const wtSnapshots = { a: [] as string[], b: [] as string[] };
   const subA = service.registerWorkspace({ cwd: wtA }, (snapshot) => {
@@ -1786,6 +1851,16 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
     rmSync(root, { recursive: true, force: true });
   });
 
+  const waitForCommands = () =>
+    expect
+      .poll(
+        () => {
+          const { submitted, completed } = getGitCommandMetrics();
+          return submitted - completed;
+        },
+        { interval: 0 },
+      )
+      .toBe(0);
   startGitCommandMetrics();
   try {
     await Promise.all([
@@ -1802,32 +1877,40 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
         fetchInFlightCount: 0,
         fileObserver: expect.objectContaining({ activeObservationCount: 3 }),
       });
-    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    await waitForCommands();
     stopGitCommandMetrics();
 
-    // 1. Delete an unrelated packed branch ref and re-pack: neither active worktree should refresh.
-    startGitCommandMetrics();
-    runGit(repo, "update-ref", "-d", "refs/heads/unused-packed");
-    runGit(repo, "pack-refs", "--all");
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    await waitForGitCommandMetricsIdle({ quietMs: 400, timeoutMs: 10_000 });
-    const unusedBranchRefreshCmds = stopGitCommandMetrics().submissions.filter(
-      (cmd) =>
-        cmd.args[0] !== "for-each-ref" &&
-        (realpathSync(cmd.cwd) === wtA || realpathSync(cmd.cwd) === wtB),
-    );
-    expect(unusedBranchRefreshCmds).toEqual([]);
+    const waitForRefs = (match: (refs: Map<string, string>) => boolean) =>
+      expect.poll(() => readRefs.some(match), { interval: 0, timeout: 10_000 }).toBe(true);
+    const clock = installTimeoutClock([1_000], { date: true });
+    try {
+      // Repacking an unrelated ref must not refresh either observed worktree.
+      readRefs.length = 0;
+      startGitCommandMetrics();
+      runGit(repo, "update-ref", "-d", "refs/heads/unused-packed");
+      runGit(repo, "pack-refs", "--all");
+      await waitForRefs((refs) => !refs.has("refs/heads/unused-packed"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitForCommands();
+      const unusedBranchRefreshCmds = stopGitCommandMetrics().submissions.filter(
+        (cmd) =>
+          cmd.args[0] !== "for-each-ref" &&
+          (realpathSync(cmd.cwd) === wtA || realpathSync(cmd.cwd) === wtB),
+      );
+      expect(unusedBranchRefreshCmds).toEqual([]);
 
-    // 2. Move only refs/heads/feat-a in packed-refs: only wtA updates, wtB stays idle.
-    startGitCommandMetrics();
-    runGit(repo, "update-ref", "refs/heads/feat-a", nextSha);
-    runGit(repo, "pack-refs", "--all");
-    await expect
-      .poll(async () => (await service.getSnapshot(wtA, { includeForge: false })).git.headSha, {
-        timeout: 10_000,
-      })
-      .toBe(nextSha);
-    await waitForGitCommandMetricsIdle({ quietMs: 400, timeoutMs: 10_000 });
+      // Move only the pinned ref. Both share the observer but only wtA should refresh.
+      readRefs.length = 0;
+      startGitCommandMetrics();
+      runGit(repo, "update-ref", "refs/heads/feat-a", nextSha);
+      runGit(repo, "pack-refs", "--all");
+      await waitForRefs((refs) => refs.get("refs/heads/feat-a") === nextSha);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect.poll(() => wtSnapshots.a.at(-1), { interval: 0 }).toBe(nextSha);
+      await waitForCommands();
+    } finally {
+      clock.restore();
+    }
     const moveCmds = stopGitCommandMetrics().submissions;
     const wtARefreshCmds = moveCmds.filter(
       (cmd) => cmd.args[0] !== "for-each-ref" && realpathSync(cmd.cwd) === wtA,

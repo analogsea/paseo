@@ -1,8 +1,7 @@
 import { createPaseoApi } from "@getpaseo/client";
 import { describe, test, expect, vi } from "vitest";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { setTimeout as delay } from "node:timers/promises";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../config.js";
@@ -235,15 +234,30 @@ test("Antigravity returns a late full page before Import Session times out", asy
     await client.connect();
     await client.refreshProvidersSnapshot({ cwd: daemon.paseoHome, providers });
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const firstPage = path.join(controlDir, "first-page");
+    const firstProbe = Promise.withResolvers<void>();
+    let pid: number | undefined;
+    const firstRequest = waitForFixture(() => {
+      firstProbe.resolve();
+      try {
+        const candidate = Number(readFileSync(firstPage, "utf8").trim());
+        if (Number.isInteger(candidate) && candidate > 0) pid = candidate;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      return pid !== undefined;
+    }, "first page requested");
+    // Start the request after the first unsuccessful readiness check. Even when
+    // the subprocess starts immediately, that retry must leave virtual time still.
+    await firstProbe.promise;
     const result = client.fetchRecentProviderSessions({ providers });
     let returned = false;
     const markReturned = () => {
       returned = true;
     };
     void result.then(markReturned, markReturned);
-    const firstPage = path.join(controlDir, "first-page");
-    await waitForFixture(() => existsSync(firstPage), "first page requested");
-    const pid = Number(await readFile(firstPage, "utf8"));
+    await firstRequest;
+    expect(pid).toBeDefined();
     await vi.advanceTimersByTimeAsync(59_000);
     await writeFile(path.join(controlDir, "release-first-page"), "");
 
@@ -259,7 +273,7 @@ test("Antigravity returns a late full page before Import Session times out", asy
     );
     await waitForFixture(() => {
       try {
-        process.kill(pid, 0);
+        process.kill(pid!, 0);
         return false;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
@@ -278,12 +292,10 @@ test("Antigravity returns a late full page before Import Session times out", asy
 });
 
 async function waitForFixture(condition: () => boolean, description: string): Promise<void> {
-  // Use real timers for subprocess I/O while the RPC clock is paused.
-  const deadline = Date.now() + 10_000;
-  while (!condition()) {
-    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${description}`);
-    await delay(10);
-  }
+  const before = performance.now();
+  // Vitest advances the fake clock by its poll interval; leave it frozen during real I/O.
+  await expect.poll(condition, { timeout: 10_000, interval: 0, message: description }).toBe(true);
+  expect(performance.now()).toBe(before);
 }
 
 test("answers a directory the client never asked about with a hash it already holds", async () => {

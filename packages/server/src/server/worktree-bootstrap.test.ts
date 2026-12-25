@@ -174,11 +174,10 @@ describe("runWorktreeAutoTerminals", () => {
       paseoHome,
     });
 
-    let readyAt = 0;
-    let sendAt = 0;
-    let outputListener: ((chunk: { data: string }) => void) | null = null;
+    const events: string[] = [];
+    const observingOutput = Promise.withResolvers<() => void>();
 
-    await runWorktreeAutoTerminals({
+    const starting = runWorktreeAutoTerminals({
       workspaceId: "ws-terminal-readiness",
       worktree: worktreeBootstrap.worktree,
       workspaceCwd: worktreeBootstrap.worktree.worktreePath,
@@ -188,22 +187,16 @@ describe("runWorktreeAutoTerminals", () => {
           return [];
         },
         async createTerminal(options) {
-          setTimeout(() => {
-            readyAt = Date.now();
-            outputListener?.({ data: "$ " });
-          }, 25);
           return {
             id: "term-ready",
             name: options.name ?? "Terminal",
             cwd: options.cwd,
             send: () => {
-              sendAt = Date.now();
+              events.push("sent");
             },
             subscribe: (listener) => {
-              outputListener = (chunk) => listener({ type: "output", data: chunk.data });
-              return () => {
-                outputListener = null;
-              };
+              observingOutput.resolve(() => listener({ type: "output", data: "$ " }));
+              return () => {};
             },
             onExit: () => () => {},
             onCommandFinished: () => () => {},
@@ -233,9 +226,12 @@ describe("runWorktreeAutoTerminals", () => {
       },
     });
 
-    expect(readyAt).toBeGreaterThan(0);
-    expect(sendAt).toBeGreaterThan(0);
-    expect(sendAt).toBeGreaterThanOrEqual(readyAt);
+    const output = await Promise.race([observingOutput.promise, starting.then(() => null)]);
+    expect(output).not.toBeNull();
+    events.push("ready");
+    output?.();
+    await starting;
+    expect(events).toEqual(["ready", "sent"]);
   });
 
   interface CreateTerminalCall {
@@ -860,7 +856,7 @@ describe("runWorktreeAutoTerminals", () => {
       throw new Error("Expected first terminal record");
     }
     firstTerminal.triggerExit(0);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect.poll(() => closedExposures).toEqual([exposureId]);
 
     expect(runtimeStore.get({ workspaceId: repoDir, scriptName: "api" })).toMatchObject({
       lifecycle: "stopped",

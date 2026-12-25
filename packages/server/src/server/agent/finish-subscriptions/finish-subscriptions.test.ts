@@ -1,3 +1,5 @@
+import { setImmediate as waitForImmediate } from "node:timers/promises";
+import * as timers from "node:timers/promises";
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { HostObservationError } from "../host-operations/index.js";
 import { randomUUID } from "node:crypto";
@@ -5,7 +7,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { openDaemonDatabase } from "../../database/index.js";
 import { AgentManager } from "../agent-manager.js";
 import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
@@ -49,6 +51,10 @@ import {
   type FinishNotificationSurface,
 } from "./internal/notification.js";
 import type { FinishObservationResult } from "./internal/observation-buffer.js";
+
+vi.mock("node:timers/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof timers>()),
+}));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -159,10 +165,54 @@ class Delivery implements FinishMessages {
 }
 const homes: string[] = [];
 const services: FinishSubscriptions[] = [];
+let restoreSubscriptionClock: (() => void) | undefined;
+
 afterEach(async () => {
-  for (const service of services.splice(0)) await service.close();
-  await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
+  try {
+    for (const service of services.splice(0)) await service.close();
+  } finally {
+    restoreSubscriptionClock?.();
+    restoreSubscriptionClock = undefined;
+    await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
+  }
 });
+
+function useSubscriptionClock() {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const delays: Array<number | undefined> = [];
+  const pause = vi.spyOn(timers, "setTimeout").mockImplementation((delay, value, options) => {
+    const result = new Promise<typeof value>((resolve, reject) => {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", abort);
+        resolve(value);
+      }, delay);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+    delays.push(delay);
+    return result;
+  });
+
+  restoreSubscriptionClock = () => {
+    pause.mockRestore();
+    vi.useRealTimers();
+  };
+  return {
+    async advance(delay: number, beforeDeadline?: () => void | Promise<void>) {
+      await expect.poll(() => delays.length, { interval: 0 }).toBeGreaterThan(0);
+      expect(delays.shift()).toBe(delay);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      await beforeDeadline?.();
+      expect(delays).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+    },
+  };
+}
 async function scenario(
   directory?: string,
   removalFailures = 0,
@@ -244,7 +294,8 @@ function outcome(
 }
 async function until(check: () => boolean) {
   // Notices follow real file writes, which can stall past the 1s poll default on Windows CI.
-  await expect.poll(check, { timeout: 10_000 }).toBe(true);
+  // The observation and store use real I/O. Polling must not advance the retry clock.
+  await expect.poll(check, { timeout: 10_000, interval: vi.isFakeTimers() ? 0 : 50 }).toBe(true);
 }
 
 async function expectSettled(state: Awaited<ReturnType<typeof scenario>>) {
@@ -359,7 +410,9 @@ test("remote recovery before three failed observations still reports child compl
   await first.service.close();
   const state = await scenario(first.home);
   await until(() => state.observation.waits.length === 1);
+  const clock = useSubscriptionClock();
   state.observation.waits[0]!.result.reject(new HostObservationError("unreachable"));
+  await clock.advance(1);
   await until(() => state.observation.waits.length === 2);
   expect(await state.store.list()).toHaveLength(1);
   expect(state.delivery.prompts).toHaveLength(0);
@@ -433,7 +486,9 @@ test("dispatch failure retains intent and retries the ordinary finish notificati
   await until(() => state.observation.waits.length === 1);
   state.observation.waits[0]!.result.resolve(outcome());
   await until(() => state.delivery.prompts.length === 1);
+  const clock = useSubscriptionClock();
   state.delivery.acknowledgments[0]!.reject(new Error("Provider unavailable"));
+  await clock.advance(1);
   await until(() => state.delivery.prompts.length === 2);
   expect(await state.store.list()).toHaveLength(1);
   expect(state.observation.waits).toHaveLength(1);
@@ -477,10 +532,12 @@ test("finish notification limits a long last response and points to activity for
 test("three failed remote observations consume intent only after unavailable-notification acknowledgment", async () => {
   const state = await scenario();
   await state.service.register({ ...intent, serverId: "remote" });
+  const clock = useSubscriptionClock();
   for (let attempt = 0; attempt < 3; attempt++) {
     await until(() => state.observation.waits.length === attempt + 1);
     expect(state.delivery.prompts).toEqual([]);
     state.observation.waits[attempt]!.result.reject(new HostObservationError("unreachable"));
+    if (attempt < 2) await clock.advance(2 ** attempt);
   }
   await until(() => state.delivery.prompts.length === 1);
   expect(state.delivery.prompts[0]).toContain(
@@ -501,15 +558,18 @@ test("three failed remote observations consume intent only after unavailable-not
 test("connecting does not spend the remote failure budget and recovery before three failures still completes", async () => {
   const state = await scenario();
   await state.service.register({ ...intent, serverId: "remote" });
+  const clock = useSubscriptionClock();
   for (let attempt = 0; attempt < 4; attempt++) {
     await until(() => state.observation.waits.length === attempt + 1);
     expect(state.delivery.prompts).toEqual([]);
     state.observation.waits[attempt]!.result.reject(new HostObservationError("connecting"));
+    await clock.advance(2 ** attempt);
   }
   for (let attempt = 4; attempt < 6; attempt++) {
     await until(() => state.observation.waits.length === attempt + 1);
     expect(state.delivery.prompts).toEqual([]);
     state.observation.waits[attempt]!.result.reject(new HostObservationError("unreachable"));
+    await clock.advance(8);
   }
   await until(() => state.observation.waits.length === 7);
   expect(state.delivery.prompts).toEqual([]);
@@ -526,7 +586,9 @@ test("removed-host notice retries parent dispatch without observing again or del
   await until(() => state.delivery.prompts.length === 1);
   expect(state.delivery.prompts[0]).toContain("Host remote was removed or is unavailable.");
   expect(state.delivery.prompts[0]).toContain("Status of child agent child (child) is unknown.");
+  const clock = useSubscriptionClock();
   state.delivery.acknowledgments[0]!.reject(new Error("Parent provider unavailable"));
+  await clock.advance(1);
   await until(() => state.delivery.prompts.length === 2);
   expect(state.delivery.prompts[1]).toBe(state.delivery.prompts[0]);
   expect(state.observation.waits).toHaveLength(1);
@@ -541,7 +603,13 @@ test("failed removal after dispatch acknowledgment retries only storage, preserv
   await until(() => state.observation.waits.length === 1);
   state.observation.waits[0]!.result.resolve(outcome("idle"));
   await until(() => state.delivery.prompts.length === 1);
+  const clock = useSubscriptionClock();
   state.delivery.acknowledgments[0]!.resolve("steered");
+  for (const delay of [1_000, 2_000]) {
+    await clock.advance(delay, async () => {
+      expect(await state.store.list()).toHaveLength(1);
+    });
+  }
   await expectSettled(state);
   expect(state.delivery.prompts).toHaveLength(1);
   expect(state.delivery.prompts[0]).toContain("finished.");
@@ -900,7 +968,9 @@ describe("a child that ends its turn with work pending", () => {
 
   test("at the follow limit the caller gets a final finished with the child's last reply", async () => {
     const state = await scenario(undefined, 0, 1, 50);
+    const clock = useSubscriptionClock();
     await following(state);
+    await clock.advance(50, () => expect(state.delivery.prompts).toHaveLength(1));
     await until(() => state.delivery.prompts.length === 2);
     expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
     expect(state.delivery.prompts[1]).toContain("Waiting for the build");
@@ -1334,8 +1404,8 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
           return () => pendingTimers.delete(callback);
         }
       : (_delayMs: number, callback: () => void) => {
-          const timer = setTimeout(callback, 10);
-          return () => clearTimeout(timer);
+          const pending = setImmediate(callback);
+          return () => clearImmediate(pending);
         };
 
     const client: AgentClient = {
@@ -1433,6 +1503,11 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       serverId: "origin",
       logger,
     });
+    const followedNotificationTurn = new Set<string>();
+    const notificationRecipients: string[] = [];
+    const unsubscribeEnqueued = delivery.onEnqueued(({ recipientId, source }) => {
+      if (source?.kind === "agent-notification") notificationRecipients.push(recipientId);
+    });
     const finishSubscriptions = createFinishSubscriptions({
       store,
       messages: () => delivery,
@@ -1441,6 +1516,20 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       logger,
       retryDelayMs: 1,
       ...observation,
+      async open(...args) {
+        const stream = await observation.open(...args);
+        let notificationOnly = false;
+        return {
+          close: () => stream.close(),
+          async next() {
+            // Rearming means delivery (if any) from the previous outcome has settled.
+            if (notificationOnly) followedNotificationTurn.add(args[0].childAgentId);
+            const result = await stream.next();
+            notificationOnly = result.notificationOnly === true;
+            return result;
+          },
+        };
+      },
     });
     manager.setAwaitedAgents(finishSubscriptions);
     const unsubWithdrawn = delivery.onWithdrawn(({ id }) => finishSubscriptions.withdraw(id));
@@ -1538,7 +1627,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       const due = Array.from(pendingTimers);
       pendingTimers.clear();
       for (const callback of due) callback();
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitForImmediate();
     }
 
     function notificationsReceived(session: ControllableSession): number {
@@ -1559,6 +1648,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
     }
 
     async function close() {
+      unsubscribeEnqueued();
       unsubWithdrawn();
       await finishSubscriptions.close();
       await delivery.close();
@@ -1584,6 +1674,8 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       sendAgentPrompt,
       tickTimers,
       notificationsReceived,
+      followedNotificationTurn,
+      notificationRecipients,
       close,
     };
   }
@@ -1858,8 +1950,10 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       a.session.completeTurn("A waiting on bg");
       await until(() => daemon.notificationsReceived(b.session) >= 1);
 
-      // Give any potential feedback turns plenty of time to fire.
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      // B's first notice was steered into A's original turn. A's notice starts
+      // a notification-only turn on B; its observation must finish deciding it.
+      await until(() => daemon.followedNotificationTurn.has(b.id));
+      expect(daemon.notificationRecipients.toSorted()).toEqual([a.id, b.id].sort());
       expect(daemon.notificationsReceived(a.session)).toBe(1);
       expect(daemon.notificationsReceived(b.session)).toBe(1);
       expect(await daemon.store.list()).toHaveLength(2);
@@ -1923,8 +2017,11 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       parent.session.completeTurn("Parent finished turn 1");
       await until(() => daemon.notificationsReceived(c1.session) >= 1);
 
-      // No ongoing loop while C2 continues running.
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      // C1 receives the parent's notice as a new turn while C2 continues running.
+      await until(() => daemon.followedNotificationTurn.has(c1.id));
+      expect(
+        daemon.notificationRecipients.filter((id) => id === parent.id || id === c1.id).sort(),
+      ).toEqual([parent.id, c1.id].sort());
       expect(daemon.notificationsReceived(parent.session)).toBe(1);
       expect(daemon.notificationsReceived(c1.session)).toBe(1);
 
@@ -2409,11 +2506,19 @@ test("a notice survives a hold from before startup and the withdrawal of its fir
 
 test("agents whose messages to each other keep failing do not notify in a loop", async () => {
   let failures = 0;
+  const callerIsActive = vi.fn(async () => true);
+  const scheduled = new Set<() => void>();
+  const fireScheduled = () => {
+    const due = Array.from(scheduled);
+    for (const callback of due) {
+      if (scheduled.delete(callback)) callback();
+    }
+  };
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
     schedule: (_delay, callback) => {
-      const timer = setTimeout(callback, 0);
-      return () => clearTimeout(timer);
+      scheduled.add(callback);
+      return () => scheduled.delete(callback);
     },
     dispatch: async ({ sessionMode }) => {
       if (sessionMode !== "broken") return "steered";
@@ -2424,40 +2529,59 @@ test("agents whose messages to each other keep failing do not notify in a loop",
   });
   const home = await mkdtemp(join(tmpdir(), "finish-loop-"));
   homes.push(home);
+  const store = createJsonFinishSubscriptionStore(home);
   const service = createFinishSubscriptions({
-    store: createJsonFinishSubscriptionStore(home),
+    store,
     messages: () => delivery,
     ...observed(new Observation()),
-    callerIsActive: async () => true,
+    callerIsActive,
     serverId: "origin",
     logger: createTestLogger(),
   });
   services.push(service);
   await service.start();
-  const notices: string[] = [];
-  delivery.onEnqueued(({ recipientId, source }) => {
-    if (source?.kind === "agent-notification") notices.push(recipientId);
+  const notices: Array<{ recipientId: string; id: string }> = [];
+  const held = new Set<string>();
+  delivery.onEnqueued(({ recipientId, id, source }) => {
+    if (source?.kind === "agent-notification") notices.push({ recipientId, id });
   });
-  for (const [caller, child] of [
-    ["a", "b"],
-    ["b", "a"],
-  ] as const) {
-    await service.register({ callerAgentId: caller, childAgentId: child, messageId: caller }, true);
-    await delivery.enqueue({
-      recipientId: child,
-      messageId: caller,
-      text: "work",
-      sessionMode: "broken",
-      source: { kind: "agent-message", agentId: caller },
-    });
+  delivery.onDispatchHeld(({ messageIds }) => {
+    for (const id of messageIds) held.add(id);
+  });
+  try {
+    for (const [caller, child] of [
+      ["a", "b"],
+      ["b", "a"],
+    ] as const) {
+      await service.register(
+        { callerAgentId: caller, childAgentId: child, messageId: caller },
+        true,
+      );
+      await delivery.enqueue({
+        recipientId: child,
+        messageId: caller,
+        text: "work",
+        sessionMode: "broken",
+        source: { kind: "agent-message", agentId: caller },
+      });
+    }
+    fireScheduled();
+    await until(() => notices.length >= 2);
+    expect(notices.map((notice) => notice.recipientId).sort()).toEqual(["a", "b"]);
+    // Both notices are queued behind failed work. Run and acknowledge that second
+    // wave, then fence the held-notice decisions on the store before counting.
+    const firstNotices = [...notices];
+    fireScheduled();
+    await until(() => firstNotices.every(({ id }) => held.has(id)));
+    await store.list();
+    expect(callerIsActive).toHaveBeenCalledTimes(2);
+    expect(failures).toBe(4);
+    expect(notices).toEqual(firstNotices);
+    expect(scheduled.size).toBe(0);
+  } finally {
+    await service.close();
+    await delivery.close();
   }
-  await until(() => notices.length === 2);
-  // Each notice reopens the other queue once; a loop would keep failing.
-  for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setTimeout(resolve, 1));
-  expect(notices.toSorted()).toEqual(["a", "b"]);
-  expect(failures).toBeLessThan(6);
-  await service.close();
-  await delivery.close();
 });
 
 function observed(observation: Observation) {

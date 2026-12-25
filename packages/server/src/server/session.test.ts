@@ -1,3 +1,4 @@
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { MessageWorkspaceMismatchError } from "./agent/message-workspace-binding.js";
 import {
   createWorkspaceRuntimeStore,
@@ -7066,7 +7067,8 @@ test("a failing direct source observes fire-and-forget file replies without unha
       },
       source,
     );
-    await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    // Let Node deliver any unhandledRejection event for this request.
+    await waitForImmediate();
     expect(attempts).toBeGreaterThan(0);
     expect(unhandled).toEqual([]);
   } finally {

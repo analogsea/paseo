@@ -59,15 +59,6 @@ async function rawHello(
   });
 }
 
-async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  throw new Error("Timed out waiting for condition");
-}
-
 describe("live daemon password management and session eviction", () => {
   const daemons: TestPaseoDaemon[] = [];
 
@@ -195,11 +186,14 @@ describe("live daemon password management and session eviction", () => {
 
     // Client A, its tunnel, and localClient all stay alive and receive live server_info updates!
     expect(tunnelAWs.readyState).toBe(WebSocket.OPEN);
-    await waitForCondition(
-      () =>
-        clientA.getLastServerInfoMessage()?.passwordConfigured === true &&
-        localClient.getLastServerInfoMessage()?.passwordConfigured === true,
-    );
+    await expect
+      .poll(
+        () =>
+          clientA.getLastServerInfoMessage()?.passwordConfigured === true &&
+          localClient.getLastServerInfoMessage()?.passwordConfigured === true,
+        { timeout: 5_000 },
+      )
+      .toBe(true);
 
     // Daemon status reports passwordConfigured=true, passwordManagedByEnv=false.
     const statusAfterSet = await localClient.getDaemonStatus({ includeProviders: false });
@@ -286,9 +280,11 @@ describe("live daemon password management and session eviction", () => {
     expect(removeResult.passwordConfigured).toBe(false);
     expect(removeResult.disconnectedSessionCount).toBe(0);
 
-    await waitForCondition(
-      () => localClient.getLastServerInfoMessage()?.passwordConfigured === false,
-    );
+    await expect
+      .poll(() => localClient.getLastServerInfoMessage()?.passwordConfigured === false, {
+        timeout: 5_000,
+      })
+      .toBe(true);
     expect(readPersistedConfig(testDaemon.paseoHome).daemon?.auth?.password).toBeUndefined();
 
     // Unauthenticated HTTP and WebSocket connections work again without restart.
@@ -382,9 +378,11 @@ describe("live daemon password management and session eviction", () => {
     expect(reloadResult.restartRequiredPaths).not.toContain("daemon.auth.password");
 
     expect(await remoteClose).toEqual({ code: 4401, reason: "Password required" });
-    await waitForCondition(
-      () => localClient.getLastServerInfoMessage()?.passwordConfigured === true,
-    );
+    await expect
+      .poll(() => localClient.getLastServerInfoMessage()?.passwordConfigured === true, {
+        timeout: 5_000,
+      })
+      .toBe(true);
 
     await localClient.close();
   }, 20_000);
@@ -460,7 +458,7 @@ describe("live daemon password management and session eviction", () => {
     // Local client rotates the password: remote client with same clientId MUST still be evicted.
     const rotated = await localClient.setDaemonPassword({ password: "rotated-secret-456" });
     expect(rotated.disconnectedSessionCount).toBe(1);
-    await waitForCondition(() => !remoteClient.isConnected);
+    await expect.poll(() => remoteClient.isConnected, { timeout: 5_000 }).toBe(false);
 
     await localClient.close();
     await remoteClient.close();

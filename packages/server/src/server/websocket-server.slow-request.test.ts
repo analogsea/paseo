@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import type { Server as HTTPServer } from "node:http";
 import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -147,7 +148,14 @@ function attachFakeSession(
   logger: pino.Logger,
   handleImpl: () => Promise<void>,
 ) {
-  const ws = { readyState: 1, send: vi.fn(), close: vi.fn(), on: vi.fn(), once: vi.fn() };
+  const ws = Object.assign(new EventEmitter(), {
+    readyState: 1,
+    send: vi.fn(),
+    close() {
+      this.readyState = 3;
+      this.emit("close");
+    },
+  });
   let inflight = 0;
   let peakInflight = 0;
   const session = {

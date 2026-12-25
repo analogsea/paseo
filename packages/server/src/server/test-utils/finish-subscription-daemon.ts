@@ -12,6 +12,7 @@ const held = Promise.withResolvers<void>();
 const fixture = JSON.parse(process.argv[4] ?? "{}") as { holdResume?: boolean };
 const resumeReleased = Promise.withResolvers<void>();
 if (!fixture.holdResume) resumeReleased.resolve();
+let promptWrites = Promise.resolve();
 const daemon = await createTestPaseoDaemon({
   paseoHomeRoot: root,
   ...JSON.parse(process.argv[3] ?? "{}"),
@@ -21,10 +22,18 @@ const daemon = await createTestPaseoDaemon({
   agentToolsEnabled: true,
   agentClients: createTestAgentClients({
     onStartTurn: (prompt, config) => {
-      void appendFile(join(root, "all-prompts.jsonl"), `${JSON.stringify({ prompt, config })}\n`);
-      if (String(prompt).includes('kind="agent-notification"')) {
-        void appendFile(join(root, "parent-prompts.jsonl"), `${JSON.stringify(prompt)}\n`);
-      }
+      // Preserve provider delivery order and finish writes before the process exits.
+      promptWrites = promptWrites.then(async () => {
+        await appendFile(
+          join(root, "all-prompts.jsonl"),
+          `${JSON.stringify({ prompt, config })}\n`,
+        );
+        if (String(prompt).includes('kind="agent-notification"')) {
+          await appendFile(join(root, "parent-prompts.jsonl"), `${JSON.stringify(prompt)}\n`);
+        }
+        return undefined;
+      });
+      void promptWrites.catch(() => {});
     },
     beforeResumeSession: () => resumeReleased.promise,
     beforeTurnComplete: (prompt) =>
@@ -56,12 +65,15 @@ process.on("message", (message) => {
   if (message === "finish") held.resolve();
   if (message === "release-resume") resumeReleased.resolve();
   if (message === "stop") {
-    void daemon.close().then(
-      () => process.exit(0),
-      (error) => {
-        console.error(error);
-        process.exit(1);
-      },
-    );
+    void daemon
+      .close()
+      .then(() => promptWrites)
+      .then(
+        () => process.exit(0),
+        (error) => {
+          console.error(error);
+          process.exit(1);
+        },
+      );
   }
 });

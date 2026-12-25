@@ -1,3 +1,4 @@
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import type { AttachedAgentTool, PluginSessionsRuntime } from "../plugins/agent-tools.js";
 import { archiveByScope, type ArchiveDependencies } from "../workspace-archive-service.js";
 import { LifecycleAdmission, withWorkspaceLifecycleLock } from "../workspace-lifecycle-lock.js";
@@ -433,12 +434,12 @@ class TestAgentSession implements AgentSession {
   async startTurn(): Promise<{ turnId: string }> {
     this.interrupted = false;
     const turnId = `turn-${this.id}-${++this.turnIdCounter}`;
-    // Use setTimeout so events arrive after the caller sets up the foreground waiter
-    setTimeout(() => {
+    // Deliver provider events after the caller sets up the foreground waiter
+    setImmediate(() => {
       this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
       this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
       this.runtimeModel = "gpt-5.2-codex";
-    }, 0);
+    });
     return { turnId };
   }
 
@@ -551,7 +552,7 @@ class SteeringTestSession extends TestAgentSession {
   override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
     this.startPrompts.push(prompt);
     const turnId = `active-turn-${++this.startCount}`;
-    setTimeout(() => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }), 0);
+    setImmediate(() => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }));
     return { turnId };
   }
 
@@ -594,7 +595,7 @@ class UnsupportedSteeringSession extends TestAgentSession {
 
   override async startTurn(): Promise<{ turnId: string }> {
     const turnId = `unsupported-turn-${++this.startCount}`;
-    setTimeout(() => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }), 0);
+    setImmediate(() => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }));
     return { turnId };
   }
 
@@ -2282,10 +2283,7 @@ test("a steer admitted against an ended turn waits behind the newer turn without
   } finally {
     release.resolve();
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
-    await Promise.race([
-      consumeB ?? Promise.resolve(),
-      new Promise((resolve) => setTimeout(resolve, 100)),
-    ]);
+    await consumeB;
     rmSync(workdir, { recursive: true, force: true });
   }
 });
@@ -2339,14 +2337,14 @@ test("Stop can cancel startup while an interrupting send waits behind it", async
   try {
     await startAgentRun(manager, agentId, "slow startup", logger, { replaceRunning: true });
     await entered.promise;
-    const replacement = startAgentRun(manager, agentId, "queued replacement", logger, {
-      replaceRunning: true,
-    });
-    void replacement.catch(() => undefined);
-    const stop = manager.cancelAgentRun(agentId);
-    await vi.waitFor(() => expect(session.interruptCount).toBe(3), { timeout: 1000 });
-    await stop;
-    await replacement;
+    await settleAfterInterruptDeadline(async () => {
+      const replacement = startAgentRun(manager, agentId, "queued replacement", logger, {
+        replaceRunning: true,
+      });
+      const stop = manager.cancelAgentRun(agentId);
+      await Promise.all([stop, replacement]);
+    }, 2_000);
+    expect(session.interruptCount).toBe(3);
     await manager.waitForAgentRunStart(agentId);
     expect(session.startPrompts.slice(-2)).toEqual(["slow startup", "queued replacement"]);
   } finally {
@@ -2383,10 +2381,15 @@ test("an interrupting send replaces a turn whose start never finishes", async ()
   });
   try {
     await startAgentRun(manager, agent.id, "stalled start", logger, { replaceRunning: true });
-    await startAgentRun(manager, agent.id, "recovery", logger, {
-      replaceRunning: true,
-      activeTurnBehavior: "interrupt",
-    });
+    await settleAfterInterruptDeadline(
+      () =>
+        startAgentRun(manager, agent.id, "recovery", logger, {
+          replaceRunning: true,
+          activeTurnBehavior: "interrupt",
+        }),
+      10,
+      10,
+    );
     await manager.waitForAgentRunStart(agent.id);
     expect(session.startPrompts).toEqual(["stalled start", "recovery"]);
   } finally {
@@ -2832,9 +2835,9 @@ class ControlledInterruptSession extends TestAgentSession {
   }
 
   override async startTurn(): Promise<{ turnId: string }> {
-    setTimeout(() => {
+    setImmediate(() => {
       this.pushEvent({ type: "turn_started", provider: this.provider, turnId: this.turnId });
-    }, 0);
+    });
     return { turnId: this.turnId };
   }
 
@@ -3009,7 +3012,7 @@ class StreamingAssistantSession implements AgentSession {
 
   async startTurn(): Promise<{ turnId: string }> {
     const turnId = `turn-${++this.turnIdCounter}`;
-    setTimeout(() => {
+    setImmediate(() => {
       this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
       this.pushEvent({
         type: "timeline",
@@ -3024,7 +3027,7 @@ class StreamingAssistantSession implements AgentSession {
         item: { type: "assistant_message", text: "reply" },
       });
       this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
-    }, 0);
+    });
     return { turnId };
   }
 
@@ -3119,7 +3122,7 @@ function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
   class FakeCodexSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "turn-fake-codex";
-      setTimeout(() => {
+      setImmediate(() => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         for (const item of turnItems) {
           this.pushEvent({ type: "timeline", provider: this.provider, item, turnId });
@@ -3130,7 +3133,7 @@ function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
           turnId,
           ...(args.turnMetrics ? { metrics: args.turnMetrics } : {}),
         });
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -4192,6 +4195,23 @@ test("closing during reload leaves the replacement closed", async () => {
   }
 });
 
+async function expectReloadToTimeOut(manager: AgentManager, agentId: string) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const scheduled = vi.spyOn(globalThis, "setTimeout");
+  try {
+    const reloading = manager.reloadAgentSession(agentId);
+    const rejected = expect(reloading).rejects.toThrow("Timed out closing");
+    await expect
+      .poll(() => scheduled.mock.calls.some(([, delay]) => delay === 10), { interval: 0 })
+      .toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    await rejected;
+  } finally {
+    scheduled.mockRestore();
+    vi.useRealTimers();
+  }
+}
+
 test("every failed reload raises error attention, replacing unread finished attention", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-error-attention-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -4213,7 +4233,7 @@ test("every failed reload raises error attention, replacing unread finished atte
       attentionReason: "finished",
     });
 
-    await expect(manager.reloadAgentSession(created.id)).rejects.toThrow("Timed out closing");
+    await expectReloadToTimeOut(manager, created.id);
 
     expect(manager.getAgent(created.id)?.lifecycle).toBe("error");
     expect(manager.getAgent(created.id)?.attention).toMatchObject({
@@ -4223,7 +4243,7 @@ test("every failed reload raises error attention, replacing unread finished atte
     expect(attentionReasons).toEqual(["error"]);
 
     await manager.clearAgentAttention(created.id);
-    await expect(manager.reloadAgentSession(created.id)).rejects.toThrow("Timed out closing");
+    await expectReloadToTimeOut(manager, created.id);
     expect(manager.getAgent(created.id)?.attention).toMatchObject({
       requiresAttention: true,
       attentionReason: "error",
@@ -4253,7 +4273,7 @@ test("retrying a timed-out reload waits for the original close to finish", async
     const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    await expect(manager.reloadAgentSession(created.id)).rejects.toThrow("Timed out closing");
+    await expectReloadToTimeOut(manager, created.id);
     expect(manager.getAgent(created.id)?.lifecycle).toBe("error");
     const retry = manager.reloadAgentSession(created.id);
     client.finishClosing();
@@ -4372,9 +4392,9 @@ test.each(["hang", "reject"])(
       );
 
       for (let i = 0; i < 2; i++) {
-        await expect(manager.reloadAgentSession(snapshot.id)).rejects.toThrow(
-          failure === "hang" ? "Timed out closing previous session" : "close rejected",
-        );
+        if (failure === "hang") await expectReloadToTimeOut(manager, snapshot.id);
+        else
+          await expect(manager.reloadAgentSession(snapshot.id)).rejects.toThrow("close rejected");
       }
       expect(client.firstSession.closeCalled).toBe(true);
       expect(client.resumeSessionCalls).toBe(0);
@@ -4404,7 +4424,9 @@ test("cancelAgentRun preserves running state when the provider interrupt hangs",
     });
     await running;
 
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(
+      settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10, 10),
+    ).resolves.toEqual({
       status: "refused",
     });
     expect(fixture.session.interruptCalled).toBe(true);
@@ -4427,7 +4449,9 @@ test("cancelAgentRun preserves the active turn when the provider rejects the int
   try {
     await fixture.startForegroundRun();
 
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(
+      settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10),
+    ).resolves.toEqual({
       status: "refused",
     });
     expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
@@ -4523,7 +4547,9 @@ test.each([
 
     try {
       await fixture.startForegroundRun();
-      await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+      await expect(
+        settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10),
+      ).resolves.toEqual({
         status: "settled",
       });
 
@@ -4539,11 +4565,11 @@ test.each([
         await running;
       }
 
-      const cancellation = await Promise.race([
-        fixture.manager.cancelAgentRun(fixture.agentId),
-        new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 3_000)),
-      ]);
-      expect(cancellation).toEqual({ status: "settled" });
+      await expect(
+        settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10),
+      ).resolves.toEqual({
+        status: "settled",
+      });
       expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
         lifecycle: "idle",
         activeForegroundTurnId: null,
@@ -4574,7 +4600,9 @@ test("the provider's terminal for a run bound to an already finalized turn settl
 
   try {
     await fixture.startForegroundRun();
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(
+      settleAfterInterruptDeadline(() => fixture.manager.cancelAgentRun(fixture.agentId), 10),
+    ).resolves.toEqual({
       status: "settled",
     });
 
@@ -4585,12 +4613,7 @@ test("the provider's terminal for a run bound to an already finalized turn settl
       provider: "codex",
       turnId: "finalized-provider-terminal-turn",
     });
-    const settlement = await Promise.race([
-      idle.then(() => "idle" as const),
-      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 1_000)),
-    ]);
-
-    expect(settlement).toBe("idle");
+    await idle;
     expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
       lifecycle: "idle",
       activeForegroundTurnId: null,
@@ -7857,7 +7880,9 @@ test("archiveSnapshot restoring an earlier archive time keeps updatedAt at the u
   await manager.closeAgent(created.id);
   const originalArchivedAt = (await manager.archiveSnapshot(created.id, new Date().toISOString()))
     .archivedAt!;
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => vi.useRealTimers());
+  vi.setSystemTime(Date.parse(originalArchivedAt!) + 5);
   await manager.unarchiveSnapshot(created.id);
   const unarchivedAt = (await storage.get(created.id))!.updatedAt;
 
@@ -7896,7 +7921,9 @@ test("archiveSnapshot restoring an earlier archive time on a loaded agent keeps 
     { workspaceId: undefined },
   );
   const { archivedAt: originalArchivedAt } = await manager.archiveAgent(created.id);
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => vi.useRealTimers());
+  vi.setSystemTime(Date.parse(originalArchivedAt!) + 5);
   await manager.unarchiveSnapshot(created.id);
   const unarchivedAt = Date.parse((await storage.get(created.id))!.updatedAt);
   // The send resumed the agent before a later loading step failed, so it is still loaded.
@@ -7970,7 +7997,7 @@ test("a run's caller hears how its turn ended even when the timeline fails to re
   const turnId = "failing-run";
   class HeldTurnSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
-      setTimeout(() => this.pushEvent({ type: "turn_started", provider: "codex", turnId }), 0);
+      setImmediate(() => this.pushEvent({ type: "turn_started", provider: "codex", turnId }));
       return { turnId };
     }
   }
@@ -8246,7 +8273,7 @@ test("reloadAgentSession cancels active run and resumes existing session once th
       const turnId = `delayed-turn-${Date.now()}`;
       this.activeTurnId = turnId;
       // Push turn_started, then thread_started, then wait on gate
-      setTimeout(async () => {
+      setImmediate(async () => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         this.persistenceReady = true;
         this.pushEvent({
@@ -8265,7 +8292,7 @@ test("reloadAgentSession cancels active run and resumes existing session once th
         } else {
           this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
         }
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -9132,15 +9159,14 @@ test("waitForAgentEvent does not resolve idle until foreground turn is finalized
     }
   })();
 
-  // Wait for the turn to start
-  await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  await manager.waitForAgentRunStart(snapshot.id);
 
   const waitPromise = manager.waitForAgentEvent(snapshot.id);
 
   // Should still be pending because turn_completed hasn't arrived
   const earlyResolution = await Promise.race([
     waitPromise.then(() => "resolved"),
-    new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 50)),
+    waitForImmediate("pending"),
   ]);
   expect(earlyResolution).toBe("pending");
 
@@ -9363,7 +9389,7 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
 
   const prematureResolution = await Promise.race([
     waitPromise.then(() => "resolved"),
-    new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 50)),
+    waitForImmediate("pending"),
   ]);
   expect(prematureResolution).toBe("pending");
 
@@ -9399,10 +9425,10 @@ test("onStop hears a stop before the agent settles and ignores a replacing promp
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = `held-turn-${++this.turns}`;
       this.activeTurnId = turnId;
-      setTimeout(() => {
+      setImmediate(() => {
         if (this.activeTurnId === turnId)
           this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -9476,19 +9502,19 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
       const turnNum = this.localTurnCounter;
 
       if (turnNum === 1) {
-        setTimeout(() => {
+        setImmediate(() => {
           this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-        }, 0);
+        });
         return { turnId };
       }
 
       secondStartEntered.resolve();
       await allowSecondStartToResolve.promise;
-      setTimeout(async () => {
+      setImmediate(async () => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         await allowSecondTurnToComplete.promise;
         this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -9592,12 +9618,12 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
   const replacementStart = manager.waitForAgentRunStart(snapshot.id);
   const prematureStart = await Promise.race([
     replacementStart.then(() => "resolved"),
-    new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 50)),
+    waitForImmediate("pending"),
   ]);
   expect(prematureStart).toBe("pending");
 
   capturedSession!.pushEvent({ type: "turn_completed", provider: "codex", turnId: "turn-1" });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await waitForImmediate();
 
   expect(manager.getAgent(snapshot.id)?.lifecycle).toBe("running");
   expect(stateUpdates.at(-1)?.lifecycle).toBe("running");
@@ -9609,7 +9635,7 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
 
   await replacementStart;
   capturedSession!.pushEvent({ type: "turn_completed", provider: "codex", turnId: "turn-1" });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await waitForImmediate();
   expect(
     (await manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 })).rows.find(
       (row) =>
@@ -10040,7 +10066,7 @@ test("cancelAgentRun waits for an acknowledged autonomous interrupt to settle", 
     cancelSettled = true;
   });
   await capturedSession.interruptCalled.promise;
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await waitForImmediate();
 
   expect(cancelSettled).toBe(false);
   expect(client.lastSession?.interruptCount).toBe(1);
@@ -10099,7 +10125,12 @@ test("failed replacement cancellation preserves an autonomous running state", as
     });
     await running;
 
-    await expect(manager.replaceAgentRun(agent.id, "replacement prompt")).rejects.toThrow(
+    await expect(
+      settleAfterInterruptDeadline(
+        () => manager.replaceAgentRun(agent.id, "replacement prompt"),
+        10,
+      ),
+    ).rejects.toThrow(
       `Cannot replace agent ${agent.id} because its active run cancellation was not acknowledged`,
     );
     expect(manager.getAgent(agent.id)).toMatchObject({
@@ -10174,11 +10205,11 @@ test("autonomous events arriving during foreground run are processed via subscri
   class ForegroundSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "fg-turn-1";
-      setTimeout(async () => {
+      setImmediate(async () => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         await releaseForeground.promise;
         this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
-      }, 0);
+      });
       return { turnId };
     }
   }
@@ -10443,7 +10474,7 @@ test("runAgent assembles finalText from trailing assistant chunks", async () => 
 
     async startTurn(): Promise<{ turnId: string }> {
       const turnId = `chunked-turn-${++this.turnCounter}`;
-      setTimeout(() => {
+      setImmediate(() => {
         for (const cb of this.subs) {
           cb({ type: "turn_started", provider: this.provider, turnId });
           cb({
@@ -10466,7 +10497,7 @@ test("runAgent assembles finalText from trailing assistant chunks", async () => 
           });
           cb({ type: "turn_completed", provider: this.provider, turnId });
         }
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -11129,7 +11160,7 @@ test("clearAgentAttention on errored agent stays cleared until a new error trans
       this.attempt += 1;
       const attempt = this.attempt;
       const turnId = `fail-turn-${attempt}`;
-      setTimeout(() => {
+      setImmediate(() => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         this.pushEvent({
           type: "turn_failed",
@@ -11137,7 +11168,7 @@ test("clearAgentAttention on errored agent stays cleared until a new error trans
           error: `boom-${attempt}`,
           turnId,
         });
-      }, 0);
+      });
       return { turnId };
     }
   }
@@ -11527,7 +11558,7 @@ test("canceling a pending Codex start settles as canceled without accepting its 
       "its prompt was not delivered",
     );
     const cancel = manager.cancelAgentRun(agent.id);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitForImmediate();
     threadLoaded.resolve({ data: ["thread-1"] });
     await expect(cancel).resolves.toEqual({ status: "settled" });
     await expect(firstRun).resolves.toBeUndefined();
@@ -11609,7 +11640,7 @@ test("stopping a Codex replacement of a stalled start clears replacement activit
     const replacementEvent = replacementStream.next();
     await replacementEntered.promise;
     const cancel = manager.cancelAgentRun(agent.id);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitForImmediate();
     replacementLoaded.resolve({ data: ["thread-1"] });
     await expect(cancel).resolves.toEqual({ status: "settled" });
     await expect(replacementEvent).resolves.toMatchObject({
@@ -11965,6 +11996,43 @@ test("a sender's start wait never adopts an unlinked run after a stale start", a
   }
 });
 
+async function settleAfterInterruptDeadline<T>(
+  operation: () => Promise<T>,
+  ...deadlines: number[]
+): Promise<T> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const scheduled = vi.spyOn(globalThis, "setTimeout");
+  const canceled = vi.spyOn(globalThis, "clearTimeout");
+  const fired = new Set<ReturnType<typeof setTimeout>>();
+  try {
+    const result = operation();
+    void result.catch(() => {});
+    for (const deadline of deadlines) {
+      const next = () =>
+        scheduled.mock.calls
+          .flatMap(([, delay], index) => {
+            const timer = scheduled.mock.results[index]?.value;
+            return delay === deadline &&
+              timer &&
+              !fired.has(timer) &&
+              !canceled.mock.calls.some(([cleared]) => cleared === timer)
+              ? [timer]
+              : [];
+          })
+          .at(-1);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect.poll(next, { interval: 0 }).toBeDefined();
+      fired.add(next()!);
+      await vi.advanceTimersByTimeAsync(deadline);
+    }
+    return await result;
+  } finally {
+    canceled.mockRestore();
+    scheduled.mockRestore();
+    vi.useRealTimers();
+  }
+}
+
 test("acknowledged cancellation settles a pending run before it has a turn id", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cancel-pending-start-"));
   const startEntered = deferred<void>();
@@ -12006,7 +12074,11 @@ test("acknowledged cancellation settles a pending run before it has a turn id", 
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
     expect(manager.hasInFlightRun(agent.id)).toBe(true);
 
-    await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+    await expect(
+      settleAfterInterruptDeadline(() => manager.cancelAgentRun(agent.id), 2_000),
+    ).resolves.toEqual({
+      status: "settled",
+    });
     expect(manager.hasInFlightRun(agent.id)).toBe(false);
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
 
@@ -13040,7 +13112,7 @@ test("turn_failed emits a system error assistant timeline message and keeps erro
   class TurnFailedSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "turn-failed-1";
-      setTimeout(() => {
+      setImmediate(() => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         this.pushEvent({
           type: "turn_failed",
@@ -13048,7 +13120,7 @@ test("turn_failed emits a system error assistant timeline message and keeps erro
           error: "invalid model id",
           turnId,
         });
-      }, 0);
+      });
       return { turnId };
     }
   }
@@ -13114,7 +13186,7 @@ test("turn_failed surfaces provider code and diagnostic in system error message"
   class DetailedFailureSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "turn-detailed-fail-1";
-      setTimeout(() => {
+      setImmediate(() => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         this.pushEvent({
           type: "turn_failed",
@@ -13124,7 +13196,7 @@ test("turn_failed surfaces provider code and diagnostic in system error message"
           diagnostic: "No preset version installed for command claude",
           turnId,
         });
-      }, 0);
+      });
       return { turnId };
     }
   }
@@ -13191,7 +13263,7 @@ test("permission request notifies once without forcing unread attention state", 
   class PermissionSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "turn-perm-1";
-      setTimeout(async () => {
+      setImmediate(async () => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         this.pushEvent({
           type: "permission_requested",
@@ -13213,7 +13285,7 @@ test("permission request notifies once without forcing unread attention state", 
           turnId,
         });
         this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
-      }, 0);
+      });
       return { turnId };
     }
   }
@@ -13298,12 +13370,12 @@ test("respondToPermission updates currentModeId after plan approval", async () =
 
     async startTurn(): Promise<{ turnId: string }> {
       const turnId = `plan-turn-${++this.turnCounter}`;
-      setTimeout(() => {
+      setImmediate(() => {
         for (const cb of this.subs) {
           cb({ type: "turn_started", provider: this.provider, turnId });
           cb({ type: "turn_completed", provider: this.provider, turnId });
         }
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -13669,10 +13741,10 @@ test("close during in-flight stream does not clear persistence sessionId", async
     async startTurn(): Promise<{ turnId: string }> {
       const turnId = `turn-${++this.turnIdCounter}`;
       // Push turn_started, then block until closed
-      setTimeout(() => {
+      setImmediate(() => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         // The turn will be canceled when close() is called
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -13928,7 +14000,7 @@ test("idle agents remain resident until an explicit lifecycle action closes them
       workspaceId: undefined,
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await manager.flush();
 
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
     expect(closeCount).toBe(0);
@@ -14731,7 +14803,7 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
     ): Promise<{ turnId: string }> {
       const turnId = "turn-submitted-user-message";
       const text = typeof prompt === "string" ? prompt : "";
-      setTimeout(async () => {
+      setImmediate(async () => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         this.pushEvent({
           type: "timeline",
@@ -14752,7 +14824,7 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
           },
         });
         this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -15079,7 +15151,7 @@ test("replaceAgentRun succeeds when foreground turn terminal event is never deli
       const turnId = `turn-${++this.turnIdCounter}`;
       const turnNum = this.turnIdCounter;
 
-      setTimeout(async () => {
+      setImmediate(async () => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         if (turnNum === 1) {
           // First turn: emit turn_started but NEVER emit a terminal event.
@@ -15089,7 +15161,7 @@ test("replaceAgentRun succeeds when foreground turn terminal event is never deli
           await allowSecondRunToEnd.promise;
           this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
         }
-      }, 0);
+      });
       return { turnId };
     }
 
@@ -15130,10 +15202,11 @@ test("replaceAgentRun succeeds when foreground turn terminal event is never deli
   expect(beforeReplace?.lifecycle).toBe("running");
   expect(beforeReplace?.activeForegroundTurnId).toBe("turn-1");
 
-  // Replace the hung run. cancelAgentRun will time out after 2s because
-  // no terminal event arrives. After the fix, it should force-clear the
-  // stale foreground state so streamAgent can proceed.
-  const secondRun = await manager.replaceAgentRun(snapshot.id, "replacement prompt");
+  // A missing terminal event should release the stale foreground run at the settlement deadline.
+  const secondRun = await settleAfterInterruptDeadline(
+    () => manager.replaceAgentRun(snapshot.id, "replacement prompt"),
+    2_000,
+  );
   const collectedEvents: AgentStreamEvent[] = [];
   const secondRunDrain = (async () => {
     for await (const event of secondRun) {
@@ -16700,7 +16773,7 @@ function idleCleanupHarness() {
       prompts.push(prompt);
       if (prompt === "emit a turn failure" && session instanceof TestAgentSession) {
         const turnId = `fail-turn-${prompts.length}`;
-        setTimeout(() => {
+        setImmediate(() => {
           session.pushEvent({ type: "turn_started", provider: session.provider, turnId });
           session.pushEvent({
             type: "turn_failed",
@@ -16708,7 +16781,7 @@ function idleCleanupHarness() {
             error: "Requested fake provider failure",
             turnId,
           });
-        }, 0);
+        });
         return { turnId };
       }
       return start(prompt, options);
@@ -16924,6 +16997,7 @@ describe("agent options", () => {
     rejectWith: Error | null = null;
     /** Holds the next apply only; the one after it is answered at once. */
     applyGate: Promise<void> | null = null;
+    readonly applyStarted = Promise.withResolvers<void>();
     /** What the session says it ended up with after the next apply. */
     ended: Record<string, unknown> = {};
     openOptionsPatch: Record<string, unknown> = {};
@@ -16935,6 +17009,7 @@ describe("agent options", () => {
       if (this.rejectWith) throw this.rejectWith;
       const gate = this.applyGate;
       this.applyGate = null;
+      this.applyStarted.resolve();
       await gate;
       this.applied.push(options);
       if (this.movesModelTo) this.runtimeModel = this.movesModelTo;
@@ -17268,7 +17343,7 @@ describe("agent options", () => {
 
     const slow = manager.setAgentOptions(agentId, { sandbox_mode: "read-only" });
     const next = manager.setAgentOptions(agentId, { web_search: true });
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await client.session!.applyStarted.promise;
     // The second patch waits for the first to be answered: the provider never sees two at once.
     expect(client.session?.applied).toEqual([]);
     release();
@@ -19089,7 +19164,9 @@ test("late cancelAgentRun after a timed-out Stop escalates to session.forceInter
     const draining = drainAsyncGenerator(manager.streamAgent(created.id, "hang"));
     await manager.waitForAgentRunStart(created.id);
 
-    await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "refused" });
+    await expect(
+      settleAfterInterruptDeadline(() => manager.cancelAgentRun(created.id), 25, 25),
+    ).resolves.toEqual({ status: "refused" });
     await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "settled" });
     await draining;
     expect(interruptCalls).toEqual(["interrupt", "forceInterrupt"]);
@@ -19179,7 +19256,7 @@ describe("tool policy", () => {
           id: `perm-${turnId}`,
           provider: this.provider,
         };
-        setTimeout(async () => {
+        setImmediate(async () => {
           this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
           const response = await new Promise<AgentPermissionResponse>((resolve) => {
             this.pending.set(request.id, { request, resolve });
@@ -19197,7 +19274,7 @@ describe("tool policy", () => {
             item: { type: "assistant_message", text: response.behavior },
           });
           this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
-        }, 0);
+        });
         return { turnId };
       }
     }
@@ -19791,7 +19868,7 @@ test("bundled user messages keep distinct row messageIds while preserving outer 
         provider: this.provider,
         item: { type: "user_message", text, messageId: "provider-msg-bundle" },
       });
-      setTimeout(() => {
+      setImmediate(() => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         this.pushEvent({
           type: "timeline",
@@ -19805,7 +19882,7 @@ test("bundled user messages keep distinct row messageIds while preserving outer 
           },
         });
         this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
-      }, 0);
+      });
       return { turnId };
     }
     override async *streamHistory() {
@@ -20669,14 +20746,14 @@ describe("attention after unread finishes, stops and archives", () => {
       this.attempt += 1;
       const attempt = this.attempt;
       const turnId = `turn-${attempt}`;
-      setTimeout(() => {
+      setImmediate(() => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
         this.pushEvent(
           attempt === 1
             ? { type: "turn_completed", provider: this.provider, turnId }
             : { type: "turn_failed", provider: this.provider, error: "boom", turnId },
         );
-      }, 0);
+      });
       return { turnId };
     }
   }

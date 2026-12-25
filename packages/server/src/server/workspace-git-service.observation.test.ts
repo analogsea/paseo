@@ -1208,10 +1208,12 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test.each([0, 100])(
-    "known packed remote refs materialize narrowly while namespace directories are ignored (watch setup delay %i ms)",
-    async (setupDelayMs) => {
+  test.each([false, true])(
+    "known packed remote refs materialize narrowly while namespace directories are ignored (hold watcher setup: %s)",
+    async (holdSetup) => {
       const watcher = createWatcherHarness();
+      const watchRequested = Promise.withResolvers<void>();
+      const releaseWatch = Promise.withResolvers<void>();
       let fetchStarted = false;
       const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
         ...createCheckoutFacts(cwd),
@@ -1226,8 +1228,9 @@ describe("WorkspaceGitService checkout observation", () => {
       }));
       const service = createService(watcher, {
         subscribe: async (...args: Parameters<typeof watcher.subscribe>) => {
-          if (args[0] === GIT_DIR && setupDelayMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, setupDelayMs));
+          if (args[0] === GIT_DIR && holdSetup) {
+            watchRequested.resolve();
+            await releaseWatch.promise;
           }
           return watcher.subscribe(...args);
         },
@@ -1247,6 +1250,10 @@ describe("WorkspaceGitService checkout observation", () => {
         }),
       });
       const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+      if (holdSetup) {
+        await watchRequested.promise;
+        releaseWatch.resolve();
+      }
       await vi.waitFor(() => {
         // An idle fetch count also holds before observation setup starts.
         expect(fetchStarted).toBe(true);

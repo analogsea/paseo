@@ -1,3 +1,4 @@
+import { withFrozenTime } from "./test-utils/frozen-time.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { buildStoredAgentPayload } from "./agent/agent-projections.js";
 import {
@@ -4967,24 +4968,21 @@ test("open_project_response returns immediately even when the GitHub fetch is sl
     return snapshotPromise;
   };
 
-  const start = Date.now();
-  await session.handleMessage({
-    type: "open_project_request",
-    cwd,
-    requestId: "req-slow-github",
-  });
-  const elapsedMs = Date.now() - start;
+  // The response must arrive while the git snapshot remains unresolved.
+  try {
+    await withFrozenTime(() =>
+      session.handleMessage({ type: "open_project_request", cwd, requestId: "req-slow-github" }),
+    );
 
-  expect(elapsedMs).toBeLessThan(500);
-
-  const response = findByType(emitted, "open_project_response");
-  expect(response?.payload.error).toBeNull();
-  expect(response?.payload.workspace?.id).toMatch(/^wks_[0-9a-f]{16}$/);
-  expect(response?.payload.workspace?.workspaceDirectory).toBe(cwd);
-  expect(response?.payload.workspace?.gitRuntime).toBeUndefined();
-  expect(response?.payload.workspace?.githubRuntime).toBeUndefined();
-
-  resolveSnapshot(createWorkspaceRuntimeSnapshot(cwd));
+    const response = findByType(emitted, "open_project_response");
+    expect(response?.payload.error).toBeNull();
+    expect(response?.payload.workspace?.id).toMatch(/^wks_[0-9a-f]{16}$/);
+    expect(response?.payload.workspace?.workspaceDirectory).toBe(cwd);
+    expect(response?.payload.workspace?.gitRuntime).toBeUndefined();
+    expect(response?.payload.workspace?.githubRuntime).toBeUndefined();
+  } finally {
+    resolveSnapshot(createWorkspaceRuntimeSnapshot(cwd));
+  }
 });
 
 test("open_project_request emits a workspace_update with githubRuntime once the snapshot resolves", async () => {
@@ -8059,7 +8057,7 @@ test("subscribed fetch_workspaces includes git enrichment in the initial snapsho
     requestId: "req-fetch-workspaces",
     subscribe: {},
   });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await waitForImmediate();
 
   const response = findByType(emitted, "fetch_workspaces_response");
   expect(response?.payload.entries.map((entry) => [entry.id, entry.diffStat])).toEqual([
@@ -9315,8 +9313,13 @@ async function createSessionWithTerminalManager(options: {
   workspaces: PersistedWorkspaceRecord[];
   projects: PersistedProjectRecord[];
   onMessage?: (message: SessionOutboundMessage) => void;
-}): Promise<{ session: TestSession; terminalManager: TerminalManager }> {
-  const terminalManager = createTerminalManager();
+}): Promise<{
+  session: TestSession;
+  terminalManager: TerminalManager;
+  waitForShellInitialization: () => Promise<void>;
+}> {
+  const waitForShellInitialization = vi.fn(async () => {});
+  const terminalManager = createTerminalManager({ waitForShellInitialization });
   terminalManagers.push(terminalManager);
 
   const projectRegistry: SessionOptions["projectRegistry"] = {
@@ -9357,11 +9360,11 @@ async function createSessionWithTerminalManager(options: {
     subscribe: { subscriptionId: "sub-workspaces" },
   });
 
-  return { session, terminalManager };
+  return { session, terminalManager, waitForShellInitialization };
 }
 
 async function flushTerminalContributionWork(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await waitForImmediate();
 }
 
 async function waitForWorkspaceUpdate(
@@ -9369,15 +9372,11 @@ async function waitForWorkspaceUpdate(
   predicate: (message: Extract<SessionOutboundMessage, { type: "workspace_update" }>) => boolean,
   description: string,
 ): Promise<Extract<SessionOutboundMessage, { type: "workspace_update" }>> {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < 1000) {
+  return vi.waitFor(() => {
     const match = filterByType(emitted, "workspace_update").find(predicate);
-    if (match) {
-      return match;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error(`Timed out waiting for workspace_update: ${description}`);
+    if (!match) throw new Error(`Waiting for workspace_update: ${description}`);
+    return match;
+  });
 }
 
 test("overlapping workspace rebuilds publish the newest provider subagent status", async () => {
@@ -9485,11 +9484,12 @@ test("title-only terminal change does not build workspace descriptors or emit wo
     createdAt: "2026-03-01T12:00:00.000Z",
     updatedAt: "2026-03-01T12:00:00.000Z",
   });
-  const { session, terminalManager } = await createSessionWithTerminalManager({
-    workspaces: [workspace],
-    projects: [project],
-    onMessage: (message) => emitted.push(message),
-  });
+  const { session, terminalManager, waitForShellInitialization } =
+    await createSessionWithTerminalManager({
+      workspaces: [workspace],
+      projects: [project],
+      onMessage: (message) => emitted.push(message),
+    });
   const buildDescriptorMapSpy = vi.fn(
     async () => new Map([[workspace.workspaceId, expect.any(Object)]]),
   );
@@ -9501,12 +9501,18 @@ test("title-only terminal change does not build workspace descriptors or emit wo
     cwd,
     workspaceId: workspace.workspaceId,
   });
-  terminalManager.setTerminalTitle(terminal.id, "New title");
-  await flushTerminalContributionWork();
-
-  expect(buildDescriptorMapSpy).not.toHaveBeenCalled();
-  expect(listAgentPayloadsSpy).not.toHaveBeenCalled();
-  expect(filterByType(emitted, "workspace_update")).toHaveLength(0);
+  expect(waitForShellInitialization).toHaveBeenCalledOnce();
+  const contribution = vi.fn();
+  const unsubscribe = terminalManager.subscribeTerminalWorkspaceContributionChanged(contribution);
+  try {
+    expect(terminalManager.setTerminalTitle(terminal.id, "New title")).toBe(true);
+    expect(contribution).not.toHaveBeenCalled();
+    expect(buildDescriptorMapSpy).not.toHaveBeenCalled();
+    expect(listAgentPayloadsSpy).not.toHaveBeenCalled();
+    expect(filterByType(emitted, "workspace_update")).toHaveLength(0);
+  } finally {
+    unsubscribe();
+  }
 });
 
 test("terminal activity contribution change updates the correct workspace", async () => {
@@ -9798,11 +9804,17 @@ test("removing an idle terminal does not update workspace status", async () => {
     cwd,
     workspaceId: workspace.workspaceId,
   });
-  terminalManager.killTerminal(terminal.id);
-  await flushTerminalContributionWork();
-
-  expect(buildDescriptorMapSpy).not.toHaveBeenCalled();
-  expect(filterByType(emitted, "workspace_update")).toHaveLength(0);
+  const contribution = vi.fn();
+  const unsubscribe = terminalManager.subscribeTerminalWorkspaceContributionChanged(contribution);
+  try {
+    terminalManager.killTerminal(terminal.id);
+    expect(terminalManager.getTerminal(terminal.id)).toBeUndefined();
+    expect(contribution).not.toHaveBeenCalled();
+    expect(buildDescriptorMapSpy).not.toHaveBeenCalled();
+    expect(filterByType(emitted, "workspace_update")).toHaveLength(0);
+  } finally {
+    unsubscribe();
+  }
 });
 
 test("removing a contributing terminal clears workspace status", async () => {
@@ -11575,11 +11587,15 @@ test("single-workspace emit and open_project_request do not wait behind a held 2
     workspaceRuntimeStore.set(
       createWorkspaceRuntimeSnapshot(otherCwd, { git: { currentBranch: "feature/other" } }),
     );
-    const otherEmitResult = await Promise.race([
-      session.emitWorkspaceUpdateForWorkspaceId(otherRecord.workspaceId).then(() => "resolved"),
-      new Promise<string>((resolve) => setTimeout(() => resolve("blocked"), 150)),
-    ]);
-    expect(otherEmitResult).toBe("resolved");
+    let otherUpdateFinished = false;
+    const otherUpdate = session
+      .emitWorkspaceUpdateForWorkspaceId(otherRecord.workspaceId)
+      .then(() => {
+        otherUpdateFinished = true;
+        return undefined;
+      });
+    await vi.waitFor(() => expect(otherUpdateFinished).toBe(true));
+    await otherUpdate;
 
     // Release the held transport frame and verify ws-other's update arrives ahead of
     // the remaining 199 burst frames.

@@ -114,6 +114,7 @@ interface FakeAgentSessionOptions {
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
+  beforeShellCompletion?: (prompt: string) => Promise<void>;
   reportedUsage?: { stream?: AgentUsage; result: AgentUsage };
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
@@ -128,6 +129,7 @@ export interface TestAgentClientOptions {
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
+  beforeShellCompletion?: (prompt: string) => Promise<void>;
   reportedUsage?: { stream?: AgentUsage; result: AgentUsage };
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
@@ -412,6 +414,7 @@ class FakeAgentSession implements AgentSession {
   private readonly reportedUsage: TestAgentClientOptions["reportedUsage"];
   private readonly beforeTurnComplete: ((prompt: AgentPromptInput) => Promise<void>) | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
+  private readonly beforeShellCompletion: TestAgentClientOptions["beforeShellCompletion"];
 
   constructor(options: FakeAgentSessionOptions) {
     this.capabilities = {
@@ -430,6 +433,7 @@ class FakeAgentSession implements AgentSession {
     this.reportedUsage = options.reportedUsage;
     this.beforeTurnComplete = options.beforeTurnComplete;
     this.historyEvents = options.historyEvents;
+    this.beforeShellCompletion = options.beforeShellCompletion;
     this.historyPath = path.join(
       tmpdir(),
       "paseo-fake-provider-history",
@@ -1035,6 +1039,7 @@ class FakeAgentSession implements AgentSession {
   }
 
   async close(): Promise<void> {
+    this.interruptSignal.resolve();
     await this.closeSession?.();
   }
 
@@ -1174,25 +1179,12 @@ class FakeAgentSession implements AgentSession {
     }
   }
 
-  private async applyBashSleepSideEffect(): Promise<"completed" | "interrupted"> {
-    const interrupt = this.interruptSignal.promise.then(() => "interrupted" as const);
-    const completed = new Promise<"completed">((resolve) =>
-      setTimeout(() => resolve("completed"), 250),
-    );
-    return await Promise.race([interrupt, completed]);
-  }
-
-  private async applyBashAbortableWriteSideEffect(fileName: string): Promise<void> {
-    const dest = path.join(this.config.cwd ?? process.cwd(), fileName);
-    let interrupted = false;
-    const interrupt = this.interruptSignal.promise.then(() => {
-      interrupted = true;
-      return;
-    });
-    await Promise.race([interrupt, new Promise((r) => setTimeout(r, 500))]);
-    if (!interrupted) {
-      writeFileSync(dest, "ok");
-    }
+  private async waitForShellCompletion(prompt: string): Promise<"completed" | "interrupted"> {
+    const interrupted = this.interruptSignal.promise.then(() => "interrupted" as const);
+    const completion = this.beforeShellCompletion?.(prompt);
+    return completion
+      ? Promise.race([interrupted, completion.then(() => "completed" as const)])
+      : interrupted;
   }
 
   private applyBashPrintfRedirectSideEffect(command: string, lower: string): void {
@@ -1250,14 +1242,14 @@ class FakeAgentSession implements AgentSession {
     }
 
     if (command.includes("sleep")) {
-      const outcome = await this.applyBashSleepSideEffect();
+      const outcome = await this.waitForShellCompletion(prompt);
       if (outcome === "interrupted") {
         return;
       }
     }
 
     if (lower.includes("abort-test-file.txt")) {
-      await this.applyBashAbortableWriteSideEffect("abort-test-file.txt");
+      writeFileSync(path.join(this.config.cwd ?? process.cwd(), "abort-test-file.txt"), "ok");
       return;
     }
 
@@ -1370,6 +1362,7 @@ class FakeAgentClient implements AgentClient {
       closeSession: this.options.closeSession,
       onStartTurn: this.options.onStartTurn,
       beforeTurnComplete: this.options.beforeTurnComplete,
+      beforeShellCompletion: this.options.beforeShellCompletion,
       reportedUsage: this.options.reportedUsage,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
@@ -1402,6 +1395,7 @@ class FakeAgentClient implements AgentClient {
       closeSession: this.options.closeSession,
       onStartTurn: this.options.onStartTurn,
       beforeTurnComplete: this.options.beforeTurnComplete,
+      beforeShellCompletion: this.options.beforeShellCompletion,
       reportedUsage: this.options.reportedUsage,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,

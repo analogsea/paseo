@@ -6078,7 +6078,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.startAutonomousTurn();
       child.session.finishTurn("Unrelated later work");
       await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("idle"));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expectFinishSubscriptionCount(server, 0);
       expect(parentPrompts()).toHaveLength(2);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -6108,7 +6108,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.startAutonomousTurn();
       child.session.finishTurn("Unrelated later work");
       await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("idle"));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expectFinishSubscriptionCount(server, 0);
       expect(parentPrompts()).toHaveLength(2);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -6263,7 +6263,7 @@ describe("finish notifications for a child that ends its turn with work pending"
 
       child.session.finishTurn("Sent the full research report to parent agent.");
       await expect.poll(() => serverSubscriptionRecords.get(server)?.size ?? 0).toBe(0);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await serverDeliveries.get(server)!.waitForDispatch(parent.id, AbortSignal.timeout(5_000));
 
       expect(parentPrompts()).toHaveLength(1);
     } finally {
@@ -6378,7 +6378,8 @@ describe("finish notifications for a child that ends its turn with work pending"
 
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
       child.session.finishTurn("Sent update to parent.");
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("idle"));
+      await serverDeliveries.get(server)!.waitForDispatch(parent.id, AbortSignal.timeout(5_000));
       expect(parentPrompts()).toHaveLength(1);
 
       // Background task wakes the child for turn 2, which finishes without calling send_agent_prompt.

@@ -1,8 +1,6 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { existsSync } from "node:fs";
-import { performance } from "node:perf_hooks";
-import { setTimeout as delay } from "node:timers/promises";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path, { join } from "node:path";
@@ -351,7 +349,7 @@ type WatchCallback = (error: Error | null, events: Array<{ path: string; type: "
 interface FolderBackedGitOptions {
   facts?: (cwd: string) => CheckoutSnapshotFacts;
   unwatchableDirectories?: string[];
-  heldWatch?: { directory: string; release: Promise<void> };
+  heldWatch?: { directory: string; release: Promise<void>; started?: () => void };
 }
 
 function createFolderBackedGit(options?: FolderBackedGitOptions) {
@@ -361,6 +359,7 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
       throw new Error(`Cannot watch ${directory}`);
     }
     if (options?.heldWatch?.directory === directory) {
+      options.heldWatch.started?.();
       await options.heldWatch.release;
     }
     watchCallbacks.set(directory, callback);
@@ -435,19 +434,8 @@ function linkedWorktreeFacts(gitCommonDir: string) {
 }
 
 async function settle(assertion: () => void): Promise<void> {
-  // Observation setup resolves real filesystem paths even while the polling clock is frozen.
-  // Give that I/O wall-clock time without advancing the service's polling deadlines.
-  const deadline = performance.now() + 5_000;
-  while (true) {
-    try {
-      assertion();
-      return;
-    } catch (failure) {
-      if (performance.now() >= deadline) throw failure;
-    }
-    await delay(1);
-    await vi.advanceTimersByTimeAsync(0);
-  }
+  // Filesystem I/O can finish while the observation clock stays at its current time.
+  await vi.waitFor(assertion, { interval: 0, timeout: 5_000 });
 }
 
 async function waitForRefreshesToSettle(service: WorkspaceGitServiceImpl): Promise<void> {
@@ -1377,8 +1365,9 @@ describe("WorkspaceGitServiceImpl", () => {
   test("repo-level fetch intervals are shared for workspaces in the same repo", async () => {
     // Keep the second workspace's observation setup behind its initial snapshot.
     const secondCwd = join(REPO_CWD, "packages", "server");
+    const firstFetchStarted = createDeferred<void>();
     const runGitCommand = vi.fn(async (_args, options) => {
-      if (options.cwd === secondCwd) await delay(250);
+      if (options.cwd === secondCwd) await firstFetchStarted.promise;
       return {
         stdout: `${REPO_CWD}\n`,
         stderr: "",
@@ -1389,6 +1378,7 @@ describe("WorkspaceGitServiceImpl", () => {
     });
     const firstFetch = createDeferred<void>();
     const runGitFetch = vi.fn(async () => {
+      firstFetchStarted.resolve();
       await firstFetch.promise;
       return {
         changes: [{ kind: "moved" as const, ref: "origin/main", beforeOid: "a", afterOid: "b" }],
@@ -2520,16 +2510,25 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     await service.dispose();
   });
 
-  test.each([0, 250])(
-    "a deleted worktree leaves its shared repository polling and fetch to the surviving worktree (watch delay: %ims)",
-    async (watchDelayMs) => {
+  test.each([false, true])(
+    "a deleted worktree leaves its shared repository polling and fetch to the surviving worktree (hold watcher setup: %s)",
+    async (holdWatch) => {
       const gitCommonDir = join(await createTemporaryFolder(), ".git");
       const deletedWorktree = await createTemporaryFolder();
       const survivingWorktree = await createTemporaryFolder();
       const watchReady = createDeferred<void>();
+      const watchStarted = createDeferred<void>();
       const git = createFolderBackedGit({
         facts: linkedWorktreeFacts(gitCommonDir),
-        heldWatch: { directory: survivingWorktree, release: watchReady.promise },
+        ...(holdWatch
+          ? {
+              heldWatch: {
+                directory: survivingWorktree,
+                release: watchReady.promise,
+                started: watchStarted.resolve,
+              },
+            }
+          : {}),
       });
       let survivingWorktreeEdits = 0;
       git.deps.getCheckoutShortstat.mockImplementation(async (cwd: string) => ({
@@ -2545,7 +2544,10 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
           vi.fn(),
         );
         const pollingTime = Date.now();
-        void delay(watchDelayMs).then(() => watchReady.resolve());
+        if (holdWatch) {
+          await watchStarted.promise;
+          watchReady.resolve();
+        }
         await waitForObservationToSettle(service, 2);
         expect(Date.now()).toBe(pollingTime);
 

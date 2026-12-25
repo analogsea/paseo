@@ -46,7 +46,7 @@ class SnapshotStormProviderClient implements AgentClient {
 
   constructor(
     readonly provider: string,
-    private readonly delayMs: number,
+    private readonly ready: Promise<void>,
   ) {
     this.models = Array.from({ length: SNAPSHOT_STORM_MODELS_PER_PROVIDER }, (_, index) => ({
       provider,
@@ -70,7 +70,7 @@ class SnapshotStormProviderClient implements AgentClient {
   }
 
   async fetchCatalog(): Promise<{ models: AgentModelDefinition[]; modes: AgentMode[] }> {
-    await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    await this.ready;
     return { models: this.models, modes: [] };
   }
 
@@ -95,11 +95,11 @@ class MetadataMockLoadTestAgentClient extends MockLoadTestAgentClient {
   }
 }
 
-function createSnapshotStormClients(): SnapshotStormProviderClient[] {
+function createSnapshotStormClients(ready: Promise<void>): SnapshotStormProviderClient[] {
   return Array.from(
     { length: SNAPSHOT_STORM_PROVIDER_COUNT },
     (_, index) =>
-      new SnapshotStormProviderClient(`snapshot-storm-${index.toString().padStart(2, "0")}`, index),
+      new SnapshotStormProviderClient(`snapshot-storm-${index.toString().padStart(2, "0")}`, ready),
   );
 }
 
@@ -368,18 +368,19 @@ test("workspace.create directory source with firstAgentContext generates a daemo
 
 test("local workspace auto-title does not broadcast provider snapshot warm-up to clients", async () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "paseo-title-snapshot-storm-"));
-  const stormClients = createSnapshotStormClients();
+  const initialCatalogs = Promise.withResolvers<void>();
+  const stormClients = createSnapshotStormClients(initialCatalogs.promise);
   const daemon = await createSnapshotStormDaemon(stormClients);
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
   });
   const snapshotUpdates = collectProviderSnapshotUpdateBytes(client);
-
   try {
     await client.connect();
     await client.observeEvents(["providers_snapshot_update"]).ready;
     await client.getProvidersSnapshot({ cwd });
+    initialCatalogs.resolve();
     await expect
       .poll(
         async () => {
@@ -389,12 +390,13 @@ test("local workspace auto-title does not broadcast provider snapshot warm-up to
         { timeout: 10_000 },
       )
       .toBe(0);
+    await client.ping();
     snapshotUpdates.sizes.length = 0;
 
     const created = await client.createWorkspace({
       source: { kind: "directory", path: cwd },
       firstAgentContext: {
-        prompt: "hello",
+        prompt: "`hello`",
         attachments: [],
       },
     });
@@ -403,11 +405,14 @@ test("local workspace auto-title does not broadcast provider snapshot warm-up to
       throw new Error(created.error ?? "Expected workspace to be created");
     }
 
+    // The provisional title contains backticks; the naming provider strips them.
+    expect(created.workspace?.name).toBe("`hello`");
     await expect.poll(() => workspaceName(client, workspaceId), { timeout: 10_000 }).toBe("hello");
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await client.ping();
 
     expect(snapshotUpdates.sizes).toEqual([]);
   } finally {
+    initialCatalogs.resolve();
     snapshotUpdates.unsubscribe();
     await client.close().catch(() => undefined);
     await daemon.close();

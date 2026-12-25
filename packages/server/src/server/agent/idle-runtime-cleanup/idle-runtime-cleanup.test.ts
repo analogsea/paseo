@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createIdleRuntimeCleanup, type RuntimeCleanupCandidate } from "./index.js";
 
@@ -161,13 +161,23 @@ test("a supported provider timeout retains ownership even if it later returns tr
   const s = scenario();
   const probe = deferred<boolean>();
   s.runtime.probe = () => probe.promise;
-  const result = await s.sweep(61);
-  expect(result.collected).toEqual([]);
-  expect(result.failures[0]?.error).toEqual(new Error("Runtime safety probe timed out for agent"));
-  probe.resolve(true);
-  expect((await s.sweep(62)).collected).toEqual([]);
-  expect(s.runtime.closed).toBe(false);
-}, 15_000);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const sweeping = s.sweep(61);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await sweeping;
+    expect(result.collected).toEqual([]);
+    expect(result.failures[0]?.error).toEqual(
+      new Error("Runtime safety probe timed out for agent"),
+    );
+    probe.resolve(true);
+    expect((await s.sweep(62)).collected).toEqual([]);
+    expect(s.runtime.closed).toBe(false);
+  } finally {
+    probe.resolve(true);
+    vi.useRealTimers();
+  }
+});
 
 test("the host opt-out disables explicit sweeps and scheduled ticks", async () => {
   const s = scenario(false);

@@ -1,4 +1,4 @@
-import { test, expect, beforeAll, afterAll } from "vitest";
+import { test, expect, beforeAll, afterAll, onTestFinished, vi } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
@@ -14,6 +14,9 @@ import {
 } from "./test-utils/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
+import { EventEmitter } from "node:events";
+import pino from "pino";
+import { createSpeechService } from "./speech/speech-runtime.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { getFullAccessConfig, getAskModeConfig } from "./daemon-e2e/agent-configs.js";
 import { parsePcm16MonoWav, wordSimilarity } from "./test-utils/dictation-e2e.js";
@@ -658,7 +661,13 @@ test("listing commands after importing archived history does not call the provid
 });
 
 test("createAgent with background initialPrompt returns a running snapshot before turn completion", async () => {
-  const daemon = await createTestPaseoDaemon();
+  const completion = Promise.withResolvers<void>();
+  const prompt = "Hold the initial prompt";
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      beforeTurnComplete: (input) => (input === prompt ? completion.promise : Promise.resolve()),
+    }),
+  });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
@@ -674,7 +683,7 @@ test("createAgent with background initialPrompt returns a running snapshot befor
       title: "Background prompt agent",
       modeId: "full-access",
       model: "gpt-5.4-mini",
-      initialPrompt: "Run exactly: sleep 30",
+      initialPrompt: prompt,
     });
 
     expect(agent.status).toBe("running");
@@ -682,11 +691,13 @@ test("createAgent with background initialPrompt returns a running snapshot befor
     const fetchedWhileRunning = await client.fetchAgent({ agentId: agent.id });
     expect(fetchedWhileRunning?.agent.status).toBe("running");
 
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    completion.resolve();
+    expect((await client.waitForFinish(agent.id, 5_000)).status).toBe("idle");
 
     const fetchedAfterCompletion = await client.fetchAgent({ agentId: agent.id });
     expect(fetchedAfterCompletion?.agent.status).toBe("idle");
   } finally {
+    completion.resolve();
     await client.close();
     await daemon.close();
   }
@@ -2225,55 +2236,61 @@ test("exposes raw session events for reachable screens", async () => {
   rmSync(cwd, { recursive: true, force: true });
 }, 120000);
 
-speechTest(
-  "does not process non-voice audio through the voice agent path",
-  async () => {
-    await ctx.client.setVoiceMode(false);
-
-    let sawTranscriptLog = false;
-    let sawAssistantChunk = false;
-    let sawAssistantLog = false;
-
-    const transcriptSeen = waitForSignal(60000, (resolve) => {
-      const unsubscribeChunk = ctx.client.on("assistant_chunk", (message) => {
-        if (message.type !== "assistant_chunk") {
-          return;
-        }
-        if (message.payload.chunk.length > 0) {
-          sawAssistantChunk = true;
-        }
-      });
-
-      const unsubscribeActivity = ctx.client.on("activity_log", (message) => {
-        if (message.type !== "activity_log") {
-          return;
-        }
-        if (message.payload.type === "transcript") {
-          sawTranscriptLog = true;
-          resolve();
-        }
-        if (message.payload.type === "assistant") {
-          sawAssistantLog = true;
-        }
-      });
-
-      return () => {
-        unsubscribeChunk();
-        unsubscribeActivity();
-      };
-    });
-
+test("does not process non-voice audio through the voice agent path", async () => {
+  const text = "Fixture transcript";
+  const appendPcm16 = vi.fn();
+  const speech = createSpeechService({ logger: pino({ enabled: false }) });
+  const voiceCtx = await createDaemonTestContext({
+    speechService: {
+      ...speech,
+      start() {},
+      resolveStt: () => ({
+        id: "fixture",
+        createSession: () => {
+          const stream = new EventEmitter();
+          return Object.assign(stream, {
+            requiredSampleRate: 16_000,
+            async connect() {},
+            appendPcm16,
+            commit() {
+              stream.emit("committed", { segmentId: "fixture", previousSegmentId: null });
+              stream.emit("transcript", { segmentId: "fixture", transcript: text, isFinal: true });
+            },
+            clear() {},
+            close() {},
+          });
+        },
+      }),
+    },
+  });
+  onTestFinished(() => voiceCtx.cleanup());
+  let transcript: string | undefined;
+  const events = voiceCtx.client.observeEvents(["activity_log"]);
+  const assistantEvents: string[] = [];
+  const stopChunk = voiceCtx.client.on("assistant_chunk", ({ payload }) => {
+    if (payload.chunk.length > 0) assistantEvents.push(payload.chunk);
+  });
+  const stopActivity = voiceCtx.client.on("activity_log", ({ payload }) => {
+    if (payload.type === "transcript") transcript = payload.content;
+    if (payload.type === "assistant") assistantEvents.push(payload.content);
+  });
+  try {
+    await events.ready;
+    await voiceCtx.client.setVoiceMode(false);
     const wav = await readFixture("recording.wav");
-    await ctx.client.sendVoiceAudioChunk(wav.toString("base64"), "audio/wav", true);
-    await transcriptSeen;
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-
-    expect(sawTranscriptLog).toBe(true);
-    expect(sawAssistantChunk).toBe(false);
-    expect(sawAssistantLog).toBe(false);
-  },
-  90000,
-);
+    await voiceCtx.client.sendVoiceAudioChunk(wav.toString("base64"), "audio/wav", true);
+    await expect.poll(() => transcript, { timeout: 10_000 }).toBe(text);
+    // Follow the transcript on the same connection. The buffered audio handler
+    // has taken its voice-disabled branch before it yields back to this client.
+    await voiceCtx.client.ping();
+    expect(appendPcm16).toHaveBeenCalledWith(expect.any(Buffer));
+    expect(assistantEvents).toEqual([]);
+  } finally {
+    stopChunk();
+    stopActivity();
+    await events.release();
+  }
+}, 90000);
 
 speechTest(
   "voice mode buffers audio until isLast and emits transcription_result",

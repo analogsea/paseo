@@ -1,3 +1,4 @@
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import { Readable } from "node:stream";
@@ -260,7 +261,8 @@ describe("TTSManager", () => {
         ),
       ).rejects.toThrow("stream exploded");
 
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Let Node report a rejected promise with no handler.
+      await waitForImmediate();
       expect(unhandled).toHaveLength(0);
     } finally {
       process.off("unhandledRejection", onUnhandled);

@@ -1,5 +1,5 @@
 import { tmpdir } from "node:os";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { connectMcpServer } from "./mcp-client-connection.js";
 import { HttpMcpFixture } from "./providers/opencode/test-utils/mcp-fixtures.js";
@@ -17,10 +17,16 @@ test("closing finishes when an HTTP MCP server never answers the session termina
       env: {},
       clientName: "paseo-test",
     });
-    await connection.close();
-    expect(server.heldTerminations).toBe(1);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const requestedAt = Date.now();
+    const closing = connection.close();
+    await expect.poll(() => server.heldTerminations, { interval: 0 }).toBe(1);
+    expect(Date.now()).toBe(requestedAt);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await closing;
     await expect(connection.callTool("marker", {})).rejects.toThrow("after its connection closed");
   } finally {
+    vi.useRealTimers();
     await server.close();
   }
 });
@@ -56,15 +62,23 @@ test("connecting fails when an HTTP MCP server never answers the end of the hand
     holdInitialized: true,
   });
   try {
-    await expect(
-      connectMcpServer({
-        config: { type: "http", url: server.url, headers: { Authorization: "Bearer token" } },
-        cwd: tmpdir(),
-        env: {},
-        clientName: "paseo-test",
-      }),
-    ).rejects.toThrow("MCP server did not connect within 10 seconds");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const requestedAt = Date.now();
+    const connecting = connectMcpServer({
+      config: { type: "http", url: server.url, headers: { Authorization: "Bearer token" } },
+      cwd: tmpdir(),
+      env: {},
+      clientName: "paseo-test",
+    });
+    const rejected = expect(connecting).rejects.toThrow(
+      "MCP server did not connect within 10 seconds",
+    );
+    await expect.poll(() => server.heldInitialized, { interval: 0 }).toBe(1);
+    expect(Date.now()).toBe(requestedAt);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await rejected;
   } finally {
+    vi.useRealTimers();
     await server.close();
   }
 }, 20_000);

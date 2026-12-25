@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, writeFile, rm, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { DiffOpcode, type DiffFrame } from "@getpaseo/protocol/binary-frames/index";
 import { DiffSubscriptions } from "./index.js";
+import { installTimeoutClock } from "../test-utils/timeout-clock.js";
 import { createFileObserver } from "../file-observer/index.js";
 import {
   configureGitProcessPolicy,
@@ -68,14 +69,17 @@ async function createObservedWorktreeDiff(prefix: string) {
 test("a cold worktree diff over existing files is complete at its first revision", async () => {
   const fixture = await createObservedWorktreeDiff("diff-cold-revision-");
   const frames: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     const subscription = await fixture.subscriptions.subscribe(fixture.compare, async (frame) => {
       frames.push(frame);
     });
     await subscription.start();
     await writeFile(join(fixture.cwd, "docs", "0.ts"), "export const value = 999;\n");
+    await clock.advance(150);
     await expect
       .poll(() => frames.filter((frame) => frame.opcode === DiffOpcode.End).length, {
+        interval: 0,
         timeout: 10_000,
       })
       .toBe(2);
@@ -84,36 +88,59 @@ test("a cold worktree diff over existing files is complete at its first revision
     ).toEqual([1, 2]);
     await subscription.release();
   } finally {
-    await fixture.close();
+    try {
+      await fixture.close();
+    } finally {
+      clock.restore();
+    }
   }
 }, 30_000);
 
 test("a cold diff finishes ahead of a queued background Git burst", async () => {
   const fixture = await createObservedWorktreeDiff("diff-cold-burst-");
-  // The suite lifts the start-rate cap; the burst needs the daemon's real one.
+  // The burst uses the daemon's start-rate policy, with only its throttled
+  // reservations on virtual time. The Git child processes still report real exits.
   configureGitProcessPolicy(DEFAULT_GIT_PROCESS_POLICY);
+  const clock = installTimeoutClock([], { date: true, includeTimeoutsFrom: "p-throttle" });
+  const completed: string[] = [];
   try {
-    let burstSettledAt = Number.POSITIVE_INFINITY;
-    // ~3 s of queued work at 64 starts/s, the shape of a reconciliation rescan.
-    const burst = runWithGitCommandPriority("background", () =>
-      Promise.all(
-        Array.from({ length: 200 }, () =>
-          runGitCommand(["rev-parse", "HEAD"], { cwd: fixture.cwd }),
-        ),
-      ),
-    ).then(() => {
-      burstSettledAt = performance.now();
-      return undefined;
+    const readHead = () => runGitCommand(["rev-parse", "HEAD"], { cwd: fixture.cwd });
+    const burst = (async () => {
+      const results = await runWithGitCommandPriority("background", () =>
+        Promise.allSettled(Array.from({ length: 200 }, readHead)),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+      completed.push("burst");
+    })();
+    const readDiff = (async () => {
+      const subscription = await fixture.subscriptions.subscribe(fixture.compare, async (frame) => {
+        if (frame.opcode === DiffOpcode.End && frame.error === null) completed.push("diff");
+      });
+      try {
+        await subscription.start();
+      } finally {
+        await subscription.release();
+      }
+    })();
+    let settled = false;
+    // Drive the throttle until both finish, even if one fails, so cleanup never races Git.
+    void Promise.allSettled([burst, readDiff]).finally(() => {
+      settled = true;
     });
-    let readyAt = Number.POSITIVE_INFINITY;
-    const subscription = await fixture.subscriptions.subscribe(fixture.compare, async (frame) => {
-      if (frame.opcode === DiffOpcode.End && frame.error === null) readyAt = performance.now();
-    });
-    await subscription.start();
-    await burst;
-    expect(readyAt).toBeLessThan(burstSettledAt);
-    await subscription.release();
+    await expect
+      .poll(
+        async () => {
+          if (!settled && clock.pendingCount()) await vi.advanceTimersToNextTimerAsync();
+          return settled;
+        },
+        { interval: 0 },
+      )
+      .toBe(true);
+    await Promise.all([burst, readDiff]);
+    expect(completed).toEqual(["diff", "burst"]);
   } finally {
+    clock.restore();
     configureGitProcessPolicy(resolveGitProcessPolicy({ env: process.env }));
     await fixture.close();
   }
@@ -138,6 +165,7 @@ test("shares computation, highlights only the changed file, recovers refs and re
   });
   const first: DiffFrame[] = [];
   const second: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     git("init", "-b", "main");
     git("config", "user.email", "test@example.com");
@@ -179,8 +207,10 @@ test("shares computation, highlights only the changed file, recovers refs and re
     second.length = 0;
     const refreshStarted = performance.now();
     await writeFile(join(cwd, "9.ts"), "const value = 999;\n");
+    await clock.advance(150);
     await expect
       .poll(() => first.filter((frame) => frame.opcode === DiffOpcode.End).length, {
+        interval: 0,
         timeout: 10000,
       })
       .toBeGreaterThan(0);
@@ -193,7 +223,7 @@ test("shares computation, highlights only the changed file, recovers refs and re
     expect(bodies).toHaveLength(1);
     expect(second).toEqual(first);
     await expect
-      .poll(() => subscriptions.getMetrics().highlightCalls, { timeout: 10000 })
+      .poll(() => subscriptions.getMetrics().highlightCalls, { interval: 0, timeout: 10000 })
       .toBe(previousHighlightCalls + 1);
     const artifactDirectory = join(
       import.meta.dirname,
@@ -236,17 +266,22 @@ test("shares computation, highlights only the changed file, recovers refs and re
     });
     missing.length = 0;
     git("update-ref", "refs/tags/later", "HEAD");
+    await clock.advance(150);
     await expect
       .poll(
         () => missing.some((frame) => frame.opcode === DiffOpcode.End && frame.error === null),
-        { timeout: 10_000 },
+        { interval: 0, timeout: 10_000 },
       )
       .toBe(true);
     await recovery.release();
   } finally {
-    await subscriptions.close();
-    await observer.close();
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      await subscriptions.close();
+      await observer.close();
+      await rm(cwd, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 }, 60_000);
 
@@ -269,6 +304,7 @@ test("supersedes an in-flight revision at a batch boundary and ends the replacem
   });
   const frames: DiffFrame[] = [];
   let interrupted = false;
+  const clock = installTimeoutClock([150]);
   try {
     git("init", "-b", "main");
     git("config", "user.email", "test@example.com");
@@ -290,6 +326,7 @@ test("supersedes an in-flight revision at a batch boundary and ends the replacem
           interrupted = true;
           await writeFile(join(cwd, "0.ts"), content + "export const added = true;\n");
           await subscriptions.invalidateForCwd(cwd);
+          await clock.advance(150);
         }
       },
     );
@@ -312,9 +349,13 @@ test("supersedes an in-flight revision at a batch boundary and ends the replacem
     });
     await subscription.release();
   } finally {
-    await subscriptions.close();
-    await observer.close();
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      await subscriptions.close();
+      await observer.close();
+      await rm(cwd, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 }, 30_000);
 
@@ -336,6 +377,7 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
     },
   });
   const frames: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     git("init", "-b", "main");
     git("config", "user.email", "test@example.com");
@@ -357,8 +399,12 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
     await branch.start();
     frames.length = 0;
     git("update-ref", "refs/heads/compare", head);
+    await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
       baseSha: head,
@@ -366,19 +412,22 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
     });
     frames.length = 0;
     git("update-ref", "-d", "refs/heads/compare");
+    await clock.advance(150);
     await expect
       .poll(
         () =>
           frames.some(
             (frame) => frame.opcode === DiffOpcode.End && frame.error?.code === "REF_NOT_FOUND",
           ),
-        { timeout: 10000 },
+        { interval: 0, timeout: 10000 },
       )
       .toBe(true);
     frames.length = 0;
     git("update-ref", "refs/heads/compare", head);
+    await clock.advance(150);
     await expect
       .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End && frame.error === null), {
+        interval: 0,
         timeout: 10000,
       })
       .toBe(true);
@@ -396,8 +445,12 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
     frames.length = 0;
     await writeFile(join(cwd, "staged.ts"), "export const staged = true;\n");
     git("add", "staged.ts");
+    await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     const changed = frames.find((frame) => frame.opcode === DiffOpcode.Begin);
     if (!changed || changed.opcode !== DiffOpcode.Begin) throw new Error("Missing staged revision");
@@ -405,9 +458,13 @@ test("moving, deleting and recreating a branch recovers, and staging changes the
     expect(changed.entries.map((entry) => entry.path)).toEqual(["staged.ts"]);
     await staged.release();
   } finally {
-    await subscriptions.close();
-    await observer.close();
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      await subscriptions.close();
+      await observer.close();
+      await rm(cwd, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 }, 30000);
 
@@ -442,8 +499,13 @@ test("a cached replay completes before a live refresh can depend on it", async (
       head: { kind: "worktree" },
       highlight: false,
     } as const;
-    const first = await subscriptions.subscribe(compare, async () => {});
+    const liveRefresh = Promise.withResolvers<void>();
+    let started = false;
+    const first = await subscriptions.subscribe(compare, async (frame) => {
+      if (started && frame.opcode === DiffOpcode.Begin) liveRefresh.resolve();
+    });
     await first.start();
+    started = true;
     const second = await subscriptions.subscribe(compare, async (frame) => {
       frames.push(frame);
       if (frames.length === 1) {
@@ -454,8 +516,11 @@ test("a cached replay completes before a live refresh can depend on it", async (
     const replay = second.start();
     await replayBegan;
     await writeFile(join(cwd, "a.txt"), "second\n");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await subscriptions.invalidateForCwd(cwd);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await vi.advanceTimersByTimeAsync(150);
+    await liveRefresh.promise;
+    vi.useRealTimers();
     resume();
     await replay;
     await expect
@@ -472,6 +537,7 @@ test("a cached replay completes before a live refresh can depend on it", async (
     await first.release();
   } finally {
     resume();
+    vi.useRealTimers();
     await subscriptions.close();
     await rm(cwd, { recursive: true, force: true });
   }
@@ -488,6 +554,7 @@ test("submodule commits invalidate cached worktree gitlink bodies", async () => 
     },
   });
   const frames: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     git("init", "-b", "main");
     git("config", "user.name", "Test");
@@ -518,8 +585,12 @@ test("submodule commits invalidate cached worktree gitlink bodies", async () => 
     const sha = git("-C", "sub", "rev-parse", "HEAD");
     expect((await lstat(sub, { bigint: true })).mtimeNs).toBe(before.mtimeNs);
     await streams.invalidateForCwd(cwd);
+    await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 5000,
+      })
       .toBe(true);
     const bodies = frames.flatMap((frame) =>
       frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -529,8 +600,12 @@ test("submodule commits invalidate cached worktree gitlink bodies", async () => 
     );
     await subscription.release();
   } finally {
-    await streams.close();
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      await streams.close();
+      await rm(cwd, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 });
 
@@ -552,6 +627,7 @@ test.each(uninitializedSubmodulePaths)(
       git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", message);
       return git("rev-parse", "HEAD");
     };
+    const clock = installTimeoutClock([150]);
     try {
       git("init", "-b", "main");
       git("config", "user.name", "Test");
@@ -572,8 +648,12 @@ test.each(uninitializedSubmodulePaths)(
       frames.length = 0;
       git("update-index", "--cacheinfo", `160000,${c},${submodule}`);
       await streams.invalidateForCwd(cwd);
+      await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 5000,
+        })
         .toBe(true);
       const bodies = frames.flatMap((frame) =>
         frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -583,8 +663,12 @@ test.each(uninitializedSubmodulePaths)(
       );
       await subscription.release();
     } finally {
-      await streams.close();
-      await rm(cwd, { recursive: true, force: true });
+      try {
+        await streams.close();
+        await rm(cwd, { recursive: true, force: true });
+      } finally {
+        clock.restore();
+      }
     }
   },
 );
@@ -620,17 +704,19 @@ test("stat-only changes reuse cached bodies and send no body frames", async () =
       frames.flatMap((frame) => (frame.opcode === DiffOpcode.Bodies ? frame.files : [])),
     ).toContainEqual(expect.objectContaining({ path: "file.txt" }));
     frames.length = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     for (let index = 0; index < 3; index++) {
       const ended = frames.filter((frame) => frame.opcode === DiffOpcode.End).length;
       const timestamp = new Date(Date.now() + 1000 * (index + 1));
       await utimes(path, timestamp, timestamp);
       await streams.invalidateForCwd(cwd);
+      await vi.advanceTimersByTimeAsync(150);
       await expect
         .poll(() => frames.filter((frame) => frame.opcode === DiffOpcode.End).length, {
+          interval: 0,
           timeout: 5000,
         })
         .toBeGreaterThanOrEqual(ended + 1);
-      await new Promise((resolve) => setTimeout(resolve, 300));
     }
     expect(frames.filter((frame) => frame.opcode === DiffOpcode.Bodies)).toHaveLength(0);
     const beginnings = frames.filter((frame) => frame.opcode === DiffOpcode.Begin);
@@ -640,6 +726,7 @@ test("stat-only changes reuse cached bodies and send no body frames", async () =
     }
     await subscription.release();
   } finally {
+    vi.useRealTimers();
     await streams.close();
     await rm(cwd, { recursive: true, force: true });
   }
@@ -654,6 +741,7 @@ test("staging unchanged worktree content reuses its cached body", async () => {
     },
   });
   const frames: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     git("init", "-b", "main");
     git("config", "user.name", "Test");
@@ -675,8 +763,12 @@ test("staging unchanged worktree content reuses its cached body", async () => {
     frames.length = 0;
     git("add", "-A");
     await streams.invalidateForCwd(cwd);
+    await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 5000,
+      })
       .toBe(true);
     expect(frames.filter((frame) => frame.opcode === DiffOpcode.Bodies)).toHaveLength(0);
     expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
@@ -684,8 +776,12 @@ test("staging unchanged worktree content reuses its cached body", async () => {
     });
     await subscription.release();
   } finally {
-    await streams.close();
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      await streams.close();
+      await rm(cwd, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 });
 
@@ -700,6 +796,7 @@ test.skipIf(process.platform === "win32")(
       },
     });
     const frames: DiffFrame[] = [];
+    const clock = installTimeoutClock([150]);
     try {
       git("init", "-b", "main");
       git("config", "user.name", "Test");
@@ -726,14 +823,22 @@ test.skipIf(process.platform === "win32")(
       frames.length = 0;
       git("add", "x.dat");
       await streams.invalidateForCwd(cwd);
+      await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 5000,
+        })
         .toBe(true);
       expect(frames.filter((frame) => frame.opcode === DiffOpcode.Bodies)).toHaveLength(0);
       await subscription.release();
     } finally {
-      await streams.close();
-      await rm(cwd, { recursive: true, force: true });
+      try {
+        await streams.close();
+        await rm(cwd, { recursive: true, force: true });
+      } finally {
+        clock.restore();
+      }
     }
   },
 );
@@ -751,6 +856,7 @@ test.skipIf(process.platform === "win32")(
     });
     const frames: DiffFrame[] = [];
     const path = join(cwd, "x");
+    const clock = installTimeoutClock([150]);
     try {
       git("init", "-b", "main");
       git("config", "user.name", "Test");
@@ -781,8 +887,12 @@ test.skipIf(process.platform === "win32")(
       frames.length = 0;
       git("update-ref", "refs/heads/compare", moved);
       await streams.invalidateForCwd(cwd);
+      await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 5000,
+        })
         .toBe(true);
       const bodies = frames.flatMap((frame) =>
         frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -799,8 +909,12 @@ test.skipIf(process.platform === "win32")(
       }
       await subscription.release();
     } finally {
-      await streams.close();
-      await rm(cwd, { recursive: true, force: true });
+      try {
+        await streams.close();
+        await rm(cwd, { recursive: true, force: true });
+      } finally {
+        clock.restore();
+      }
     }
   },
 );
@@ -819,6 +933,7 @@ test.each([true, false])(
     const frames: DiffFrame[] = [];
     const path = join(cwd, "file.txt");
     const timestamp = new Date("2000-01-01T00:00:00Z");
+    const clock = installTimeoutClock([150]);
     try {
       git("init", "-b", "main");
       git("config", "user.name", "Test");
@@ -848,8 +963,12 @@ test.each([true, false])(
       expect(after.size).toBe(before.size);
       expect(after.ctimeNs).not.toBe(before.ctimeNs);
       await streams.invalidateForCwd(cwd);
+      await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 5000,
+        })
         .toBe(true);
       const files = frames.flatMap((frame) =>
         frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -868,8 +987,12 @@ test.each([true, false])(
       }
       await subscription.release();
     } finally {
-      await streams.close();
-      await rm(cwd, { recursive: true, force: true });
+      try {
+        await streams.close();
+        await rm(cwd, { recursive: true, force: true });
+      } finally {
+        clock.restore();
+      }
     }
   },
 );
@@ -935,6 +1058,7 @@ test("explicit refresh accepts an equivalent worktree path alias", async () => {
     },
   });
   const frames: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     await mkdir(cwd);
     await symlink(cwd, alias, "junction");
@@ -958,14 +1082,22 @@ test("explicit refresh accepts an equivalent worktree path alias", async () => {
     await subscription.start();
     frames.length = 0;
     await streams.invalidateForCwd(alias);
+    await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(frames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, revision: 2, error: null });
     await subscription.release();
   } finally {
-    await streams.close();
-    await rm(root, { recursive: true, force: true });
+    try {
+      await streams.close();
+      await rm(root, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 });
 
@@ -978,6 +1110,7 @@ test("attribute changes refresh interpreted content without rewriting the tracke
     },
   });
   const frames: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     git("init", "-b", "main");
     git("config", "user.name", "Test");
@@ -999,8 +1132,12 @@ test("attribute changes refresh interpreted content without rewriting the tracke
     frames.length = 0;
     await writeFile(join(cwd, ".git", "info", "attributes"), "file.txt text eol=lf\n");
     await streams.invalidateForCwd(cwd);
+    await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     const files = frames.flatMap((frame) =>
       frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -1019,8 +1156,12 @@ test("attribute changes refresh interpreted content without rewriting the tracke
     }
     await subscription.release();
   } finally {
-    await streams.close();
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      await streams.close();
+      await rm(cwd, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 });
 
@@ -1037,6 +1178,7 @@ test("explicit refresh resolves subdirectories without refreshing a nested repos
     },
   });
   const frames: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     await mkdir(nested, { recursive: true });
     git(cwd, "init", "-b", "main");
@@ -1066,8 +1208,12 @@ test("explicit refresh resolves subdirectories without refreshing a nested repos
     await subscription.start();
     frames.length = 0;
     await streams.invalidateForCwd(directory);
+    await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(frames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, error: null, revision: 2 });
     const nestedFrames: DiffFrame[] = [];
@@ -1081,15 +1227,23 @@ test("explicit refresh resolves subdirectories without refreshing a nested repos
     nestedFrames.length = 0;
     const before = streams.getMetrics().computations;
     await streams.invalidateForCwd(nested);
+    await clock.advance(150);
     await expect
-      .poll(() => nestedFrames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => nestedFrames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(streams.getMetrics().computations).toBe(before + 1);
     await sibling.release();
     await subscription.release();
   } finally {
-    await streams.close();
-    await rm(root, { recursive: true, force: true });
+    try {
+      await streams.close();
+      await rm(root, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 });
 
@@ -1107,6 +1261,7 @@ test.each(["main", "linked"] as const)(
       },
     });
     const frames: DiffFrame[] = [];
+    const clock = installTimeoutClock([150]);
     try {
       await mkdir(cwd);
       git("init", "-b", "main");
@@ -1149,8 +1304,12 @@ test.each(["main", "linked"] as const)(
       const attributesPath = resolve(cwd, git("rev-parse", "--git-path", "info/attributes"));
       frames.length = 0;
       await writeFile(attributesPath, "a.ts -diff\n");
+      await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 10000,
+        })
         .toBe(true);
       expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
         entries: [{ path: "a.ts", content: "binary" }],
@@ -1158,8 +1317,12 @@ test.each(["main", "linked"] as const)(
       expect(frames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, error: null });
       frames.length = 0;
       await writeFile(attributesPath, "");
+      await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 10000,
+        })
         .toBe(true);
       const restoredFiles = frames.flatMap((frame) =>
         frame.opcode === DiffOpcode.Bodies ? frame.files : [],
@@ -1171,8 +1334,12 @@ test.each(["main", "linked"] as const)(
       const changedConfig = configText.replace("context = 3", "context = 0");
       expect(changedConfig).not.toBe(configText);
       await writeFile(configPath, changedConfig);
+      await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 10000,
+        })
         .toBe(true);
       expect(frames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, error: null });
       const updatedFiles = frames.flatMap((frame) =>
@@ -1183,8 +1350,12 @@ test.each(["main", "linked"] as const)(
       );
       await subscription.release();
     } finally {
-      await streams.close();
-      await rm(root, { recursive: true, force: true });
+      try {
+        await streams.close();
+        await rm(root, { recursive: true, force: true });
+      } finally {
+        clock.restore();
+      }
     }
   },
   30000,
@@ -1200,6 +1371,7 @@ test("pinned comparisons refresh Git interpretation before replaying to a joinin
   });
   const frames: DiffFrame[] = [];
   const joined: DiffFrame[] = [];
+  const clock = installTimeoutClock([150]);
   try {
     git("init", "-b", "main");
     git("config", "user.name", "Test");
@@ -1225,8 +1397,12 @@ test("pinned comparisons refresh Git interpretation before replaying to a joinin
     });
     frames.length = 0;
     await writeFile(join(cwd, ".git", "info", "attributes"), "a.ts -diff\n");
+    await clock.advance(150);
     await expect
-      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+      .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+        interval: 0,
+        timeout: 10000,
+      })
       .toBe(true);
     expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
       entries: [{ path: "a.ts", content: "binary" }],
@@ -1245,8 +1421,12 @@ test("pinned comparisons refresh Git interpretation before replaying to a joinin
     await second.release();
     await first.release();
   } finally {
-    await streams.close();
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      await streams.close();
+      await rm(cwd, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 }, 30000);
 
@@ -1266,6 +1446,7 @@ test.each(["pinned", "HEAD"] as const)(
     });
     const frames: DiffFrame[] = [];
     const joined: DiffFrame[] = [];
+    const clock = installTimeoutClock([150]);
     try {
       git("init", "-b", "main");
       git("config", "user.name", "Test");
@@ -1291,8 +1472,12 @@ test.each(["pinned", "HEAD"] as const)(
       await first.start();
       frames.length = 0;
       await writeFile(join(cwd, ".gitattributes"), "a.ts -diff\n");
+      await clock.advance(150);
       await expect
-        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), { timeout: 10000 })
+        .poll(() => frames.some((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+          timeout: 10000,
+        })
         .toBe(true);
       expect(frames.find((frame) => frame.opcode === DiffOpcode.Begin)).toMatchObject({
         entries: [{ path: "a.ts", content: "binary" }],
@@ -1311,13 +1496,27 @@ test.each(["pinned", "HEAD"] as const)(
       await second.release();
       await first.release();
     } finally {
-      await streams.close();
-      await observer.close();
-      await rm(cwd, { recursive: true, force: true });
+      try {
+        await streams.close();
+        await observer.close();
+        await rm(cwd, { recursive: true, force: true });
+      } finally {
+        clock.restore();
+      }
     }
   },
   30000,
 );
+
+async function advanceMetadataPoll(clock: ReturnType<typeof installTimeoutClock>) {
+  await clock.advance(5_000);
+  // The next timer arms only after the metadata sample and all Git probes have
+  // settled. Then any debounce from this sample is eligible to fire together.
+  await expect
+    .poll(() => clock.pendingCount(5_000) + clock.pendingCount(10_000), { interval: 0 })
+    .toBeGreaterThan(0);
+  await clock.advance(150);
+}
 
 test.skipIf(process.platform !== "linux")(
   "overflow fallback opens before probing refs and refreshes only comparisons whose inputs move",
@@ -1330,6 +1529,7 @@ test.skipIf(process.platform !== "linux")(
     };
     const selectedFrames: DiffFrame[] = [];
     const pinnedFrames: DiffFrame[] = [];
+    const clock = installTimeoutClock([150], { includeTimeoutsFrom: "metadata-poll." });
     try {
       const head = git("rev-parse", "HEAD");
       const selectedRef = "refs/heads/selected";
@@ -1390,13 +1590,16 @@ test.skipIf(process.platform !== "linux")(
       // Move the selected ref before the first poll. The pinned comparison shares the
       // same working tree and Git metadata, but the ref is unrelated to its inputs.
       git("update-ref", selectedRef, moved);
+      await advanceMetadataPoll(clock);
       await expect
         .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.Begin), {
-          timeout: 10000,
+          interval: 0,
         })
         .toMatchObject({ revision: 2, baseSha: moved });
       await expect
-        .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.End))
+        .poll(() => selectedFrames.findLast((frame) => frame.opcode === DiffOpcode.End), {
+          interval: 0,
+        })
         .toMatchObject({ revision: 2, error: null });
       expect(
         getGitCommandMetrics().submissions.filter((command) => command.priority === "background"),
@@ -1412,8 +1615,12 @@ test.skipIf(process.platform !== "linux")(
       expect(pinnedFrames.filter((frame) => frame.opcode === DiffOpcode.Begin)).toHaveLength(1);
       expect(fixture.subscriptions.getMetrics().computations).toBe(3);
     } finally {
-      await fixture.close();
-      stopGitCommandMetrics();
+      try {
+        await fixture.close();
+      } finally {
+        clock.restore();
+        stopGitCommandMetrics();
+      }
     }
   },
   30000,
@@ -1427,6 +1634,7 @@ test.skipIf(process.platform !== "linux")(
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd: fixture.cwd, encoding: "utf8" }).trim();
     const frames: DiffFrame[] = [];
+    const clock = installTimeoutClock([150], { includeTimeoutsFrom: "metadata-poll." });
     try {
       git("branch", "selected");
       const empty = git("hash-object", "-t", "tree", "-w", "--stdin");
@@ -1439,12 +1647,14 @@ test.skipIf(process.platform !== "linux")(
           ),
         );
       }
-      const subscription = await fixture.subscriptions.subscribe(
-        { ...fixture.compare, base: { kind: "rev", rev: "selected" }, highlight: false },
-        async (frame) => {
-          frames.push(frame);
-        },
-      );
+      const compare = {
+        ...fixture.compare,
+        base: { kind: "rev" as const, rev: "selected" },
+        highlight: false,
+      };
+      const subscription = await fixture.subscriptions.subscribe(compare, async (frame) => {
+        frames.push(frame);
+      });
       const invalidFrames: DiffFrame[] = [];
       const invalid = await fixture.subscriptions.subscribe(
         { ...fixture.compare, base: { kind: "rev", rev: "selected@{upstream}" }, highlight: false },
@@ -1463,31 +1673,49 @@ test.skipIf(process.platform !== "linux")(
 
       await rename(overflow, join(fixture.cwd, ".git", "refs", "heads", "overflow"));
       await expect
-        .poll(() => fixture.subscriptions.getMetrics(), { timeout: 10000 })
-        .toMatchObject({ metadataObservers: 0, fallbackTargets: 2 });
-      // Filesystem events can trigger several refreshes while the observer falls back.
+        .poll(() => fixture.subscriptions.getMetrics(), { interval: 0 })
+        .toMatchObject({
+          metadataObservers: 0,
+          fallbackTargets: 2,
+        });
+      // Falling back can start several refreshes. Finish them before moving the ref, or one could
+      // read the new ref itself and leave the poller nothing to report. The poll timer arms just
+      // before the fallback requests its refresh, and a new subscriber's start waits for the
+      // refresh in progress.
+      await expect.poll(() => clock.pendingCount(5_000), { interval: 0 }).toBeGreaterThan(0);
+      do {
+        if (clock.pendingCount(150)) await clock.advance(150);
+        const settled = await fixture.subscriptions.subscribe(compare, async () => {});
+        await settled.start();
+        await settled.release();
+      } while (clock.pendingCount(150));
       await expect
         .poll(
           () =>
             frames.findLast((frame) => frame.opcode === DiffOpcode.End && frame.error === null)
               ?.revision,
-          { timeout: 5000 },
+          { interval: 0 },
         )
         .toBeGreaterThan(1);
 
       git("update-ref", "refs/heads/selected", moved);
+      await advanceMetadataPoll(clock);
       await expect
-        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), {
-          timeout: 12000,
-        })
-        .toMatchObject({ baseSha: moved });
+        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), { interval: 0 })
+        .toMatchObject({
+          baseSha: moved,
+        });
       await Promise.all([subscription.release(), invalid.release()]);
       expect(fixture.subscriptions.getMetrics()).toMatchObject({
         metadataObservers: 0,
         fallbackTargets: 0,
       });
     } finally {
-      await fixture.close();
+      try {
+        await fixture.close();
+      } finally {
+        clock.restore();
+      }
       await rm(overflow, { recursive: true, force: true });
     }
   },
@@ -1503,6 +1731,7 @@ test.skipIf(process.platform !== "linux")(
       execFileSync("git", args, { cwd: fixture.cwd, encoding: "utf8" }).trim();
     const frames: DiffFrame[] = [];
     const ref = "refs/heads/selected";
+    const clock = installTimeoutClock([150], { includeTimeoutsFrom: "metadata-poll." });
     try {
       const head = git("rev-parse", "HEAD");
       const empty = git("hash-object", "-t", "tree", "-w", "--stdin");
@@ -1548,15 +1777,21 @@ test.skipIf(process.platform !== "linux")(
 
       git("worktree", "remove", removed);
       git("update-ref", ref, moved);
+      await advanceMetadataPoll(clock);
       await expect
-        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), {
-          timeout: 12000,
-        })
-        .toMatchObject({ revision: 2, headSha: moved });
+        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), { interval: 0 })
+        .toMatchObject({
+          revision: 2,
+          headSha: moved,
+        });
       await unavailable.release();
       await remaining.release();
     } finally {
-      await fixture.close();
+      try {
+        await fixture.close();
+      } finally {
+        clock.restore();
+      }
       await rm(removed, { recursive: true, force: true });
     }
   },

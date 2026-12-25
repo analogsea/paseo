@@ -1,3 +1,4 @@
+import { expect } from "vitest";
 import { execFile } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -97,16 +98,21 @@ function getHubGitTemplate(): Promise<string> {
 }
 
 async function removeDirectoryAfterWritesSettle(directory: string): Promise<void> {
-  for (let retry = 0; retry < 10; retry += 1) {
-    try {
-      await rm(directory, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (!code || !REMOVAL_RETRY_CODES.has(code) || retry === 9) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100 * (retry + 1)));
-    }
-  }
+  await expect
+    .poll(
+      async () => {
+        try {
+          await rm(directory, { recursive: true, force: true });
+          return true;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (!code || !REMOVAL_RETRY_CODES.has(code)) throw error;
+          return false;
+        }
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(true);
 }
 
 interface PersistedRelationship {
@@ -648,11 +654,7 @@ export class HubRelationshipHarness {
   }
 
   async connectionStateBecomes(expected: string): Promise<void> {
-    for (let attempt = 0; attempt < 100; attempt++) {
-      if ((await this.status()).state === expected) return;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    throw new Error(`Hub connection state did not become ${expected}`);
+    await expect.poll(async () => (await this.status()).state).toBe(expected);
   }
 
   async manageRelationshipFromExternalSocket(): Promise<SessionOutboundMessage[]> {

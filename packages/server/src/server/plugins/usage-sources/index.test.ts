@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { UsageSourceRegistry } from "./index.js";
 import {
@@ -23,6 +23,8 @@ import {
 } from "../../../../../../plugins/cursor-usage-source/server/usage.js";
 import { inputSchema as cursorInputSchema } from "../../../../../../plugins/cursor-usage-source/shared/input.js";
 
+afterEach(() => vi.useRealTimers());
+
 test("target usage returns pending within its budget and warms the cache", async () => {
   let finish!: (value: unknown) => void;
   let fetches = 0;
@@ -39,10 +41,13 @@ test("target usage returns pending within its budget and warms the cache", async
     },
   });
   const scope = { kind: "session", provider: "test", env: {} } as const;
-  const first = await registry.resolveTargetReports([scope], { maxWaitMs: 10 });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const pending = registry.resolveTargetReports([scope], { maxWaitMs: 10 });
+  await vi.advanceTimersByTimeAsync(10);
+  const first = await pending;
+  vi.useRealTimers();
   expect(first[0]?.[0]).toMatchObject({ id: "test:account", status: "pending" });
   finish({ status: "available", windows: [] });
-  await new Promise((resolve) => setTimeout(resolve, 0));
   const second = await registry.resolveTargetReports([scope], { maxWaitMs: 10 });
   expect(second[0]?.[0]).toMatchObject({
     id: "test:account",
@@ -2634,12 +2639,15 @@ test("target discovery shares the deadline and continues warming after a timeout
     fetch: async () => ({ status: "available", windows: [] }),
   });
   const scope = { kind: "session", provider: "slow", env: {} } as const;
-  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toEqual([[]]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const pending = registry.resolveTargetReports([scope], { maxWaitMs: 10 });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await pending).toEqual([[]]);
+  vi.useRealTimers();
   finish([{ key: "account", input: {} }]);
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
-    [{ id: "slow:account", entry: { report: { status: "available" } } }],
-  ]);
+  await expect
+    .poll(() => registry.resolveTargetReports([scope], { maxWaitMs: 10 }))
+    .toMatchObject([[{ id: "slow:account", entry: { report: { status: "available" } } }]]);
 });
 
 test("target reads reuse host account usage and keep target accounts out of the host list", async () => {
@@ -2692,14 +2700,15 @@ test("stale target usage returns immediately after the deadline and refreshes in
   const scope = { kind: "session", provider: "test", env: {} } as const;
   await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
   now = 101;
-  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
-    [{ status: "ready", stale: true }],
-  ]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const pending = registry.resolveTargetReports([scope], { maxWaitMs: 10 });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await pending).toMatchObject([[{ status: "ready", stale: true }]]);
+  vi.useRealTimers();
   finish({ status: "available", windows: [] });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
-    [{ status: "ready", stale: false }],
-  ]);
+  await expect
+    .poll(() => registry.resolveTargetReports([scope], { maxWaitMs: 10 }))
+    .toMatchObject([[{ status: "ready", stale: false }]]);
 });
 
 test("manual target readings retain their timestamp until explicit refresh", async () => {
@@ -2888,14 +2897,20 @@ test("fresh cached readings return while discovery refresh is slow", async () =>
   const scope = { kind: "session", provider: "test", env: {} } as const;
   await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
   now = 60_001;
-  const reading = registry.resolveTargetReports([scope], { maxWaitMs: 1000 });
-  const returned = await Promise.race([
-    reading.then(() => true),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 40)),
-  ]);
-  finish([{ key: "account", input: {} }]);
-  await reading;
-  expect(returned).toBe(true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const reading = registry.resolveTargetReports([scope], { maxWaitMs: 1000 });
+    let returned = false;
+    void reading.then(() => {
+      returned = true;
+      return undefined;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(returned).toBe(true);
+  } finally {
+    finish([{ key: "account", input: {} }]);
+    vi.useRealTimers();
+  }
 });
 
 test("listReports streams fast sources before a slow source finishes discovery", async () => {

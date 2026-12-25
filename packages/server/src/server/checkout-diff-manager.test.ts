@@ -8,12 +8,14 @@ import { DiffOpcode } from "@getpaseo/protocol/binary-frames/index";
 import { CheckoutDiffManager, type CheckoutDiffSnapshotPayload } from "./checkout-diff-manager.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { createFileObserver } from "./file-observer/index.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 
 async function withCheckout(
   run: (input: {
     cwd: string;
     manager: CheckoutDiffManager;
     git(...args: string[]): string;
+    advanceRefresh(): Promise<void>;
   }) => Promise<void>,
 ): Promise<void> {
   const cwd = await mkdtemp(join(tmpdir(), "legacy-diff-adapter-"));
@@ -37,6 +39,7 @@ async function withCheckout(
       },
     },
   });
+  const clock = installTimeoutClock([150]);
   try {
     git("init", "-b", "main");
     git("config", "user.email", "test@example.com");
@@ -44,16 +47,20 @@ async function withCheckout(
     await writeFile(join(cwd, "README"), "base\n");
     git("add", ".");
     git("-c", "commit.gpgsign=false", "commit", "-m", "base");
-    await run({ cwd, manager, git });
+    await run({ cwd, manager, git, advanceRefresh: () => clock.advance(150) });
   } finally {
-    await manager.dispose();
-    await observer.close();
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      await manager.dispose();
+      await observer.close();
+      await rm(cwd, { recursive: true, force: true });
+    } finally {
+      clock.restore();
+    }
   }
 }
 
 test("legacy callers share one live comparison, receive edits, and release it", async () => {
-  await withCheckout(async ({ cwd, manager }) => {
+  await withCheckout(async ({ cwd, manager, advanceRefresh }) => {
     await mkdir(join(cwd, "sub"));
     await writeFile(join(cwd, "x.ts"), "const value = 1;\n");
     const first: CheckoutDiffSnapshotPayload[] = [];
@@ -74,6 +81,7 @@ test("legacy callers share one live comparison, receive edits, and release it", 
       checkoutDiffSubscriptionCount: 2,
     });
     await writeFile(join(cwd, "x.ts"), "const value = 2;\n");
+    await advanceRefresh();
     await expect.poll(() => first.length, { timeout: 10000 }).toBeGreaterThan(0);
     expect(first.at(-1)?.files).toEqual(second.at(-1)?.files);
     await a.unsubscribe();
@@ -139,7 +147,7 @@ test("cancelling a legacy subscriber during a shared revision does not revive it
 }, 30_000);
 
 test("legacy subscribers are not re-sent a snapshot that did not change", async () => {
-  await withCheckout(async ({ cwd, manager }) => {
+  await withCheckout(async ({ cwd, manager, advanceRefresh }) => {
     await writeFile(join(cwd, ".gitignore"), "*.log\n");
     await writeFile(join(cwd, "x.ts"), "const value = 1;\n");
     let revisions = 0;
@@ -162,9 +170,11 @@ test("legacy subscribers are not re-sent a snapshot that did not change", async 
       await writeFile(join(cwd, "README"), "base\n");
       await writeFile(join(cwd, "x.ts"), "const value = 1;\n");
       await manager.scheduleRefreshForCwd(cwd);
+      await advanceRefresh();
       await expect.poll(() => revisions, { timeout: 10_000 }).toBeGreaterThan(before);
       expect(updates).toHaveLength(0);
       await writeFile(join(cwd, "x.ts"), "const value = 2;\n");
+      await advanceRefresh();
       await expect.poll(() => updates.length, { timeout: 10_000 }).toBe(1);
       expect(updates[0].files[1].hunks[0].lines).toContainEqual(
         expect.objectContaining({ type: "add", content: "const value = 2;" }),
@@ -177,7 +187,7 @@ test("legacy subscribers are not re-sent a snapshot that did not change", async 
 }, 30_000);
 
 test("legacy All subscribers are not re-sent the snapshot when a commit only moves HEAD", async () => {
-  await withCheckout(async ({ cwd, manager, git }) => {
+  await withCheckout(async ({ cwd, manager, git, advanceRefresh }) => {
     git("checkout", "-b", "feature");
     await writeFile(join(cwd, "x.ts"), "const value = 1;\n");
     const endedHeads: string[] = [];
@@ -207,6 +217,7 @@ test("legacy All subscribers are not re-sent the snapshot when a commit only mov
       git("add", ".");
       git("-c", "commit.gpgsign=false", "commit", "-m", "feature");
       const head = git("rev-parse", "HEAD");
+      await advanceRefresh();
       await expect.poll(() => endedHeads.at(-1), { timeout: 10_000 }).toBe(head);
       expect(updates).toHaveLength(0);
     } finally {
@@ -223,7 +234,7 @@ async function waitForSubscriberCount(manager: CheckoutDiffManager, count: numbe
 }
 
 test("moving a tag refreshes binary file metadata even though binary files have no bodies", async () => {
-  await withCheckout(async ({ cwd, manager, git }) => {
+  await withCheckout(async ({ cwd, manager, git, advanceRefresh }) => {
     git("-c", "tag.gpgsign=false", "tag", "v1");
     await writeFile(join(cwd, "image.bin"), Buffer.from([0, 1]));
     git("add", ".");
@@ -240,13 +251,14 @@ test("moving a tag refreshes binary file metadata even though binary files have 
       status: "binary",
     });
     git("update-ref", "refs/tags/v1", "HEAD");
+    await advanceRefresh();
     await expect.poll(() => updates.at(-1)?.files[0]?.isNew, { timeout: 10000 }).toBe(false);
     await subscription.unsubscribe();
   });
 }, 30000);
 
 test("legacy diffs retain successful bodies when an oversized sibling is removed", async () => {
-  await withCheckout(async ({ cwd, manager }) => {
+  await withCheckout(async ({ cwd, manager, advanceRefresh }) => {
     await writeFile(join(cwd, "a.ts"), "const value = 1;\n");
     await writeFile(join(cwd, "b.txt"), "x".repeat(1024 * 1024 + 1));
     const updates: CheckoutDiffSnapshotPayload[] = [];
@@ -260,6 +272,7 @@ test("legacy diffs retain successful bodies when an oversized sibling is removed
     ]);
     await rm(join(cwd, "b.txt"));
     await manager.scheduleRefreshForCwd(cwd);
+    await advanceRefresh();
     await expect.poll(() => updates.at(-1)?.error, { timeout: 10000 }).toBeNull();
     expect(updates.at(-1)?.files[0]).toMatchObject({
       path: "a.ts",
@@ -274,7 +287,7 @@ test("legacy diffs retain successful bodies when an oversized sibling is removed
 }, 30000);
 
 test("legacy subscriptions reselect the preferred base when a remote ref appears", async () => {
-  await withCheckout(async ({ cwd, manager, git }) => {
+  await withCheckout(async ({ cwd, manager, git, advanceRefresh }) => {
     git("checkout", "-b", "feature");
     await writeFile(join(cwd, "b.ts"), "export const b = 1;\n");
     git("add", ".");
@@ -286,6 +299,7 @@ test("legacy subscriptions reselect the preferred base when a remote ref appears
       expect(subscription.initial.files.map((file) => file.path)).toEqual(["b.ts"]);
       git("update-ref", "refs/remotes/origin/main", "HEAD");
       await manager.scheduleRefreshForCwd(cwd);
+      await advanceRefresh();
       await expect.poll(() => updates.at(-1)?.files.length, { timeout: 5000 }).toBe(0);
       expect(updates.at(-1)).toEqual(await manager.read(params));
     } finally {

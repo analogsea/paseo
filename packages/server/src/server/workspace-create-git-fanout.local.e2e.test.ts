@@ -3,21 +3,31 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
-import { getWorkspaceGitSelfHealPhaseMs } from "./workspace-git-service.js";
+import {
+  getWorkspaceGitSelfHealPhaseMs,
+  WorkspaceGitServiceImpl,
+} from "./workspace-git-service.js";
 import {
   configureGitProcessPolicy,
+  getGitCommandMetrics,
   snapshotGitCommandRuntimeMetrics,
   type GitCommandSubmissionMetric,
   startGitCommandMetrics,
   stopGitCommandMetrics,
   waitForGitCommandMetricsIdle,
 } from "../utils/run-git-command.js";
-import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
+import {
+  GitProcessScheduler,
+  resolveGitProcessPolicy,
+  type GitProcessPriority,
+  type ScheduledGitProcess,
+} from "../utils/git-process-scheduler.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 
 const SIBLING_COUNT = 100;
 const CREATED_AT = "2026-08-07T00:00:00.000Z";
@@ -26,8 +36,10 @@ const originalMaxProcessesPerSecond = process.env.PASEO_GIT_MAX_PROCESSES_PER_SE
 let daemon: TestPaseoDaemon | null = null;
 let client: DaemonClient | null = null;
 const cleanupPaths: string[] = [];
+let releaseHydration: (() => void) | undefined;
 
 afterEach(async () => {
+  releaseHydration?.();
   await client?.close().catch(() => undefined);
   await daemon?.close().catch(() => undefined);
   client = null;
@@ -133,8 +145,10 @@ function seedFixture(siblingCount = SIBLING_COUNT): {
   return { repoRoot, paseoHomeRoot, projectId, siblingWorktrees };
 }
 
-async function startObservedFixture(siblingCount: number): Promise<ReturnType<typeof seedFixture>> {
-  const fixture = seedFixture(siblingCount);
+async function startObservedFixture(
+  siblingCount: number,
+  fixture = seedFixture(siblingCount),
+): Promise<ReturnType<typeof seedFixture>> {
   daemon = await createTestPaseoDaemon({
     paseoHomeRoot: fixture.paseoHomeRoot,
     cleanup: false,
@@ -154,15 +168,51 @@ async function startObservedFixture(siblingCount: number): Promise<ReturnType<ty
 }
 
 test("quiet observed workspaces spawn no git commands beyond the old self-heal interval", async () => {
-  await startObservedFixture(2);
-  await settleGitCommands();
-
-  startGitCommandMetrics();
-  await new Promise((resolve) => setTimeout(resolve, 61_000));
-  await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 5_000 });
-  const idle = stopGitCommandMetrics();
-
-  expect(idle.submissions).toEqual([]);
+  const fixture = seedFixture(2);
+  const phases = fixture.siblingWorktrees.map(getWorkspaceGitSelfHealPhaseMs);
+  const clock = installTimeoutClock([...phases, 60_000, 1_000], { date: true });
+  const register = vi.spyOn(WorkspaceGitServiceImpl.prototype, "registerWorkspace");
+  try {
+    // Install the clock before subscriptions arm their observation reensure timers.
+    await startObservedFixture(2, fixture);
+    const service = register.mock.contexts[0] as WorkspaceGitServiceImpl;
+    expect(service).toBeDefined();
+    const waitForObservations = () =>
+      expect
+        .poll(() => service.getMetrics(), { interval: 0 })
+        .toMatchObject({
+          repositoryWorkspaceLinkCount: 2,
+          workspaceObservationSetupInFlightCount: 0,
+          workspaceObservationSetupAdmissionPendingCount: 0,
+          workspaceRefreshInFlightCount: 0,
+          workspaceRefreshQueuedCount: 0,
+        });
+    await waitForObservations();
+    await expect
+      .poll(() => phases.every((phase) => clock.pendingCount(phase) > 0), { interval: 0 })
+      .toBe(true);
+    startGitCommandMetrics();
+    await vi.advanceTimersByTimeAsync(61_000);
+    await waitForObservations();
+    // Reensure discovers changes asynchronously. Include any refresh debounce it armed
+    // after the long advance returned, then wait for the resulting Git work.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitForObservations();
+    await expect
+      .poll(
+        () => {
+          const { submitted, completed } = getGitCommandMetrics();
+          return submitted - completed;
+        },
+        { interval: 0 },
+      )
+      .toBe(0);
+    expect(stopGitCommandMetrics().submissions).toEqual([]);
+  } finally {
+    stopGitCommandMetrics();
+    register.mockRestore();
+    clock.restore();
+  }
 }, 90_000);
 
 interface GitRuntimeExpectation {
@@ -613,6 +663,70 @@ test("records the Git command ledger for repository metadata business rules", as
   }
 }, 120_000);
 
+async function waitForAdmission<T>(
+  operation: Promise<T>,
+  rateClock?: ReturnType<typeof installTimeoutClock>,
+): Promise<T> {
+  let completed = false;
+  const response = operation.finally(() => {
+    completed = true;
+  });
+  void response.catch(() => {});
+  await expect
+    .poll(
+      async () => {
+        if (!completed && rateClock?.pendingCount()) await vi.advanceTimersToNextTimerAsync();
+        return completed;
+      },
+      { timeout: 30_000, interval: rateClock ? 0 : 50 },
+    )
+    .toBe(true);
+  return response;
+}
+
+function holdBackgroundGit() {
+  let running = false;
+  const release = Promise.withResolvers<void>();
+  const run = GitProcessScheduler.prototype.run;
+  let heldCount = 0;
+  const gate = vi.spyOn(GitProcessScheduler.prototype, "run").mockImplementation(function <T>(
+    this: GitProcessScheduler,
+    start: () => ScheduledGitProcess<T>,
+    options?: { priority?: GitProcessPriority },
+  ) {
+    if (options?.priority !== "background" || heldCount >= 7) {
+      return run.call(this, start, options) as Promise<T>;
+    }
+    heldCount += 1;
+    return run.call(
+      this,
+      () => {
+        const child = start();
+        running = true;
+        return {
+          result: child.result.then(async (result) => {
+            await release.promise;
+            return result;
+          }),
+          exited: Promise.all([child.exited, release.promise]).then(() => undefined),
+        };
+      },
+      options,
+    ) as Promise<T>;
+  });
+  const finish = () => {
+    if (releaseHydration !== finish) return;
+    releaseHydration = undefined;
+    release.resolve();
+    gate.mockRestore();
+  };
+  releaseHydration = finish;
+  return {
+    waitForWork: () => expect.poll(() => running).toBe(true),
+    release: finish,
+  };
+}
+
 test("workspace archive is admitted while 52 sibling observations hydrate", async () => {
   configureGitProcessPolicy({ maxProcessConcurrency: 8, maxProcessesPerSecond: 64 });
   const fixture = seedFixture(52);
@@ -641,17 +755,21 @@ test("workspace archive is admitted while 52 sibling observations hydrate", asyn
   const workspaceId = created.workspace?.id;
   expect(workspaceId).toBeTypeOf("string");
 
-  await client.fetchWorkspaces({
-    page: { limit: 200 },
-    subscribe: {},
-  });
-  expect(snapshotGitCommandRuntimeMetrics().pending).toBeGreaterThan(0);
-  const archiveStartedAt = Date.now();
-  const archived = await client.archiveWorkspace(workspaceId ?? "");
+  const hydration = holdBackgroundGit();
+  try {
+    await client.fetchWorkspaces({
+      page: { limit: 200 },
+      subscribe: {},
+    });
+    expect(snapshotGitCommandRuntimeMetrics().pending).toBeGreaterThan(0);
+    await hydration.waitForWork();
+    const archived = await waitForAdmission(client.archiveWorkspace(workspaceId ?? ""));
 
-  expect(archived.error).toBeNull();
-  expect(archived.archivedAt).not.toBeNull();
-  expect(Date.now() - archiveStartedAt).toBeLessThan(30_000);
+    expect(archived.error).toBeNull();
+    expect(archived.archivedAt).not.toBeNull();
+  } finally {
+    hydration.release();
+  }
 }, 180_000);
 
 test("workspace create is admitted while 100 sibling observations hydrate", async () => {
@@ -670,27 +788,44 @@ test("workspace create is admitted while 100 sibling observations hydrate", asyn
   });
   await client.connect();
   await client.fetchAgents({ subscribe: {} });
-  const snapshot = await client.fetchWorkspaces({
-    page: { limit: 200 },
-    subscribe: {},
-  });
-  expect(snapshot.entries).toHaveLength(SIBLING_COUNT);
-  expect(snapshotGitCommandRuntimeMetrics().pending).toBeGreaterThan(0);
+  const hydration = holdBackgroundGit();
+  // Keep the real start-rate policy, but let its queued tokens fire on a clock
+  // that does not move daemon, socket, or subprocess timers.
+  const rateClock = installTimeoutClock([], { date: true, includeTimeoutsFrom: "p-throttle" });
+  try {
+    const snapshot = await client.fetchWorkspaces({
+      page: { limit: 200 },
+      subscribe: {},
+    });
+    expect(snapshot.entries).toHaveLength(SIBLING_COUNT);
+    expect(snapshotGitCommandRuntimeMetrics().pending).toBeGreaterThan(0);
 
-  const createStartedAt = Date.now();
-  const createPromise = client.createWorkspace({
-    source: {
-      kind: "worktree",
-      cwd: fixture.repoRoot,
-      projectId: fixture.projectId,
-      action: "branch-off",
-      refName: "main",
-      branchName: "created-during-repro",
-      worktreeSlug: "created-during-repro",
-    },
-  });
-  const response = await createPromise;
-  expect(response.error).toBeNull();
-  expect(response.workspace?.name).toBe("created-during-repro");
-  expect(Date.now() - createStartedAt).toBeLessThan(30_000);
+    await hydration.waitForWork();
+    const response = await waitForAdmission(
+      client.createWorkspace({
+        source: {
+          kind: "worktree",
+          cwd: fixture.repoRoot,
+          projectId: fixture.projectId,
+          action: "branch-off",
+          refName: "main",
+          branchName: "created-during-repro",
+          worktreeSlug: "created-during-repro",
+        },
+      }),
+      rateClock,
+    );
+    expect(response.error).toBeNull();
+    expect(response.workspace?.name).toBe("created-during-repro");
+  } finally {
+    hydration.release();
+    try {
+      await client.close();
+      await waitForAdmission(daemon.close(), rateClock);
+      client = null;
+      daemon = null;
+    } finally {
+      rateClock.restore();
+    }
+  }
 }, 180_000);

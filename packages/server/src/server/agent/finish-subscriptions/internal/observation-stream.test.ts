@@ -32,7 +32,7 @@ class Host implements HostObservation {
       this.released = true;
     };
   }
-  emit(status: "idle" | "running", event?: AgentStreamEvent) {
+  emit(status: "idle" | "running", event?: AgentStreamEvent, lastMessage = "Last response") {
     this.handler!(
       buildStoredAgentPayload(
         {
@@ -48,7 +48,7 @@ class Host implements HostObservation {
         (_provider, own) => own ?? {},
       ),
       event,
-      "Last response",
+      lastMessage,
     );
   }
 }
@@ -170,15 +170,9 @@ test("the initial wait that resolves after a turn end does not report that turn 
     });
     await host.baseline.promise;
     await Promise.resolve();
-    let settled = false;
-    const next = observation.next().then((result) => {
-      settled = true;
-      return result;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(settled).toBe(false);
-    host.emit("idle", { type: "turn_completed", provider: "codex" });
-    expect((await next).status).toBe("idle");
+    const next = observation.next();
+    host.emit("idle", { type: "turn_completed", provider: "codex" }, "Next response");
+    expect(await next).toMatchObject({ status: "idle", lastMessage: "Next response" });
   } finally {
     await observation.close();
   }

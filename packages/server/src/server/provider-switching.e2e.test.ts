@@ -23,6 +23,7 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "./agent/agent-sdk-types.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 import { renderProviderPromptText } from "./agent/provider-switch/index.js";
 
 const CAPS = {
@@ -44,6 +45,7 @@ class E2EFakeSession implements AgentSession {
   closed = false;
   private listeners = new Set<(event: AgentStreamEvent) => void>();
   private turnCount = 0;
+  private activeTurnId: string | null = null;
 
   constructor(
     readonly id: string,
@@ -66,12 +68,14 @@ class E2EFakeSession implements AgentSession {
     this.onStartTurn?.();
     this.turnCount += 1;
     const turnId = `${this.provider}-t${this.turnCount}`;
+    this.activeTurnId = turnId;
     const msgId = `${this.provider}-m${this.turnCount}`;
     const rendered = renderProviderPromptText(prompt);
     const completionGate = this.getTurnCompletionGate?.() ?? null;
     const replyNumber = this.turnCount;
     const emitCompletion = () => {
-      if (this.closed) return;
+      if (this.closed || this.activeTurnId !== turnId) return;
+      this.activeTurnId = null;
       for (const listener of this.listeners) {
         if (options?.clientMessageId) {
           listener({
@@ -112,7 +116,14 @@ class E2EFakeSession implements AgentSession {
   }
   async *stream(): AsyncGenerator<AgentStreamEvent> {}
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
-  async interrupt(): Promise<void> {}
+  async interrupt(): Promise<void> {
+    const turnId = this.activeTurnId;
+    if (!turnId) return;
+    this.activeTurnId = null;
+    for (const listener of this.listeners) {
+      listener({ type: "turn_canceled", provider: this.provider, turnId });
+    }
+  }
   async getAvailableModes() {
     return [];
   }
@@ -236,6 +247,8 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   let daemon: TestPaseoDaemon | null = null;
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
     await daemon?.close();
     daemon = null;
   });
@@ -275,8 +288,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
       messageId: "msg-c1",
     });
 
-    // Wait briefly for turn 1 to settle
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await modern.client.waitForFinish(agent.id, 10_000, { messageId: "msg-c1" })).status,
+    ).toBe("idle");
 
     // Pre-commit failure MUST NOT leave a pending receipt, so retrying the same messageId succeeds!
     codex.failNextCreate = new Error("Codex failed to open session");
@@ -298,7 +312,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     expect(switched.agent?.id).toBe(agent.id);
 
     // Wait for Codex turn 1 to settle
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await modern.client.waitForFinish(agent.id, 10_000, { messageId: "msg-sw-1" })).status,
+    ).toBe("idle");
 
     // Idempotent retry with same messageId + same payload succeeds and returns current agent without creating a 2nd session
     const retried = await modern.client.switchAgentProvider(agent.id, {
@@ -367,7 +383,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     await clientConn.client.sendMessage(created.id, "First Claude turn", undefined, {
       messageId: "msg-r1",
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await clientConn.client.waitForFinish(created.id, 10_000, { messageId: "msg-r1" })).status,
+    ).toBe("idle");
     const storedBefore = await daemon.daemon.agentStorage.get(created.id);
     expect(storedBefore?.persistence).toBeTruthy();
     const savedClaudeHandle = storedBefore!.persistence!;
@@ -389,7 +407,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
       messageId: "msg-r-sw",
     });
     expect(replayed.agent?.provider).toBe("codex");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await clientConn.client.waitForFinish(created.id, 10_000, { messageId: "msg-r-sw" })).status,
+    ).toBe("idle");
 
     const timeline = await clientConn.client.fetchAgentTimeline(created.id, {
       direction: "tail",
@@ -441,7 +461,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     await client1.client.sendMessage(agent.id, "Initial Claude prompt", undefined, {
       messageId: "msg-ov-1",
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await client1.client.waitForFinish(agent.id, 10_000, { messageId: "msg-ov-1" })).status,
+    ).toBe("idle");
 
     let resolveCodexCreate!: () => void;
     codex.createSessionGate = new Promise<void>((resolve) => {
@@ -471,8 +493,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
       text: "Switch to Copilot instead",
       messageId: "msg-ov-copilot",
     });
-    // Give the WebSocket message a tick to queue behind Client 1's switch.
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await client2.client.ping();
 
     // Release Codex session startup; Codex turn 1 starts and remains running until we release it.
     resolveCodexCreate();
@@ -494,7 +515,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
 
     // Let Codex turn 1 complete and verify its reply persisted cleanly.
     resolveCodexTurn();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await client1.client.waitForFinish(agent.id, 10_000, { messageId: "msg-ov-codex" })).status,
+    ).toBe("idle");
 
     const timeline = await client1.client.fetchAgentTimeline(agent.id, {
       direction: "tail",
@@ -526,7 +549,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     await client1.client.sendMessage(agent.id, "First Claude turn", undefined, {
       messageId: "msg-pr-1",
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await client1.client.waitForFinish(agent.id, 10_000, { messageId: "msg-pr-1" })).status,
+    ).toBe("idle");
 
     let resolveCodexCreate!: () => void;
     codex.createSessionGate = new Promise<void>((resolve) => {
@@ -576,7 +601,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
 
     resolveClaudeTurn();
     await drainDirectStream;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await client1.client.waitForFinish(agent.id, 10_000, { messageId: "msg-pr-stay" })).status,
+    ).toBe("idle");
 
     const timeline = await client2.client.fetchAgentTimeline(agent.id, {
       direction: "tail",
@@ -608,11 +635,15 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     await client1.client.sendMessage(agent.id, "Keep this requirement", undefined, {
       messageId: "msg-rw-1",
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await client1.client.waitForFinish(agent.id, 10_000, { messageId: "msg-rw-1" })).status,
+    ).toBe("idle");
     await client1.client.sendMessage(agent.id, "Discard this requirement", undefined, {
       messageId: "msg-rw-2",
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await client1.client.waitForFinish(agent.id, 10_000, { messageId: "msg-rw-2" })).status,
+    ).toBe("idle");
 
     const beforeRewind = await client1.client.fetchAgentTimeline(agent.id, {
       direction: "tail",
@@ -658,7 +689,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     }
     const switched = await switchPromise;
     expect(switched.agent?.provider).toBe("codex");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await client1.client.waitForFinish(agent.id, 10_000, { messageId: "msg-rw-sw" })).status,
+    ).toBe("idle");
 
     // Codex's first prompt handoff MUST contain the kept turn and MUST NOT contain the rewound turn.
     expect(codex.sessions).toHaveLength(1);
@@ -685,7 +718,9 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     await client1.client.sendMessage(agent.id, "Start on Claude", undefined, {
       messageId: "msg-ep-1",
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      (await client1.client.waitForFinish(agent.id, 10_000, { messageId: "msg-ep-1" })).status,
+    ).toBe("idle");
 
     let resolveCodexAvail!: () => void;
     codex.availabilityGate = new Promise<void>((resolve) => {
@@ -714,13 +749,23 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     });
     await codexAvailStarted;
 
-    // An older client omitting expectedProvider during the availability check MUST also reject.
+    // A legacy edit has to reject while the availability check is still held open.
+    let availabilityEditRejected = false;
     const legacyDuringAvail = client2.client.setAgentModel(agent.id, "claude-opus-avail").then(
       () => ({ status: "fulfilled" as const }),
-      (error: unknown) => ({ status: "rejected" as const, error }),
+      (error: unknown) => {
+        availabilityEditRejected = true;
+        return { status: "rejected" as const, error };
+      },
     );
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    resolveCodexAvail();
+    try {
+      await expect.poll(() => availabilityEditRejected).toBe(true);
+    } catch (error) {
+      resolveCodexCreate();
+      throw error;
+    } finally {
+      resolveCodexAvail();
+    }
     await codexCreateStarted;
 
     // Both a current client sending expectedProvider: "claude" AND an older client omitting
@@ -735,7 +780,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
       () => ({ status: "fulfilled" as const }),
       (error: unknown) => ({ status: "rejected" as const, error }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await client2.client.ping();
 
     resolveCodexCreate();
     const [switched, availEditOutcome, staleEditOutcome, legacyEditOutcome] = await Promise.all([
@@ -818,28 +863,45 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
       text: "Switch to Codex",
       messageId: "msg-ws-sw",
     });
-    await codexCreateStarted;
+    void switchPromise.catch(() => {});
+    let clock: ReturnType<typeof installTimeoutClock> | undefined;
+    let waitDuringStartup: ReturnType<typeof client2.client.waitForFinish> | undefined;
+    try {
+      await codexCreateStarted;
 
-    // During target startup, the source session is NOT yet blocked from normal turns/rewinds,
-    // while Client 2's waitForFinish must wait for the switch instead of returning "claude reply 1".
-    expect(daemon.daemon.agentManager.hasInFlightRun(agent.id)).toBe(false);
-    let waitSettled = false;
-    const waitDuringStartup = client2.client.waitForFinish(agent.id, 15_000).then((res) => {
-      waitSettled = true;
-      return res;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(waitSettled).toBe(false);
+      // During target startup, the source session is NOT yet blocked from normal turns/rewinds,
+      // while Client 2's waitForFinish must wait for the switch instead of returning "claude reply 1".
+      expect(daemon.daemon.agentManager.hasInFlightRun(agent.id)).toBe(false);
+      const deadlines = installTimeoutClock([15_000, 50]);
+      clock = deadlines;
+      let waitSettled = false;
+      waitDuringStartup = client2.client.waitForFinish(agent.id, 15_000).then((result) => {
+        waitSettled = true;
+        return result;
+      });
+      void waitDuringStartup.catch(() => {});
+      const expectStillWaiting = async () => {
+        const probe = client2.client.waitForFinish(agent.id, 50);
+        void probe.catch(() => {});
+        await deadlines.advance(50);
+        expect((await probe).status).toBe("timeout");
+        expect(waitSettled).toBe(false);
+      };
+      // Only the server arms this deadline. Its client-side transport guard adds a margin.
+      await expect
+        .poll(() => deadlines.pendingCount(15_000), { interval: 0, timeout: 14_000 })
+        .toBeGreaterThan(0);
+      await expectStillWaiting();
 
-    // Let Codex finish opening and start turn 1; waitForFinish must still stay attached.
-    resolveCodexCreate();
-    await codexTurnStarted;
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(waitSettled).toBe(false);
-
-    // Finish Codex's first turn and confirm Client 2 receives Codex's reply, not Claude's.
-    resolveCodexTurn();
-    const [switched, finish] = await Promise.all([switchPromise, waitDuringStartup]);
+      resolveCodexCreate();
+      await codexTurnStarted;
+      await expectStillWaiting();
+    } finally {
+      resolveCodexCreate();
+      resolveCodexTurn();
+      clock?.restore();
+    }
+    const [switched, finish] = await Promise.all([switchPromise, waitDuringStartup!]);
     expect(switched.agent?.provider).toBe("codex");
     expect(finish.status).toBe("idle");
     expect(finish.final?.provider).toBe("codex");
@@ -859,6 +921,8 @@ describe("Provider switching with the daemon message queue", () => {
   let daemon: TestPaseoDaemon | null = null;
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
     await daemon?.close();
     daemon = null;
   });
@@ -921,29 +985,43 @@ describe("Provider switching with the daemon message queue", () => {
       text: "Switch with M1",
       messageId: "msg-m1",
     });
-    await opened.promise;
-    await client.sendMessage(agentId, "Report M2", {
-      messageId: "msg-m2",
-      sourceAgentId: sender.id,
-      activeTurnBehavior: "queue",
-    });
-    // Longer than the quiet window an agent's message waits out before it is delivered.
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-    expect(await queuedIds()).toEqual(["msg-m2"]);
-    expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
+    void switched.catch(() => {});
+    try {
+      let targetOpening = false;
+      void opened.promise.then(() => (targetOpening = true));
+      await expect.poll(() => targetOpening).toBe(true);
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      await client.sendMessage(agentId, "Report M2", {
+        messageId: "msg-m2",
+        sourceAgentId: sender.id,
+        activeTurnBehavior: "queue",
+      });
+      // Longer than the quiet window an agent's message waits out before it is delivered.
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(await queuedIds()).toEqual(["msg-m2"]);
+      expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
 
-    opening.resolve();
-    await switched;
-    codex.turnCompletionGate = null;
-    firstTurn.resolve();
+      opening.resolve();
+      await switched;
+      codex.turnCompletionGate = null;
+      firstTurn.resolve();
 
-    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
-    expect(promptsOn(codex)[1]).toContain("Report M2");
-    expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
+      await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), {
+        interval: 0,
+        timeout: 10_000,
+      });
+      expect(promptsOn(codex)[1]).toContain("Report M2");
+      expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
+    } finally {
+      codex.turnCompletionGate = null;
+      opening.resolve();
+      firstTurn.resolve();
+    }
   });
 
   it("runs a queue held by Stop on its own provider before the switch", async () => {
     const chat = await startClaudeChat();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
     await client.sendMessage(agentId, "Held before Stop", {
@@ -953,11 +1031,11 @@ describe("Provider switching with the daemon message queue", () => {
     await client.cancelAgent(agentId);
     await vi.waitFor(
       async () => expect(await client.listAgentQueue(agentId)).toMatchObject({ held: true }),
-      { timeout: 10_000 },
+      { interval: 0, timeout: 10_000 },
     );
     await vi.waitFor(
       () => expect(daemon!.daemon.agentManager.hasInFlightRun(agentId)).toBe(false),
-      { timeout: 10_000 },
+      { interval: 0, timeout: 10_000 },
     );
 
     await client.switchAgentProvider(agentId, {
@@ -966,7 +1044,10 @@ describe("Provider switching with the daemon message queue", () => {
       messageId: "msg-carry",
     });
 
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), {
+      interval: 0,
+      timeout: 10_000,
+    });
     expect(promptsOn(codex)).toHaveLength(1);
     expect(promptsOn(codex)[0]).toContain("Carry on here");
     // The held message was meant for Claude, so the switch queues behind it.
@@ -997,13 +1078,17 @@ describe("Provider switching with the daemon message queue", () => {
     await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(1), { timeout: 10_000 });
     expect(promptsOn(codex)[0]).toContain("Do Z");
     expect(promptsOn(claude).join("\n")).not.toContain("Do Z");
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), {
+      interval: 0,
+      timeout: 10_000,
+    });
     const timeline = await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 50 });
     expect(timeline.entries.filter((e) => e.item.type === "provider_switch")).toHaveLength(1);
   });
 
   it("cuts the running turn when a queued switch is sent now, and keeps the queue moving", async () => {
     const chat = await startClaudeChat();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
     await client.switchAgentProvider(agentId, {
@@ -1019,15 +1104,22 @@ describe("Provider switching with the daemon message queue", () => {
 
     await client.promoteAgentQueueItem(agentId, "msg-now", "interrupt");
 
-    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), {
+      interval: 0,
+      timeout: 10_000,
+    });
     expect(promptsOn(codex)[0]).toContain("Do Z now");
     expect(promptsOn(codex)[1]).toContain("And then this");
     expect(promptsOn(claude).join("\n")).not.toContain("Do Z now");
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), {
+      interval: 0,
+      timeout: 10_000,
+    });
   });
 
   it("sends a queued switch as a plain prompt when the chat already moved to the target", async () => {
     const chat = await startClaudeChat();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const { client, agentId, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
     await client.switchAgentProvider(agentId, {
@@ -1046,11 +1138,17 @@ describe("Provider switching with the daemon message queue", () => {
 
     await client.promoteAgentQueueItem(agentId, "msg-a", "interrupt");
 
-    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), {
+      interval: 0,
+      timeout: 10_000,
+    });
     expect(promptsOn(codex)[1]).toContain("Second for Codex");
     expect(codex.sessions).toHaveLength(1);
     expect(codex.sessions[0]?.setModelCalls).toEqual(["codex-large"]);
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), {
+      interval: 0,
+      timeout: 10_000,
+    });
   });
 
   it("holds a queued switch whose target fails to open, and keeps the chat on its provider", async () => {

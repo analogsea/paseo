@@ -4,7 +4,7 @@ import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { fork, type ChildProcess } from "node:child_process";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeAgentClient } from "./agent/providers/claude/agent.js";
 import http from "node:http";
@@ -12,11 +12,12 @@ import { createServer as createNetServer } from "node:net";
 import path from "node:path";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import pino from "pino";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { createPaseoDaemon, parseListenString, type PaseoDaemonConfig } from "./bootstrap.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
+import { spawnPluginChild } from "./plugins/runtime.js";
 import { loadConfig } from "./config.js";
 import {
   FileBackedProjectRegistry,
@@ -31,6 +32,8 @@ import { generateLocalPairingOffer } from "./pairing-offer.js";
 import { readLocalCredential } from "./local-credential.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
+import { createProcessClock } from "./test-utils/process-clock.js";
+import { installTimeoutClock } from "./test-utils/timeout-clock.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { buildServiceTunnelExposureId } from "./tunnels/index.js";
@@ -76,6 +79,19 @@ async function getIPv6LoopbackAddress(): Promise<string> {
   });
   if (!bound || typeof bound === "string") throw new Error("Expected TCP");
   return `[::1]:${bound.port}`;
+}
+
+/** Fail a readiness wait early enough for the test's own cleanup to run. */
+async function within(what: string, ready: Promise<unknown>): Promise<void> {
+  let settled = false;
+  const watched = ready.finally(() => {
+    settled = true;
+  });
+  void watched.catch(() => {});
+  await expect
+    .poll(() => settled, { interval: 0, timeout: 10_000, message: `waiting for ${what}` })
+    .toBe(true);
+  await watched;
 }
 
 describe("paseo daemon bootstrap", () => {
@@ -1699,6 +1715,8 @@ test.each(["reject", "stall"] as const)(
       finishStream = resolve;
     });
     const never = new Promise<never>(() => {});
+    const peerClosing = Promise.withResolvers<void>();
+    const terminationSeen = Promise.withResolvers<void>();
     const claude = new ClaudeAgentClient({
       logger: pino({ level: "silent" }),
       resolveBinary: async () => process.execPath,
@@ -1707,13 +1725,16 @@ test.each(["reject", "stall"] as const)(
           command: process.execPath,
           args: [
             "-e",
-            "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)",
+            "process.on('SIGTERM', () => console.log('term')); console.log('ready'); require('node:net').createServer().listen(0, '127.0.0.1')",
           ],
           cwd: process.cwd(),
           env: process.env,
           signal: new AbortController().signal,
         }) as ChildProcess;
         child.stdout!.once("data", ready);
+        child.stdout!.on("data", (data) => {
+          if (String(data).includes("term")) terminationSeen.resolve();
+        });
         let initialized = false;
         // An injected SDK adapter leaves an active turn and both close requests unanswered.
         return {
@@ -1765,14 +1786,17 @@ test.each(["reject", "stall"] as const)(
       },
       closeSession: async () => {
         if (!armed) return;
+        peerClosing.resolve();
         if (failure === "reject") throw new Error("peer close rejected");
         await never;
       },
     });
     const handle = await createTestPaseoDaemon({ agentClients: { claude, codex: peers.codex } });
+    let stopping: Promise<void> | undefined;
     let stopped = false;
     let run: Promise<unknown> | undefined;
     let peerRun: Promise<unknown> | undefined;
+    let clock: ReturnType<typeof installTimeoutClock> | undefined;
     try {
       const agent = await handle.daemon.agentManager.createAgent(
         { provider: "claude", cwd: handle.paseoHome },
@@ -1780,7 +1804,7 @@ test.each(["reject", "stall"] as const)(
         { workspaceId: undefined },
       );
       run = handle.daemon.agentManager.runAgent(agent.id, "keep working").catch(() => undefined);
-      await processReady;
+      await within("the provider process", processReady);
       expect(handle.daemon.agentManager.getAgent(agent.id)?.lifecycle).toBe("running");
       const peer = await handle.daemon.agentManager.createAgent(
         { provider: "codex", cwd: handle.paseoHome, modeId: "full-access" },
@@ -1788,10 +1812,22 @@ test.each(["reject", "stall"] as const)(
         { workspaceId: undefined },
       );
       peerRun = handle.daemon.agentManager.runAgent(peer.id, "keep working").catch(() => undefined);
-      await peerReady;
+      await within("the peer turn", peerReady);
       armed = true;
-      await handle.daemon.stop();
-      stopped = true;
+      clock = installTimeoutClock([5_000], { includeTimeoutsFrom: "tree-kill." });
+      const exited = once(child!, "exit");
+      stopping = handle.daemon.stop().finally(() => {
+        stopped = true;
+      });
+      void stopping.catch(() => {});
+      await within("the peer close", peerClosing.promise);
+      if (!isPlatform("win32")) {
+        await within("SIGTERM", terminationSeen.promise);
+        await clock.advance(2_000);
+      }
+      await within("the provider exit", exited);
+      if (failure === "stall") await clock.advance(5_000);
+      await within("shutdown", stopping);
       // Windows taskkill is forceful on the first signal; POSIX escalates after SIGTERM.
       expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
       expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
@@ -1810,10 +1846,27 @@ test.each(["reject", "stall"] as const)(
         child.kill("SIGKILL");
         await exited;
       }
-      if (!stopped) await handle.daemon.stop();
-      await Promise.all([run, peerRun]);
-      await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
-      await rm(handle.workDir, { recursive: true, force: true });
+      try {
+        // A failed run can leave shutdown waiting on the virtual clock.
+        if (clock && stopping) {
+          await expect
+            .poll(
+              async () => {
+                if (!stopped) await vi.advanceTimersToNextTimerAsync();
+                return stopped;
+              },
+              { interval: 0, timeout: 10_000 },
+            )
+            .toBe(true);
+        }
+        clock?.restore();
+        if (!stopping) await handle.daemon.stop();
+        await Promise.all([run, peerRun]);
+      } finally {
+        clock?.restore();
+        await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
+        await rm(handle.workDir, { recursive: true, force: true });
+      }
     }
   },
   30_000,
@@ -1829,6 +1882,16 @@ test("shutdown finishes promptly when a persisted ACP plugin reopen is still str
   await mkdir(workspace, { recursive: true });
   const pluginId = "streaming-replay-plugin";
   const providerId = "streaming-replay-acp";
+  const replayDeadline = "waitForLoadReplay";
+  const replayClock = createProcessClock({
+    holdSetBy: replayDeadline,
+    releaseOnMessage: "provider.close",
+  });
+  onTestFinished(async () => {
+    replayClock.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+  let pluginPid: number | undefined;
 
   await writeFile(
     agentScriptPath,
@@ -1836,7 +1899,6 @@ test("shutdown finishes promptly when a persisted ACP plugin reopen is still str
 import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
-let stream;
 createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -1846,30 +1908,24 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     send({ id: msg.id, result: { sessionId: "new-session", configOptions: [] } });
   } else if (msg.method === "session/load") {
     const sid = msg.params.sessionId;
+    send({
+      method: "session/update",
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "history",
+          content: { type: "text", text: "replayed message" },
+        },
+      },
+    });
     send({ id: msg.id, result: { configOptions: [] } });
     writeFileSync(${JSON.stringify(replayStartedPath)}, String(process.pid));
-    let count = 0;
-    stream = setInterval(() => {
-      count += 1;
-      send({
-        method: "session/update",
-        params: {
-          sessionId: sid,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            messageId: "chunk-" + count,
-            content: { type: "text", text: "replayed message " + count },
-          },
-        },
-      });
-    }, 20);
   } else if (msg.method === "session/close") {
-    clearInterval(stream);
     send({ id: msg.id, result: {} });
   }
 });
 process.on("SIGTERM", () => {
-  clearInterval(stream);
   process.exit(0);
 });
 `,
@@ -1890,8 +1946,6 @@ const provider: ProviderRegistration = runAcpProvider({
   id: ${JSON.stringify(providerId)},
   label: "Streaming replay ACP",
   command: [${JSON.stringify(process.execPath)}, ${JSON.stringify(agentScriptPath)}],
-  // Replay must still be streaming when the daemon stops. The agent sends a chunk every 20 ms, so
-  // only a runner stall longer than this period can end replay first and let the reopen finish.
   acpOptions: { loadReplayQuietPeriodMs: 1_000 },
 });
 
@@ -1959,6 +2013,16 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
     paseoHomeRoot,
     workDir: path.join(root, "static"),
     pluginsEnabled: true,
+    spawnPluginChild: () => {
+      const child = spawnPluginChild((entry, args, options) =>
+        fork(entry, args, {
+          ...options,
+          execArgv: [...(options?.execArgv ?? []), replayClock.nodeOptions],
+        }),
+      );
+      pluginPid = child.pid;
+      return child;
+    },
     plugins: {
       [pluginId]: { source: "directory", path: pluginDirectory, enabled: true },
     },
@@ -1969,6 +2033,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
   try {
     await client.connect();
     expect(handle.daemon.agentManager.getRegisteredProviderIds()).toContain(providerId);
+    let timelineSettled = false;
     const timelineRequest = client
       .fetchAgentTimeline(agentId, { direction: "tail", limit: 20 })
       .then(
@@ -1977,7 +2042,10 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
           status: "rejected",
           error: error instanceof Error ? error.message : String(error),
         }),
-      );
+      )
+      .finally(() => {
+        timelineSettled = true;
+      });
 
     const replayStarted = expect
       .poll(
@@ -1999,15 +2067,45 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       .not.toBeNull()
       .then(() => "replaying");
     expect(await Promise.race([timelineRequest, replayStarted])).toBe("replaying");
+    expect(pluginPid).toBeDefined();
+    await replayClock.waitForHeldTimer(pluginPid!, replayDeadline, AbortSignal.timeout(10_000));
+    expect(timelineSettled).toBe(false);
 
-    const outcome = await Promise.race([
-      handle.daemon.stop().then(() => {
-        stopped = true;
-        return "stopped";
-      }),
-      new Promise<string>((resolve) => setTimeout(() => resolve("timed_out"), 12_000)),
-    ]);
-    expect(outcome).toBe("stopped");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const scheduled = vi.spyOn(globalThis, "setTimeout");
+    const canceled = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const stopping = handle.daemon.stop();
+      void stopping.catch(() => {});
+      await expect
+        .poll(
+          () => {
+            // The first 5 s guard is for draining messages. The next live guard belongs
+            // to closing agents or flushing the reopen that is still blocked by replay.
+            const guards = scheduled.mock.calls.flatMap(([, delay], index) =>
+              delay === 5_000 ? [scheduled.mock.results[index]?.value] : [],
+            );
+            const cleared = new Set(canceled.mock.calls.map(([timer]) => timer));
+            return guards.length > 1 && guards.some((timer) => !cleared.has(timer));
+          },
+          { interval: 0 },
+        )
+        .toBe(true);
+      let shutdownFinished = false;
+      void stopping.then(
+        () => (shutdownFinished = true),
+        () => {},
+      );
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(shutdownFinished).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await stopping;
+      stopped = true;
+    } finally {
+      canceled.mockRestore();
+      scheduled.mockRestore();
+      vi.useRealTimers();
+    }
     await expect(timelineRequest).resolves.toMatchObject({ status: "rejected" });
     // The ACP child process must be terminated when provider shutdown cancels replay.
     await expect
@@ -2034,6 +2132,5 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       }
     }
     if (!stopped) await handle.daemon.stop().catch(() => undefined);
-    await rm(root, { recursive: true, force: true });
   }
 }, 30_000);

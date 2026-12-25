@@ -33,7 +33,7 @@ import type {
 } from "./store.js";
 
 /** A message's quiet window closes this long after the latest arrival. */
-const QUIET_MS = 2000;
+export const QUIET_MS = 2000;
 /** Steady arrivals cannot keep a quiet window open longer than this. */
 const MAX_COLLECTING_MS = 10_000;
 

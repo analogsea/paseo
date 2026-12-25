@@ -101,21 +101,12 @@ test("refreshing the same id in separate daemons does not share a provider reloa
   const second = secondDaemon.clients[0].refreshAgent(secondDaemon.agent.id);
   await secondDaemon.clients[0].fetchAgents();
   // The other daemon must finish without releasing the first one's provider history.
-  let deadline: ReturnType<typeof setTimeout> | undefined;
-  let independent: boolean;
   try {
-    independent = await Promise.race([
-      second.then(() => true),
-      new Promise<boolean>((resolve) => {
-        deadline = setTimeout(() => resolve(false), 5000);
-      }),
-    ]);
+    await second;
   } finally {
-    clearTimeout(deadline);
+    provider.releaseHistory.resolve();
   }
-  provider.releaseHistory.resolve();
-  await Promise.all([first, second]);
-  expect(independent).toBe(true);
+  await first;
 });
 
 test("concurrent refreshes share a failure and a later retry starts a new reload", async () => {
