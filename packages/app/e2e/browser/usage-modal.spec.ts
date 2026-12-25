@@ -92,14 +92,13 @@ function twoHoursAgo(): string {
 async function qaScreenshot(page: Page, name: string, target: "page" | "summary" = "page") {
   const directory = process.env.PASEO_QA_SCREENSHOT_DIR;
   if (!directory) return;
-  await page.waitForTimeout(600);
   await page.addStyleTag({ content: ".__expo_fast_refresh { display: none !important; }" });
   const file = path.join(directory, `${name}.png`);
   if (target === "summary") {
-    await usageItem(page).screenshot({ path: file });
+    await usageItem(page).screenshot({ animations: "disabled", path: file });
     return;
   }
-  await page.screenshot({ path: file });
+  await page.screenshot({ animations: "disabled", path: file });
 }
 
 function weeklyReport(sourceId: string, usedPct: number): UsageReportEntry {
