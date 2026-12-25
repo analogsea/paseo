@@ -712,6 +712,31 @@ describe("observed workspace placement", () => {
       }
     });
 
+    test("keeps every retry for a change that arrives during a pass", async () => {
+      const observed = new ObservedPlacements(
+        [{ id: "repo", root: "repo" }],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.beginGitInit("repo");
+        const pass = observed.holdNextReconciliation();
+        const firstPass = observed.advanceBy(DEBOUNCE_MS);
+        await pass.started;
+        observed.change("repo", ".git");
+        pass.release();
+        await firstPass;
+        expect(observed.gitReads).toBe(1);
+
+        await observed.advanceBy(DEBOUNCE_MS + allRetries);
+
+        expect(observed.gitReads).toBe(1 + 1 + REPOSITORY_RETRY_DELAYS_MS.length);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
     test("reads only the changed folder until the repository is ready", async () => {
       const observed = new ObservedPlacements(
         [
@@ -802,6 +827,25 @@ describe("observed workspace placement", () => {
 
         expect(observed.takeCheckoutReads()).toHaveLength(projects.length);
         expect(observed.takePeakCheckoutReads()).toBe(4);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
+    test("does not read folders still queued when the service is disposed", async () => {
+      const projects = emptyProjects(12);
+      const observed = new ObservedPlacements(projects, true, rescanIntervalMs);
+      try {
+        await observed.start();
+        for (const { root } of projects) observed.beginGitInit(root);
+        await observed.advanceBy(DEBOUNCE_MS);
+        observed.takeCheckoutReads();
+
+        const retries = observed.advanceTogether(firstRetry);
+        observed.dispose();
+        await retries;
+
+        expect(observed.takeCheckoutReads()).toEqual([]);
       } finally {
         await observed.disposeGit();
       }

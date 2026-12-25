@@ -695,17 +695,21 @@ export class WorkspaceReconciliationService {
     if (!this.watchers.some((target) => target.rootPath === rootPath)) return;
     const timer = this.clock.setTimeout(() => this.retryRepository(rootPath, retry), delayMs);
     timer.unref?.();
-    const retry: RepositoryRetry = { attempts: attempts + 1, timer };
+    const retry: RepositoryRetry = { attempts, timer };
     this.repositoryRetries.set(rootPath, retry);
   }
 
   private async retryRepository(rootPath: string, retry: RepositoryRetry): Promise<void> {
+    // Count the look when it happens: a pass can replace a retry before it runs.
+    retry.attempts += 1;
+    const isCurrent = () => this.repositoryRetries.get(rootPath) === retry;
     // Read only this root. A pass also reads every checkout sharing its Git data.
-    const checkout = await this.checkoutReadLimit(() =>
-      this.readCheckout(rootPath, new CheckoutReadSession()),
+    const checkout = await this.checkoutReadLimit(async () =>
+      isCurrent() ? this.readCheckout(rootPath, new CheckoutReadSession()) : null,
     ).catch(() => null);
+    if (!isCurrent()) return;
     const state = await this.repositoryState(rootPath, checkout?.worktreeRoot ?? null);
-    if (this.repositoryRetries.get(rootPath) !== retry) return;
+    if (!isCurrent()) return;
     if (state === "waiting") {
       this.scheduleRepositoryRetry(rootPath);
     } else if (state === "ready") {
