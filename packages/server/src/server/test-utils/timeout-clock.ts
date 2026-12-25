@@ -48,8 +48,10 @@ export function installTimeoutClock(
       realClearTimeout(timer);
     }
   });
-  const pendingCount = (delay: number) =>
-    [...pending.values()].filter((value) => value === delay).length;
+  const pendingCount = (delay?: number) =>
+    delay === undefined
+      ? pending.size
+      : [...pending.values()].filter((value) => value === delay).length;
   return {
     pendingCount,
     async advance(delay: number) {

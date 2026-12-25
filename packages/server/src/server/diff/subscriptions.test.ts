@@ -98,30 +98,47 @@ test("a cold worktree diff over existing files is complete at its first revision
 
 test("a cold diff finishes ahead of a queued background Git burst", async () => {
   const fixture = await createObservedWorktreeDiff("diff-cold-burst-");
-  // The suite lifts the start-rate cap; the burst needs the daemon's real one.
+  // The burst uses the daemon's start-rate policy, with only its throttled
+  // reservations on virtual time. The Git child processes still report real exits.
   configureGitProcessPolicy(DEFAULT_GIT_PROCESS_POLICY);
+  const clock = installTimeoutClock([], { date: true, includeTimeoutsFrom: "p-throttle" });
+  const completed: string[] = [];
   try {
-    let burstSettledAt = Number.POSITIVE_INFINITY;
-    // ~3 s of queued work at 64 starts/s, the shape of a reconciliation rescan.
     const burst = runWithGitCommandPriority("background", () =>
       Promise.all(
         Array.from({ length: 200 }, () =>
           runGitCommand(["rev-parse", "HEAD"], { cwd: fixture.cwd }),
         ),
       ),
-    ).then(() => {
-      burstSettledAt = performance.now();
-      return undefined;
+    ).then(() => completed.push("burst"));
+    const readDiff = (async () => {
+      const subscription = await fixture.subscriptions.subscribe(fixture.compare, async (frame) => {
+        if (frame.opcode === DiffOpcode.End && frame.error === null) completed.push("diff");
+      });
+      try {
+        await subscription.start();
+      } finally {
+        await subscription.release();
+      }
+    })();
+    let settled = false;
+    const work = Promise.all([burst, readDiff]).finally(() => {
+      settled = true;
     });
-    let readyAt = Number.POSITIVE_INFINITY;
-    const subscription = await fixture.subscriptions.subscribe(fixture.compare, async (frame) => {
-      if (frame.opcode === DiffOpcode.End && frame.error === null) readyAt = performance.now();
-    });
-    await subscription.start();
-    await burst;
-    expect(readyAt).toBeLessThan(burstSettledAt);
-    await subscription.release();
+    void work.catch(() => {});
+    await expect
+      .poll(
+        async () => {
+          if (!settled && clock.pendingCount()) await vi.advanceTimersToNextTimerAsync();
+          return settled;
+        },
+        { interval: 0 },
+      )
+      .toBe(true);
+    await work;
+    expect(completed).toEqual(["diff", "burst"]);
   } finally {
+    clock.restore();
     configureGitProcessPolicy(resolveGitProcessPolicy({ env: process.env }));
     await fixture.close();
   }

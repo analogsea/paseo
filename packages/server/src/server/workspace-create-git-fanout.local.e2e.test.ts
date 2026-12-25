@@ -663,13 +663,24 @@ test("records the Git command ledger for repository metadata business rules", as
   }
 }, 120_000);
 
-async function waitForAdmission<T>(operation: Promise<T>): Promise<T> {
+async function waitForAdmission<T>(
+  operation: Promise<T>,
+  rateClock?: ReturnType<typeof installTimeoutClock>,
+): Promise<T> {
   let completed = false;
   const response = operation.finally(() => {
     completed = true;
   });
   void response.catch(() => {});
-  await expect.poll(() => completed, { timeout: 30_000 }).toBe(true);
+  await expect
+    .poll(
+      async () => {
+        if (!completed && rateClock?.pendingCount()) await vi.advanceTimersToNextTimerAsync();
+        return completed;
+      },
+      { timeout: 30_000, interval: rateClock ? 0 : 50 },
+    )
+    .toBe(true);
   return response;
 }
 
@@ -778,6 +789,9 @@ test("workspace create is admitted while 100 sibling observations hydrate", asyn
   await client.connect();
   await client.fetchAgents({ subscribe: {} });
   const hydration = holdBackgroundGit();
+  // Keep the real start-rate policy, but let its queued tokens fire on a clock
+  // that does not move daemon, socket, or subprocess timers.
+  const rateClock = installTimeoutClock([], { date: true, includeTimeoutsFrom: "p-throttle" });
   try {
     const snapshot = await client.fetchWorkspaces({
       page: { limit: 200 },
@@ -799,10 +813,19 @@ test("workspace create is admitted while 100 sibling observations hydrate", asyn
           worktreeSlug: "created-during-repro",
         },
       }),
+      rateClock,
     );
     expect(response.error).toBeNull();
     expect(response.workspace?.name).toBe("created-during-repro");
   } finally {
     hydration.release();
+    try {
+      await client.close();
+      await waitForAdmission(daemon.close(), rateClock);
+      client = null;
+      daemon = null;
+    } finally {
+      rateClock.restore();
+    }
   }
 }, 180_000);
