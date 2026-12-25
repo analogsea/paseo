@@ -180,9 +180,10 @@ async function fixture() {
   };
   const homes = [path.join(root, "a"), path.join(root, "b")];
   const owned = new Map<string, { pid: number; startedAt: string }>();
-  async function run(args: string[], overrides: NodeJS.ProcessEnv = {}) {
+  async function run(args: string[], overrides: NodeJS.ProcessEnv = {}, signal?: AbortSignal) {
     const child = spawn(process.execPath, [cli, ...args], {
       cwd: root,
+      signal,
       env: { ...env, ...overrides },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -215,8 +216,8 @@ async function fixture() {
     }
     return { code, stdout, stderr, json: () => JSON.parse(stdout) };
   }
-  async function ok(args: string[], overrides?: NodeJS.ProcessEnv) {
-    const result = await run(["--json", ...args], overrides);
+  async function ok(args: string[], overrides?: NodeJS.ProcessEnv, signal?: AbortSignal) {
+    const result = await run(["--json", ...args], overrides, signal);
     expect(result.code, `${args.join(" ")}\n${result.stdout}\n${result.stderr}`).toBe(0);
     return result.json();
   }
@@ -643,25 +644,37 @@ describe.concurrent("daemon lifecycle", () => {
     async () => {
       const f = await fixture();
       const home = f.homes[0]!;
+      const release = path.join(f.root, "probe-release");
+      const tick = path.join(f.root, "advance-status-clock");
+      let restarting: Promise<unknown> | undefined;
+      const restartControl = new AbortController();
       try {
         await f.configure(home, `127.0.0.1:${await port()}`);
         const provider = path.join(f.root, "slow-provider");
         const marker = path.join(f.root, "probe-started");
-        const release = path.join(f.root, "probe-release");
-        await writeFile(release, "");
+        const original = path.join(f.root, "original-worker");
+        const checkpoint = path.join(f.root, "status-checkpoint");
+        const preload = path.join(f.root, "restart-status-clock.mjs");
         await writeFile(
           provider,
           `#!${process.execPath}
-const { existsSync, watch, writeFileSync } = require("node:fs");
+const { existsSync, readFileSync, watch, writeFileSync } = require("node:fs");
+const original = ${JSON.stringify(original)};
 const release = ${JSON.stringify(release)};
-const reply = () => {
-  if (!existsSync(release)) return;
-  watcher.close();
+if (!existsSync(original) || String(process.ppid) === readFileSync(original, "utf8")) {
   console.log("provider 1.0.0");
-};
-const watcher = watch(${JSON.stringify(f.root)}, reply);
-writeFileSync(${JSON.stringify(marker)}, "ready");
-reply();
+} else {
+  let fired = false;
+  const reply = () => {
+    if (fired || !existsSync(release)) return;
+    fired = true;
+    watcher.close();
+    console.log("provider 1.0.0");
+  };
+  const watcher = watch(${JSON.stringify(f.root)}, reply);
+  writeFileSync(${JSON.stringify(marker)}, String(process.ppid));
+  reply();
+}
 `,
           { mode: 0o700 },
         );
@@ -673,15 +686,78 @@ reply();
         };
         await writeFile(configPath, JSON.stringify(config));
         const launch = await f.ok(["start", "--home", home, "--timeout", "30"]);
-        await rm(marker, { force: true });
-        await rm(release, { force: true });
-        const restarting = f.ok(["restart", "--home", home, "--timeout", "30"]);
-        await pollUntil(() => existsSync(marker), Boolean, 10_000, "replacement provider probe");
+        const before = await f.liveStatus(home);
+        await writeFile(original, String(before.workerPid));
+        await writeFile(
+          preload,
+          `
+import { existsSync, watch, writeFileSync } from "node:fs";
+// Only the restart's post-request status deadlines use this manual clock.
+const nativeSet = globalThis.setTimeout;
+const nativeClear = globalThis.clearTimeout;
+const clocks = new Map();
+let statusCalls = 0;
+globalThis.setTimeout = (callback, timeout, ...args) => {
+  if (!new Error().stack?.includes(".getDaemonStatus") || ++statusCalls === 1) {
+    return nativeSet(callback, timeout, ...args);
+  }
+  const checkpoint = ${JSON.stringify(checkpoint)};
+  if (existsSync(checkpoint)) return nativeSet(callback, timeout, ...args);
+  const handle = {};
+  let advanced = false;
+  const advance = () => {
+    if (advanced || !existsSync(${JSON.stringify(tick)})) return;
+    advanced = true;
+    const expired = timeout <= 1_500;
+    writeFileSync(checkpoint, expired ? "settled" : "pending");
+    if (expired) queueMicrotask(() => callback(...args));
+  };
+  const watcher = watch(${JSON.stringify(f.root)}, advance);
+  clocks.set(handle, watcher);
+  advance();
+  return handle;
+};
+globalThis.clearTimeout = (handle) => {
+  const watcher = clocks.get(handle);
+  if (!watcher) return nativeClear(handle);
+  clocks.delete(handle);
+  watcher.close();
+};
+`,
+        );
+        const restart = f.ok(
+          ["restart", "--home", home, "--timeout", "30"],
+          {
+            NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+          },
+          restartControl.signal,
+        );
+        restarting = restart;
+        void restart.catch(() => undefined);
+        const probe = await pollUntil(
+          () => readFile(marker, "utf8").then(Number),
+          (pid) => pid > 0 && pid !== before.workerPid,
+          10_000,
+          "replacement provider probe",
+        );
+        await writeFile(tick, "");
+        const outcome = await pollUntil(
+          () => readFile(checkpoint, "utf8"),
+          Boolean,
+          5_000,
+          "virtual replacement status deadline check",
+        );
+        expect(outcome).toBe("pending");
         await writeFile(release, "");
-        const restarted = await restarting;
+        const restarted = await restart;
+        expect(restarted.workerPid).toBe(probe);
         expect(restarted.supervisorPid).toBe(launch.pid);
         expect(restarted.workerPid).not.toBe(restarted.previousWorkerPid);
       } finally {
+        restartControl.abort();
+        await writeFile(tick, "");
+        await writeFile(release, "");
+        await restarting?.catch(() => undefined);
         await f.close();
       }
     },
