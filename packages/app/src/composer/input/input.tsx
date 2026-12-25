@@ -106,7 +106,11 @@ import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
 import { ComposerInputPresentation } from "./presentation";
-import { ToolbarSpareWidthProvider, useToolbarSpareWidthMeasure } from "./toolbar-space";
+import {
+  ToolbarControlsWidthProvider,
+  ToolbarSpareWidthProvider,
+  useToolbarMeasure,
+} from "./toolbar-space";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { pasteLinkedClipboardText } from "@/composer/pasted-text";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
@@ -2358,7 +2362,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
       [controlSizing, leadingEdge, trailingEdge],
     );
-    const { spareWidth, onGroupLayout, onContentLayout } = useToolbarSpareWidthMeasure();
+    const { spareWidth, controlsWidth, onGroupLayout, onContentLayout } = useToolbarMeasure({
+      showsAttach: mode.showAttachments,
+      sizing: controlSizing,
+    });
     const toolbar = useMemo(
       () => (
         <ToolbarSpareWidthProvider value={spareWidth}>
@@ -2388,7 +2395,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                     addAttachmentLabel={t("composer.input.addAttachment")}
                   />
                 ) : null}
-                {leftContent}
+                <ToolbarControlsWidthProvider value={controlsWidth}>
+                  {leftContent}
+                </ToolbarControlsWidthProvider>
               </View>
             </View>
 
@@ -2418,6 +2427,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         buttonRowStyle,
         isFullscreen,
         spareWidth,
+        controlsWidth,
         onGroupLayout,
         onContentLayout,
         mode.showAttachments,

@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useState } from "react";
 import type { LayoutChangeEvent } from "react-native";
+import type { ControlSizing } from "@/components/ui/control-geometry";
+import { composerToolbarGeometry } from "@/composer/agent-controls/layout";
 
 /**
  * Width the composer toolbar's left controls have to spare. It reaches 0 once the right side
@@ -14,10 +16,26 @@ export function useToolbarSpareWidth(): number | null {
 }
 
 /**
+ * Width the agent controls may take in the composer toolbar. It depends only on the row, never on
+ * what the controls currently show, so a control can choose its labels by it without its own
+ * choice moving the answer. Null until measured, and outside a composer toolbar.
+ */
+const ToolbarControlsWidthContext = createContext<number | null>(null);
+
+export const ToolbarControlsWidthProvider = ToolbarControlsWidthContext.Provider;
+
+export function useToolbarControlsWidth(): number | null {
+  return useContext(ToolbarControlsWidthContext);
+}
+
+/**
  * Measures the left group against its contents. The group grows to fill the row, while the
  * contents keep their natural width until there is no room left, so the difference is the slack.
+ * The attach button leads the group at a fixed size; the controls may take the rest.
  */
-export function useToolbarSpareWidthMeasure() {
+export function useToolbarMeasure(input: { showsAttach: boolean; sizing: ControlSizing }) {
+  const { controlSize, controlGap } = composerToolbarGeometry(input.sizing);
+  const attachWidth = input.showsAttach ? controlSize + controlGap : 0;
   const [groupWidth, setGroupWidth] = useState<number | null>(null);
   const [contentWidth, setContentWidth] = useState<number | null>(null);
   const onGroupLayout = useCallback((event: LayoutChangeEvent) => {
@@ -28,5 +46,6 @@ export function useToolbarSpareWidthMeasure() {
   }, []);
   const spareWidth =
     groupWidth !== null && contentWidth !== null ? Math.max(0, groupWidth - contentWidth) : null;
-  return { spareWidth, onGroupLayout, onContentLayout };
+  const controlsWidth = groupWidth !== null ? Math.max(0, groupWidth - attachWidth) : null;
+  return { spareWidth, controlsWidth, onGroupLayout, onContentLayout };
 }
