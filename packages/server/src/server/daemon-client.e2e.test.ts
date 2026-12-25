@@ -13,7 +13,7 @@ import {
   DaemonClient,
 } from "./test-utils/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
-import { resolveDaemonVersion } from "./daemon-version.js";
+import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { getFullAccessConfig, getAskModeConfig } from "./daemon-e2e/agent-configs.js";
 import { parsePcm16MonoWav, wordSimilarity } from "./test-utils/dictation-e2e.js";
@@ -347,7 +347,7 @@ test("DaemonClient delivers uploaded image attachments to plugin providers witho
     path.join(pluginDir, "paseo-plugin.json"),
     JSON.stringify({
       id: pluginId,
-      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+      requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` },
     }),
   );
   writeFileSync(
@@ -1194,6 +1194,18 @@ afterAll(async () => {
   await ctx.cleanup();
 }, 60000);
 
+// Archiving a workspace's last agent archives the workspace, and an archived workspace refuses to
+// unarchive its agents. A second agent keeps it open.
+async function keepWorkspaceOpen(
+  client: DaemonTestContext["client"],
+  agent: { provider: string; cwd: string; workspaceId?: string | null },
+): Promise<void> {
+  await client.createAgent({
+    config: { provider: agent.provider, cwd: agent.cwd },
+    ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
+  });
+}
+
 test("handles session actions", async () => {
   expect(ctx.client.isConnected).toBe(true);
 
@@ -1208,12 +1220,10 @@ test("handles session actions", async () => {
     },
   });
 
-  await expect(ctx.client.setVoiceMode(true, created.id)).resolves.toMatchObject({
-    enabled: true,
-    agentId: created.id,
-    accepted: true,
-    error: null,
-  });
+  // The test daemon has no speech models, so it must say why voice cannot start.
+  await expect(ctx.client.setVoiceMode(true, created.id)).rejects.toThrow(
+    "Realtime voice is unavailable",
+  );
   await expect(ctx.client.setVoiceMode(false)).resolves.toMatchObject({
     enabled: false,
     agentId: null,
@@ -1304,6 +1314,7 @@ test("send_agent_message auto-unarchives archived agents", async () => {
       },
     });
 
+    await keepWorkspaceOpen(ctx.client, created);
     await ctx.client.archiveAgent(created.id);
     await ctx.client.sendMessage(created.id, "Say hello and nothing else");
     const finalState = await ctx.client.waitForFinish(created.id, 120000);
@@ -1326,6 +1337,7 @@ test("send_agent_message leaves an archived agent archived when its directory is
         cwd,
       },
     });
+    await keepWorkspaceOpen(ctx.client, created);
     const archived = await ctx.client.archiveAgent(created.id);
     rmSync(cwd, { recursive: true, force: true });
 
@@ -1349,6 +1361,7 @@ test("refresh_agent auto-unarchives archived agents", async () => {
         cwd,
       },
     });
+    await keepWorkspaceOpen(ctx.client, created);
     await ctx.client.archiveAgent(created.id);
     await ctx.client.refreshAgent(created.id);
 
@@ -1408,6 +1421,7 @@ test("refresh_agent rejects when persisted session resume fails", async () => {
         cwd,
       },
     });
+    await keepWorkspaceOpen(localCtx.client, created);
     await localCtx.client.archiveAgent(created.id);
 
     await expect(localCtx.client.refreshAgent(created.id)).rejects.toMatchObject({
@@ -1433,6 +1447,7 @@ test("resume_agent auto-unarchives archived agents", async () => {
     });
     const agentBeforeArchive = await ctx.client.fetchAgent({ agentId: created.id });
     expect(agentBeforeArchive?.agent.persistence).toBeTruthy();
+    await keepWorkspaceOpen(ctx.client, created);
     await ctx.client.archiveAgent(created.id);
 
     const handle = agentBeforeArchive?.agent.persistence;
@@ -1489,6 +1504,7 @@ test("resume_agent rehydrates the newest private MCP config from a redacted pers
     expect(projectedHandle.metadata).not.toHaveProperty("mcpServers");
     expect(JSON.stringify(projectedHandle)).not.toContain(bearerA);
 
+    await keepWorkspaceOpen(localCtx.client, created);
     await localCtx.client.archiveAgent(created.id);
     const resumedWithOverride = await localCtx.client.resumeAgent(projectedHandle, {
       mcpServers: externalMcpB,
@@ -1537,6 +1553,7 @@ test("resume_agent keeps the workspace of the agent it matches", async () => {
       throw new Error("Expected a persistence handle");
     }
 
+    await keepWorkspaceOpen(localCtx.client, created);
     await localCtx.client.archiveAgent(created.id);
     const resumed = await localCtx.client.resumeAgent(created.persistence);
 
@@ -1573,6 +1590,7 @@ test("resume_agent restores archive state when an MCP-capable provider returns a
     if (!handle) {
       throw new Error("Expected a projected persistence handle");
     }
+    await keepWorkspaceOpen(localCtx.client, created);
     const archived = await localCtx.client.archiveAgent(created.id);
 
     await expect(localCtx.client.resumeAgent(handle)).rejects.toMatchObject({
@@ -1604,6 +1622,7 @@ test("update_agent persists unloaded title and labels across auto-unarchive", as
       },
     });
 
+    await keepWorkspaceOpen(ctx.client, created);
     await ctx.client.archiveAgent(created.id);
     await ctx.client.updateAgent(created.id, {
       name: "Pinned Title",

@@ -171,6 +171,7 @@ describe("daemon E2E (claude live usage)", () => {
       );
 
       expect(activeSnapshot.lastUsage).toEqual({
+        contextReadingTurnId: expect.any(String),
         contextWindowMaxTokens: 200_000,
         contextWindowUsedTokens: 175,
       });

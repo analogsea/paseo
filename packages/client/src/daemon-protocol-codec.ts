@@ -9,6 +9,7 @@ import type {
   RestartRequestedStatusPayloadSchema,
   ServerInfoStatusPayload,
   SessionInboundMessage,
+  ShutdownDeclinedStatusPayloadSchema,
   ShutdownRequestedStatusPayloadSchema,
   WSOutboundMessage,
 } from "@getpaseo/protocol/messages";
@@ -24,7 +25,10 @@ export type AgentCreateFailedStatusPayload = z.infer<typeof AgentCreateFailedSta
 export type AgentResumedStatusPayload = z.infer<typeof AgentResumedStatusPayloadSchema>;
 export type AgentRefreshedStatusPayload = z.infer<typeof AgentRefreshedStatusPayloadSchema>;
 export type RestartRequestedStatusPayload = z.infer<typeof RestartRequestedStatusPayloadSchema>;
-export type ShutdownRequestedStatusPayload = z.infer<typeof ShutdownRequestedStatusPayloadSchema>;
+/** The reply to a shutdown request: `shutdown_declined` answers an idle-only one while busy. */
+export type ShutdownStatusPayload =
+  | z.infer<typeof ShutdownRequestedStatusPayloadSchema>
+  | z.infer<typeof ShutdownDeclinedStatusPayloadSchema>;
 
 export interface DaemonProtocolCodec {
   validateOutbound(input: unknown): OutboundValidationResult;
@@ -35,7 +39,7 @@ export interface DaemonProtocolCodec {
   parseAgentResumedStatus(payload: unknown): AgentResumedStatusPayload | null;
   parseAgentRefreshedStatus(payload: unknown): AgentRefreshedStatusPayload | null;
   parseRestartRequestedStatus(payload: unknown): RestartRequestedStatusPayload | null;
-  parseShutdownRequestedStatus(payload: unknown): ShutdownRequestedStatusPayload | null;
+  parseShutdownStatus(payload: unknown): ShutdownStatusPayload | null;
   parseDaemonUpdateResponse(message: unknown): DaemonUpdateResponse | null;
   parseAgentSnapshot(value: unknown): AgentSnapshotPayload;
   matchesBrowserRegistration(advertised: unknown, request: Record<string, unknown>): boolean;

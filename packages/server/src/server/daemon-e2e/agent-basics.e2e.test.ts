@@ -36,6 +36,8 @@ describe("daemon E2E", () => {
     // Title may or may not be set depending on timing
     expect(agent.cwd).toBe("/tmp");
 
+    await ctx.client.subscribeAgentTimeline(agent.id, () => {}).ready;
+
     // Send a simple message
     await ctx.client.sendMessage(agent.id, "Say 'hello world' and nothing else");
 

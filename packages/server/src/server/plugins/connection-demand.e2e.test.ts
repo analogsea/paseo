@@ -3,12 +3,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
+import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 test("an RPC-only plugin receives no agent, project or provider data", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-quiet-plugin-"));
-  await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id: "quiet" }));
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id: "quiet", requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` } }),
+  );
   await writeFile(
     path.join(directory, "index.server.ts"),
     `
@@ -33,6 +37,7 @@ export default function contribute(server) {
   const legacy = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     capabilities: {
+      owned_subscriptions: false,
       selective_agent_timeline: false,
       explicit_event_subscriptions: false,
       provider_snapshot_references: false,
@@ -65,7 +70,8 @@ export default function contribute(server) {
     await client.waitForFinish(agent.id);
     await client.refreshProvidersSnapshot({ cwd: directory });
     const counts = await client.invokePluginRpc("quiet", "counts", {});
-    expect(counts).toEqual({ status: 1 });
+    // It never uses the Paseo API, so the daemon opens no session for it at all.
+    expect(counts).toEqual({});
     await legacy.getDaemonConfig();
     expect(legacyTypes).toEqual(
       expect.arrayContaining(["project.update", "providers_snapshot_update", "agent_stream"]),

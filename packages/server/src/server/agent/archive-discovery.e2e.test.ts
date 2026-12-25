@@ -51,22 +51,24 @@ test.each(["codex", "claude"] as const)(
         "Reply with ARCHIVE_OK. Do not use tools.",
       );
       expect((await list(false)).map((item) => item.id)).toContain(agent.id);
+      // Archiving the last agent would archive the workspace, which then refuses to unarchive.
+      await client.createAgent({ config: { provider, cwd }, workspaceId: agent.workspaceId });
       await client.archiveAgent(agent.id);
       const archivedAt = (await status(agent.id)).archivedAt;
       expect(archivedAt).toEqual(expect.any(String));
-      expect((await list(false)).map((item) => item.agentId)).not.toContain(agent.id);
+      expect((await list(false)).map((item) => item.id)).not.toContain(agent.id);
 
       const timeline = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 0 });
       expect(timeline.entries.length).toBeGreaterThan(0);
       expect.soft((await status(agent.id)).archivedAt).toBe(archivedAt);
-      expect.soft((await list(false)).map((item) => item.agentId)).not.toContain(agent.id);
+      expect.soft((await list(false)).map((item) => item.id)).not.toContain(agent.id);
       expect
-        .soft((await list(true)).find((item) => item.agentId === agent.id)?.archivedAt)
+        .soft((await list(true)).find((item) => item.id === agent.id)?.archivedAt)
         .toBe(archivedAt);
 
       await client.refreshAgent(agent.id);
       expect((await status(agent.id)).archivedAt).toBeNull();
-      expect((await list(false)).map((item) => item.agentId)).toContain(agent.id);
+      expect((await list(false)).map((item) => item.id)).toContain(agent.id);
     } finally {
       await client.close();
       await daemon.close();

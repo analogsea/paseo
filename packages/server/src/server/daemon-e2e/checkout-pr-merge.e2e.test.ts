@@ -28,7 +28,10 @@ function tmpCwd(prefix: string): string {
   return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
 }
 
+// These create and delete a private repository on the signed-in GitHub account, so a login on the
+// machine is not enough.
 function hasGitHubCliAuth(): boolean {
+  if (process.env.PASEO_GITHUB_E2E !== "1") return false;
   try {
     execSync("gh auth status -h github.com", { stdio: "pipe" });
     return true;

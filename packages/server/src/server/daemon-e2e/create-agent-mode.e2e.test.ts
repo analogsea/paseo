@@ -145,9 +145,10 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
       expect.objectContaining({ type: "antigravity", currentModeId: "auto", cwd: childSubdir }),
     );
 
+    // The daemon keeps permission tiers to itself, so read them there and not from the client.
     // agy's plan mode can still edit and run commands once approved, so it ranks with default.
     const { agentId } = created as { agentId: string };
-    const availableModes = (await ctx.client.fetchAgent(agentId))?.agent.availableModes;
+    const availableModes = ctx.daemon.daemon.agentManager.getAgent(agentId)?.availableModes;
     expect(availableModes).toEqual([
       expect.objectContaining({ id: "default", permissionTier: "safe", icon: "Shield" }),
       expect.objectContaining({

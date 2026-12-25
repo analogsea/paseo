@@ -153,7 +153,7 @@ test("concurrent refreshes share a failure and a later retry starts a new reload
   expect(resumes).toBe(2);
 });
 
-test("a legacy caller restores its workspace when joining a modern refresh", async () => {
+test("a legacy caller restores the archived workspace that a modern refresh reports", async () => {
   const provider = heldHistoryProvider();
   const {
     clients: [modern, legacy],
@@ -185,23 +185,13 @@ test("a legacy caller restores its workspace when joining a modern refresh", asy
   expect((await modern.fetchWorkspaces()).entries.some((entry) => entry.id === workspace.id)).toBe(
     false,
   );
-  const first = modern.refreshAgent(agent.id);
-  await provider.historyStarted.promise;
+  await expect(modern.refreshAgent(agent.id)).rejects.toThrow("Workspace is archived or missing");
   expect((await modern.fetchWorkspaces()).entries.some((entry) => entry.id === workspace.id)).toBe(
     false,
   );
-  const joining = legacy.refreshAgent(agent.id);
-  const outcomes = Promise.allSettled([first, joining]);
-  try {
-    await expect
-      .poll(
-        async () =>
-          (await legacy.fetchWorkspaces()).entries.some((entry) => entry.id === workspace.id),
-        { timeout: 5000 },
-      )
-      .toBe(true);
-  } finally {
-    provider.releaseHistory.resolve();
-  }
-  expect((await outcomes).map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+  provider.releaseHistory.resolve();
+  await legacy.refreshAgent(agent.id);
+  expect((await legacy.fetchWorkspaces()).entries.some((entry) => entry.id === workspace.id)).toBe(
+    true,
+  );
 });

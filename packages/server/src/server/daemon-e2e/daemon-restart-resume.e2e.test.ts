@@ -11,7 +11,6 @@ import {
 } from "../agent/agent-messages/index.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
-import { readLocalCredential } from "../local-credential.js";
 import type { PersistenceHandle } from "@getpaseo/protocol/messages";
 
 function tmpCwd(): string {
@@ -466,18 +465,7 @@ test.each([false, true])(
         modeId: "full-access",
       });
       const childId = await createBusyAgent(client, first.paseoHome, first.cwd);
-      const mcp = new Client({ name: "queue-parent", version: "1" });
-      await mcp.connect(
-        new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
-          {
-            requestInit: {
-              headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
-            },
-          },
-        ),
-      );
-      const sent = await mcp.callTool({
+      const sent = await callFixtureTool(first.child, parent.id, {
         name: "send_agent_prompt",
         arguments: { agentId: childId, prompt: "QUEUED_FOLLOW_UP", notifyOnFinish: true },
       });
@@ -485,7 +473,6 @@ test.each([false, true])(
       expect(await readSavedQueue(first.paseoHome, childId)).toMatchObject([
         { text: "QUEUED_FOLLOW_UP", held: false },
       ]);
-      await mcp.close();
       await client.close();
       await stopFixture(first.child, abrupt);
 
@@ -516,22 +503,10 @@ test("Stop holds the queue and its finish notice across a restart until the next
       modeId: "full-access",
     });
     const agentId = await createBusyAgent(client, first.paseoHome, first.cwd);
-    const mcp = new Client({ name: "held-parent", version: "1" });
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
-        {
-          requestInit: {
-            headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
-          },
-        },
-      ),
-    );
-    await mcp.callTool({
+    await callFixtureTool(first.child, parent.id, {
       name: "send_agent_prompt",
       arguments: { agentId, prompt: "HELD_NOTE", notifyOnFinish: true },
     });
-    await mcp.close();
     await client.cancelAgent(agentId);
     await expect
       .poll(() => readSavedQueue(first.paseoHome, agentId), SETTLE)
@@ -544,13 +519,16 @@ test("Stop holds the queue and its finish notice across a restart until the next
     expect(await readSavedQueue(second.paseoHome, agentId)).toMatchObject([{ held: true }]);
     await restarted.sendMessage(agentId, "NEXT_PROMPT respond with exactly: FOLLOW_UP_DONE");
 
-    // The only notice is for the turn that carried the held message.
+    // The next prompt runs by itself and reopens the queue. Only the held message asked for a notice.
     await expect.poll(() => readPrompts(root), SETTLE).toHaveLength(1);
     await expect.poll(() => readSavedQueue(second.paseoHome, agentId), SETTLE).toEqual([]);
     const prompts = await readAllPrompts(root);
-    const carried = prompts.findIndex((prompt) => prompt.includes("NEXT_PROMPT"));
-    expect(prompts[carried]).toContain("HELD_NOTE");
-    expect((await readPrompts(root))[0]).toContain("FOLLOW_UP_DONE");
+    const next = prompts.findIndex((prompt) => prompt.includes("NEXT_PROMPT"));
+    const held = prompts.findIndex((prompt) => prompt.includes("HELD_NOTE"));
+    const notice = prompts.findIndex((prompt) => prompt.includes("agent-notification"));
+    expect(next).toBeGreaterThanOrEqual(0);
+    expect(held).toBeGreaterThan(next);
+    expect(notice).toBeGreaterThan(held);
   });
 }, 60000);
 

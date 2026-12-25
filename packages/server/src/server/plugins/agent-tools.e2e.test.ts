@@ -1910,7 +1910,7 @@ export default function contribute(server) {
     });
 
     const a = await h.create();
-    const mcpA = await h.mcp();
+    const mcpA = h.nativeTools(a.id);
     const result = await mcpA.callTool({
       name: "notify_done",
       arguments: { message: "Deployment finished" },
@@ -2123,9 +2123,10 @@ export default function contribute(server) {
       return caps;
     };
 
+    // `tools` means Paseo's native tools, so a provider that only takes MCP servers reports false.
     // 1. Tools enabled + HTTP MCP provider
     expect(await openFor("codex")).toEqual({
-      tools: true,
+      tools: false,
       disabledTools: [],
       appendSystemPrompt: true,
       mcpServers: true,
@@ -2141,7 +2142,7 @@ export default function contribute(server) {
 
     // 3. ACP default: supports HTTP MCP, does NOT apply appendSystemPrompt
     expect(await openFor("acp-default")).toEqual({
-      tools: true,
+      tools: false,
       disabledTools: [],
       appendSystemPrompt: false,
       mcpServers: true,
@@ -2171,7 +2172,7 @@ export default function contribute(server) {
 
     // 5. Provider disabledTools populated
     expect(await openFor("claude")).toEqual({
-      tools: true,
+      tools: false,
       disabledTools: ["list_agents", "create_agent"],
       appendSystemPrompt: true,
       mcpServers: true,
@@ -2251,7 +2252,7 @@ export default function contribute(server) {
       `export default function contribute(server) {
   server.addHook("agent.open.before", async ({ request }) => ({
     ...request,
-    capabilities: { ...request.capabilities, tools: false },
+    capabilities: { ...request.capabilities, tools: !request.capabilities.tools },
   }));
   return () => {};
 }`,

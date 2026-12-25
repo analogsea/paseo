@@ -56,14 +56,28 @@ test("two SDK facades own combined agent lists and disposal preserves the other 
     expect(appUpdates).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ kind: "remove" })]),
     );
-    expect(pluginUpdates).toEqual(
-      expect.arrayContaining([
+    // The agent never matched the plugin's filter, so its list has nothing to remove.
+    await client.ping();
+    expect(pluginUpdates).toEqual([]);
+
+    await admin.updateAgent(agent.id, { labels: { role: "orchestrator" } });
+    await expect
+      .poll(() => pluginUpdates)
+      .toEqual([
+        expect.objectContaining({ kind: "upsert", subscriptionId: filtered.subscriptionId }),
+      ]);
+    await admin.updateAgent(agent.id, { labels: { role: "worker" } });
+    await expect
+      .poll(() => pluginUpdates.at(-1))
+      .toEqual(
         expect.objectContaining({
           kind: "remove",
           subscriptionId: filtered.subscriptionId,
           agentId: agent.id,
         }),
-      ]),
+      );
+    expect(appUpdates).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "remove" })]),
     );
     await plugin.dispose();
     const before = pluginUpdates.length;

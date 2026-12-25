@@ -14,7 +14,6 @@ import {
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { getCheckoutShortstat } from "../utils/checkout-git.js";
 import { readPaseoWorktreeMetadata } from "../utils/worktree-metadata.js";
-import { readLocalCredential } from "./local-credential.js";
 
 // The reshaped workspace.create.request forwards its worktree `source`
 // (action/refName/branchName/githubPrNumber/worktreeSlug) into createWorktreeCore.
@@ -1014,7 +1013,7 @@ test("agent creation rejects legacy worktree intent without provisioning or exec
 });
 
 test("worktree creation refreshes remote defaults and preserves explicit local bases", async () => {
-  const daemon = await createTestPaseoDaemon({ mcpEnabled: true });
+  const daemon = await createTestPaseoDaemon({ agentToolsEnabled: true });
   const { repoDir, tempRoot } = createGitRepoWithBranch();
   const remote = path.join(tempRoot, "remote.git");
   const writer = path.join(tempRoot, "writer");
@@ -1024,7 +1023,7 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
   });
-  const mcp = new Client({ name: "base-ref-test", version: "1.0.0" });
+  const mcp = daemon.nativeTools();
   try {
     git(tempRoot, "clone", "--bare", repoDir, remote);
     git(repoDir, "remote", "add", "origin", remote);
@@ -1040,15 +1039,6 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
       return git(writer, "rev-parse", "HEAD");
     };
     await client.connect();
-    const localToken = readLocalCredential(daemon.paseoHome);
-    if (!localToken) {
-      throw new Error("Expected daemon local-credential to be written on startup");
-    }
-    await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
-        requestInit: { headers: { Authorization: `Bearer ${localToken}` } },
-      }),
-    );
     const firstTip = advance("first.txt");
     const created = await mcp.callTool({
       name: "create_workspace",
@@ -1116,7 +1106,6 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
       baseRef: "refs/remotes/origin/main",
     });
   } finally {
-    await mcp.close().catch(() => undefined);
     await client.close().catch(() => undefined);
     await daemon.close();
     await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

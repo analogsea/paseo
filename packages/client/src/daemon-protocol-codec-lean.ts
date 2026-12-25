@@ -18,7 +18,7 @@ import type {
   DaemonProtocolCodec,
   OutboundValidationResult,
   RestartRequestedStatusPayload,
-  ShutdownRequestedStatusPayload,
+  ShutdownStatusPayload,
 } from "./daemon-protocol-codec.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -195,16 +195,16 @@ function parseRestartRequestedStatus(payload: unknown): RestartRequestedStatusPa
   return payload as unknown as RestartRequestedStatusPayload;
 }
 
-function parseShutdownRequestedStatus(payload: unknown): ShutdownRequestedStatusPayload | null {
+function parseShutdownStatus(payload: unknown): ShutdownStatusPayload | null {
   if (
     !isRecord(payload) ||
-    payload.status !== "shutdown_requested" ||
+    (payload.status !== "shutdown_requested" && payload.status !== "shutdown_declined") ||
     typeof payload.clientId !== "string" ||
     typeof payload.requestId !== "string"
   ) {
     return null;
   }
-  return payload as unknown as ShutdownRequestedStatusPayload;
+  return payload as unknown as ShutdownStatusPayload;
 }
 
 function parseDaemonUpdateResponse(message: unknown): DaemonUpdateResponse | null {
@@ -267,7 +267,7 @@ export const leanProtocolCodec: DaemonProtocolCodec = {
   parseAgentResumedStatus,
   parseAgentRefreshedStatus,
   parseRestartRequestedStatus,
-  parseShutdownRequestedStatus,
+  parseShutdownStatus,
   parseDaemonUpdateResponse,
   parseAgentSnapshot,
   matchesBrowserRegistration,

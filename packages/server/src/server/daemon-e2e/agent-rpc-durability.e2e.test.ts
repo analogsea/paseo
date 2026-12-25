@@ -3,14 +3,11 @@ import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createPaseoApi } from "@getpaseo/client";
 import { WebSocket } from "ws";
 
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
-import { readLocalCredential } from "../local-credential.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 const CREATED_AT = "2026-06-29T11:12:42.000Z";
@@ -310,11 +307,11 @@ test(
     let remoteDaemon: TestPaseoDaemon | null = null;
     let client: DaemonClient | null = null;
     let paseoApi: ReturnType<typeof createPaseoApi> | null = null;
-    let mcp: Client | null = null;
 
     try {
       localDaemon = await createTestPaseoDaemon({
         paseoHomeRoot: localFixture.paseoHomeRoot,
+        agentToolsEnabled: true,
         agentClients: createTestAgentClients(),
         cleanup: false,
       });
@@ -347,20 +344,10 @@ test(
         .toBe("online");
 
       // Connect as live caller agent in wks_alpha (different directory from wks_outside)
-      mcp = new Client({ name: "phase2-e2e", version: "1.0.0" });
-      const localToken = readLocalCredential(localDaemon.paseoHome);
-      if (!localToken) {
-        throw new Error("Expected daemon local-credential to be written on startup");
-      }
-      await mcp.connect(
-        new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${localDaemon.port}/mcp/agents?callerAgentId=${liveCaller.id}`),
-          { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
-        ),
-      );
+      const tools = localDaemon.nativeTools(liveCaller.id);
 
       const call = async (name: string, args: Record<string, unknown>) => {
-        const res = await mcp!.callTool({ name, arguments: args });
+        const res = await tools.callTool({ name, arguments: args });
         expect(res.isError, JSON.stringify(res)).not.toBe(true);
         const text = res.content[0]?.type === "text" ? res.content[0].text : "";
         expect(text).not.toContain("_ids=");
@@ -462,7 +449,6 @@ test(
         agents: [expect.objectContaining({ agentId: "ag_remote_needle" })],
       });
     } finally {
-      await mcp?.close().catch(() => undefined);
       await paseoApi?.dispose().catch(() => undefined);
       await client?.close().catch(() => undefined);
       await localDaemon?.close().catch(() => undefined);

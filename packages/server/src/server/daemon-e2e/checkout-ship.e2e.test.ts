@@ -51,7 +51,10 @@ function tmpCwd(prefix: string): string {
   return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
 }
 
+// These create and delete a private repository on the signed-in GitHub account, so a login on the
+// machine is not enough.
 function hasGitHubCliAuth(): boolean {
+  if (process.env.PASEO_GITHUB_E2E !== "1") return false;
   try {
     execSync("gh auth status -h github.com", { stdio: "pipe" });
     return true;
@@ -317,7 +320,8 @@ describe("daemon checkout ship loop", () => {
         expect(status.baseRef).toBe("main");
       }
 
-      // Advance local main, but leave the agent branch behind it.
+      // The worktree remembers the exact ref it was cut from (origin/main), so advance that ref
+      // and leave the agent branch behind it.
       execSync("git checkout main", { cwd: repoDir, stdio: "pipe" });
       writeFileSync(path.join(repoDir, "base.txt"), "base update\n");
       execSync("git add base.txt", { cwd: repoDir, stdio: "pipe" });
@@ -325,6 +329,7 @@ describe("daemon checkout ship loop", () => {
         cwd: repoDir,
         stdio: "pipe",
       });
+      execSync("git push origin main", { cwd: repoDir, stdio: "pipe" });
       const baseCommit = execSync("git rev-parse HEAD", { cwd: repoDir, stdio: "pipe" })
         .toString()
         .trim();
