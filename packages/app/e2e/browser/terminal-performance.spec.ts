@@ -34,15 +34,21 @@ terminalPerfDescribe("Terminal wire performance", () => {
       await harness.openTerminal(page, { terminalId: created.id });
       await harness.setupPrompt(page);
 
-      const sentinel = `PERF_DONE_${Date.now()}`;
+      const sentinel = "PERF_OUTPUT_COMPLETE";
       const terminal = harness.terminalSurface(page);
       const startMs = Date.now();
 
-      await terminal.pressSequentially(`seq 1 ${LINE_COUNT}; echo ${sentinel}\n`, { delay: 0 });
+      await terminal.pressSequentially(
+        `seq 1 ${LINE_COUNT}; printf '%s%s\\n' PERF_OUTPUT_ COMPLETE\n`,
+        { delay: 0 },
+      );
 
       await waitForTerminalContent(
         page,
-        (text) => text.includes(sentinel),
+        (text) => {
+          const lines = text.split("\n");
+          return lines.includes(String(LINE_COUNT)) && lines.includes(sentinel);
+        },
         THROUGHPUT_BUDGET_MS + 15_000,
       );
 
@@ -100,7 +106,6 @@ terminalPerfDescribe("Terminal wire performance", () => {
         const char = chars[i % chars.length];
         const latencyMs = await measureKeystrokeLatency(page, char);
         samples.push({ char, latencyMs });
-        await page.waitForTimeout(50);
       }
 
       // Clean up typed characters

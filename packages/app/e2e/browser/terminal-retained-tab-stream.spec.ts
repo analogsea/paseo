@@ -47,6 +47,10 @@ async function terminalAttachOverlayWasSeen(page: Page): Promise<boolean> {
   });
 }
 
+function containsRenderer(surface: Element, renderer: Window["__paseoTerminal"]): boolean {
+  return !!renderer?.element && surface.contains(renderer.element);
+}
+
 test.describe("retained terminal tab streams", () => {
   let harness: TerminalE2EHarness;
 
@@ -75,15 +79,20 @@ test.describe("retained terminal tab streams", () => {
     // The latest globally exposed renderer belongs to the second tab after it
     // mounts. Keep a handle to the first renderer so we can verify its stream.
     const retained = await page.evaluateHandle(() => window.__paseoTerminal);
-    const secondTab = page.getByTestId(`workspace-tab-terminal_${second.id}`).first();
-    await secondTab.click();
-    await expect(page.getByTestId("terminal-attach-loading")).toBeHidden({ timeout: 10_000 });
-    await expectMarker(second.id, "SECOND");
-
-    await watchForTerminalAttachOverlay(page);
-    await page.getByTestId(`workspace-tab-terminal_${first.id}`).first().click();
-    await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
     try {
+      const secondTab = page.getByTestId(`workspace-tab-terminal_${second.id}`).first();
+      await secondTab.click();
+      await expect(page.getByTestId("terminal-attach-loading")).toBeHidden({ timeout: 10_000 });
+      await expectMarker(second.id, "SECOND");
+
+      await watchForTerminalAttachOverlay(page);
+      const firstTab = page.getByTestId(`workspace-tab-terminal_${first.id}`).first();
+      await firstTab.click();
+      await expect(firstTab).toHaveAttribute("aria-selected", "true");
+      await expect(secondTab).toHaveAttribute("aria-selected", "false");
+      const surface = page.getByTestId("terminal-surface").filter({ visible: true });
+      await expect(surface).toHaveCount(1);
+      await expect.poll(() => surface.evaluate(containsRenderer, retained)).toBe(true);
       harness.client.sendTerminalInput(first.id, {
         type: "input",
         data: "printf '%s%s\\n' RETAINED_STREAM_ RESUMED\n",
@@ -144,6 +153,7 @@ test.describe("retained terminal tab streams", () => {
     },
   ]) {
     test(`reattach preserves the ${input.name} cursor`, async ({ page }) => {
+      await page.clock.install();
       const terminal = await harness.createTerminal({
         name: "cursor-presentation",
         command: process.execPath,

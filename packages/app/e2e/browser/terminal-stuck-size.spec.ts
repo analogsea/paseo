@@ -108,11 +108,11 @@ async function captureTerminalText(
 
 async function waitForTerminalMarker(page: Page, marker: string): Promise<void> {
   await expect
-    .poll(() => getTerminalBufferText(page), {
+    .poll(async () => (await getTerminalBufferText(page)).split("\n").includes(marker), {
       message: "terminal stream should deliver PTY output after focus returns",
       timeout: 10_000,
     })
-    .toContain(marker);
+    .toBe(true);
 }
 
 test.describe("terminal PTY size claim under lost window focus", () => {
@@ -152,23 +152,27 @@ test.describe("terminal PTY size claim under lost window focus", () => {
     });
     const firstRenderer = await page.evaluateHandle(() => window.__paseoTerminal);
 
-    // The user clicks away...
-    await setWindowFocused(page, false);
-
-    // ...opens another terminal while the window is unfocused...
-    await createTerminalViaMenu(page);
-    const findNewTerminalIds = async () =>
-      (await listTerminalIds(harness)).filter((id) => !knownIds.has(id));
-    await expect.poll(async () => (await findNewTerminalIds()).length, { timeout: 15_000 }).toBe(1);
-    const newTerminalId = exactlyOne(await findNewTerminalIds(), "new terminal");
-
-    // Keep the app blurred through the complete mount-time refit ladder, which runs out to 2s.
-    await expect(page.getByTestId(`workspace-tab-terminal_${newTerminalId}`)).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
+    let newTerminalId: string;
     try {
+      // The user clicks away...
+      await setWindowFocused(page, false);
+      await waitForBrowserPaint(page);
+
+      // ...opens another terminal while the window is unfocused...
+      await createTerminalViaMenu(page);
+      const findNewTerminalIds = async () =>
+        (await listTerminalIds(harness)).filter((id) => !knownIds.has(id));
+      await expect
+        .poll(async () => (await findNewTerminalIds()).length, { timeout: 15_000 })
+        .toBe(1);
+      newTerminalId = exactlyOne(await findNewTerminalIds(), "new terminal");
+
+      // Keep the app blurred through the complete mount-time refit ladder, which runs out to 2s.
+      await expect(page.getByTestId(`workspace-tab-terminal_${newTerminalId}`)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
       // The renderer installs the refit ladder in the same task that exposes its instance.
       await page.waitForFunction(
         (previous) => Boolean(window.__paseoTerminal && window.__paseoTerminal !== previous),
@@ -194,6 +198,7 @@ test.describe("terminal PTY size claim under lost window focus", () => {
 
     // ...and comes back.
     await setWindowFocused(page, true);
+    await waitForBrowserPaint(page);
 
     // __paseoTerminal points at the most recently mounted xterm — the new terminal.
     const rendered = requireTerminalSize(await readRenderedTerminalSize(page));
@@ -220,16 +225,18 @@ test.describe("terminal PTY size claim under lost window focus", () => {
   test("terminal output remains subscribed after window focus returns", async ({ page }) => {
     await page.clock.install();
     await withTerminalInApp(page, harness, { name: "focus-return-output" }, async (terminal) => {
-      const marker = `OUTPUT_AFTER_FOCUS_${Date.now()}`;
+      const marker = "OUTPUT_AFTER_FOCUS_RETURN";
 
       await setWindowFocused(page, false);
       await page.clock.runFor(50);
+      await waitForBrowserPaint(page);
       await setWindowFocused(page, true);
       await page.clock.runFor(50);
+      await waitForBrowserPaint(page);
 
       harness.client.sendTerminalInput(terminal.id, {
         type: "input",
-        data: `printf "\\n${marker}\\n"\n`,
+        data: "printf '\\n%s%s\\n' OUTPUT_AFTER_ FOCUS_RETURN\n",
       });
 
       await waitForTerminalMarker(page, marker);
