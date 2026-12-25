@@ -639,6 +639,81 @@ describe("observed workspace placement", () => {
       }
     });
 
+    test("drops the pending look when another change finds the repository ready", async () => {
+      const observed = new ObservedPlacements(
+        [{ id: "repo", root: "repo" }],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.beginGitInit("repo");
+        await observed.advanceBy(DEBOUNCE_MS);
+
+        observed.git("repo", "init", "-b", "main");
+        observed.change("repo", ".git");
+        await observed.advanceBy(DEBOUNCE_MS);
+
+        expect(await observed.project("repo")).toMatchObject({ kind: "git" });
+        expect(observed.pendingTimers).toBe(rescanTimerOnly);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
+    test("reads only the changed folder until the repository is ready", async () => {
+      const observed = new ObservedPlacements(
+        [
+          {
+            id: "repo",
+            root: "repo",
+            workspaces: [
+              { id: "one", cwd: "repo/one" },
+              { id: "two", cwd: "repo/two" },
+            ],
+          },
+        ],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.beginGitInit("repo");
+        await observed.advanceBy(DEBOUNCE_MS);
+        const everyCheckout = ["repo", "repo/one", "repo/two"];
+        expect(observed.takeCheckoutReads()).toEqual(everyCheckout);
+
+        await observed.advanceBy(firstRetry);
+        expect(observed.takeCheckoutReads()).toEqual(["repo"]);
+
+        observed.git("repo", "init", "-b", "main");
+        await observed.advanceBy(allRetries);
+        expect(observed.takeCheckoutReads()).toEqual(["repo", ...everyCheckout]);
+        expect(await observed.placement("two")).toMatchObject({ kind: "local_checkout" });
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
+    test("stops looking when the root can no longer be watched", async () => {
+      const observed = new ObservedPlacements(
+        [{ id: "repo", root: "repo" }],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.beginGitInit("repo");
+        await observed.advanceBy(DEBOUNCE_MS);
+        expect(observed.pendingTimers).toBe(rescanTimerOnly + 1);
+
+        observed.watcherFailed("repo");
+        expect(observed.pendingTimers).toBe(rescanTimerOnly);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
     test("stops looking when the project is removed or the service is disposed", async () => {
       const observed = new ObservedPlacements(
         [
