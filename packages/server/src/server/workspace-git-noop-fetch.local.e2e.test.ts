@@ -1,18 +1,18 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import pino from "pino";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 
 import {
   getGitCommandMetrics,
   startGitCommandMetrics,
   stopGitCommandMetrics,
-  waitForGitCommandMetricsIdle,
 } from "../utils/run-git-command.js";
 import { isGitVersionAtLeast, readGitVersion } from "../utils/git-version.js";
+import { createFileObserver, type SubscribeToFileChanges } from "./file-observer/index.js";
 import { fetchWorkspaceGitRemote } from "./workspace-git-fetch.js";
 import {
   WorkspaceGitServiceImpl,
@@ -87,13 +87,79 @@ async function waitForCondition(
   condition: () => boolean,
   timeoutMs = 120_000,
 ): Promise<void> {
-  const startedAt = Date.now();
-  while (!condition()) {
-    if (Date.now() - startedAt >= timeoutMs) {
-      throw new Error(`Timed out waiting for ${description}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
+  await vi.waitFor(
+    () => {
+      if (!condition()) throw new Error("Timed out waiting for " + description);
+    },
+    { timeout: timeoutMs, interval: 25 },
+  );
+}
+
+let fenceSequence = 0;
+
+function observeFetchWrites() {
+  const root = realpathSync(join(fixture.repoRoot, ".git"));
+  const observer = createFileObserver();
+  const seen = new Set<string>();
+  const subscribe: SubscribeToFileChanges = (directory, callback, options) =>
+    observer.subscribe(
+      directory,
+      (error, events) => {
+        callback(error, events);
+        if (directory === root) {
+          for (const event of events) seen.add(event.path);
+        }
+      },
+      options,
+    );
+  return {
+    observer,
+    subscribe,
+    async fence() {
+      // The shared Git metadata watcher sees this ignored file after the fetch writes.
+      const marker = join(root, "paseo-test-fetch-fence-" + fenceSequence++);
+      writeFileSync(marker, "");
+      await waitForCondition(
+        "the Git metadata watcher to observe the fetch fence",
+        () => seen.has(marker),
+        20_000,
+      );
+    },
+  };
+}
+
+function fetchEffectsFinished(service: WorkspaceGitServiceImpl): boolean {
+  const metrics = service.getMetrics();
+  return (
+    metrics.fetchInFlightCount === 0 &&
+    metrics.workspaceRefreshInFlightCount === 0 &&
+    metrics.workspaceRefreshQueuedCount === 0 &&
+    metrics.workspaceObservationSetupInFlightCount === 0 &&
+    metrics.workingTreeWatchSetupInFlightCount === 0 &&
+    metrics.fileObserver.pendingEventCount === 0 &&
+    metrics.fileObserver.pendingClassificationCount === 0 &&
+    metrics.fileObserver.pendingReconciliationWorkCount === 0 &&
+    metrics.fileObserver.reconciliationInFlightCount === 0 &&
+    // A processed watch batch can leave ref resolution or a debounced refresh outstanding.
+    [...service["repoTargets"].values()].every((target) => !target.packedRefsResolveInFlight) &&
+    [...service["workspaceTargets"].values()].every((target) => !target.pendingDebounceRequest)
+  );
+}
+
+async function finishMeasuredFetch(
+  service: WorkspaceGitServiceImpl,
+  watcher: ReturnType<typeof observeFetchWrites>,
+) {
+  await waitForCondition(
+    "the managed fetch to finish applying its refs",
+    () => service.getMetrics().fetchInFlightCount === 0,
+  );
+  await watcher.fence();
+  await waitForCondition("the observed Git metadata work to finish", () => {
+    const commands = getGitCommandMetrics();
+    return fetchEffectsFinished(service) && commands.completed === commands.submitted;
+  });
+  return stopGitCommandMetrics();
 }
 
 function seedFetchFixture(): {
@@ -177,7 +243,6 @@ async function measureFetchScenario(
   name: string,
   beforeFetch: () => void,
   duringFetch?: () => Promise<void>,
-  quietMs = 1_500,
 ): Promise<{
   fetchCount: number;
   gitCommands: number;
@@ -189,11 +254,14 @@ async function measureFetchScenario(
   const releaseFetch = createDeferred<void>();
   let fetchCount = 0;
   let fetchChangedNonRemoteRefs: boolean | undefined;
+  const watcher = observeFetchWrites();
 
   const service = new WorkspaceGitServiceImpl({
     logger: pino({ level: "silent" }),
     paseoHome: fixture.paseoHome,
+    fileObserver: watcher.observer,
     deps: {
+      subscribe: watcher.subscribe,
       runGitFetch: async (cwd, observer) => {
         fetchStarted.resolve();
         await releaseFetch.promise;
@@ -229,8 +297,7 @@ async function measureFetchScenario(
     startGitCommandMetrics();
     releaseFetch.resolve();
     await duringFetch?.();
-    await waitForGitCommandMetricsIdle({ quietMs, timeoutMs: 120_000 });
-    const postFetch = stopGitCommandMetrics();
+    const postFetch = await finishMeasuredFetch(service, watcher);
     const snapshotUpdatesAfterFetch = [...snapshotCounts].reduce(
       (total, [cwd, count]) => total + Math.max(0, count - (snapshotBaseline.get(cwd) ?? 0)),
       0,
@@ -264,10 +331,12 @@ async function measureFetchScenario(
       snapshotUpdates: snapshotUpdatesAfterFetch,
     };
   } finally {
+    releaseFetch.resolve();
+    stopGitCommandMetrics();
     for (const subscription of subscriptions) {
       subscription.unsubscribe();
     }
-    service.dispose();
+    await service.dispose();
   }
 }
 
@@ -280,10 +349,13 @@ async function measureExternalFetchScenario(
   snapshotUpdates: number;
 }> {
   const initialFetchCompleted = createDeferred<void>();
+  const watcher = observeFetchWrites();
   const service = new WorkspaceGitServiceImpl({
     logger: pino({ level: "silent" }),
     paseoHome: fixture.paseoHome,
+    fileObserver: watcher.observer,
     deps: {
+      subscribe: watcher.subscribe,
       runGitFetch: async (cwd, observer) => {
         const result = await fetchWorkspaceGitRemote(cwd, observer);
         initialFetchCompleted.resolve();
@@ -306,17 +378,15 @@ async function measureExternalFetchScenario(
         [...snapshotCounts.values()].every((count) => count >= 1) &&
         service.getMetrics().repositoryWorkspaceLinkCount === SIBLING_COUNT &&
         service.getMetrics().workspaceRefreshInFlightCount === 0 &&
-        service.getMetrics().workspaceRefreshQueuedCount === 0,
+        fetchEffectsFinished(service),
     );
-    await new Promise((resolve) => setTimeout(resolve, 6_000));
 
     const snapshotBaseline = new Map(snapshotCounts);
     beforeFetch();
     const fetchCycleStartedAt = Date.now();
     startGitCommandMetrics();
     await gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]);
-    await waitForGitCommandMetricsIdle({ quietMs: 6_000, timeoutMs: 120_000 });
-    const postFetch = stopGitCommandMetrics();
+    const postFetch = await finishMeasuredFetch(service, watcher);
     const snapshotUpdates = [...snapshotCounts].reduce(
       (total, [cwd, count]) => total + Math.max(0, count - (snapshotBaseline.get(cwd) ?? 0)),
       0,
@@ -342,7 +412,7 @@ async function measureExternalFetchScenario(
     return { gitCommands: postFetch.submitted, operations, snapshotUpdates };
   } finally {
     for (const subscription of subscriptions) subscription.unsubscribe();
-    service.dispose();
+    await service.dispose();
   }
 }
 
@@ -394,7 +464,6 @@ testWithPorcelainFetch(
       "an overlapping external no-op fetch",
       () => {},
       () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
-      6_000,
     );
     expect(result).toEqual({
       fetchCount: 1,
@@ -416,7 +485,6 @@ testWithPorcelainFetch(
         advanceOriginMain(fixture.originRoot);
       },
       () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
-      6_000,
     );
     expect(result).toEqual({
       fetchCount: 1,
@@ -447,7 +515,6 @@ testWithPorcelainFetch(
         advanceOriginRef(fixture.originRoot, "refs/heads/load/00000");
       },
       () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
-      6_000,
     );
     expect(result).toEqual({
       fetchCount: 1,
@@ -475,7 +542,6 @@ testWithPorcelainFetch(
         advanceOriginMain(fixture.originRoot);
         await gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]);
       },
-      6_000,
     );
     expect(result).toEqual({
       fetchCount: 1,
