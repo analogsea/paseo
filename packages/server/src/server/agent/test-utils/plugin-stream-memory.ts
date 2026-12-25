@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import pino from "pino";
 import { PluginAgentClientRegistry } from "../plugin-provider.js";
@@ -136,8 +135,8 @@ for (let step = 0; step < steps; step++) {
       },
     });
   }
-  // Drain the manager's event queue; terminal tool states flush its real coalescer.
-  await delay(80);
+  // Wait for both the root and child events already queued by this burst.
+  await Promise.all(agents.map(({ id }) => manager["drainSessionEvents"](id)));
 }
 global.gc();
 const retained = process.memoryUsage().heapUsed - before;

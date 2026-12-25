@@ -26,7 +26,7 @@ import type {
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   RewindNotAppliedError,
@@ -3118,6 +3118,10 @@ describe("timed-out plugin catalogue refresh", () => {
       });
       const client = plugins.clients()[registration.id]!;
 
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       const refresh = runProviderRefreshWithDeadline({
         label: registration.label,
         timeoutMs: 1_000,
@@ -3127,9 +3131,12 @@ describe("timed-out plugin catalogue refresh", () => {
       const pidFile = join(catalogCwd, "probe.pid");
       await expect.poll(() => readIfPresent(pidFile), { timeout: 5_000 }).not.toBe("");
       const pid = Number(await readFile(pidFile, "utf8"));
-      await expect(refresh).rejects.toThrow(
+      const deadline = expect(refresh).rejects.toThrow(
         "Timed out refreshing Hanging Catalog ACP after 1000ms",
       );
+      await vi.advanceTimersByTimeAsync(1_000);
+      await deadline;
+      vi.useRealTimers();
       await expect.poll(() => isRunning(pid), { timeout: 3_000 }).toBe(false);
 
       const next = await sendPreparedPromptToAgent({
@@ -3621,6 +3628,9 @@ test.each(["goose", "hermes"])(
 );
 
 test("preserves a deferred ACP background job on steer and cancels it on explicit Stop through AgentManager", async () => {
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const logger = createTestLogger();
   const home = await mkdtemp(join(tmpdir(), "paseo-acp-deferred-daemon-"));
   const storage = new AgentStorage(join(home, "agents"), logger);
@@ -3771,7 +3781,9 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     });
     expect(first.disposition).toBe("turn_started");
     if (first.disposition === "turn_started") await first.started;
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await vi.advanceTimersByTimeAsync(40);
+    vi.useRealTimers();
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
     // Follow-up steer through AgentManager preserves the background job without session/cancel.
@@ -3785,10 +3797,13 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     });
     expect(followUp.disposition).toBe("steered");
     expect(cancelCount).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await vi.advanceTimersByTimeAsync(40);
+    vi.useRealTimers();
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
     // Completing the job + reply + usage_update settles the turn cleanly.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     notifyAgent!({
       jsonrpc: "2.0",
       method: "session/update",
@@ -3816,6 +3831,8 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
         update: { sessionUpdate: "usage_update", used: 120, size: 1000 },
       },
     });
+    await vi.advanceTimersByTimeAsync(1_026);
+    vi.useRealTimers();
     await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
     expect(cancelCount).toBe(0);
 
@@ -3829,7 +3846,9 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
       logger,
     });
     if (second.disposition === "turn_started") await second.started;
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await vi.advanceTimersByTimeAsync(40);
+    vi.useRealTimers();
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
     // Hold the next steer prompt so Stop races with a queued second steer.
@@ -3859,7 +3878,8 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
 
     // Stop must send session/cancel immediately, retire the deferred session cleanly,
     // and never dispatch the queued steer 2 to ACP.
-    await manager.cancelAgentRun(agent.id);
+    const stop = manager.cancelAgentRun(agent.id);
+    await stop;
     expect(cancelCount).toBe(1);
     await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
     expect(promptCount).toBe(promptsBeforeStop);
@@ -3869,6 +3889,7 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(currentMode).toBe("plan");
   } finally {
+    vi.useRealTimers();
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
     await plugins.shutdown();
     await storage.flush();
@@ -3881,19 +3902,27 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
   const home = await mkdtemp(join(tmpdir(), "paseo-acp-slow-stop-"));
   const storage = new AgentStorage(join(home, "agents"), logger);
   const script = join(home, "slow-stop-agent.cjs");
+  const stoppingFile = join(home, "stopping.pid");
+  const releaseFile = join(home, "release-stop");
   const { writeFile } = await import("node:fs/promises");
   await writeFile(
     script,
     `
     const { createInterface } = require("node:readline");
+    const { existsSync, watch, writeFileSync } = require("node:fs");
     const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
     let mode = "default";
     const configOptions = () => [{
       id: "mode", name: "Mode", category: "mode", type: "select", currentValue: mode,
       options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }],
     }];
+    let holdShutdown = false;
     process.on("SIGTERM", () => {
-      setTimeout(() => process.exit(0), 250);
+      if (!holdShutdown) process.exit(0);
+      watch(${JSON.stringify(home)}, { persistent: false }, () => {
+        if (existsSync(${JSON.stringify(releaseFile)})) process.exit(0);
+      });
+      writeFileSync(${JSON.stringify(stoppingFile)}, String(process.pid));
     });
     createInterface({ input: process.stdin }).on("line", (line) => {
       const msg = JSON.parse(line);
@@ -3909,6 +3938,7 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
       } else if (msg.method === "session/prompt") {
         const text = msg.params?.prompt?.[0]?.text ?? "";
         if (text.includes("start bg")) {
+          holdShutdown = true;
           send({ method: "session/update", params: { sessionId: "slow-s1", update: {
             sessionUpdate: "tool_call", toolCallId: "slow-bg-1", name: "run_command",
             title: "Slow bg job", status: "in_progress",
@@ -3948,13 +3978,20 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
       logger,
     });
     if (first.disposition === "turn_started") await first.started;
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await expect
+      .poll(async () =>
+        (await manager.getTimeline(agent.id)).some(
+          (item) => item.type === "tool_call" && item.status === "running",
+        ),
+      )
+      .toBe(true);
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
-    // Start Stop (takes 250ms to terminate the child on SIGTERM) and trigger a mode change mid-shutdown.
+    // Hold the child after SIGTERM and request a mode change while Stop is closing it.
     const stopPromise = manager.cancelAgentRun(agent.id);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.poll(() => readIfPresent(stoppingFile)).not.toBe("");
     const modePromise = manager.setAgentMode(agent.id, "plan");
+    await writeFile(releaseFile, "");
     await Promise.all([stopPromise, modePromise]);
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
@@ -4070,13 +4107,19 @@ test("does not block mode changes after a plugin refuses Stop by ignoring sessio
       .poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 2_000 })
       .toBe("running");
 
-    const cancelResult = await manager.cancelAgentRun(agent.id);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cancel = manager.cancelAgentRun(agent.id);
+    await vi.advanceTimersByTimeAsync(100);
+    const cancelResult = await cancel;
     expect(cancelResult.status).toBe("refused");
 
     // Settings change must not hang behind the unacknowledged session.interrupt.
-    await manager.setAgentMode(agent.id, "plan");
+    const mode = manager.setAgentMode(agent.id, "plan");
+    await vi.advanceTimersByTimeAsync(50);
+    await mode;
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
   } finally {
+    vi.useRealTimers();
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
     await plugins.shutdown();
   }
@@ -4192,17 +4235,28 @@ test("bounds settings wait when Stop is queued behind an unanswered steer", asyn
 
     // Start an unanswered steer, queue Stop behind it, then change mode.
     const steerPromise = manager.steerAgentRun(agent.id, "unanswered steer").catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect.poll(() => releaseSteer).not.toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const stopPromise = manager.cancelAgentRun(agent.id);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await vi.advanceTimersByTimeAsync(10);
 
     // Mode change must complete within the bounded interrupt timeout even while Stop is queued.
-    await manager.setAgentMode(agent.id, "plan");
+    const change = manager.setAgentMode(agent.id, "plan");
+    await vi.advanceTimersByTimeAsync(100);
+    await change;
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
 
     releaseSteer?.();
+    await expect
+      .poll(() => harness.inputs.some((input) => input.type === "session.interrupt"))
+      .toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
     await Promise.all([steerPromise, stopPromise]);
   } finally {
+    vi.useRealTimers();
     releaseSteer?.();
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
     await plugins.shutdown();
@@ -4348,7 +4402,7 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
         `    write({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "plugin-acp-1" } });`,
         `    return;`,
         `  }`,
-        `  if (msg.method === "session/load") {`,
+        `  if (msg.method === "session/load" || msg.method === "session/close") {`,
         `    write({ jsonrpc: "2.0", id: msg.id, result: {} });`,
         `    return;`,
         `  }`,
@@ -4398,7 +4452,12 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
       if (firstRun.disposition === "turn_started") await firstRun.started;
       expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
-      const cancelResult = await manager.cancelAgentRun(agent.id);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const cancellation = manager.cancelAgentRun(agent.id);
+      await expect.poll(() => readFsFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
+      await vi.advanceTimersByTimeAsync(120);
+      const cancelResult = await cancellation;
+      vi.useRealTimers();
       expect(cancelResult).toEqual({ status: "settled" });
       expect(() => process.kill(firstSessionPid, 0)).toThrow();
       expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
@@ -4421,6 +4480,7 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
         methods.some((entry) => entry.pid === reloadedPid && entry.method === "session/load"),
       ).toBe(true);
     } finally {
+      vi.useRealTimers();
       await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
       await plugins.shutdown();
       await rm(dir, { recursive: true, force: true });
@@ -4465,7 +4525,12 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
       if (firstRun.disposition === "turn_started") await firstRun.started;
       expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
-      const cancelResult = await manager.cancelAgentRun(agent.id);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const cancellation = manager.cancelAgentRun(agent.id);
+      await expect.poll(() => readFsFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
+      await vi.advanceTimersByTimeAsync(120);
+      const cancelResult = await cancellation;
+      vi.useRealTimers();
       expect(cancelResult).toEqual({ status: "settled" });
       expect(() => process.kill(firstSessionPid, 0)).toThrow();
       await expect
@@ -4473,6 +4538,7 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
         .toBe("error");
       expect(manager.getAgent(agent.id)?.lastError).toMatch(/does not support session resume/i);
     } finally {
+      vi.useRealTimers();
       await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
       await plugins.shutdown();
       await rm(dir, { recursive: true, force: true });
