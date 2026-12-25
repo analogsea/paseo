@@ -1430,6 +1430,8 @@ async function waitForCapturedLog(
       // Guard against the dual-ping regression: if a JSON {type:"ping"} reaches the DO during
       // the idle window, the DO logs `legacy_json_ping_received`. The current daemon code must
       // not send JSON pings on the control socket — only protocol pings via socket.ping().
+      // Its output is complete once the relay has exited.
+      await stopRelay();
       const legacyPingLines = relayStdoutLines.filter((l) =>
         l.includes("legacy_json_ping_received"),
       );

@@ -1193,12 +1193,15 @@ test("a provider that never acknowledges session.close does not hold the daemon 
   onTestFinished(() => void vi.useRealTimers());
   const settled = vi.fn();
   const stopping = daemon.daemon.stop().finally(settled);
-  for (let ms = 0; ms < 60_000 && settled.mock.calls.length === 0; ms += 100) {
-    await vi.advanceTimersByTimeAsync(100);
-    await new Promise((resolve) => setImmediate(resolve));
-  }
+  // Each poll moves the daemon's clock; closing the plugin process itself takes real time.
+  await vi.waitFor(
+    async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settled).toHaveBeenCalledTimes(1);
+    },
+    { timeout: 30_000 },
+  );
   vi.useRealTimers();
-  expect(settled).toHaveBeenCalledTimes(1);
   await expect(stopping).resolves.toBeUndefined();
 }, 90_000);
 

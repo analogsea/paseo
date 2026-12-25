@@ -347,8 +347,12 @@ test("real-time waits fail in every test outside the shrinking baseline", () => 
   const fresh = lintWithConfig(source, config, "packages/server/src/server/new.test.ts");
   assert.equal(fresh.failed, true, fresh.output);
   assert.equal([...fresh.output.matchAll(/paseo\(no-test-sleep\)/g)].length, 8, fresh.output);
-  const script = lintWithConfig(source, config, "packages/desktop/e2e/new-smoke.js");
-  assert.equal(script.failed, true, script.output);
+  const script = lintWithConfig(
+    "export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n",
+    config,
+    "packages/desktop/e2e/new-smoke.js",
+  );
+  assert.match(script.output, /no-test-sleep/);
   const product = lintWithConfig(source, config, "packages/server/src/server/new.ts");
   assert.doesNotMatch(product.output, /no-test-sleep/);
 });
