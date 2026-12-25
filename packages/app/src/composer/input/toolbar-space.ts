@@ -25,13 +25,13 @@ export function useToolbarSpareWidth(): number | null {
 /**
  * Width the agent controls may take in the composer toolbar. It depends only on the row, never on
  * what the controls currently show, so a control can choose its labels by it without its own
- * choice moving the answer. Null until measured, and outside a composer toolbar.
+ * choice moving the answer. Null until measured, and undefined outside a composer toolbar.
  */
-const ToolbarControlsWidthContext = createContext<number | null>(null);
+const ToolbarControlsWidthContext = createContext<number | null | undefined>(undefined);
 
 export const ToolbarControlsWidthProvider = ToolbarControlsWidthContext.Provider;
 
-export function useToolbarControlsWidth(): number | null {
+export function useToolbarControlsWidth(): number | null | undefined {
   return useContext(ToolbarControlsWidthContext);
 }
 

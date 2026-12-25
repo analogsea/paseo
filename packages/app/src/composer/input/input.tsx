@@ -2377,14 +2377,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           ) : null}
           <View style={isFullscreen ? styles.hiddenToolbar : buttonRowStyle}>
             {/* Toolbar left: attachment button + agent controls */}
-            <View
-              style={styles.leftButtonGroup}
-              onLayout={isFullscreen ? undefined : onGroupLayout}
-            >
-              <View
-                style={styles.leftButtonContent}
-                onLayout={isFullscreen ? undefined : onContentLayout}
-              >
+            <View style={styles.leftButtonGroup} onLayout={onGroupLayout}>
+              <View style={styles.leftButtonContent} onLayout={onContentLayout}>
                 {!isFullscreen ? (
                   <AttachmentDropdown
                     visible={mode.showAttachments}

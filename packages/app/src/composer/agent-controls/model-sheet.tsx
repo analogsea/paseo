@@ -97,7 +97,7 @@ function useModelTriggerLabels(input: {
   const labels = resolveModelTriggerLabels({
     hasThinking: thinkingLabel !== null,
     measurements: {
-      availableWidth: toolbarWidth ?? frameWidth,
+      availableWidth: toolbarWidth === undefined ? frameWidth : (toolbarWidth ?? undefined),
       fullWidth: fullWidth?.key === measuredKey ? fullWidth.width : undefined,
     },
   });

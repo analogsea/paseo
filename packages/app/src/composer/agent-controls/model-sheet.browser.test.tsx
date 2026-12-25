@@ -426,33 +426,46 @@ describe("CompactModelSheet on wide viewports (iPad / narrow desktop split pane)
 const SHRINK_WRAPPED = { display: "flex", alignSelf: "flex-start", width: "fit-content" } as const;
 
 describe("CompactModelSheet trigger in a composer toolbar", () => {
+  function mountInRow(controlsWidth: number | null) {
+    const onSelect = vi.fn();
+    mount(
+      <div style={SHRINK_WRAPPED}>
+        <ToolbarControlsWidthProvider value={controlsWidth}>
+          <FoldedHarness onSelectModel={onSelect} onSelectThinking={onSelect} />
+        </ToolbarControlsWidthProvider>
+      </div>,
+    );
+  }
+
+  /** Until it knows its widths, the trigger draws both labels transparent. */
+  function labelsArePainted(): boolean {
+    let node = queryTestId("combined-model-selector-model-label");
+    if (!node) return false;
+    for (; node; node = node.parentElement) {
+      if (getComputedStyle(node).opacity === "0") return false;
+    }
+    return true;
+  }
+
   // The trigger's own box hugs its labels, so only the row's width can tell it there is room.
   it.each([
     { row: "has room", width: 400, thinkingLabel: "Extra high" },
     { row: "is too narrow", width: 60, thinkingLabel: null },
   ])("shows the thinking label only when the row fits it: $row", async (input) => {
     await page.viewport(820, 1180);
-    const onSelect = vi.fn();
-    mount(
-      <div style={SHRINK_WRAPPED}>
-        <ToolbarControlsWidthProvider value={input.width}>
-          <FoldedHarness onSelectModel={onSelect} onSelectThinking={onSelect} />
-        </ToolbarControlsWidthProvider>
-      </div>,
-    );
-    // Until it has measured itself the trigger draws both labels transparent.
-    const settled = () => {
-      let node = queryTestId("combined-model-selector-model-label");
-      if (!node) return false;
-      for (; node; node = node.parentElement) {
-        if (getComputedStyle(node).opacity === "0") return false;
-      }
-      return true;
-    };
-    await expect.poll(settled).toBe(true);
+    mountInRow(input.width);
+    await expect.poll(labelsArePainted).toBe(true);
     await nextPaint();
     expect(queryTestId("combined-model-selector-thinking-label")?.textContent ?? null).toBe(
       input.thinkingLabel,
     );
+  });
+
+  it("paints no labels until the row is measured", async () => {
+    await page.viewport(820, 1180);
+    mountInRow(null);
+    for (let paint = 0; paint < 5; paint += 1) await nextPaint();
+    expect(queryTestId("combined-model-selector-model-label")).not.toBeNull();
+    expect(labelsArePainted()).toBe(false);
   });
 });
