@@ -13,7 +13,7 @@ import path from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TransformStream } from "node:stream/web";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   PROTOCOL_VERSION,
   RequestError,
@@ -74,6 +74,21 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { buildStringCommandShellInvocation } from "../../../utils/string-command-shell.js";
 import { asInternals } from "../../test-utils/class-mocks.js";
 import * as spawnUtils from "../../../utils/spawn.js";
+
+// Child fixtures observe the release file even when it was written before watch registration.
+const FIXTURE_RELEASE = `
+function onFixtureRelease(file, release) {
+  let released = false;
+  const watcher = watch(dirname(file), { persistent: false }, check);
+  function check() {
+    if (released || !existsSync(file)) return;
+    released = true;
+    watcher.close();
+    release();
+  }
+  check();
+}
+`;
 
 describe("appendACPStderrTail", () => {
   test("keeps only the newest 8 KiB of a chatty agent's stderr", () => {
@@ -3452,6 +3467,7 @@ describe("ACPAgentClient import listing deadlines", () => {
       const fixturePath = path.join(fixtureDir, "launcher.cjs");
       const readyPath = path.join(fixtureDir, "listing-ready");
       const pidsPath = path.join(fixtureDir, "pids.json");
+      const terminatingPath = path.join(fixtureDir, "terminating");
       await writeFile(
         fixturePath,
         `
@@ -3459,7 +3475,7 @@ describe("ACPAgentClient import listing deadlines", () => {
           const { writeFileSync } = require("node:fs");
           const { createInterface } = require("node:readline");
           if (process.argv[4] === "provider") {
-            process.on("SIGTERM", () => {});
+            process.on("SIGTERM", () => writeFileSync(${JSON.stringify(terminatingPath)}, "terminating"));
             createInterface({ input: process.stdin }).on("line", (line) => {
               const { id, method } = JSON.parse(line);
               if (method === "initialize") {
@@ -3510,12 +3526,11 @@ describe("ACPAgentClient import listing deadlines", () => {
       });
 
       try {
-        await vi.waitFor(() => readFile(readyPath, "utf8"), { timeout: 3000 });
+        await expect.poll(() => readFile(readyPath, "utf8"), { timeout: 3_000 }).toBe("ready");
         const { launcher, provider } = await readPids();
         expect(isRunning(launcher)).toBe(true);
         expect(isRunning(provider)).toBe(true);
 
-        // waitFor advances the fake clock while starting the real processes.
         await vi.advanceTimersByTimeAsync(89_999 - Date.now());
         expect(responseReceived).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
@@ -3529,11 +3544,11 @@ describe("ACPAgentClient import listing deadlines", () => {
             },
           ],
         });
-        await vi.waitFor(() => expect(isRunning(launcher)).toBe(false));
-        await vi.waitFor(
-          () => expect(isRunning(provider), "provider outlived launcher cleanup").toBe(false),
-          { timeout: 3500 },
-        );
+        await expect.poll(() => readFile(terminatingPath, "utf8")).toBe("terminating");
+        expect(isRunning(provider)).toBe(true);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect.poll(() => isRunning(launcher)).toBe(false);
+        await expect.poll(() => isRunning(provider)).toBe(false);
       } finally {
         vi.useRealTimers();
         const pids = await readPids().catch(() => ({}));
@@ -3824,6 +3839,10 @@ describe("ACPAgentSession slash commands", () => {
   });
 
   test("waits for async available_commands_update when enabled", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const session = new ACPAgentSession(
       {
         provider: "claude-acp",
@@ -3847,7 +3866,12 @@ describe("ACPAgentSession slash commands", () => {
       },
     );
 
-    const listCommandsPromise = session.listCommands();
+    let settled = false;
+    const listCommandsPromise = session.listCommands().finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(settled).toBe(false);
 
     const changes = asInternals<ACPSessionInternals>(session).translateSessionUpdate({
       sessionUpdate: "available_commands_update",
@@ -3864,6 +3888,7 @@ describe("ACPAgentSession slash commands", () => {
     });
 
     expect(changes).toContainEqual({ type: "commands_changed", provider: "claude-acp" });
+    await vi.advanceTimersByTimeAsync(600);
     expect(await listCommandsPromise).toEqual([
       {
         name: "research_codebase",
@@ -3900,10 +3925,15 @@ describe("ACPAgentSession slash commands", () => {
     await mkdir(artifacts, { recursive: true });
     const directory = await mkdtemp(path.join(artifacts, "acp-command-inventory-"));
     const script = path.join(directory, "agent.mjs");
+    const duplicateBatch = path.join(directory, "duplicate");
+    const skillBatch = path.join(directory, "skills");
     await writeFile(
       script,
       `
 import { createInterface } from "node:readline";
+import { existsSync, watch } from "node:fs";
+import { dirname } from "node:path";
+${FIXTURE_RELEASE}
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 const help = { name: "help", description: "Show available commands" };
 const skill = { name: "xlsx", description: "Work with spreadsheets", input: { hint: "[instructions]" } };
@@ -3914,6 +3944,8 @@ const publish = (commands) => send({
     },
   },
 });
+onFixtureRelease(${JSON.stringify(duplicateBatch)}, () => publish([help]));
+onFixtureRelease(${JSON.stringify(skillBatch)}, () => publish([help, skill]));
 createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   if (request.method === "initialize") {
@@ -3922,8 +3954,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     // The first batch is already cached when createSession returns.
     publish([help]);
     send({ jsonrpc: "2.0", id: request.id, result: { sessionId: "inventory-session" } });
-    setTimeout(() => publish([help]), 100);
-    setTimeout(() => publish([help, skill]), 350);
   } else if (request.id !== undefined) {
     send({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "Method not found" } });
   }
@@ -3935,9 +3965,29 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       command: [process.execPath, script],
     });
     try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       const session = await client.createSession({ provider: "acp", cwd: directory });
       try {
-        const commands = await session.listCommands!();
+        let changes = 0;
+        session.subscribe((event) => {
+          if (event.type === "commands_changed") changes++;
+        });
+        let settled = false;
+        const listing = session.listCommands!().finally(() => {
+          settled = true;
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        await writeFile(duplicateBatch, "");
+        await expect.poll(() => changes).toBe(1);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(settled).toBe(false);
+        await writeFile(skillBatch, "");
+        await expect.poll(() => changes).toBe(2);
+        await vi.advanceTimersByTimeAsync(600);
+        const commands = await listing;
         expect(commands).toEqual([
           {
             name: "help",
@@ -3954,6 +4004,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         ]);
         expect(await session.listCommands!()).toEqual(commands);
       } finally {
+        vi.useRealTimers();
         await session.close();
       }
     } finally {
@@ -4145,13 +4196,22 @@ describe("ACPAgentSession", () => {
   });
 
   test("maps the Kiro _kiro.dev/commands/available notification into slash commands and skills", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const session = createKiroSession({
       waitForInitialCommands: true,
       initialCommandsWaitTimeoutMs: 1500,
     });
     asInternals<ACPSessionInternals>(session).sessionId = "session-1";
 
-    const listCommandsPromise = session.listCommands();
+    let settled = false;
+    const listCommandsPromise = session.listCommands().finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(settled).toBe(false);
 
     await session.extNotification("_kiro.dev/commands/available", {
       sessionId: "session-1",
@@ -4174,6 +4234,7 @@ describe("ACPAgentSession", () => {
       tools: [{ name: "code", description: "Code intelligence", source: "built-in" }],
     });
 
+    await vi.advanceTimersByTimeAsync(600);
     expect(await listCommandsPromise).toEqual([
       {
         name: "agent",
@@ -4204,6 +4265,10 @@ describe("ACPAgentSession", () => {
   });
 
   test("settles listCommands() immediately on an empty Kiro commands batch", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     // A long timeout means a resolution can only come from settleCommandsReady()
     // firing — not from the wait timer — so this test would hang if the empty
     // batch failed to unblock listCommands() (the P1 regression).
@@ -4221,6 +4286,7 @@ describe("ACPAgentSession", () => {
       prompts: [],
     });
 
+    await vi.advanceTimersByTimeAsync(25);
     expect(await listCommandsPromise).toEqual([]);
   });
 
@@ -5044,7 +5110,7 @@ describe("ACPAgentSession", () => {
         ]),
       { timeout: 1_000 },
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await agent.connection.closed;
     expect(terminalEvents(events)).toHaveLength(1);
     expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
   }, 3_000);
@@ -5089,8 +5155,8 @@ describe("ACPAgentSession", () => {
 
     const { turnId } = await session.startTurn("hello");
     await agent.connection.closed;
-    await new Promise((resolve) => setTimeout(resolve, 50));
 
+    await vi.waitFor(() => expect(terminalEvents(events)).toHaveLength(1));
     expect(terminalEvents(events)).toEqual([
       expect.objectContaining({ type: "turn_completed", turnId }),
     ]);
@@ -6034,18 +6100,6 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function settlesWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const timedOut = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), timeoutMs);
-  });
-  try {
-    return await Promise.race([promise.then(() => true), timedOut]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 interface SilentCloseProvider {
   session: ACPAgentSession;
   readPid(): Promise<number>;
@@ -6108,13 +6162,25 @@ describe("ACPAgentSession close() with an unresponsive provider", () => {
     const pid = await provider.readPid();
     expect(isProcessAlive(pid)).toBe(true);
 
-    expect(await settlesWithin(provider.session.close(), 8_000)).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const closing = provider.session.close();
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(isProcessAlive(pid)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await closing;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(isProcessAlive(pid)).toBe(false);
   }, 15_000);
 });
 
 const EXITING_ACP_AGENT = `
 import { Readable, Writable } from "node:stream";
+import { existsSync, watch } from "node:fs";
+import { dirname } from "node:path";
+${FIXTURE_RELEASE}
 const { AgentSideConnection, PROTOCOL_VERSION, ndJsonStream } = await import(process.env.ACP_SDK_URL);
 new AgentSideConnection(
   () => ({
@@ -6131,7 +6197,7 @@ new AgentSideConnection(
         process.stderr.write("fixture crash\\n");
         process.exit(3);
       }
-      setTimeout(() => process.exit(0), 100);
+      onFixtureRelease(process.argv[2], () => process.exit(0));
       return { stopReason: "end_turn" };
     },
   }),
@@ -6159,7 +6225,7 @@ describe("ACPAgentSession after its provider process exits", () => {
       {
         provider: "exiting-acp",
         logger: createTestLogger(),
-        defaultCommand: [process.execPath, agentScript],
+        defaultCommand: [process.execPath, agentScript, path.join(dir, "exit")],
         defaultModes: [],
         capabilities: { supportsStreaming: true, supportsSessionPersistence: true },
         launchEnv: {
@@ -6188,7 +6254,9 @@ describe("ACPAgentSession after its provider process exits", () => {
         expect.objectContaining({ type: "turn_completed", turnId }),
       ]),
     );
-    if (child.exitCode === null) await once(child, "exit");
+    const exited = once(child, "exit");
+    await writeFile(path.join(dir!, "exit"), "");
+    await exited;
     await connection.closed;
 
     await expect(provider.startTurn("second")).rejects.toThrow(
@@ -6204,8 +6272,8 @@ describe("ACPAgentSession after its provider process exits", () => {
 
     const { turnId } = await provider.startTurn("crash");
     await vi.waitFor(() => expect(terminalEvents(events)).toHaveLength(1), { timeout: 3_000 });
-    await new Promise((resolve) => setTimeout(resolve, 50));
 
+    await vi.waitFor(() => expect(terminalEvents(events)).toHaveLength(1));
     expect(terminalEvents(events)).toEqual([
       expect.objectContaining({
         type: "turn_failed",
@@ -6590,18 +6658,19 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       cancelMode: "responsive" | "ignore";
       ignoreSigterm?: boolean;
       resumeMode: "load" | "resume" | "none";
-      responsiveDelayMs?: number;
     },
   ): Promise<string> {
     const scriptPath = path.join(dir, "controllable-acp.mjs");
     await writeFile(
       scriptPath,
       [
-        `import { appendFileSync } from "node:fs";`,
+        `import { appendFileSync, existsSync, watch } from "node:fs";`,
+        `import { dirname, join } from "node:path";`,
+        FIXTURE_RELEASE,
         `import { createInterface } from "node:readline";`,
         `const cfg = ${JSON.stringify(config)};`,
         `appendFileSync(cfg.pidLog, String(process.pid) + "\\n");`,
-        `if (cfg.ignoreSigterm) { process.on("SIGTERM", () => {}); }`,
+        `if (cfg.ignoreSigterm) { process.on("SIGTERM", () => { if (pendingPromptId === null) process.exit(0); }); }`,
         `const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");`,
         `let pendingPromptId = null;`,
         `createInterface({ input: process.stdin }).on("line", (line) => {`,
@@ -6655,7 +6724,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         `    if (cfg.cancelMode === "responsive" && pendingPromptId !== null) {`,
         `      const id = pendingPromptId;`,
         `      pendingPromptId = null;`,
-        `      setTimeout(() => write({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } }), cfg.responsiveDelayMs ?? 30);`,
+        `      onFixtureRelease(join(dirname(cfg.methodLog), "release-cancel"), () => write({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } }));`,
         `    }`,
         `  }`,
         `});`,
@@ -6703,7 +6772,6 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       methodLog,
       cancelMode: "responsive",
       resumeMode: "load",
-      responsiveDelayMs: 60,
     });
     // The default grace: a short one expires on a slow runner and retires the child under test.
     const session = createLiveSession(dir, scriptPath);
@@ -6717,7 +6785,14 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       const { turnId } = await session.startTurn("hang-1");
       await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true));
 
-      await session.interrupt();
+      let stopped = false;
+      const stop = session.interrupt().finally(() => {
+        stopped = true;
+      });
+      await expect.poll(() => readFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
+      expect(stopped).toBe(false);
+      await writeFile(path.join(dir, "release-cancel"), "");
+      await stop;
 
       // interrupt() waited until the turn settled as canceled, without killing the child.
       expect(
@@ -6763,6 +6838,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
           supportsReasoningStream: true,
           supportsToolInvocations: true,
         },
+        waitForInitialCommands: false,
         interruptGraceMs: 120,
         interruptKillGraceMs: 120,
       });
@@ -6790,10 +6866,22 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true));
 
         // Overlapping interrupts coalesce into a single retirement.
-        const [firstCancel, secondCancel] = await Promise.all([
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+        const cancellation = Promise.all([
           manager.cancelAgentRun(agent.id),
           manager.cancelAgentRun(agent.id),
         ]);
+        await expect.poll(() => readFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
+        await vi.advanceTimersByTimeAsync(120);
+        await vi.waitFor(() => expect(isProcessAlive(Number(firstPid))).toBe(false), {
+          interval: 25,
+          timeout: 1_000,
+        });
+        const [firstCancel, secondCancel] = await cancellation;
+        vi.useRealTimers();
         expect(firstCancel).toEqual({ status: "settled" });
         expect(secondCancel).toEqual({ status: "not_running" });
         await drainingFirst;
@@ -6826,6 +6914,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
           methods.some((entry) => entry.pid === reloadedPid && entry.method === expectedMethod),
         ).toBe(true);
       } finally {
+        vi.useRealTimers();
         await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
         await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
@@ -6856,7 +6945,12 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       const { turnId } = await session.startTurn("hang-forever");
       await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true));
 
-      await session.interrupt();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const interruption = session.interrupt();
+      await expect.poll(() => readFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
+      await vi.advanceTimersByTimeAsync(120);
+      await interruption;
+      vi.useRealTimers();
 
       expect(() => process.kill(firstPid, 0)).toThrow();
       expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
@@ -6874,6 +6968,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         /does not support session resume/i,
       );
     } finally {
+      vi.useRealTimers();
       await session.close();
       await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }

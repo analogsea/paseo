@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { runProviderRefreshWithDeadline } from "../provider-refresh-deadline.js";
@@ -203,16 +203,25 @@ describe("GenericACPAgentClient diagnostics", () => {
   });
 
   test("reports a hung ACP session/new phase without failing the diagnostic", async () => {
-    await withFakeACPAgent("hang-session", async (scriptPath, mode) => {
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    await withFakeACPAgent("hang-session", async (scriptPath, mode, testDir) => {
+      const pidPath = path.join(testDir, "agent.pid");
       const client = new GenericACPAgentClient({
         logger: createTestLogger(),
-        command: [process.execPath, scriptPath, mode],
+        command: [process.execPath, scriptPath, mode, pidPath],
         providerId: "grok",
         label: "Grok",
         diagnosticPhaseTimeoutMs: TEST_ACP_TIMEOUT_MS,
       });
 
-      const { diagnostic } = await client.getDiagnostic();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const diagnostics = client.getDiagnostic();
+      await expectProviderReady(pidPath);
+      await vi.advanceTimersByTimeAsync(TEST_ACP_TIMEOUT_MS);
+      const { diagnostic } = await diagnostics;
+      vi.useRealTimers();
 
       expect(diagnostic).toContain("Grok (ACP)");
       expect(diagnostic).toContain("Provider ID: grok");
@@ -245,6 +254,9 @@ describe("GenericACPAgentClient diagnostics", () => {
   });
 
   test("terminates an ACP catalog probe when session/new times out", async () => {
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     await withFakeACPAgent("hang-session", async (scriptPath, mode, testDir) => {
       const pidPath = path.join(testDir, "agent.pid");
       const client = new GenericACPAgentClient({
@@ -254,7 +266,8 @@ describe("GenericACPAgentClient diagnostics", () => {
         label: "Grok",
       });
 
-      await expect(
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const expired = expect(
         runProviderRefreshWithDeadline({
           label: "Grok",
           timeoutMs: TEST_ACP_TIMEOUT_MS,
@@ -265,6 +278,11 @@ describe("GenericACPAgentClient diagnostics", () => {
         `Timed out refreshing Grok after ${TEST_ACP_TIMEOUT_MS}ms; pending: session/new`,
       );
 
+      await expectProviderReady(pidPath);
+      await vi.advanceTimersByTimeAsync(TEST_ACP_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expired;
+      vi.useRealTimers();
       const pid = Number(await readFile(pidPath, "utf8"));
       await expectProcessExit(pid);
     });
@@ -375,15 +393,12 @@ async function withTempDir(prefix: string, run: (testDir: string) => Promise<voi
   }
 }
 
+async function expectProviderReady(pidPath: string): Promise<void> {
+  await expect.poll(() => readFile(pidPath, "utf8")).toMatch(/^\d+$/);
+}
+
 async function expectProcessExit(pid: number): Promise<void> {
-  const deadline = Date.now() + 2_000;
-  while (Date.now() < deadline) {
-    if (!isProcessRunning(pid)) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  throw new Error(`Expected process ${pid} to exit`);
+  await vi.waitFor(() => expect(isProcessRunning(pid)).toBe(false), { timeout: 2_000 });
 }
 
 function isProcessRunning(pid: number): boolean {
@@ -408,9 +423,6 @@ const initializeTracePath = process.argv[4];
 const closeTracePath = process.argv[5];
 const sessionCwd = process.argv[6];
 const loadTracePath = process.argv[7];
-if (pidPath) {
-  fs.writeFileSync(pidPath, String(process.pid));
-}
 const rl = readline.createInterface({ input: process.stdin });
 
 function send(id, result) {
@@ -448,6 +460,7 @@ rl.on("line", (line) => {
 
   if (message.method === "session/new") {
     if (mode === "hang-session") {
+      if (pidPath) fs.writeFileSync(pidPath, String(process.pid));
       return;
     }
 
