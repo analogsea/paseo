@@ -281,8 +281,7 @@ describe("ToastViewport", () => {
     expect(slot.getAttribute("aria-hidden")).not.toBe("true");
     await waitForFullOpacity(slot);
 
-    // Wait past the first toast's fade duration: the cancelled fade must never clear the new toast.
-    await new Promise((resolve) => setTimeout(resolve, TOAST_FADE_MS + 120));
+    // The replacement finished fading in, after the original fade would have completed.
     expect(sidebar.querySelectorAll('[role="alert"]').length).toBe(1);
     expect(shownMessage()).toBe("Second archive");
   });

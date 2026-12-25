@@ -184,6 +184,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   container?.remove();
   root = null;
@@ -474,6 +475,7 @@ describe("inactive DiffDocument unmounting", () => {
   });
 
   it("preserves vertical (including bottom inset), horizontal, and consumed focusPath across unmount/remount", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const queryClient = seedWorkingDiffQueryClient([TALL_SAMPLE_FILE, SECOND_FILE]);
     let latestState: ChangesState = {
       ...defaultChangesState,
@@ -508,6 +510,7 @@ describe("inactive DiffDocument unmounting", () => {
     await expect
       .poll(() => container?.querySelector('[data-testid="diff-file-1"]') !== null)
       .toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(120));
     // Consuming focusPath expands the previously collapsed focused file once.
     await expect.poll(() => latestState.collapsedFilePaths).toEqual([]);
 
@@ -557,6 +560,7 @@ describe("inactive DiffDocument unmounting", () => {
     await expect
       .poll(() => container?.querySelector('[data-testid="diff-file-1"]') !== null)
       .toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(120));
     const restoredScroller = container?.querySelector<HTMLDivElement>(
       '[data-testid="git-diff-scroll"]',
     );
@@ -603,6 +607,9 @@ describe("inactive DiffDocument unmounting", () => {
       documentClicks += 1;
     };
     document.addEventListener("click", onDocumentClick, { capture: true });
+    const touchEnd = Promise.withResolvers<boolean>();
+    const onTouchEnd = (event: TouchEvent) => touchEnd.resolve(event.defaultPrevented);
+    document.addEventListener("touchend", onTouchEnd, { once: true });
 
     const session = cdp();
     try {
@@ -622,9 +629,10 @@ describe("inactive DiffDocument unmounting", () => {
       await expect
         .poll(() => document.querySelector('[data-testid="mounted-review-overlay"]') !== null)
         .toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(await touchEnd.promise).toBe(true);
     } finally {
       document.removeEventListener("click", onDocumentClick, { capture: true });
+      document.removeEventListener("touchend", onTouchEnd);
       await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     }
 

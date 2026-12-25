@@ -30,6 +30,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  applyOwnerReorder = undefined;
   act(() => root?.unmount());
   container?.remove();
   root = null;
@@ -88,13 +89,7 @@ function pressAndMove(element: HTMLElement, distance: number) {
   });
 }
 
-const OWNER_DELAY_MS = 50;
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
+let applyOwnerReorder: (() => void) | undefined;
 
 /**
  * An owner that relabels its rows as soon as one is dropped, and whose new order reaches the list
@@ -105,7 +100,7 @@ function ListWithLateOwner() {
   const relabelThenReorderLater = useCallback((next: Item[]) => {
     const relabel = (item: Item): Item => ({ id: item.id, label: `${item.id} dropped` });
     setItems((current) => current.map(relabel));
-    setTimeout(() => setItems(next.map(relabel)), OWNER_DELAY_MS);
+    applyOwnerReorder = () => setItems(next.map(relabel));
   }, []);
   return (
     <DraggableList
@@ -139,7 +134,6 @@ async function dragDown(element: HTMLElement, distance: number) {
       document.dispatchEvent(
         new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y + moved }),
       );
-      await wait(20);
     });
   }
   act(() => {
@@ -164,7 +158,8 @@ describe("DraggableList on web", () => {
     await dragDown(firstHandle, rowDistance);
     expect(rowOrder()).toEqual(["two dropped", "one dropped"]);
 
-    await act(() => wait(OWNER_DELAY_MS * 2));
+    expect(applyOwnerReorder).toBeDefined();
+    act(() => applyOwnerReorder?.());
     expect(rowOrder()).toEqual(["two dropped", "one dropped"]);
   });
 });

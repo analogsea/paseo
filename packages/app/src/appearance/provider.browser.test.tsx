@@ -1,4 +1,4 @@
-import appPackage from "../../package.json";
+import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -64,7 +64,7 @@ function installThemePlugin(serverId: string, contribution: PluginThemeContribut
     [
       {
         id: "catppuccin",
-        requirements: { paseo: `>=${appPackage.version}` },
+        requirements: { paseo: `>=${PASEO_PLUGIN_API_VERSION}` },
         clientBundle: themeBundle(contribution),
       },
     ],
@@ -155,12 +155,6 @@ function Probe() {
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-async function flushEffects(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-}
-
 async function mountProvider(wrapper?: (children: ReactNode) => ReactNode): Promise<QueryClient> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -178,7 +172,7 @@ async function mountProvider(wrapper?: (children: ReactNode) => ReactNode): Prom
   await act(async () => {
     root!.render(wrapper ? wrapper(tree) : tree);
   });
-  await flushEffects();
+  await expect.poll(() => latestProbe).not.toBeNull();
   return queryClient;
 }
 
@@ -251,7 +245,7 @@ describe("AppearanceProvider pluginThemeSnapshot lifecycle", () => {
       pluginRegistry.removeHost("host-a");
       pluginRegistry.setCatalogStatus("host-a", "ready");
     });
-    await flushEffects();
+    await expect.poll(() => readStoredAppSettings()).toMatchObject({ pluginThemeSnapshot: null });
 
     expect(latestProbe?.selectedSwatch).toBeNull();
     expect(latestProbe?.systemSelected).toBe(true);
@@ -277,7 +271,7 @@ describe("AppearanceProvider pluginThemeSnapshot lifecycle", () => {
     await act(async () => {
       await setHostProfiles([]);
     });
-    await flushEffects();
+    await expect.poll(() => readStoredAppSettings()).toMatchObject({ pluginThemeSnapshot: null });
 
     expect(latestProbe?.selectedSwatch).toBeNull();
     expect(latestProbe?.systemSelected).toBe(true);
@@ -321,6 +315,7 @@ describe("AppearanceProvider pluginThemeSnapshot lifecycle", () => {
 
     await mountProvider();
 
+    await expect.poll(() => latestProbe?.selectedServerId).toBe("host-z");
     expect(recordedSelections).not.toContainEqual({ serverId: "host-a", swatch: "#11111b" });
     expect(latestProbe?.selectedServerId).toBe("host-z");
     expect(latestProbe?.selectedSwatch).toBe("#1e1e2e");
@@ -346,11 +341,12 @@ describe("AppearanceProvider pluginThemeSnapshot lifecycle", () => {
     );
 
     await mountProvider();
+    await expect.poll(() => latestProbe?.selectedServerId).toBe("host-a");
 
     await act(async () => {
       installThemePlugin("host-a", MOCHA_FORK_CONTRIBUTION);
     });
-    await flushEffects();
+    await expect.poll(() => latestProbe?.selectedSwatch).toBe("#11111b");
     expect(latestProbe?.selectedSwatch).toBe("#11111b");
     expect((await readStoredAppSettings())?.pluginThemeSnapshot).toEqual({
       id: MOCHA_ID,
@@ -361,7 +357,7 @@ describe("AppearanceProvider pluginThemeSnapshot lifecycle", () => {
     await act(async () => {
       selectBuiltInFn?.("dark");
     });
-    await flushEffects();
+    await expect.poll(() => latestProbe?.theme).toBe("dark");
     expect(latestProbe?.theme).toBe("dark");
     expect(latestProbe?.selectedSwatch).toBeNull();
     expect((await readStoredAppSettings())?.pluginThemeSnapshot).toBeNull();
@@ -378,7 +374,7 @@ describe("AppearanceProvider pluginThemeSnapshot lifecycle", () => {
     await act(async () => {
       await resetSettingsFn?.();
     });
-    await flushEffects();
+    await expect.poll(() => readStoredAppSettings()).toMatchObject({ theme: "auto" });
     const afterReset = await readStoredAppSettings();
     expect(afterReset?.theme).toBe("auto");
     expect(afterReset?.pluginThemeId).toBeNull();

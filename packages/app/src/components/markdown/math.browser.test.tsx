@@ -1,3 +1,4 @@
+import { act } from "react";
 import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
@@ -59,29 +60,35 @@ afterEach(() => {
 describe("web KaTeX math rendering", () => {
   it("does not load KaTeX when rendering prose without math", async () => {
     expect(getLoadedKaTeX()).toBeNull();
+    const loadStyles = vi.fn();
+    registerKaTeXStyleLoader(loadStyles);
 
-    flushSync(() => {
-      root.render(
-        wrapProviders(
-          <MarkdownRenderer text="Costs $5 and $10, or $100/mo, with $PATH and \[1, 2\]." />,
-        ),
-      );
-    });
+    try {
+      await act(async () => {
+        root.render(
+          wrapProviders(
+            <MarkdownRenderer text="Costs $5 and $10, or $100/mo, with $PATH and \[1, 2\]." />,
+          ),
+        );
+      });
 
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    expect(getLoadedKaTeX()).toBeNull();
-    expect(container.querySelector('[role="math"]')).toBeNull();
-    expect(container.textContent).toContain("Costs $5 and $10, or $100/mo");
-    expect(container.textContent).toContain("$PATH");
+      expect(loadStyles).not.toHaveBeenCalled();
+      expect(getLoadedKaTeX()).toBeNull();
+      expect(container.querySelector('[role="math"]')).toBeNull();
+      expect(container.textContent).toContain("Costs $5 and $10, or $100/mo");
+      expect(container.textContent).toContain("$PATH");
+    } finally {
+      registerKaTeXStyleLoader(ensureKaTeXStyles);
+    }
   });
 
   it("falls back to raw LaTeX when stylesheet loading fails and recovers on retry", async () => {
     let shouldFail = true;
-    registerKaTeXStyleLoader(async () => {
+    const loadStyles = vi.fn(async () => {
       if (shouldFail) throw new Error("Simulated KaTeX CSS chunk failure");
       ensureKaTeXStyles();
     });
+    registerKaTeXStyleLoader(loadStyles);
 
     try {
       flushSync(() => {
@@ -92,8 +99,11 @@ describe("web KaTeX math rendering", () => {
         const mathNodes = container.querySelectorAll('[role="math"]');
         expect(mathNodes.length).toBe(2);
       });
-      await new Promise((resolve) => setTimeout(resolve, 40));
 
+      await expect.poll(() => loadStyles).toHaveBeenCalled();
+      await expect(loadStyles.mock.results[0].value).rejects.toThrow(
+        "Simulated KaTeX CSS chunk failure",
+      );
       expect(getLoadedKaTeX()).toBeNull();
       expect(container.querySelector('[role="math"] .katex')).toBeNull();
       expect(container.textContent).toContain("$x^2 + 1$");
