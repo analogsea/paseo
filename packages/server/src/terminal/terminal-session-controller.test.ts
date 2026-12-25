@@ -1163,6 +1163,43 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
   };
 }
 
+test("drains live terminal output to the session within one controller flush window", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const fixture = exitFixture(async () => terminalReplay("snapshot", 0));
+  try {
+    const { slot } = await fixture.subscribe({}, false, "live-output");
+    await vi.advanceTimersByTimeAsync(5); // Finish the initial restore window.
+    expect(
+      fixture.frames.some(({ binary }) => binary?.opcode === TerminalStreamOpcode.Restore),
+    ).toBe(true);
+    fixture.frames.length = 0;
+
+    const output = () =>
+      fixture.frames.map(({ binary }) => ({
+        opcode: binary?.opcode,
+        slot: binary?.slot,
+        data: binary && Buffer.from(binary.payload).toString(),
+      }));
+    fixture.output("echo", 1);
+    await vi.advanceTimersByTimeAsync(0); // Deliver the leading frame through SessionDelivery.
+    const echo = { opcode: TerminalStreamOpcode.Output, slot, data: "echo" };
+    expect(output()).toEqual([echo]);
+    fixture.output("key-1 ", 2);
+    await vi.advanceTimersByTimeAsync(4);
+    fixture.output("key-2 ", 3);
+    fixture.output("drained", 4);
+    expect(output()).toEqual([echo]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(output()).toEqual([
+      echo,
+      { opcode: TerminalStreamOpcode.Output, slot, data: "key-1 key-2 drained" },
+    ]);
+  } finally {
+    await fixture.delivery.close();
+    vi.useRealTimers();
+  }
+});
+
 describe("terminal output before natural exit", () => {
   test.each([true, false])(
     "flushes each observer's final bytes before exit (modern=%s)",

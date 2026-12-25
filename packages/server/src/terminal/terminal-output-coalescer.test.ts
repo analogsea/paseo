@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { TerminalOutputCoalescer } from "./terminal-output-coalescer.js";
 
 function createHarness() {
@@ -73,6 +73,29 @@ describe("TerminalOutputCoalescer", () => {
       { payload: "a", chars: 1, bytes: 1 },
       { payload: "bé", chars: 2, bytes: 3 },
     ]);
+  });
+
+  test("drains a burst by the end of the 5 ms trailing window", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const output: string[] = [];
+    const coalescer = new TerminalOutputCoalescer({
+      timers: { setTimeout, clearTimeout },
+      onFlush: ({ payload }) => output.push(payload.toString()),
+    });
+    try {
+      coalescer.handle("echo");
+      expect(output).toEqual(["echo"]);
+      coalescer.handle("key-1 ");
+      vi.advanceTimersByTime(4);
+      coalescer.handle("key-2 ");
+      coalescer.handle("drained");
+      expect(output).toEqual(["echo"]);
+      vi.advanceTimersByTime(1);
+      expect(output).toEqual(["echo", "key-1 key-2 drained"]);
+    } finally {
+      coalescer.dispose();
+      vi.useRealTimers();
+    }
   });
 
   test("flushes immediately again once the window has elapsed", () => {

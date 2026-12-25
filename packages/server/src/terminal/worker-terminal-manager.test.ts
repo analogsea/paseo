@@ -1143,6 +1143,48 @@ it("lists subdirectory terminals when querying the workspace root", async () => 
   expect(rootTerminals.map((terminal) => terminal.id)).toEqual([created.id]);
 });
 
+it("forwards each worker output batch immediately to the terminal session", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const worker = new FakeTerminalWorker();
+  try {
+    manager = createWorkerTerminalManager({ worker });
+    worker.emitWorkerMessage({
+      type: "terminalCreated",
+      terminal: {
+        id: "stream",
+        name: "Shell",
+        cwd: "/workspace",
+        workspaceId: "ws-test",
+        activity: null,
+      },
+      state: createTerminalState(),
+    });
+    const session = manager.getTerminal("stream")!;
+    const listener = vi.fn();
+    const unsubscribe = session.subscribe(listener);
+    try {
+      await Promise.resolve(); // Let the initial snapshotReady notification run.
+      listener.mockClear();
+      for (const [index, data] of ["echo", "key-1 key-2", "drained"].entries()) {
+        const message = { type: "output", data, revision: index + 1 } as const;
+        worker.emitWorkerMessage({
+          type: "terminalMessage",
+          terminalId: session.id,
+          message,
+          replayPreamble: "",
+        });
+        expect(listener).toHaveBeenCalledTimes(index + 1);
+        expect(listener).toHaveBeenLastCalledWith(message);
+      }
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    worker.disconnect();
+    vi.useRealTimers();
+  }
+});
+
 it("lists terminals locally without waiting on the worker", async () => {
   const worker = new FakeTerminalWorker();
   manager = createWorkerTerminalManager({
