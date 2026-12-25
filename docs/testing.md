@@ -92,6 +92,11 @@ use `vi.waitFor`. To test a daemon deadline over real sockets, fake only the tim
 that own it, for example `vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] })`.
 `websocket-server.liveness.e2e.test.ts` shows the pattern.
 
+When the deadline belongs to a process the test starts, such as the supervisor, daemon or terminal
+worker, use `createProcessClock()` from `test-utils/process-clock.ts`. It loads a small preload into
+those processes so the test can fire one timer or move the date one process reads.
+`terminal-worker-lifecycle.e2e.test.ts` shows the pattern.
+
 Routine CI runs every `*.e2e.test.ts` in `packages/server` except `.real`, `.local` and the files
 named in `.github/e2e-excluded.json`, each with a reason.
 

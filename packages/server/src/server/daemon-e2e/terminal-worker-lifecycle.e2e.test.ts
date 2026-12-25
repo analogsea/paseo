@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createProcessClock, type ProcessClock } from "../test-utils/process-clock.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { readDaemonInstance, stopDaemonInstance } from "../daemon-instance.js";
 import { currentBootId } from "../pid-lock.js";
@@ -38,6 +39,11 @@ const SERVER_ROOT = path.resolve(import.meta.dirname, "../../..");
 const SUPERVISOR_ENTRY = path.join(SERVER_ROOT, "scripts/supervisor-entrypoint.ts");
 const READY_TIMEOUT_MS = 90_000;
 const POSIX = process.platform !== "win32";
+// Deadlines of the processes under test. A test expires them with the harness's clock.
+const SUPERVISOR_FORCE_KILL_MS = 10_000;
+const TERMINAL_HANGUP_GRACE_MS = 2_000;
+const WORKER_CONNECT_TIMEOUT_MS = 2_000;
+const WORKER_SHUTDOWN_GRACE_MS = 5_000;
 const inspector = createTerminalWorkerProcessInspector();
 
 interface Harness {
@@ -45,6 +51,8 @@ interface Harness {
   workDir: string;
   port: number;
   supervisor: ChildProcess;
+  // POSIX only.
+  clock: ProcessClock | null;
   output: () => string;
 }
 
@@ -120,6 +128,8 @@ async function startSupervisor(
   if (options.pathPrefix) {
     env.PATH = `${options.pathPrefix}${path.delimiter}${env.PATH ?? ""}`;
   }
+  const clock = POSIX ? createProcessClock() : null;
+  if (clock) env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} ${clock.nodeOptions}`;
   let output = "";
   const supervisor = spawn(
     process.execPath,
@@ -128,7 +138,7 @@ async function startSupervisor(
   );
   supervisor.stdout?.on("data", (chunk) => (output = (output + String(chunk)).slice(-20_000)));
   supervisor.stderr?.on("data", (chunk) => (output = (output + String(chunk)).slice(-20_000)));
-  const harness: Harness = { home, workDir, port, supervisor, output: () => output };
+  const harness: Harness = { home, workDir, port, supervisor, clock, output: () => output };
   harnesses.push(harness);
   await waitFor(
     async () => {
@@ -149,6 +159,8 @@ async function connect(harness: Harness): Promise<DaemonClient> {
     const client = new DaemonClient({
       url: `ws://127.0.0.1:${harness.port}/ws`,
       connectTimeoutMs: 5_000,
+      // waitFor retries at once; the client's own back-off would only slow the test.
+      reconnect: { enabled: false },
     });
     try {
       await client.connect();
@@ -173,6 +185,25 @@ async function stopDaemon(harness: Harness): Promise<void> {
       }
     },
   });
+}
+
+// Drives a stop that is in progress. The stop always settles first, so teardown never races it.
+async function stopDuring(stop: Promise<unknown>, drive: () => Promise<void>): Promise<void> {
+  const [stopped, driven] = await Promise.allSettled([stop, drive()]);
+  if (driven.status === "rejected") throw driven.reason;
+  if (stopped.status === "rejected") throw stopped.reason;
+}
+
+function readDaemonLog(harness: Harness): string {
+  return readFileSync(path.join(harness.home, "daemon.log"), "utf8");
+}
+
+async function waitForDaemonLog(harness: Harness, text: string): Promise<void> {
+  await waitFor(
+    () => readDaemonLog(harness).includes(text),
+    `the daemon never logged "${text}"`,
+    15_000,
+  );
 }
 
 async function daemonWorkerPid(client: DaemonClient): Promise<number> {
@@ -355,6 +386,7 @@ afterEach(async () => {
       }
     }
     await reapTerminalWorkers({ paseoHome: harness.home, gracefulMs: 0 }).catch(() => undefined);
+    harness.clock?.dispose();
     rmSync(harness.home, { recursive: true, force: true });
   }
   for (const pid of extraPids) {
@@ -484,6 +516,7 @@ if (has("-g", "ls", "@getpaseo/cli", "--json", "--depth=0", "--long")) {
       expect(isAlive(terminal.programPid)).toBe(true);
       process.kill(supervisorPid, "SIGCONT");
       await client.close();
+      await harness.clock!.expireTimer(supervisorPid, "supervisor.ts", SUPERVISOR_FORCE_KILL_MS);
 
       client = await waitForReplacement(harness, daemonPid);
       const log = readFileSync(logPath, "utf8");
@@ -516,7 +549,10 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
       );
       const workerPid = (await currentWorkerRecord(harness.home)).pid;
       await client.close();
-      await stopDaemon(harness);
+      // The worker polls the same deadline for the program's child.
+      await stopDuring(stopDaemon(harness), () =>
+        harness.clock!.expireTimer(workerPid, "terminal.ts", TERMINAL_HANGUP_GRACE_MS),
+      );
       await expectAllClosed(harness.home, [terminal.shellPid, terminal.sleepPid, workerPid]);
     },
   );
@@ -562,9 +598,25 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
       const workspaceId = await createWorkspace(client, harness);
       const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-STOPPED");
       const workerPid = (await currentWorkerRecord(harness.home)).pid;
+      const daemonPid = await daemonWorkerPid(client);
       await client.close();
       process.kill(workerPid, "SIGSTOP");
-      await stopDaemonInstance(harness.home, { force: true });
+      await stopDuring(stopDaemonInstance(harness.home, { force: true }), async () => {
+        // The paused worker never answers, so the daemon runs out both waits before it kills it.
+        await harness.clock!.expireTimer(
+          daemonPid,
+          "terminal-worker-client.ts",
+          WORKER_CONNECT_TIMEOUT_MS,
+        );
+        await waitForDaemonLog(harness, "Terminal worker did not accept a shutdown request");
+        await harness.clock!.advanceDate(daemonPid, WORKER_SHUTDOWN_GRACE_MS);
+      });
+      // The daemon did it, not the cleanup the stop itself runs after the daemon is gone.
+      expect(readDaemonLog(harness)).toMatch(
+        new RegExp(
+          `"signaled":\\[[^\\]]*\\b${workerPid}\\b[^\\]]*\\].*"msg":"Terminal worker record cleaned up"`,
+        ),
+      );
       await expectAllClosed(harness.home, [workerPid, terminal.programPid]);
     },
   );
