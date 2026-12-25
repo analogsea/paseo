@@ -2157,18 +2157,19 @@ function WorkspaceScreenContent({
   );
 
   const handleCopyWorkspacePath = useCallback(async () => {
-    if (!workspaceDirectory) {
+    const path = remoteExecution?.cwd ?? workspaceDirectory;
+    if (!path) {
       toast.error(t("workspace.header.toasts.workspacePathUnavailable"));
       return;
     }
 
     try {
-      await Clipboard.setStringAsync(workspaceDirectory);
+      await Clipboard.setStringAsync(path);
       toast.copied(t("workspace.header.toasts.workspacePathCopiedLabel"));
     } catch {
       toast.error(t("workspace.tabs.toasts.copyFailed"));
     }
-  }, [toast, workspaceDirectory, t]);
+  }, [toast, remoteExecution, workspaceDirectory, t]);
 
   const handleCopyBranchName = useCallback(async () => {
     if (!currentBranchName) {

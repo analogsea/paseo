@@ -89,6 +89,21 @@ describe("createSidebarWorkspaceEntry workspace directory label", () => {
 
     expect(entry.workspaceDirectoryLabel).toBe("~/external/feature");
   });
+
+  it("shows a remote workspace's directory on the executor", () => {
+    const descriptor = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
+    descriptor.workspaceDirectory = "/home/alice/.paseo/remote/ws-1";
+    descriptor.execution = {
+      targetId: "review",
+      cwd: "/home/bob/project",
+      controllerGlobalInstructions: true,
+    };
+
+    const entry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+
+    expect(entry.remoteDirectory).toBe("/home/bob/project");
+    expect(entry.workspaceDirectoryLabel).toBe("~/project");
+  });
 });
 
 interface OrderedItem {
