@@ -44,13 +44,13 @@ function trackMutationObservers() {
   });
 }
 
-afterEach(async () => {
-  // A load schedules a measure on the next frame; let it fire into this test's fake bridge.
-  await new Promise((resolve) => setTimeout(resolve, 40));
+afterEach(() => {
+  vi.useRealTimers();
   for (const remove of added.splice(0)) remove();
 });
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
   vi.restoreAllMocks();
   trackListeners(window);
   trackListeners(document);
@@ -118,11 +118,11 @@ describe("native bootstrap shim", () => {
     expect(message[INTERNAL_MARKER]).toEqual({ type: "error", message: "boom (3:4)" });
   });
 
-  it("measures the page and posts the height once per change", async () => {
+  it("measures the page and posts the height once per change", () => {
     const { posted } = load("ios");
     Object.defineProperty(document.body, "scrollHeight", { value: 321, configurable: true });
     window.dispatchEvent(new Event("load"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    vi.advanceTimersToNextFrame();
     const heights = posted
       .map((text) => JSON.parse(text)[INTERNAL_MARKER])
       .filter((message) => message?.type === "height");

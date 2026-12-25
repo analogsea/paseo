@@ -213,8 +213,9 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
     onlineManager.setOnline(true);
   });
   view.rerender(<Tree surface={false} content={false} />);
+  // Invalidation settles after any enabled observers have refetched.
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await queryClient.invalidateQueries();
   });
   expect(source.calls).toEqual({ status: 1, timeline: 1 });
   expect(

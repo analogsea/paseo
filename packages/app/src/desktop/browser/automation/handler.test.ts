@@ -287,14 +287,6 @@ function workspaceBrowserTabs(workspaceKey: string, browserId: string) {
     .filter((tab) => tab.target.kind === "browser" && tab.target.browserId === browserId);
 }
 
-function flushAsyncWork(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-function waitForRegistrationTimeout(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 20));
-}
-
 const browserAutomationStorage = new FakeStateStorage();
 useBrowserStore.persist.setOptions({
   storage: createJSONStorage(() => browserAutomationStorage),
@@ -395,8 +387,14 @@ describe("mountBrowserAutomationHandler", () => {
       registrationPollIntervalMs: 1,
     });
 
-    browser.receive(browserNewTabRequest());
-    await waitForRegistrationTimeout();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      browser.receive(browserNewTabRequest());
+      expect(browser.client.sentResponses).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(browser.client.sentResponses).toEqual([
       {
@@ -458,7 +456,7 @@ describe("mountBrowserAutomationHandler", () => {
     const result = newTabResultFrom(browser.client.payloadAt(0));
 
     browser.receive(browserResizeRequest(result.browserId));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(2);
 
     expect(browser.client.payloadAt(1)).toEqual({
       requestId: "req-resize",
@@ -652,7 +650,7 @@ describe("mountBrowserAutomationHandler", () => {
     const result = newTabResultFrom(browser.client.payloadAt(0));
 
     browser.receive(browserResizeRequest(result.browserId, { workspaceId: "wks_workspace_b" }));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(2);
 
     expect(browser.client.payloadAt(1)).toEqual({
       requestId: "req-resize",
@@ -681,7 +679,7 @@ describe("mountBrowserAutomationHandler", () => {
     const result = newTabResultFrom(browser.client.payloadAt(0));
 
     browser.receive(browserCloseTabRequest(result.browserId));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(2);
 
     expect(browser.client.payloadAt(1)).toEqual({
       requestId: "req-close-tab",
@@ -703,9 +701,9 @@ describe("mountBrowserAutomationHandler", () => {
     const result = newTabResultFrom(browser.client.payloadAt(0));
 
     browser.receive(browserCloseTabRequest(result.browserId));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(2);
     browser.receive(browserCloseTabRequest(result.browserId));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(3);
 
     expect(browser.client.payloadAt(2)).toEqual({
       requestId: "req-close-tab",
@@ -729,7 +727,7 @@ describe("mountBrowserAutomationHandler", () => {
     const request = browserAutomationRequest();
 
     browser.receive(request);
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(1);
 
     expect(browser.browser.executedRequests).toEqual([request]);
     expect(browser.browser.executedContexts).toEqual([{ serverId: "server-1", uploadRoot: null }]);
@@ -750,7 +748,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1", host: null });
 
     browser.receive(browserAutomationRequest());
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(1);
 
     expect(browser.client.sentResponses).toEqual([
       {
@@ -778,7 +776,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserAutomationRequest());
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(1);
 
     expect(browser.client.sentResponses).toEqual([
       {
@@ -804,7 +802,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserAutomationRequest());
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(1);
 
     expect(browser.client.sentResponses).toEqual([
       {
@@ -822,13 +820,12 @@ describe("mountBrowserAutomationHandler", () => {
     ]);
   });
 
-  test("unsubscribe stops handling browser automation requests", async () => {
+  test("unsubscribe stops handling browser automation requests", () => {
     const browser = new BrowserAutomationHandlerHarness();
     browser.mount({ serverId: "server-1" });
 
     browser.unmount();
     browser.receive(browserAutomationRequest());
-    await flushAsyncWork();
 
     expect(browser.browser.executedRequests).toEqual([]);
     expect(browser.client.sentResponses).toEqual([]);
@@ -855,7 +852,7 @@ describe("mountBrowserAutomationHandler", () => {
     });
 
     browser.receive(browserNewTabRequest({ url: "http://localhost:5173" }));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(1);
 
     const result = newTabResultFrom(browser.client.payloadAt(0), "http://localhost:5173");
     expect(preparedServers).toEqual(["remote-1"]);
@@ -888,7 +885,7 @@ describe("mountBrowserAutomationHandler", () => {
         args: { browserId: result.browserId, width: 800, height: 600 },
       },
     });
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(2);
 
     expect(browser.client.payloadAt(1)).toEqual({
       requestId: "req-resize-no-ws",
@@ -909,7 +906,7 @@ describe("mountBrowserAutomationHandler", () => {
     browser.mount({ serverId: "server-1" });
 
     browser.receive(browserAutomationRequest({ workspaceId: "" }));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(1);
 
     expect(browser.browser.executedRequests).toEqual([]);
     expect(browser.client.payloadAt(0)).toEqual({
@@ -989,7 +986,7 @@ describe("mountBrowserAutomationHandler", () => {
       readHostBrowserRouting: () => ({ kind: "local" }),
     });
     localHarness.receive(uploadRequest);
-    await flushAsyncWork();
+    await expect.poll(() => localHarness.client.sentResponses).toHaveLength(1);
     expect(localHarness.browser.executedContexts).toEqual([
       { serverId: "local-1", uploadRoot: "/Users/dev/project" },
     ]);
@@ -1004,7 +1001,7 @@ describe("mountBrowserAutomationHandler", () => {
       }),
     });
     remoteHarness.receive(uploadRequest);
-    await flushAsyncWork();
+    await expect.poll(() => remoteHarness.client.sentResponses).toHaveLength(1);
     expect(remoteHarness.browser.executedContexts).toEqual([
       { serverId: "remote-1", uploadRoot: null },
     ]);
@@ -1018,7 +1015,7 @@ describe("mountBrowserAutomationHandler", () => {
     });
 
     browser.receive(browserNewTabRequest({ url: "http://localhost:5173" }));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(1);
 
     expect(browser.resident.ensuredWebviews).toEqual([]);
     expect(browser.client.payloadAt(0)).toMatchObject({
@@ -1046,7 +1043,7 @@ describe("mountBrowserAutomationHandler", () => {
     });
 
     browser.receive(browserNewTabRequest({ url: "http://localhost:5173" }));
-    await flushAsyncWork();
+    await expect.poll(() => browser.client.sentResponses).toHaveLength(1);
 
     expect(browser.resident.ensuredWebviews).toEqual([]);
     expect(browser.client.payloadAt(0)).toEqual({

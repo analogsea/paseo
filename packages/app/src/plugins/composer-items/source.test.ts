@@ -222,11 +222,7 @@ describe("a plugin component watching a composer by reference", () => {
   });
 
   async function until(read: () => unknown, expected: unknown) {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      if (Object.is(read(), expected)) return;
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    expect(read()).toBe(expected);
+    await expect.poll(read).toBe(expected);
   }
 
   function hostWithDefaultThinking(initial: string) {

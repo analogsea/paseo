@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { hydrateStreamState, type StreamItem } from "@/types/stream";
 import { ChatFindModel, type ChatFindOperations } from "./model";
 
@@ -21,6 +21,9 @@ function message(seq: number, text = "target"): StreamItem {
     timelineCursor: { epoch: "epoch", seq, anchorSeq: seq },
   };
 }
+
+beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+afterEach(() => vi.useRealTimers());
 
 it("loads an older location and searches a response merged across suppressed tasks once", async () => {
   const source = [
@@ -67,6 +70,7 @@ it("loads an older location and searches a response merged across suppressed tas
     model.updateHistory("epoch", [], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     model.next();
     await expect.poll(() => model.getSnapshot().occurrence).toBe(1);
@@ -102,6 +106,7 @@ it("skips a source-only candidate and highlights a displayed match", async () =>
     model.updateHistory("epoch", [message(1), message(2)], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().selectedItemId).toBe("row-2");
     expect(revealed).toEqual(["row-1", "row-2"]);
     expect(model.getSnapshot().phase).toBe("ready");
@@ -132,7 +137,10 @@ it("ignores replies after closing and does not navigate", async () => {
   model.updateHistory("epoch", [message(1)], null);
   model.open();
   model.setQuery("target");
-  await expect.poll(() => calls).toEqual(["search"]);
+  await vi.advanceTimersByTimeAsync(119);
+  expect(calls).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(calls).toEqual(["search"]);
   model.close();
   finish(response([{ seq: 1, role: "assistant" }]));
   await Promise.resolve();
@@ -158,10 +166,12 @@ it("retains a failed search for retry and distinguishes failure from zero matche
     model.updateHistory("epoch", [], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("error");
     expect(model.getSnapshot().failure).toBe("connection");
     disconnected = false;
     model.retry();
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     expect(model.getSnapshot()).toMatchObject({ count: 0, failure: null });
   } finally {
@@ -188,6 +198,7 @@ it("reports a failed timeline load as a connection failure", async () => {
     model.updateHistory("epoch", [], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("error");
     expect(model.getSnapshot().failure).toBe("connection");
   } finally {
@@ -210,6 +221,7 @@ it("reports a search result that outlived its epoch as a changed history", async
     model.updateHistory("epoch", [message(1)], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     model.updateHistory("epoch-2", [message(1)], null);
     expect(model.getSnapshot()).toMatchObject({ phase: "error", failure: "historyChanged" });
@@ -233,6 +245,7 @@ it("reports results that a rewind took messages from as a changed history", asyn
     model.updateHistory("epoch", [message(1), message(2)], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     expect(model.getSnapshot()).toMatchObject({ selectedItemId: "row-2", count: 1 });
     // Another client rewinds the turn holding the match; the epoch stays.
@@ -271,6 +284,7 @@ it("stops a search still receiving pages when a rewind lands between them", asyn
     model.updateHistory("epoch", [message(1), message(2)], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => pages).toBe(2);
     model.updateHistory("epoch", [message(1)], 3);
     releaseSecondPage();
@@ -302,6 +316,7 @@ it.each([
     model.updateHistory("epoch", [message(1), message(2)], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     model[step]();
     await expect.poll(() => model.getSnapshot().selectedItemId).toBe("row-2");
@@ -342,6 +357,7 @@ it("stops a pending Next when a rewind lands before it reveals", async () => {
     model.updateHistory("epoch", [message(1), message(2)], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     model.next();
     await expect.poll(() => reveals).toBe(2);
@@ -371,6 +387,7 @@ it("can load a search location before the initial chat history has arrived", asy
     model.updateHistory(null, [], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     expect(model.getSnapshot()).toMatchObject({ selectedItemId: "row-1", count: 1, failure: null });
   } finally {
@@ -399,6 +416,7 @@ it("reports the position across the whole chat and corrects it with rendered cou
     model.updateHistory("epoch", [message(1), message(2)], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     expect(model.getSnapshot()).toMatchObject({ selectedItemId: "row-1", occurrence: 0, count: 5 });
     model.next();
@@ -436,6 +454,7 @@ it("counts one match per message from a host that reports no counts", async () =
     model.updateHistory("epoch", [message(1), message(2)], null);
     model.open();
     model.setQuery("target");
+    await vi.advanceTimersByTimeAsync(120);
     await expect.poll(() => model.getSnapshot().phase).toBe("ready");
     expect(model.getSnapshot()).toMatchObject({ selectedItemId: "row-1", occurrence: 0, count: 3 });
     model.next();

@@ -26,10 +26,22 @@ it("releases obsolete history windows and their source timeline", async () => {
   const gc = runInNewContext("gc") as () => void;
   setFlagsFromString("--no-expose_gc");
   async function collect() {
-    for (let i = 0; i < 3; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      gc();
-    }
+    // V8 keeps WeakRef targets alive until the current job ends.
+    await new Promise<void>((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.addEventListener(
+        "message",
+        () => {
+          port1.close();
+          port2.close();
+          gc();
+          resolve();
+        },
+        { once: true },
+      );
+      port1.start();
+      port2.postMessage(null);
+    });
   }
   let tail: StreamItem[] = Array.from({ length: 1000 }, (_, i) => ({
     kind: i % 2 ? "assistant_message" : "user_message",

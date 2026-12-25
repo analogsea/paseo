@@ -295,7 +295,6 @@ it("ignores an old failed request after a new connection loads its catalog", asy
 
   pending.reject(new Error("Old connection failed"));
   await pending.promise.catch(() => undefined);
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
   expect(h.registry.getCatalogStatus("host")).toBe("ready");
   expect(h.installed()).toBe(plugin);
@@ -530,8 +529,8 @@ it("ignores an in-flight catalog snapshot after disconnect", async () => {
   stop();
   resolveCatalog(catalog("late"));
   await pending;
-  // Drain the catalog continuation through a subsequently queued task.
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  // The refresh continuation runs after Promise.all observes the catalog reply.
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
   expect(h.registry.getSnapshot()).toBe(snapshot);
   expect(h.client.settings.reads).toBe(1);
   expect(h.evaluations()).toBe(1);
