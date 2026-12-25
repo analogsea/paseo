@@ -71,7 +71,8 @@ survives daemon restarts, crashes and upgrades. See [terminal-worker.md](../term
 
 Project identity is daemon-global rather than session-owned. After registry bootstrap, the daemon's
 project Git observer keeps one non-recursive watch on each lexically equivalent active project root
-and listens only for the root `.git` entry, with a slow rescan as a missed-event fallback. It runs
+and listens only for the root `.git` entry, with a slow rescan as a missed-event fallback. `git init`
+creates `.git` before Git can read it, so the observer retries a changed root a few times. It runs
 for empty projects and without connected clients, then fans metadata changes through the WebSocket
 server to capability-aware sessions. It deliberately does not use the broad recursive working-tree
 watcher or the per-session Git observer: those are checkout/status mechanisms and intentionally do

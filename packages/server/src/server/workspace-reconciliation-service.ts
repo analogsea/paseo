@@ -1,6 +1,6 @@
 import { realpath } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { stat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import pLimit from "p-limit";
@@ -30,6 +30,9 @@ const resolveNativeRealpath = promisify(realpath.native);
 
 const DEFAULT_RESCAN_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_DEBOUNCE_MS = 100;
+// `git init` creates `.git` before the files that make it a repository, and only
+// the first of those steps reaches the root watch. Look again while it finishes.
+export const REPOSITORY_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 8_000];
 const INSPECTION_CONCURRENCY = 2;
 // Each checkout read runs ~15 Git commands. Reading every sibling at once
 // queued ~1,300 commands per rescan on a project with ~90 worktrees.
@@ -138,6 +141,14 @@ interface CheckoutDirectory {
   repository: { root: string; commonDir: ResolvedPath } | null;
 }
 
+interface RepositoryRetry {
+  attempts: number;
+  timer: ReconciliationTimer;
+}
+
+/** `waiting`: a root has its own `.git` that Git does not recognize yet. */
+type RepositoryState = "ready" | "waiting" | "unavailable";
+
 type DirectoryInspection = DirectoryState | CheckoutDirectory;
 
 export type DirectoryState = "directory" | "missing" | "unreadable";
@@ -175,6 +186,13 @@ export class WorkspaceReconciliationService {
   // pass reads only these; the periodic full pass covers everything else.
   private readonly changedRoots = new Set<string>();
   private reconcileQueuedMode: "metadata" | "full" | null = null;
+  // The repository each changed root belonged to when the running observed pass read it.
+  private readonly observedWorktreeRoots = new Map<string, string | null>();
+  // Changed roots whose own `.git` was not readable yet, waiting for another look.
+  // An entry outlives the pass its retry starts, so only a new change restores the attempts.
+  private readonly repositoryRetries = new Map<string, RepositoryRetry>();
+  // Passes and retries share one budget, however many roots are due together.
+  private readonly checkoutReadLimit = pLimit(CHECKOUT_READ_CONCURRENCY);
 
   constructor(options: WorkspaceReconciliationServiceOptions) {
     this.directoryInspection =
@@ -230,6 +248,7 @@ export class WorkspaceReconciliationService {
     this.unsubscribeRegistry = null;
     if (this.rescanTimer) this.clock.clearInterval(this.rescanTimer);
     if (this.debounceTimer) this.clock.clearTimeout(this.debounceTimer);
+    for (const rootPath of this.repositoryRetries.keys()) this.cancelRepositoryRetry(rootPath);
     for (const { watcher } of this.watchers) watcher.close();
     this.watchers.length = 0;
   }
@@ -394,12 +413,11 @@ export class WorkspaceReconciliationService {
     isAffectedDirectory: (cwd: string) => boolean = () => true,
   ): Promise<void> {
     const checkoutReads: CachedCheckoutRead[] = [];
-    const checkoutReadLimit = pLimit(CHECKOUT_READ_CONCURRENCY);
     const readSession = new CheckoutReadSession();
     const readCheckout = (cwd: string): Promise<ProjectCheckoutLitePayload> => {
       const existing = checkoutReads.find((read) => areEquivalentPaths(read.cwd, cwd));
       if (existing) return existing.checkout;
-      const checkout = checkoutReadLimit(() => this.readCheckout(cwd, readSession));
+      const checkout = this.checkoutReadLimit(() => this.readCheckout(cwd, readSession));
       checkoutReads.push({ cwd, checkout });
       return checkout;
     };
@@ -415,6 +433,13 @@ export class WorkspaceReconciliationService {
       roots.map(async ({ rootPath, projects }) => {
         try {
           const rootGit = isAffectedDirectory(rootPath) ? await readCheckout(rootPath) : null;
+          if (rootGit) {
+            for (const observed of this.observedWorktreeRoots.keys()) {
+              if (areEquivalentPaths(observed, rootPath)) {
+                this.observedWorktreeRoots.set(observed, rootGit.worktreeRoot);
+              }
+            }
+          }
           await Promise.all(
             projects.map((project) =>
               this.reconcileProject({
@@ -533,6 +558,7 @@ export class WorkspaceReconciliationService {
         areEquivalentPaths(project.rootPath, target.rootPath),
       );
       if (stillActive) continue;
+      this.cancelRepositoryRetry(target.rootPath);
       target.watcher.close();
       this.watchers.splice(index, 1);
     }
@@ -549,12 +575,14 @@ export class WorkspaceReconciliationService {
           { recursive: false },
           (_event, filename) => {
             if (filename === null || filename.toString() === ".git") {
+              this.cancelRepositoryRetry(project.rootPath);
               this.changedRoots.add(project.rootPath);
               this.scheduleObservedReconciliation();
             }
           },
           (error) => {
             watcher.close();
+            this.cancelRepositoryRetry(project.rootPath);
             const index = this.watchers.findIndex((target) => target.watcher === watcher);
             if (index >= 0) this.watchers.splice(index, 1);
             this.logger.warn(
@@ -599,11 +627,21 @@ export class WorkspaceReconciliationService {
     this.changedRoots.clear();
     if (mode === "metadata" && rootPaths.length === 0) return;
     this.reconciling = true;
+    this.observedWorktreeRoots.clear();
+    for (const rootPath of rootPaths) this.observedWorktreeRoots.set(rootPath, null);
     try {
       await this.syncProjectRootWatches();
       const result =
         mode === "full" ? await this.runOnce() : await this.reconcileGitMetadata({ rootPaths });
       await this.publishChangedWorkspaces(result);
+      await mapBounded(rootPaths, async (rootPath) => {
+        const worktreeRoot = this.observedWorktreeRoots.get(rootPath) ?? null;
+        if ((await this.repositoryState(rootPath, worktreeRoot)) === "waiting") {
+          this.scheduleRepositoryRetry(rootPath);
+        } else {
+          this.cancelRepositoryRetry(rootPath);
+        }
+      });
     } catch (error) {
       // A failed pass keeps its roots pending for the next pass.
       for (const rootPath of rootPaths) this.changedRoots.add(rootPath);
@@ -618,6 +656,76 @@ export class WorkspaceReconciliationService {
         void this.reconcileObservedGitMetadata(queuedMode);
       }
     }
+  }
+
+  private async repositoryState(
+    rootPath: string,
+    worktreeRoot: string | null,
+  ): Promise<RepositoryState> {
+    if (!this.workspaceGitService) return "unavailable";
+    // Until its own `.git` is ready, a root inside another repository reads as that one.
+    if (worktreeRoot) {
+      if (areEquivalentPaths(rootPath, worktreeRoot)) return "ready";
+      const realRoot = await this.resolveInspectedPath(rootPath);
+      const realWorktreeRoot = await this.resolveInspectedPath(worktreeRoot);
+      if (areEquivalentPaths(realRoot, realWorktreeRoot)) return "ready";
+    }
+    const gitPath = join(rootPath, ".git");
+    const gitEntry = await this.inspectPath(gitPath, "directory", async () => {
+      await lstat(gitPath);
+      return "directory";
+    });
+    // An unreadable entry may be a stalled disk. Leave that to the rescan.
+    return gitEntry === "directory" ? "waiting" : "unavailable";
+  }
+
+  private async resolveInspectedPath(targetPath: string): Promise<string> {
+    const resolved = await this.inspectPath(targetPath, "realpath", async () => ({
+      path: await resolveNativeRealpath(targetPath),
+      repository: null,
+    }));
+    return typeof resolved === "string" ? targetPath : resolved.path;
+  }
+
+  private scheduleRepositoryRetry(rootPath: string): void {
+    const attempts = this.repositoryRetries.get(rootPath)?.attempts ?? 0;
+    this.cancelRepositoryRetry(rootPath);
+    const delayMs = REPOSITORY_RETRY_DELAYS_MS[attempts];
+    if (delayMs === undefined || this.disposed) return;
+    if (!this.watchers.some((target) => target.rootPath === rootPath)) return;
+    const timer = this.clock.setTimeout(() => this.retryRepository(rootPath, retry), delayMs);
+    timer.unref?.();
+    const retry: RepositoryRetry = { attempts, timer };
+    this.repositoryRetries.set(rootPath, retry);
+  }
+
+  private async retryRepository(rootPath: string, retry: RepositoryRetry): Promise<void> {
+    const isCurrent = () => this.repositoryRetries.get(rootPath) === retry;
+    // Read only this root. A pass also reads every checkout sharing its Git data.
+    const checkout = await this.checkoutReadLimit(async () => {
+      if (!isCurrent()) return null;
+      // Count the look when it happens: a pass can replace a retry before it runs.
+      retry.attempts += 1;
+      return this.readCheckout(rootPath, new CheckoutReadSession());
+    }).catch(() => null);
+    if (!isCurrent()) return;
+    const state = await this.repositoryState(rootPath, checkout?.worktreeRoot ?? null);
+    if (!isCurrent()) return;
+    if (state === "waiting") {
+      this.scheduleRepositoryRetry(rootPath);
+    } else if (state === "ready") {
+      this.changedRoots.add(rootPath);
+      await this.reconcileObservedGitMetadata();
+    } else {
+      this.cancelRepositoryRetry(rootPath);
+    }
+  }
+
+  private cancelRepositoryRetry(rootPath: string): void {
+    const retry = this.repositoryRetries.get(rootPath);
+    if (!retry) return;
+    this.clock.clearTimeout(retry.timer);
+    this.repositoryRetries.delete(rootPath);
   }
 
   private async publishChangedWorkspaces(result: ReconciliationResult): Promise<void> {
@@ -674,7 +782,7 @@ export class WorkspaceReconciliationService {
 
   private async inspectPath(
     targetPath: string,
-    purpose: "directory" | "scope",
+    purpose: "directory" | "scope" | "realpath",
     read: () => Promise<DirectoryInspection>,
   ): Promise<DirectoryInspection> {
     const key = `${purpose}:${targetPath}`;
