@@ -56,8 +56,6 @@ interface Message {
   fingerprint?: string;
   beforeDispatch?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
-  /** A failed dispatch held the queue with this message in it. It stays queued. */
-  onDispatchHeld?: (error: unknown) => void;
 }
 export interface AgentMessageReceipt {
   status: "queued";
@@ -93,7 +91,6 @@ interface Admitted extends QueuedContent {
   reject(error: unknown): void;
   beforeDispatch?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
-  onDispatchHeld?: (error: unknown) => void;
 }
 /** A queued message with the provider prompt it becomes. */
 interface Ready {
@@ -290,6 +287,14 @@ export interface AgentMessageDelivery {
   /** A message left the queue without being delivered. */
   onWithdrawn(
     listener: (message: { recipientId: string; id: string }) => void | Promise<void>,
+  ): () => void;
+  /** A failed dispatch held the queue. These messages were not delivered and stay queued. */
+  onDispatchHeld(
+    listener: (held: {
+      recipientId: string;
+      messageIds: readonly string[];
+      error: unknown;
+    }) => void,
   ): () => void;
   /**
    * Messages and dispatches that will proceed without a new prompt. Held messages do not count.
@@ -529,6 +534,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   const changeListeners = new Set<(recipientId: string) => void>();
   const enqueuedListeners = new Set<Parameters<AgentMessageDelivery["onEnqueued"]>[0]>();
   const withdrawnListeners = new Set<Parameters<AgentMessageDelivery["onWithdrawn"]>[0]>();
+  const dispatchHeldListeners = new Set<Parameters<AgentMessageDelivery["onDispatchHeld"]>[0]>();
   let closed = false;
   let closing: Promise<void> | undefined;
 
@@ -874,16 +880,20 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
   }
 
-  /** Holds everything queued here, not only the batch that failed, and tells each sender. */
+  /** Holds everything queued here, not only the batch that failed. */
   function holdAfterFailure(recipientId: string, error: unknown): void {
     const inbox = inboxes.get(recipientId);
     if (!inbox) return;
     hold(recipientId, inbox);
-    for (const message of inbox.messages)
+    // A steer awaiting its receipt may still be accepted, so it is not reported as held.
+    const messageIds = idsOf(
+      inbox.messages.filter((message) => isQueued(message) && !message.uncertainSteer),
+    );
+    for (const listener of dispatchHeldListeners)
       try {
-        message.onDispatchHeld?.(error);
+        listener({ recipientId, messageIds, error });
       } catch (listenerError) {
-        report(listenerError, recipientId, [message.id]);
+        report(listenerError, recipientId, messageIds);
       }
   }
 
@@ -1610,7 +1620,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     );
     item.beforeDispatch = message.beforeDispatch;
     item.onDispatch = message.onDispatch;
-    item.onDispatchHeld = message.onDispatchHeld;
     // Admit into memory first so a lazy attachment resolver still preserves exact queue order.
     if (item.state === "queued") admit(item, insertBeforeId);
     item.saved = save(item, insertBeforeId, resolveAttachments);
@@ -1863,6 +1872,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     onEnqueued(listener) {
       enqueuedListeners.add(listener);
       return () => enqueuedListeners.delete(listener);
+    },
+    onDispatchHeld(listener) {
+      dispatchHeldListeners.add(listener);
+      return () => dispatchHeldListeners.delete(listener);
     },
     onWithdrawn(listener) {
       withdrawnListeners.add(listener);

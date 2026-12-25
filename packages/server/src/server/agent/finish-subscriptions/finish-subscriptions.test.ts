@@ -142,6 +142,15 @@ class Delivery implements FinishMessages {
     this.enqueuedListeners.add(listener);
     return () => this.enqueuedListeners.delete(listener);
   }
+  heldListeners = new Set<Parameters<FinishMessages["onDispatchHeld"]>[0]>();
+  onDispatchHeld(listener: Parameters<FinishMessages["onDispatchHeld"]>[0]) {
+    this.heldListeners.add(listener);
+    return () => this.heldListeners.delete(listener);
+  }
+  hold(error: unknown, ...messageIds: string[]) {
+    for (const listener of this.heldListeners)
+      listener({ recipientId: "child", messageIds, error });
+  }
   async waitForDispatch() {}
 }
 const homes: string[] = [];
@@ -2332,24 +2341,89 @@ describe("finish notification guidance", () => {
   });
 });
 
-test("a failed dispatch tells each caller once and keeps its subscription", async () => {
-  const state = await scenario();
-  const first = await state.service.register({ ...intent, messageId: "one" }, true);
-  const second = await state.service.register({ ...intent, messageId: "two" }, true);
-  const other = await state.service.register(
-    { ...intent, callerAgentId: "other", messageId: "three" },
-    true,
-  );
-  const failure = new Error("Mode change failed");
-  for (const registration of [first, second, other]) registration.held(failure);
-  await until(() => state.delivery.prompts.length === 2);
-  expect(state.delivery.prompts[0]).toContain("was not delivered: Mode change failed");
-  expect(await state.store.list()).toHaveLength(3);
+test("a failed dispatch tells each caller once per prompt, also after a restart", async () => {
+  const first = await scenario();
+  await first.service.register({ ...intent, messageId: "one" }, true);
+  await first.service.register({ ...intent, messageId: "two" }, true);
+  await first.service.register({ ...intent, callerAgentId: "other", messageId: "three" }, true);
+  await first.service.register({ ...intent, callerAgentId: "third", messageId: "sent" }, true);
+  first.delivery.hold("x".repeat(5_000), "one", "two", "three");
+  await until(() => first.delivery.prompts.length === 2);
+  expect(first.delivery.prompts[0]).toContain("was not delivered: xxx");
+  expect(first.delivery.prompts[0]!.length).toBeLessThan(1_000);
+  first.delivery.hold(new Error("Failed again"), "one", "two", "three");
+  await first.service.close();
+  expect(first.delivery.prompts).toHaveLength(2);
 
-  first.held(new Error("Failed again"));
-  await until(() => state.delivery.prompts.length === 3);
-  second.accept();
-  second.held(new Error("Already running"));
-  await state.service.close();
-  expect(state.delivery.prompts).toHaveLength(3);
+  const restarted = await scenario(first.home, 0, 1, undefined, undefined, new Promise(() => {}));
+  const enqueue = restarted.delivery.enqueue.bind(restarted.delivery);
+  let refusals = 2;
+  restarted.delivery.enqueue = async (message) => {
+    if (refusals-- > 0) throw new Error("Queue is full");
+    return enqueue(message);
+  };
+  restarted.delivery.hold(new Error("Mode change failed"), "sent");
+  await until(() => restarted.delivery.prompts.length === 1);
+  expect(restarted.delivery.prompts[0]).toContain("Mode change failed");
+  expect(await restarted.store.list()).toHaveLength(4);
 });
+
+test("agents whose messages to each other keep failing do not notify in a loop", async () => {
+  let failures = 0;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: (_delay, callback) => {
+      const timer = setTimeout(callback, 0);
+      return () => clearTimeout(timer);
+    },
+    dispatch: async ({ sessionMode }) => {
+      if (sessionMode !== "broken") return "steered";
+      failures++;
+      throw new Error("Mode change failed");
+    },
+    onError: () => {},
+  });
+  const home = await mkdtemp(join(tmpdir(), "finish-loop-"));
+  homes.push(home);
+  const service = createFinishSubscriptions({
+    store: createJsonFinishSubscriptionStore(home),
+    messages: () => delivery,
+    ...observed(new Observation()),
+    callerIsActive: async () => true,
+    serverId: "origin",
+    logger: createTestLogger(),
+  });
+  services.push(service);
+  await service.start();
+  const notices: string[] = [];
+  delivery.onEnqueued(({ recipientId, source }) => {
+    if (source?.kind === "agent-notification") notices.push(recipientId);
+  });
+  for (const [caller, child] of [
+    ["a", "b"],
+    ["b", "a"],
+  ] as const) {
+    await service.register({ callerAgentId: caller, childAgentId: child, messageId: caller }, true);
+    await delivery.enqueue({
+      recipientId: child,
+      messageId: caller,
+      text: "work",
+      sessionMode: "broken",
+      source: { kind: "agent-message", agentId: caller },
+    });
+  }
+  await until(() => notices.length === 2);
+  // Each notice reopens the other queue once; a loop would keep failing.
+  for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setTimeout(resolve, 1));
+  expect(notices.toSorted()).toEqual(["a", "b"]);
+  expect(failures).toBeLessThan(6);
+  await service.close();
+  await delivery.close();
+});
+
+function observed(observation: Observation) {
+  return {
+    open: observation.open.bind(observation),
+    pendingWork: observation.pendingWork.bind(observation),
+  };
+}

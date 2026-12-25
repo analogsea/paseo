@@ -4794,12 +4794,19 @@ describe("send_agent_prompt native tool", () => {
             notifyOnFinish: false,
           });
         }
-        await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1), {
-          timeout: 5000,
-        });
-        expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
-          source: { kind: "agent-notification", agentId: child.id, event: "finished" },
-        });
+        // A refused start is reported at once; the finish follows when the message has run.
+        const report = (event: string) =>
+          expect.objectContaining({
+            source: expect.objectContaining({
+              kind: "agent-notification",
+              agentId: child.id,
+              event,
+            }),
+          });
+        const received = () =>
+          client.sessions[0]!.prompts.flatMap((prompt) => parseAgentMessages(String(prompt)));
+        const expected = rejected ? [report("errored"), report("finished")] : [report("finished")];
+        await vi.waitFor(() => expect(received()).toEqual(expected), { timeout: 5000 });
       } finally {
         await mcpClient?.close();
         await removeAgentStateDir(manager, storage, workdir);
