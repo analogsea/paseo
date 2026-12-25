@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { createHostTransportFactory } from "./transport.js";
 
@@ -13,8 +13,7 @@ afterEach(async () => {
 });
 
 /**
- * Stand-in for `ssh -W 127.0.0.1:<port> <host>`: relays stdio to the daemon port after a short
- * delay, the way a real SSH hop takes time to carry bytes to the other side.
+ * Stand-in for `ssh -W 127.0.0.1:<port> <host>`: relays stdio to the daemon port in a separate process.
  */
 async function fakeSshEnv(): Promise<{
   env: NodeJS.ProcessEnv;
@@ -35,9 +34,9 @@ fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 const args = process.argv.slice(2);
 const port = Number(args[args.indexOf("-W") + 1].split(":")[1]);
 const socket = net.connect(port, "127.0.0.1");
-process.stdin.on("data", (chunk) => setTimeout(() => socket.write(chunk), 50));
+process.stdin.on("data", (chunk) => socket.write(chunk));
 const muted = () => fs.existsSync(${JSON.stringify(muteFile)});
-process.stdin.on("end", () => { if (!muted()) setTimeout(() => socket.end(), 50); });
+process.stdin.on("end", () => { if (!muted()) socket.end(); });
 socket.on("data", (chunk) => { if (!muted()) process.stdout.write(chunk); });
 socket.on("close", () => { if (!muted()) process.exit(0); });
 socket.on("error", () => process.exit(1));
@@ -110,9 +109,17 @@ describe.skipIf(process.platform === "win32")("closing an ssh:// host", () => {
     const { transport, sshIsRunning, muteFile } = await openSshTransport();
     await writeFile(muteFile, "");
 
-    transport.close(1000, "Client closed");
-
-    expect(sshIsRunning()).toBe(true);
-    await expect.poll(sshIsRunning, { timeout: 4000 }).toBe(false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      transport.close(1000, "Client closed");
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(sshIsRunning()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      // Poll only OS reaping after the deadline, with the fake timer queue frozen.
+      vi.useRealTimers();
+      await expect.poll(sshIsRunning, { timeout: 4000 }).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

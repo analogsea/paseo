@@ -544,7 +544,12 @@ test("workspace handles keep identity and refresh snapshots through existing dri
     }),
   );
 
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+      type: "fetch_workspaces_request",
+      page: { cursor: "workspace-page-2" },
+    }),
+  );
   const secondPageRequest = parseSentSessionMessage(ws.sent.at(-1));
   expect(secondPageRequest).toMatchObject({
     type: "fetch_workspaces_request",
@@ -955,7 +960,9 @@ test("agent handles delegate create, send, timeline refetch, archive, and local 
       },
     }),
   );
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(ws.sent.at(-1)).type).toBe("wait_for_finish_request"),
+  );
   const waitRequest = parseSentSessionMessage(ws.sent.at(-1));
   expect(waitRequest).toMatchObject({
     type: "wait_for_finish_request",
@@ -1351,7 +1358,9 @@ test("provider actions delegate to existing provider RPCs and local snapshot upd
 
   const readyPromise = client.providers.waitForReady({ cwd: "/repo/sdk", timeoutMs: 5_000 });
   acknowledgeObservation(ws, "provider-wait");
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(ws.sent.at(-1)).type).toBe("get_providers_snapshot_request"),
+  );
   const readyRequest = parseSentSessionMessage(ws.sent.at(-1));
   expect(readyRequest).toMatchObject({
     type: "get_providers_snapshot_request",
@@ -1401,7 +1410,9 @@ test("provider actions delegate to existing provider RPCs and local snapshot upd
     timeoutMs: 5_000,
   });
   acknowledgeObservation(ws, "provider-canonical-wait");
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(ws.sent.at(-1)).type).toBe("get_providers_snapshot_request"),
+  );
   const canonicalReadyRequest = parseSentSessionMessage(ws.sent.at(-1));
   ws.message(
     sessionMessage({
@@ -2096,9 +2107,13 @@ test("background work subscriptions keep an update that overtakes their list", a
     }),
   );
 
-  await vi.waitFor(() => expect(received).toEqual([[]]));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(received).toEqual([[]]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toEqual([[]]);
+  } finally {
+    vi.useRealTimers();
+  }
   await client.close();
 });
 
@@ -2335,7 +2350,6 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
       },
     }),
   );
-  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(received).toEqual([{ held: true, items: [] }]);
 
   ws.message(
@@ -2397,7 +2411,12 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
       },
     }),
   );
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+  } finally {
+    vi.useRealTimers();
+  }
   expect(received).toHaveLength(2);
 
   next.message(
@@ -2433,8 +2452,13 @@ test("agent queue subscriptions sync with cursor, drop stale updates, and resync
       },
     }),
   );
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(received).toHaveLength(3);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
   await client.close();
 });
 

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SyncResponsePayload } from "@getpaseo/protocol/sync/descriptor";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 // The daemon side of these proofs is the server's own sync code; the client never ships it.
 import type { PersistedQueuedMessage } from "../../../server/src/server/agent/agent-messages/store.js";
 import { createAgentQueueBackend } from "../../../server/src/server/session/agent-queue-source.js";
@@ -40,6 +40,7 @@ import {
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
 });
 
@@ -77,18 +78,15 @@ async function connect<TSession>(
 /** Subscribes to a store and records every status it passes through. */
 function watch<T>(store: SyncStore<T>) {
   const statuses: SyncStatus[] = [];
-  const timestamps: number[] = [];
   const unsubscribe = store.subscribe(() => {
     const { status } = store.getSnapshot();
     if (statuses.at(-1) === status) return;
     statuses.push(status);
-    timestamps.push(performance.now());
   });
   cleanups.push(unsubscribe);
   return {
     store,
     statuses,
-    timestamps,
     unsubscribe,
     snapshot: (): SyncSnapshot<T> => store.getSnapshot(),
     ready: () => expect.poll(() => store.getSnapshot().status).toBe("ready"),
@@ -199,10 +197,12 @@ describe("agent queue", () => {
     source.hold(true);
     await expect.poll(() => queue.snapshot().data?.meta).toEqual({ held: true });
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await host.connections[0]!.drop();
     await expect.poll(() => queue.snapshot().status).toBe("stale");
     source.remove("m1");
     source.enqueue("m3", "third");
+    await vi.advanceTimersByTimeAsync(5);
     await expect.poll(() => host.connections.length).toBe(3);
     await queue.ready();
     expect(ids()).toEqual(["m2:queued", "m3:queued"]);
@@ -415,9 +415,11 @@ describe("agent directory", () => {
     const directory = watch(client.sync(TestDirectory, {}));
     await directory.ready();
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await currentConnection(host).drop();
     source.delete("a");
     source.set(agent("c", "claude"));
+    await vi.advanceTimersByTimeAsync(5);
     await expect.poll(() => host.connections.length).toBe(2);
     await expect.poll(() => titles(directory)).toEqual(["b", "c"]);
     const [resumed] = responses(currentConnection(host), "test.directory.sync.response");
@@ -469,24 +471,33 @@ describe("agent directory", () => {
       connection.rewriteNext(ofType("test.directory.sync.response"), stripSync);
     }
 
-    const directory = watch(client.sync(TestDirectory, {}));
-    await directory.ready();
-    expect(directory.statuses).toEqual([
-      "error",
-      "retrying",
-      "error",
-      "retrying",
-      "error",
-      "retrying",
-      "ready",
-    ]);
-    // Waits of 20ms, 40ms, then 40ms again at the cap.
-    const { timestamps } = directory;
-    const waits = [1, 3, 5].map((index) => timestamps[index]! - timestamps[index - 1]!);
-    expect(waits[0]).toBeGreaterThanOrEqual(18);
-    expect(waits[1]).toBeGreaterThanOrEqual(38);
-    expect(waits[2]).toBeGreaterThanOrEqual(38);
-    expect(titles(directory)).toEqual(["a"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const directory = watch(client.sync(TestDirectory, {}));
+      await vi.advanceTimersByTimeAsync(0);
+      for (const [index, delay] of [20, 40, 40].entries()) {
+        expect(directory.snapshot().status).toBe("error");
+        expect(host.received("test.directory.sync.request")).toHaveLength(index + 1);
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(directory.snapshot().status).toBe("error");
+        expect(host.received("test.directory.sync.request")).toHaveLength(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(host.received("test.directory.sync.request")).toHaveLength(index + 2);
+      }
+      await directory.ready();
+      expect(directory.statuses).toEqual([
+        "error",
+        "retrying",
+        "error",
+        "retrying",
+        "error",
+        "retrying",
+        "ready",
+      ]);
+      expect(titles(directory)).toEqual(["a"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("a refused partition waits for a manual retry", async () => {
@@ -505,19 +516,24 @@ describe("agent directory", () => {
     ]);
     const client = await connect(host, { providers: new Set(["claude"]) });
 
-    const store = client.sync(TestDirectory, {});
-    const directory = watch(store);
-    await expect.poll(() => directory.snapshot().status).toBe("error");
-    expect(directory.snapshot().error?.message).toBe("Not allowed");
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(host.received("test.directory.sync.request")).toHaveLength(1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const store = client.sync(TestDirectory, {});
+      const directory = watch(store);
+      await expect.poll(() => directory.snapshot().status).toBe("error");
+      expect(directory.snapshot().error?.message).toBe("Not allowed");
+      await vi.advanceTimersByTimeAsync(60);
+      expect(host.received("test.directory.sync.request")).toHaveLength(1);
 
-    allowed = true;
-    store.retry();
-    expect(directory.snapshot().status).toBe("retrying");
-    await directory.ready();
-    expect(directory.statuses).toEqual(["error", "retrying", "ready"]);
-    expect(titles(directory)).toEqual(["a"]);
+      allowed = true;
+      store.retry();
+      expect(directory.snapshot().status).toBe("retrying");
+      await directory.ready();
+      expect(directory.statuses).toEqual(["error", "retrying", "ready"]);
+      expect(titles(directory)).toEqual(["a"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -674,10 +690,12 @@ describe("optimistic overlays", () => {
     expect(directory.snapshot().pending).toEqual(new Set(["c"]));
 
     // Overlay survives disconnect + reconnect, then settles once server has it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await host.connections[0]!.drop();
     await expect.poll(() => directory.snapshot().status).toBe("stale");
     expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "c"]);
     source.set({ id: "c", title: "Gamma", provider: "codex" });
+    await vi.advanceTimersByTimeAsync(5);
     await directory.ready();
     second.commit();
     expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "c"]);

@@ -276,19 +276,22 @@ describe("abandoned connections close their WebSocket", () => {
             }
           : {}),
       });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         void client.connect().catch(() => {});
-        await vi.waitFor(() => expect(daemon.sockets.length).toBeGreaterThanOrEqual(2), {
-          timeout: 4_000,
-        });
+        await expect.poll(() => daemon.sockets).toHaveLength(1);
         const [abandoned] = daemon.sockets;
-        await vi.waitFor(() => expect(abandoned?.closeFrame).not.toBeNull(), { timeout: 500 });
+        await vi.advanceTimersByTimeAsync(1_500);
+        await expect.poll(() => abandoned?.closeFrame?.reason).toBe("Connection timed out");
+        await vi.advanceTimersByTimeAsync(50);
+        await expect.poll(() => daemon.sockets).toHaveLength(2);
         expect(abandoned?.closeFrame?.reason).toBe("Connection timed out");
 
         // The newest attempt may still be connecting; aborting it closes without a frame.
         await client.close();
         await vi.waitFor(() => expect(daemon.openSockets()).toEqual([]), { timeout: 500 });
       } finally {
+        vi.useRealTimers();
         await client.close();
         await daemon.stop();
       }
