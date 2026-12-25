@@ -1,10 +1,11 @@
+import { trackFixtureGit, waitForGitFixtureSignal } from "../test-utils/git-fixture-processes.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Socket } from "node:net";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   refreshRemoteBaseRef,
   resolveBaseRefInput,
@@ -269,6 +270,24 @@ describe("worktree base refs", () => {
       socket.on("error", allowConnectionReset);
       socket.resume();
     });
+    const reap = trackFixtureGit("fetch");
+    let closing: Promise<void> | undefined;
+    let completed: Promise<unknown> | undefined;
+    async function closeRemote() {
+      try {
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>((resolve) => server.close(resolve));
+        await reap();
+        if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(20_000);
+        if (completed)
+          await waitForGitFixtureSignal(completed, "Git operation settles during cleanup");
+      } finally {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    }
+    const cleanup = () => (closing ??= closeRemote());
+    onTestFinished(cleanup);
     try {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
@@ -280,21 +299,20 @@ describe("worktree base refs", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const timer = vi.spyOn(globalThis, "setTimeout");
       const refresh = refreshRemoteBaseRef(repo, "refs/remotes/origin/main");
-      await connected.promise;
+      completed = refresh.then(Boolean, Boolean);
+      await waitForGitFixtureSignal(connected.promise, "Git connects to the silent remote");
       expect(timer).toHaveBeenCalledWith(expect.any(Function), 15_000);
       await vi.advanceTimersByTimeAsync(14_999);
       expect(sockets[0]?.destroyed).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      await disconnected.promise;
+      await waitForGitFixtureSignal(disconnected.promise, "Git disconnects from the silent remote");
       await vi.advanceTimersByTimeAsync(5_000);
+      await waitForGitFixtureSignal(completed, "Git operation completes after the deadline");
       await refresh;
       expect(sockets).toHaveLength(1);
       expect(git(repo, "rev-parse", "refs/remotes/origin/main")).toBe(cached);
     } finally {
-      vi.restoreAllMocks();
-      vi.useRealTimers();
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanup();
     }
   }, 25000);
 });

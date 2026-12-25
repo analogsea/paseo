@@ -1,3 +1,4 @@
+import { trackFixtureGit } from "../test-utils/git-fixture-processes.js";
 import { describe, expect, test, vi } from "vitest";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
@@ -570,6 +571,7 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
           run(args, { ...options, timeout: options.timeout === 120_000 ? 1_500 : options.timeout });
 
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const reap = trackFixtureGit("fetch");
         const kill = vi.spyOn(process, "kill");
         let result: Awaited<ReturnType<typeof fetchWorkspaceGitRemote>>;
         try {
@@ -587,6 +589,7 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
         } finally {
           kill.mockRestore();
           vi.useRealTimers();
+          await reap();
         }
 
         expect(String(result.error)).toContain("timed out");

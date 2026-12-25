@@ -1,3 +1,4 @@
+import { trackFixtureGit, waitForGitFixtureSignal } from "../test-utils/git-fixture-processes.js";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -478,26 +479,30 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
 
       const marker = join(fx.root, "stall-ready");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const reap = trackFixtureGit("fetch");
       const kill = vi.spyOn(process, "kill");
-      onTestFinished(() => {
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          kill.mockClear();
+          const fetch = runQuarantinedGitFetch(fetchOptions(fx, { timeout: 1_500 }));
+          const failure = fetch.catch((error: unknown) => error);
+          await expect.poll(() => existsSync(marker), { interval: 0, timeout: 10_000 }).toBe(true);
+          const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+          await vi.advanceTimersByTimeAsync(1_500 - 1);
+          expect(sentKill()).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(sentKill()).toBe(true);
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(await failure).toEqual(
+            expect.objectContaining({ message: expect.stringContaining("timed out") }),
+          );
+          await rm(marker);
+          await expectNoQuarantineResidue(fx.objects());
+        }
+      } finally {
         kill.mockRestore();
-      });
-      for (let attempt = 0; attempt < 3; attempt++) {
-        kill.mockClear();
-        const fetch = runQuarantinedGitFetch(fetchOptions(fx, { timeout: 1_500 }));
-        const failure = fetch.catch((error: unknown) => error);
-        await expect.poll(() => existsSync(marker), { interval: 0, timeout: 10_000 }).toBe(true);
-        const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
-        await vi.advanceTimersByTimeAsync(1_500 - 1);
-        expect(sentKill()).toBe(false);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(sentKill()).toBe(true);
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(await failure).toEqual(
-          expect.objectContaining({ message: expect.stringContaining("timed out") }),
-        );
-        await rm(marker);
-        await expectNoQuarantineResidue(fx.objects());
+        vi.useRealTimers();
+        await reap();
       }
 
       await expectNoQuarantineResidue(fx.objects());
@@ -542,7 +547,7 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
       const failure = runQuarantinedGitFetch(fetchOptions(fx, { timeout: 2_000 })).catch(
         (error: unknown) => error,
       );
-      await remote.stalled;
+      await waitForGitFixtureSignal(remote.stalled, "HTTP transfer reaches the stall");
       const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
       await vi.advanceTimersByTimeAsync(2_000 - 1);
       expect(sentKill()).toBe(false);
@@ -552,7 +557,7 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
       expect(await failure).toEqual(
         expect.objectContaining({ message: expect.stringContaining("timed out") }),
       );
-      await remote.closed;
+      await waitForGitFixtureSignal(remote.closed, "stalled HTTP response closes");
 
       await expectNoQuarantineResidue(fx.objects());
       expect(await remoteTrackingRefs(fx)).toEqual(before);
@@ -776,7 +781,7 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
       await runQuarantinedGitFetch(fetchOptions(fx));
 
       expect(await stageDirs(fx.objects())).toContain(active);
-      await remote.stalled;
+      await waitForGitFixtureSignal(remote.stalled, "HTTP transfer reaches the stall");
       const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
       await vi.advanceTimersByTimeAsync(4_000 - 1);
       expect(sentKill()).toBe(false);

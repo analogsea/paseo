@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
+import { trackFixtureGit, waitForGitFixtureSignal } from "../test-utils/git-fixture-processes.js";
+import { describe, it, expect, beforeEach, afterEach, afterAll, onTestFinished, vi } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
@@ -315,7 +316,7 @@ process.exitCode = 1;`,
         },
       }),
     );
-    const started = Promise.withResolvers<void>();
+    let started = false;
     const hook = Promise.withResolvers<void>();
     const spawn = vi.spyOn(processCommands, "spawnProcess");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -331,7 +332,7 @@ process.exitCode = 1;`,
         repoRootPath: repoDir,
         branchName: "main",
         prepareCommand: async ({ env }) => {
-          started.resolve();
+          started = true;
           await hook.promise;
           return { env };
         },
@@ -340,7 +341,13 @@ process.exitCode = 1;`,
         settled = true;
       };
       void teardown.then(markSettled, markSettled);
-      await started.promise;
+      await expect
+        .poll(() => started, {
+          interval: 0,
+          timeout: 5_000,
+          message: "Teardown prepare hook starts",
+        })
+        .toBe(true);
       expect(timeout).toHaveBeenCalledWith(100);
       await vi.advanceTimersByTimeAsync(99);
       expect(settled).toBe(false);
@@ -972,6 +979,23 @@ process.exitCode = 1;`,
       pushPastCachedRemoteRef("origin");
       const cachedTip = git(["rev-parse", "refs/remotes/origin/main"], repoDir);
       const silentRemote = await startSilentRemote();
+      const reap = trackFixtureGit("fetch");
+      let closing: Promise<void> | undefined;
+      let completed: Promise<unknown> | undefined;
+      async function closeRemote() {
+        try {
+          await silentRemote.close();
+          await reap();
+          if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(20_000);
+          if (completed)
+            await waitForGitFixtureSignal(completed, "Git operation settles during cleanup");
+        } finally {
+          vi.restoreAllMocks();
+          vi.useRealTimers();
+        }
+      }
+      const cleanup = () => (closing ??= closeRemote());
+      onTestFinished(cleanup);
       try {
         git(["remote", "set-url", "origin", silentRemote.url], repoDir);
         const refreshTimeoutMs = 1_000;
@@ -988,19 +1012,22 @@ process.exitCode = 1;`,
           paseoHome,
           remoteBaseRefreshTimeoutMs: refreshTimeoutMs,
         });
-        await silentRemote.requested;
+        completed = creating.then(Boolean, Boolean);
+        await waitForGitFixtureSignal(silentRemote.requested, "Git requests the silent remote");
         expect(timer).toHaveBeenCalledWith(expect.any(Function), refreshTimeoutMs);
         await vi.advanceTimersByTimeAsync(refreshTimeoutMs - 1);
         expect(silentRemote.isClosed()).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
-        await silentRemote.disconnected;
+        await waitForGitFixtureSignal(
+          silentRemote.disconnected,
+          "Git disconnects from the silent remote",
+        );
         await vi.advanceTimersByTimeAsync(5_000);
+        await waitForGitFixtureSignal(completed, "Git operation completes after the deadline");
         const created = await creating;
         expect(git(["rev-parse", "HEAD"], created.worktreePath)).toBe(cachedTip);
       } finally {
-        vi.restoreAllMocks();
-        vi.useRealTimers();
-        await silentRemote.close();
+        await cleanup();
       }
     }, 20_000);
   });
