@@ -144,7 +144,6 @@ export async function createTestPaseoDaemon(
         await daemon.stop().catch(() => undefined);
         await daemon.agentManager.flush().catch(() => undefined);
         if (options.cleanup ?? true) {
-          await new Promise((r) => setTimeout(r, 50));
           await removeDirs([paseoHomeRoot, workDir]);
         }
       };

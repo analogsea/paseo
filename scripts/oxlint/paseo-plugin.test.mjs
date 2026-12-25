@@ -320,29 +320,39 @@ test("useRef assigned to a variable, or read through .current, is allowed", () =
   assert.equal(result.failed, false, result.output);
 });
 
-test("test sleeps warn only in the configured fork tests", () => {
+test("real-time waits fail in every test outside the shrinking baseline", () => {
   const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
     '"./scripts/oxlint/paseo-plugin.mjs"',
     JSON.stringify(pluginPath),
   );
   const source = `
+    import { setTimeout as pause } from "node:timers/promises";
+    import * as timers from "node:timers/promises";
     declare const page: { waitForTimeout(ms: number): Promise<void> };
     declare function sleep(ms: number): Promise<void>;
-    export async function probe() {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    export async function probe(ms: number) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => setTimeout(() => resolve("late"), ms));
+      await new Promise((resolve) => globalThis.setTimeout(resolve, ms));
       await sleep(20);
+      await sleep(ms);
+      await pause(ms);
+      await timers.setTimeout(ms);
       await page.waitForTimeout(20);
       setTimeout(() => {}, 20);
+      await new Promise((_resolve, reject) => setTimeout(() => reject(new Error("hung")), 20));
+      [() => {}].forEach((pause) => pause());
     }
   `;
-  const scoped = lintWithConfig(
-    source,
+  const fresh = lintWithConfig(source, config, "packages/server/src/server/new.test.ts");
+  assert.equal(fresh.failed, true, fresh.output);
+  assert.equal([...fresh.output.matchAll(/paseo\(no-test-sleep\)/g)].length, 8, fresh.output);
+  const script = lintWithConfig(
+    "export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n",
     config,
-    "packages/app/e2e/browser/notification-dismissal.spec.ts",
+    "packages/desktop/e2e/new-smoke.js",
   );
-  assert.equal(scoped.failed, false, scoped.output);
-  assert.equal([...scoped.output.matchAll(/paseo\(no-test-sleep\)/g)].length, 3, scoped.output);
-  const upstream = lintWithConfig(source, config, "packages/app/e2e/browser/other.spec.ts");
-  assert.equal(upstream.failed, false, upstream.output);
-  assert.doesNotMatch(upstream.output, /no-test-sleep/);
+  assert.match(script.output, /no-test-sleep/);
+  const product = lintWithConfig(source, config, "packages/server/src/server/new.ts");
+  assert.doesNotMatch(product.output, /no-test-sleep/);
 });

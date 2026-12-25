@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Terminal as HeadlessTerminal, type IBufferCell, type IBufferLine } from "@xterm/headless";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import type { TerminalCell, TerminalState } from "@getpaseo/protocol/messages";
 import type { TerminalStreamEvent } from "@getpaseo/client/internal/daemon-client";
@@ -270,15 +270,14 @@ async function waitForCondition<T>(
   predicate: () => Promise<T | null> | T | null,
   timeoutMs: number,
 ): Promise<T> {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    const value = await predicate();
-    if (value) {
+  return vi.waitFor(
+    async () => {
+      const value = await predicate();
+      if (!value) throw new Error("Timed out waiting for terminal byte parity");
       return value;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for terminal byte parity`);
+    },
+    { timeout: timeoutMs },
+  );
 }
 
 function bufferLineText(line: IBufferLine | undefined, reusableCell: IBufferCell): string {

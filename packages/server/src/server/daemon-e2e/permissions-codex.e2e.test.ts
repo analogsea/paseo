@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, existsSync, rmSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
@@ -310,36 +310,16 @@ describe("permission flow: Codex", () => {
 
     // Step 5: Switch to "full-access" mode
     messages.length = 0;
-    const modeStartPosition = messages.length;
 
     await ctx.client.setAgentMode(agent.id, "full-access");
 
     // Wait for mode change to be reflected in agent_update
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error("Timeout waiting for full-access mode change"));
-      }, 15000);
-
-      const checkForModeChange = (): void => {
-        const queue = messages;
-        for (let i = modeStartPosition; i < queue.length; i++) {
-          const msg = queue[i];
-          if (
-            msg.type === "agent_update" &&
-            msg.payload.kind === "upsert" &&
-            msg.payload.agent.id === agent.id &&
-            msg.payload.agent.currentModeId === "full-access"
-          ) {
-            clearTimeout(timeout);
-            clearInterval(interval);
-            resolve();
-            return;
-          }
-        }
-      };
-
-      const interval = setInterval(checkForModeChange, 50);
-    });
+    const isFullAccess = (msg: (typeof messages)[number]) =>
+      msg.type === "agent_update" &&
+      msg.payload.kind === "upsert" &&
+      msg.payload.agent.id === agent.id &&
+      msg.payload.agent.currentModeId === "full-access";
+    await vi.waitFor(() => expect(messages.some(isFullAccess)).toBe(true), { timeout: 15_000 });
 
     // Step 6: Ask agent to write file again - should succeed WITHOUT permission request
     // In full-access mode, the agent should just execute without asking.

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 // Matches the sequencer's unrecorded weight: shorter files barely move a shard.
 const RECORDED_SECONDS = 2;
 // Routine CI runs only on the fork; gh's default repository may be upstream.
-const REPOSITORY = "iExalt/paseo";
+const REPOSITORY = "analogsea/paseo";
 // The routine planner owns lane names and the matrix job name format.
 const ROUTINE_PLANNER = new URL("../../../.github/scripts/ci-routine.mjs", import.meta.url).href;
 

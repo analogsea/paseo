@@ -327,41 +327,71 @@ const noInlineUseRef = {
 };
 
 const sleepHelperNames = new Set(["sleep", "delay", "wait"]);
+const isFunction = (node) =>
+  node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
 
+// `new Promise((resolve) => setTimeout(resolve, ms))`, also with `() => resolve(value)`.
+// A timer that rejects is a hang guard and stays allowed.
 function isPromiseTimer(node) {
-  const callback = node.arguments[0];
+  let callback = node.arguments[0];
+  if (isFunction(callback)) {
+    const body = callback.body;
+    const only = body.type === "BlockStatement" && body.body.length === 1 ? body.body[0] : body;
+    const call = only.type === "ExpressionStatement" ? only.expression : only;
+    if (call.type !== "CallExpression") return false;
+    callback = call.callee;
+  }
   if (callback?.type !== "Identifier") return false;
-  let executor = node.parent;
-  if (executor?.type === "ExpressionStatement") executor = executor.parent;
-  if (executor?.type === "BlockStatement") executor = executor.parent;
-  const promise = executor?.parent;
-  return (
-    (executor?.type === "ArrowFunctionExpression" || executor?.type === "FunctionExpression") &&
-    executor.params[0]?.type === "Identifier" &&
-    executor.params[0].name === callback.name &&
-    promise?.type === "NewExpression" &&
-    promise.callee.type === "Identifier" &&
-    promise.callee.name === "Promise"
-  );
+  for (let scope = node.parent; scope; scope = scope.parent) {
+    if (!isFunction(scope)) continue;
+    const promise = scope.parent;
+    return (
+      scope.params[0]?.type === "Identifier" &&
+      scope.params[0].name === callback.name &&
+      promise?.type === "NewExpression" &&
+      promise.callee.type === "Identifier" &&
+      promise.callee.name === "Promise"
+    );
+  }
+  return false;
 }
 
 const noTestSleep = {
   create(context) {
+    // True when a name used here is an import from node:timers/promises, not a local that shadows it.
+    const isPromiseTimerImport = (identifier) => {
+      let scope = context.sourceCode.getScope(identifier);
+      while (scope && !scope.set.has(identifier.name)) scope = scope.upper;
+      const definition = scope?.set.get(identifier.name)?.defs[0];
+      return (
+        definition?.type === "ImportBinding" &&
+        /^(node:)?timers\/promises$/.test(definition.parent.source.value) &&
+        (definition.node.type !== "ImportSpecifier" ||
+          ["setTimeout", "setInterval"].includes(definition.node.imported.name))
+      );
+    };
     return {
       CallExpression(node) {
         const { callee } = node;
-        const name =
-          callee.type === "MemberExpression" ? propertyName(callee.property) : callee.name;
+        const isMember = callee.type === "MemberExpression";
+        const name = isMember ? propertyName(callee.property) : callee.name;
         const literalDelay = typeof node.arguments[0]?.value === "number";
+        // `wait` often takes a condition, so only a literal marks it as a sleep.
+        const variableDelay = name !== "wait" && node.arguments[0]?.type === "Identifier";
         if (
-          (callee.type === "MemberExpression" && name === "waitForTimeout") ||
-          (callee.type === "Identifier" && sleepHelperNames.has(name) && literalDelay) ||
-          (callee.type === "Identifier" && name === "setTimeout" && isPromiseTimer(node))
+          (isMember && name === "waitForTimeout") ||
+          (callee.type === "Identifier" && isPromiseTimerImport(callee)) ||
+          (isMember &&
+            ["setTimeout", "setInterval"].includes(name) &&
+            callee.object.type === "Identifier" &&
+            isPromiseTimerImport(callee.object)) ||
+          (!isMember && sleepHelperNames.has(name) && (literalDelay || variableDelay)) ||
+          (name === "setTimeout" && isPromiseTimer(node))
         ) {
           context.report({
             node,
             message:
-              "Drive a controlled clock or wait for a readiness signal. See docs/testing.md.",
+              "Tests never wait in real time. Fake the clock or wait for a signal. See docs/testing.md.",
           });
         }
       },

@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   mkdirSync,
   mkdtempSync,
@@ -66,6 +66,7 @@ describe("daemon E2E", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await ctx.cleanup();
   }, 60000);
 
@@ -261,7 +262,7 @@ describe("daemon E2E", () => {
 
     test("rejects expired token", async () => {
       await ctx.cleanup();
-      ctx = await createDaemonTestContext({ downloadTokenTtlMs: 50 });
+      ctx = await createDaemonTestContext({ downloadTokenTtlMs: 60_000 });
 
       const cwd = tmpCwd();
       const filePath = path.join(cwd, "expired.txt");
@@ -280,11 +281,11 @@ describe("daemon E2E", () => {
       expect(tokenResponse.error).toBeNull();
       expect(tokenResponse.token).toBeTruthy();
 
-      await new Promise((resolve) => setTimeout(resolve, 150));
-
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_001 });
       const response = await fetch(
         `http://127.0.0.1:${ctx.daemon.port}/api/files/download?token=${tokenResponse.token}`,
       );
+      vi.useRealTimers();
 
       expect(response.status).toBe(403);
 

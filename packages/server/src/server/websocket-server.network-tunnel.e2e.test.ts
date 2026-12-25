@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import {
   createServer as createTcpServer,
@@ -110,10 +111,7 @@ async function startLocalHalfCloseTcpTarget(): Promise<{ port: number }> {
     socket.on("end", () => {
       const full = Buffer.concat(chunks);
       // Stream response in two chunks to prove streaming + half-close ordering.
-      socket.write(Buffer.from("ACK:"));
-      setTimeout(() => {
-        socket.end(full);
-      }, 15);
+      socket.write(Buffer.from("ACK:"), () => socket.end(full));
     });
   });
   tcpServers.push(server);
@@ -238,7 +236,10 @@ async function connectDirectDaemonClient(port: number, clientId: string): Promis
   return client;
 }
 
-async function openDirectTunnel(port: number, ticket: string): Promise<TunnelClientHandle> {
+async function openDirectTunnel(
+  port: number,
+  ticket: string,
+): Promise<TunnelClientHandle & { flush: () => Promise<void> }> {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
   openWebSockets.push(ws);
   await new Promise<void>((resolve, reject) => {
@@ -291,7 +292,7 @@ async function openDirectTunnel(port: number, ticket: string): Promise<TunnelCli
     throw new Error(`Expected tunnel_ready, got ${handshake.type}: ${handshake.code}`);
   }
 
-  return createTunnelHandle({
+  const handle = createTunnelHandle({
     ready: handshake,
     frames,
     waiters,
@@ -309,6 +310,13 @@ async function openDirectTunnel(port: number, ticket: string): Promise<TunnelCli
     },
     close: () => ws.close(),
   });
+  // The pong follows every frame the daemon sent before it.
+  const flush = async () => {
+    const pong = once(ws, "pong");
+    ws.ping();
+    await pong;
+  };
+  return { ...handle, flush };
 }
 
 async function openRelayE2eeTunnel(params: {
@@ -645,7 +653,7 @@ describe("WebSocketServer network tunnel E2E", () => {
 
       await control.patchDaemonConfig({ resumeOnStartup: true });
       await observerReceivedConfigBroadcast;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await tunnel.flush();
       expect(tunnel.receivedTextAfterReady).toEqual([]);
 
       tunnel.close();

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
@@ -13,7 +13,6 @@ import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { readDaemonInstance, stopDaemonInstance } from "../daemon-instance.js";
@@ -68,19 +67,25 @@ async function waitFor<T>(
   message: string | (() => string),
   timeoutMs = READY_TIMEOUT_MS,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
   let lastError: unknown = null;
-  while (Date.now() < deadline) {
-    try {
-      const value = await probe();
-      if (value) return value;
-    } catch (error) {
-      lastError = error;
-    }
-    await delay(100);
-  }
-  const detail = typeof message === "function" ? message() : message;
-  throw new Error(`${detail}${lastError ? ` (last error: ${String(lastError)})` : ""}`);
+  return vi
+    .waitFor(
+      async () => {
+        lastError = null;
+        const value = await Promise.resolve()
+          .then(probe)
+          .catch((error: unknown) => {
+            lastError = error;
+          });
+        if (!value) throw new Error("not ready");
+        return value;
+      },
+      { timeout: timeoutMs },
+    )
+    .catch(() => {
+      const detail = typeof message === "function" ? message() : message;
+      throw new Error(`${detail}${lastError ? ` (last error: ${String(lastError)})` : ""}`);
+    });
 }
 
 async function getAvailablePort(): Promise<number> {

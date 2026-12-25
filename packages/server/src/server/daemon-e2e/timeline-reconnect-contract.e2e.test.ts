@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, onTestFinished, test } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -37,13 +37,10 @@ async function waitFor(
   timeoutMs = 5_000,
   intervalMs = 10,
 ): Promise<void> {
-  const startedAt = Date.now();
-  while (!predicate()) {
-    if (Date.now() - startedAt > timeoutMs) {
-      throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
+  await vi.waitFor(() => expect(predicate()).toBe(true), {
+    timeout: timeoutMs,
+    interval: intervalMs,
+  });
 }
 
 function isLiveAssistantTimeline(

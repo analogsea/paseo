@@ -12,7 +12,7 @@ import {
   DaemonClient as HostClient,
 } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi, onTestFinished } from "vitest";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { WebSocket } from "ws";
@@ -281,43 +281,41 @@ async function waitForRelayListening(relay: ChildProcess, timeout = 60000): Prom
 }
 
 async function waitForRelayWebSocketReady(port: number, timeout = 60000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    const serverId = `probe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    const url = buildRelayWebSocketUrl({
-      endpoint: `127.0.0.1:${port}`,
-      useTls: false,
-      serverId,
-      role: "server",
-    });
-    const opened = await new Promise<boolean>((resolve) => {
-      let pendingResolve: ((value: boolean) => void) | null = resolve;
-      const settle = (value: boolean) => {
-        if (!pendingResolve) return;
-        const fn = pendingResolve;
-        pendingResolve = null;
-        clearTimeout(timer);
-        fn(value);
-      };
-      const ws = new WebSocket(url);
-      const timer = setTimeout(() => {
-        ws.terminate();
-        settle(false);
-      }, 5000);
-      ws.once("open", () => {
-        ws.close(1000, "probe");
-        settle(true);
+  await vi.waitFor(
+    async () => {
+      const serverId = `probe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      const url = buildRelayWebSocketUrl({
+        endpoint: `127.0.0.1:${port}`,
+        useTls: false,
+        serverId,
+        role: "server",
       });
-      ws.once("error", () => {
-        settle(false);
+      const opened = await new Promise<boolean>((resolve) => {
+        let pendingResolve: ((value: boolean) => void) | null = resolve;
+        const settle = (value: boolean) => {
+          if (!pendingResolve) return;
+          const fn = pendingResolve;
+          pendingResolve = null;
+          clearTimeout(timer);
+          fn(value);
+        };
+        const ws = new WebSocket(url);
+        const timer = setTimeout(() => {
+          ws.terminate();
+          settle(false);
+        }, 5000);
+        ws.once("open", () => {
+          ws.close(1000, "probe");
+          settle(true);
+        });
+        ws.once("error", () => {
+          settle(false);
+        });
       });
-    });
-    if (opened) {
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error(`Relay WebSocket endpoint not ready on port ${port} within ${timeout}ms`);
+      if (!opened) throw new Error(`Relay WebSocket endpoint not ready on port ${port}`);
+    },
+    { timeout, interval: 250 },
+  );
 }
 
 async function waitForCapturedLog(
@@ -325,12 +323,13 @@ async function waitForCapturedLog(
   predicate: (line: string) => boolean,
   timeout = 1000,
 ): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    if (lines.some(predicate)) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(`Timed out waiting for captured log. Recent logs:\n${lines.slice(-20).join("")}`);
+  await vi
+    .waitFor(() => expect(lines.some(predicate)).toBe(true), { timeout, interval: 10 })
+    .catch(() => {
+      throw new Error(
+        `Timed out waiting for captured log. Recent logs:\n${lines.slice(-20).join("")}`,
+      );
+    });
 }
 
 (shouldRunRelayE2e ? describe : describe.skip)("Relay transport (E2EE) - daemon E2E", () => {
@@ -409,9 +408,10 @@ async function waitForCapturedLog(
     const process = relayProcess;
     relayProcess = null;
     if (process.exitCode !== null || process.signalCode !== null) return;
-    const exited = once(process, "exit");
+    // "close" follows the last of its output; "exit" can come first.
+    const closed = once(process, "close");
     process.kill("SIGTERM");
-    await withTimeout(exited, 10000, "Local relay did not stop");
+    await withTimeout(closed, 10000, "Local relay did not stop");
   };
 
   // Needs to stop and restart the relay, which only the spawned wrangler relay allows.
@@ -1277,8 +1277,15 @@ async function waitForCapturedLog(
     process.env.PASEO_PRIMARY_LAN_IP = "192.168.1.12";
 
     const { logger, lines } = createCapturingLogger();
+    onTestFinished(async () => {
+      vi.useRealTimers();
+      await stopRelay();
+    });
     await startRelay();
 
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
     const daemon = await createTestPaseoDaemon({
       listen: "127.0.0.1",
       logger,
@@ -1299,8 +1306,25 @@ async function waitForCapturedLog(
       const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
 
       // Previously, the daemon would time out waiting for `hello` and reconnect every ~10s.
-      // Wait long enough to catch that regression.
-      await new Promise((r) => setTimeout(r, 12_000));
+      // Move the daemon's clock past that deadline and its first 10s keepalive.
+      const logged = (event: string) => lines.filter((line) => line.includes(event)).length;
+      await vi.waitFor(
+        () => {
+          expect(logged("relay_control_connected")).toBe(1);
+          expect(logged("relay_control_pong_received")).toBeGreaterThan(0);
+        },
+        { timeout: 5_000 },
+      );
+      const pongsBeforeIdle = logged("relay_control_pong_received");
+      await vi.advanceTimersByTimeAsync(12_000);
+      await vi.waitFor(
+        () => expect(logged("relay_control_pong_received")).toBeGreaterThan(pongsBeforeIdle),
+        { timeout: 5_000 },
+      );
+      // Still the first connection: the keepalive above was answered on it.
+      expect(logged("relay_control_connected")).toBe(1);
+      expect(logged("relay_control_disconnected")).toBe(0);
+      vi.useRealTimers();
 
       const handshakeFailures = lines.filter((line) =>
         line.includes("relay_e2ee_handshake_failed"),
@@ -1315,13 +1339,6 @@ async function waitForCapturedLog(
       expect(pongLines.length).toBeGreaterThan(0);
       const staleLines = lines.filter((l) => l.includes("relay_control_stale_terminating"));
       expect(staleLines.length).toBe(0);
-      // Guard against the dual-ping regression: if a JSON {type:"ping"} reaches the DO during
-      // the idle window, the DO logs `legacy_json_ping_received`. The current daemon code must
-      // not send JSON pings on the control socket — only protocol pings via socket.ping().
-      const legacyPingLines = relayStdoutLines.filter((l) =>
-        l.includes("legacy_json_ping_received"),
-      );
-      expect(legacyPingLines.length).toBe(0);
 
       const ws = new WebSocket(
         buildRelayWebSocketUrl({
@@ -1410,12 +1427,23 @@ async function waitForCapturedLog(
       });
 
       expect(received).toEqual({ type: "pong" });
+
+      // Guard against the dual-ping regression: if a JSON {type:"ping"} reaches the DO during
+      // the idle window, the DO logs `legacy_json_ping_received`. The current daemon code must
+      // not send JSON pings on the control socket — only protocol pings via socket.ping().
+      // Its output is complete once the relay has exited.
+      await stopRelay();
+      const legacyPingLines = relayStdoutLines.filter((l) =>
+        l.includes("legacy_json_ping_received"),
+      );
+      expect(legacyPingLines.length).toBe(0);
     } catch (err) {
       const tail = lines.slice(-50).join("");
       // eslint-disable-next-line no-console
       console.error("daemon logs (tail):\n", tail);
       throw err;
     } finally {
+      vi.useRealTimers();
       await daemon.close();
       await stopRelay();
     }
