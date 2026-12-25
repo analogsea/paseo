@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  globSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, matchesGlob } from "node:path";
 import test from "node:test";
@@ -18,6 +26,7 @@ import {
   lanes,
   root,
   selectChecks,
+  serverE2eFiles,
   vitestHelpers,
 } from "../.github/scripts/ci-routine.mjs";
 
@@ -114,6 +123,17 @@ test("Git routing includes both rename sides and deleted paths without API trunc
   }
 });
 
+test("every server e2e file runs in routine CI or is excluded with a reason", () => {
+  const server = join(root, "packages/server");
+  const excluded = JSON.parse(readFileSync(join(root, ".github/e2e-excluded.json"), "utf8"));
+  const planned = serverE2eFiles();
+  const all = globSync("src/**/*.e2e.test.ts", { cwd: server })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => !file.includes(".real.e2e.") && !file.includes(".local.e2e."));
+  assert.deepEqual([...planned, ...Object.keys(excluded)].sort(), all.sort());
+  for (const [file, reason] of Object.entries(excluded)) assert.ok(reason, file);
+});
+
 test("routine builds once, keeps cheap units and narrowly filters paid integration", () => {
   const commands = planCommands(selectChecks(null, filters));
   assert.equal(commands.filter((step) => step.args.includes("build:server")).length, 1);
@@ -138,7 +158,7 @@ test("routine builds once, keeps cheap units and narrowly filters paid integrati
       (step) => step.args.includes("test:local") || step.args.includes("test:browser"),
     ),
   );
-  const integration = commands.find((step) => step.name === "focused server integration");
+  const integration = commands.find((step) => step.name === "server e2e");
   const pattern = new RegExp(integration.args.at(-1));
   assert.ok(
     integration.args.includes("src/server/push/lifecycle.e2e.test.ts"),
@@ -287,7 +307,11 @@ test("matrix planning works in a checkout without installed dependencies", () =>
   const fixture = mkdtempSync(join(tmpdir(), "paseo-ci-plan-"));
   try {
     mkdirSync(join(fixture, ".github/scripts"), { recursive: true });
-    for (const file of [".github/scripts/ci-routine.mjs", ".github/ci-paths.json"]) {
+    for (const file of [
+      ".github/scripts/ci-routine.mjs",
+      ".github/ci-paths.json",
+      ".github/e2e-excluded.json",
+    ]) {
       writeFileSync(join(fixture, file), readFileSync(join(root, file)));
     }
     const result = spawnSync(process.execPath, [".github/scripts/ci-routine.mjs", "--matrix"], {

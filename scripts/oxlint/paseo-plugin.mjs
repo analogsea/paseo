@@ -327,41 +327,60 @@ const noInlineUseRef = {
 };
 
 const sleepHelperNames = new Set(["sleep", "delay", "wait"]);
+const isFunction = (node) =>
+  node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
 
+// `new Promise((resolve) => setTimeout(resolve, ms))`, also with `() => resolve(value)`.
+// A timer that rejects is a hang guard and stays allowed.
 function isPromiseTimer(node) {
-  const callback = node.arguments[0];
+  let callback = node.arguments[0];
+  if (isFunction(callback)) {
+    const body = callback.body;
+    const only = body.type === "BlockStatement" && body.body.length === 1 ? body.body[0] : body;
+    const call = only.type === "ExpressionStatement" ? only.expression : only;
+    if (call.type !== "CallExpression") return false;
+    callback = call.callee;
+  }
   if (callback?.type !== "Identifier") return false;
-  let executor = node.parent;
-  if (executor?.type === "ExpressionStatement") executor = executor.parent;
-  if (executor?.type === "BlockStatement") executor = executor.parent;
-  const promise = executor?.parent;
-  return (
-    (executor?.type === "ArrowFunctionExpression" || executor?.type === "FunctionExpression") &&
-    executor.params[0]?.type === "Identifier" &&
-    executor.params[0].name === callback.name &&
-    promise?.type === "NewExpression" &&
-    promise.callee.type === "Identifier" &&
-    promise.callee.name === "Promise"
-  );
+  for (let scope = node.parent; scope; scope = scope.parent) {
+    if (!isFunction(scope)) continue;
+    const promise = scope.parent;
+    return (
+      scope.params[0]?.type === "Identifier" &&
+      scope.params[0].name === callback.name &&
+      promise?.type === "NewExpression" &&
+      promise.callee.type === "Identifier" &&
+      promise.callee.name === "Promise"
+    );
+  }
+  return false;
 }
 
 const noTestSleep = {
   create(context) {
+    const promiseTimers = new Set();
     return {
+      ImportDeclaration(node) {
+        if (!/^(node:)?timers\/promises$/.test(node.source.value)) return;
+        for (const specifier of node.specifiers)
+          if (["setTimeout", "setInterval"].includes(specifier.imported?.name))
+            promiseTimers.add(specifier.local.name);
+      },
       CallExpression(node) {
         const { callee } = node;
-        const name =
-          callee.type === "MemberExpression" ? propertyName(callee.property) : callee.name;
+        const isMember = callee.type === "MemberExpression";
+        const name = isMember ? propertyName(callee.property) : callee.name;
         const literalDelay = typeof node.arguments[0]?.value === "number";
         if (
-          (callee.type === "MemberExpression" && name === "waitForTimeout") ||
-          (callee.type === "Identifier" && sleepHelperNames.has(name) && literalDelay) ||
-          (callee.type === "Identifier" && name === "setTimeout" && isPromiseTimer(node))
+          (isMember && name === "waitForTimeout") ||
+          (!isMember && promiseTimers.has(name)) ||
+          (!isMember && sleepHelperNames.has(name) && literalDelay) ||
+          (name === "setTimeout" && isPromiseTimer(node))
         ) {
           context.report({
             node,
             message:
-              "Drive a controlled clock or wait for a readiness signal. See docs/testing.md.",
+              "Tests never wait in real time. Fake the clock or wait for a signal. See docs/testing.md.",
           });
         }
       },

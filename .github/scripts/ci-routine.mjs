@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, globSync, readFileSync } from "node:fs";
 import { matchesGlob, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -110,6 +110,20 @@ export function selectChecks(files, filters) {
   if (selected.has("server")) selected.add("cli").add("desktop");
   if (selected.has("cli") || selected.has("app")) selected.add("desktop");
   return { code, domains: domains.filter((name) => selected.has(name)), files };
+}
+
+/**
+ * Every server e2e file runs unless `.github/e2e-excluded.json` names it with a reason, so a new
+ * file cannot be left out by accident. Provider and machine-specific files have their own lanes.
+ */
+export function serverE2eFiles(cwd = root) {
+  const server = resolve(cwd, "packages/server");
+  const excluded = JSON.parse(readFileSync(resolve(cwd, ".github/e2e-excluded.json"), "utf8"));
+  return globSync("src/**/*.e2e.test.ts", { cwd: server })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => !/\.(real|local)\.e2e\.test\.ts$/.test(file))
+    .filter((file) => !Object.hasOwn(excluded, file))
+    .sort();
 }
 
 export function planCommands(selection, cwd = root) {
@@ -223,44 +237,28 @@ export function planCommands(selection, cwd = root) {
     );
   }
   if (selection.domains.includes("server")) {
-    const integration = (name, files, args = [], { workers = 1, fileParallelism = false } = {}) =>
-      add(
-        name,
-        "npm",
-        [
-          "exec",
-          "--workspace=@getpaseo/server",
-          "--",
-          "vitest",
-          "run",
-          ...(fileParallelism ? ["--fileParallelism"] : []),
-          `--maxWorkers=${workers}`,
-          ...files,
-          ...args,
-        ],
-        "integration",
-      );
     add(
       "Cursor SDK loopback parity",
       "bash",
       ["packages/server/test-fixtures/cursor-sdk/loopback.sh"],
       "integration",
     );
-    integration(
-      "focused server integration",
+    add(
+      "server e2e",
+      "npm",
       [
-        "src/server/creation/creation.e2e.test.ts",
-        "src/server/daemon-e2e/agent-send-behavior.e2e.test.ts",
-        "src/server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts",
-        "src/server/daemon-e2e/models.e2e.test.ts",
-        "src/server/daemon-e2e/live-preferences.e2e.test.ts",
-        "src/server/agent/model-catalog.e2e.test.ts",
-        "src/server/plugins/plugin-paseo-api.e2e.test.ts",
-        "src/server/push/lifecycle.e2e.test.ts",
-        "src/server/session.create-agent-worktree-autoarchive.e2e.test.ts",
+        "exec",
+        "--workspace=@getpaseo/server",
+        "--",
+        "vitest",
+        "run",
+        "--fileParallelism",
+        "--maxWorkers=3",
+        ...serverE2eFiles(cwd),
+        "-t",
+        "^(?!.*Antigravity creates an agent and answers a prompt with real agy).*$",
       ],
-      ["-t", "^(?!.*Antigravity creates an agent and answers a prompt with real agy).*$"],
-      { workers: 3, fileParallelism: true },
+      "server-e2e",
     );
   }
   return commands;
@@ -300,6 +298,7 @@ export const laneGroups = {
     prerequisite: serverDependencies,
   },
   integration: { prerequisite: workspaceDeclarations },
+  "server-e2e": { shards: 2, prerequisite: workspaceDeclarations },
 };
 export const lanes = Object.entries(laneGroups).flatMap(([group, { shards }]) =>
   shards ? Array.from({ length: shards }, (_, index) => `${group}-${index + 1}`) : [group],

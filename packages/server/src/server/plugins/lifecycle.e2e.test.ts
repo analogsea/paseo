@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { createPaseoClient } from "@getpaseo/client";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -1189,7 +1189,15 @@ test("a provider that never acknowledges session.close does not hold the daemon 
 
   // Without a deadline on each agent close, stop() never returns here and the
   // test fails by timing out.
-  await expect(daemon.daemon.stop()).resolves.toBeUndefined();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const settled = vi.fn();
+  const stopping = daemon.daemon.stop().finally(settled);
+  while (settled.mock.calls.length === 0) {
+    await vi.advanceTimersByTimeAsync(100);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await expect(stopping).resolves.toBeUndefined();
 }, 90_000);
 
 const repoRoot = fileURLToPath(new URL("../../../../../", import.meta.url));

@@ -426,9 +426,8 @@ test("schedules do not dispatch before required plugins finish starting", async 
   const markerPath = path.join(root, "events.jsonl");
   await mkdir(schedulesDir, { recursive: true });
 
-  // Schedule due shortly after bootstrap starts, while the required plugin is still loading.
+  // The schedule is already due, so it runs as soon as bootstrap lets it.
   const nowIso = new Date().toISOString();
-  const soonIso = new Date(Date.now() + 600).toISOString();
   await writeFile(
     path.join(schedulesDir, "sch_boot_order.json"),
     JSON.stringify({
@@ -443,7 +442,7 @@ test("schedules do not dispatch before required plugins finish starting", async 
       status: "active",
       createdAt: nowIso,
       updatedAt: nowIso,
-      nextRunAt: soonIso,
+      nextRunAt: nowIso,
       lastRunAt: null,
       pausedAt: null,
       expiresAt: null,
@@ -458,8 +457,6 @@ test("schedules do not dispatch before required plugins finish starting", async 
     "slow-guard",
     `
 import { appendFileSync } from "node:fs";
-const deadline = Date.now() + 1_000;
-while (Date.now() < deadline) {}
 export default function contribute(server) {
   appendFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ event: "plugin_ready" }) + "\\n");
   server.addHook("agent.create.before", async () => {

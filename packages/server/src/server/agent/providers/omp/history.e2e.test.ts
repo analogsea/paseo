@@ -4,7 +4,7 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { createTestPaseoDaemon } from "../../../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../../../test-utils/daemon-client.js";
@@ -64,7 +64,7 @@ test("replays selected OMP history without blocking the event loop", async () =>
             while (!replayState.finished) {
               await client.getDaemonStatus();
               if (!replayState.finished) repliesDuringReplay++;
-              await delay(10);
+              await nextTurn();
             }
           })();
           const [entries] = await Promise.all([replay, requests]);

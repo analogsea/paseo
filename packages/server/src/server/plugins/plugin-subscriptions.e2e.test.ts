@@ -9,7 +9,7 @@ import {
   type OwnedSubscription,
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { defineRpc } from "@getpaseo/plugin";
 import { callPluginRpc } from "@getpaseo/plugin/client/host";
 import { z } from "zod";
@@ -66,11 +66,13 @@ const nestedOutput = defineRpc({
   input: z.object({}),
   output: z.object({ data: z.instanceof(Uint8Array) }),
 });
-const delayed = defineRpc({
-  name: "delayed",
-  input: z.number(),
-  output: z.number(),
+const held = defineRpc({ name: "held", input: z.object({}), output: z.string() });
+const heldBytes = defineRpc({
+  name: "held-bytes",
+  input: z.instanceof(Uint8Array),
+  output: z.instanceof(Uint8Array),
 });
+const release = defineRpc({ name: "release", input: z.object({}), output: z.number() });
 const reverse = defineRpc({
   name: "reverse",
   input: z.instanceof(Uint8Array),
@@ -137,14 +139,22 @@ export default function contribute(server: PluginServerContext) {
   server.handle(watchers, () => ({ starts, active }));
   server.handle(thumbnail, ({ size }) => Buffer.alloc(size, 7));
   server.handle(nestedOutput, () => ({ data: new Uint8Array(1) }));
-  server.handle(delayed, async (delay) => {
-    await new Promise((resolve) => setTimeout(resolve, delay));
-    return delay;
+  const releases: Array<() => void> = [];
+  const hold = () => new Promise<void>((resolve) => releases.push(resolve));
+  server.handle(held, async () => {
+    await hold();
+    return "released";
   });
-  server.handle(reverse, async (bytes) => {
-    await new Promise((resolve) => setTimeout(resolve, 750));
+  server.handle(heldBytes, async (bytes) => {
+    await hold();
     return Uint8Array.from(bytes).reverse();
   });
+  server.handle(release, () => {
+    const waiting = releases.splice(0);
+    for (const resolve of waiting) resolve();
+    return waiting.length;
+  });
+  server.handle(reverse, (bytes) => Uint8Array.from(bytes).reverse());
   server.handle(managed, ({ mode }, { push, signal }) => {
     if (mode === "sync") {
       managedActive += 1;
@@ -437,15 +447,23 @@ test("slow plugin RPC warnings name the plugin and method for JSON and binary ca
   );
   const harness = await startHarness(logger);
   try {
-    expect(await harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 750)).toBe(750);
-    expect(
-      await harness.client.invokePluginRpc(PLUGIN_ID, "reverse", Uint8Array.of(1, 2, 3)),
-    ).toEqual(Uint8Array.of(3, 2, 1));
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const call = async (method: string, input: unknown) => {
+      const result = harness.client.invokePluginRpc(PLUGIN_ID, method, input);
+      // Calls reach the plugin in order, so an answer here means the first one is waiting.
+      await watcherCount(harness.client);
+      vi.advanceTimersByTime(750);
+      expect(await harness.client.invokePluginRpc(PLUGIN_ID, "release", {})).toBe(1);
+      return result;
+    };
+    expect(await call("held", {})).toBe("released");
+    expect(await call("held-bytes", Uint8Array.of(1, 2, 3))).toEqual(Uint8Array.of(3, 2, 1));
     expect(warnings).toEqual([
-      expect.objectContaining({ pluginId: PLUGIN_ID, method: "delayed" }),
-      expect.objectContaining({ pluginId: PLUGIN_ID, method: "reverse" }),
+      expect.objectContaining({ pluginId: PLUGIN_ID, method: "held" }),
+      expect.objectContaining({ pluginId: PLUGIN_ID, method: "held-bytes" }),
     ]);
   } finally {
+    vi.useRealTimers();
     await harness.close();
   }
 }, 60_000);
@@ -453,10 +471,18 @@ test("slow plugin RPC warnings name the plugin and method for JSON and binary ca
 test("plugin RPC timeout errors name the plugin and method", async () => {
   const harness = await startHarness();
   try {
-    await expect(harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 35_000)).rejects.toThrow(
-      "Plugin RPC timed out: subscriptions.delayed",
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timedOut = expect(harness.client.invokePluginRpc(PLUGIN_ID, "held", {})).rejects.toThrow(
+      "Plugin RPC timed out: subscriptions.held",
     );
+    await watcherCount(harness.client);
+    vi.advanceTimersByTime(30_000);
+    // The timeout has reached the client by now; if not, let the client's own deadline fail the test.
+    await watcherCount(harness.client);
+    vi.advanceTimersByTime(120_000);
+    await timedOut;
   } finally {
+    vi.useRealTimers();
     await harness.close();
   }
 }, 60_000);

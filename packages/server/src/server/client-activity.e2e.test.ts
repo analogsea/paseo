@@ -153,7 +153,7 @@ describe("client activity tracking", () => {
         appVisible: true,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await client1.ping();
 
       const attentionPromise = waitForAttentionRequired(client1, agent.id);
       await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
@@ -179,7 +179,7 @@ describe("client activity tracking", () => {
         appVisible: true,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await client1.ping();
 
       const attentionPromise = waitForAttentionRequired(client1, agent1.id);
       await client1.sendMessage(agent1.id, "Say 'hello' and nothing else");
@@ -206,7 +206,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await client1.ping();
 
       const attentionPromise = waitForAttentionRequired(client1, agent.id);
       await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
@@ -234,7 +234,7 @@ describe("client activity tracking", () => {
         appVisible: true,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await client1.ping();
 
       const attentionPromise = waitForAttentionRequired(client1, agent.id);
       await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
@@ -297,7 +297,7 @@ describe("client activity tracking", () => {
         appVisible: true,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);
@@ -336,7 +336,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);
@@ -373,7 +373,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);
@@ -409,7 +409,7 @@ describe("client activity tracking", () => {
         appVisibilityChangedAt: new Date(Date.now() - 120_000).toISOString(),
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await client2.ping();
 
       const mobileStream = waitForAssistantTimeline(client2, agent.id);
       await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
@@ -442,7 +442,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);
@@ -480,7 +480,7 @@ describe("client activity tracking", () => {
         appVisible: true,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);
@@ -518,7 +518,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);
@@ -555,7 +555,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent1.id);
       const attention2Promise = waitForAttentionRequired(client2, agent1.id);
@@ -596,7 +596,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);
@@ -634,7 +634,7 @@ describe("client activity tracking", () => {
 
       // Mobile: never sent heartbeat (new connection)
 
-      await new Promise((r) => setTimeout(r, 100));
+      await client1.ping();
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);
@@ -663,7 +663,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await client1.ping();
 
       const attentionPromise = waitForAttentionRequired(client1, agent.id);
       await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
@@ -700,7 +700,7 @@ describe("client activity tracking", () => {
         appVisible: false,
       });
 
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.all([client1.ping(), client2.ping()]);
 
       const attention1Promise = waitForAttentionRequired(client1, agent.id);
       const attention2Promise = waitForAttentionRequired(client2, agent.id);

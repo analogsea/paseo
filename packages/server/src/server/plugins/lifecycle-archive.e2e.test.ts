@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -84,18 +84,24 @@ test("daemon shutdown lets agent close hooks finish before stopping plugins", as
     appVersion: "0.14.0-beta.1",
   });
   const completedFile = path.join(directory, "closed.txt");
+  const signals = path.join(directory, "signals");
   try {
+    await mkdir(signals);
     await writeFile(
       path.join(directory, "paseo-plugin.json"),
       JSON.stringify({ id: "close-hook-shutdown", requirements: { paseo: ">=0.14.0-beta.1" } }),
     );
     await writeFile(
       path.join(directory, "index.server.ts"),
-      `import { writeFile } from "node:fs/promises";
-import { setTimeout } from "node:timers/promises";
+      `import { watch, writeFile } from "node:fs/promises";
 export default function contribute(server) {
   server.addHook("agent.close.after", async (event, context) => {
-    await setTimeout(200, undefined, { signal: context.signal });
+    const changes = watch(${JSON.stringify(signals)}, { signal: context.signal });
+    const released = (async () => {
+      for await (const change of changes) if (change.filename === "release") return;
+    })();
+    await writeFile(${JSON.stringify(path.join(signals, "started"))}, "");
+    await released;
     await writeFile(${JSON.stringify(completedFile)}, event.agent.id);
   });
   return () => {};
@@ -105,7 +111,10 @@ export default function contribute(server) {
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(directory);
     const agent = await client.createAgent({ provider: "claude", cwd: directory });
-    await daemon.close();
+    const closing = daemon.close();
+    await vi.waitFor(() => access(path.join(signals, "started")), { timeout: 10_000 });
+    await writeFile(path.join(signals, "release"), "");
+    await closing;
     expect(await readFile(completedFile, "utf8")).toBe(agent.id);
   } finally {
     await client.close();

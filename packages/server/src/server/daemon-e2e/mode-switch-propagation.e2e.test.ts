@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeAll, afterAll } from "vitest";
+import { describe, test, expect, beforeAll, afterAll, vi } from "vitest";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import type { SessionOutboundMessage } from "../messages.js";
@@ -6,10 +6,6 @@ import type { SessionOutboundMessage } from "../messages.js";
 type AgentUpdateMessage = Extract<SessionOutboundMessage, { type: "agent_update" }>;
 type AgentUpdatePayload = AgentUpdateMessage["payload"];
 type AgentUpsertPayload = Extract<AgentUpdatePayload, { kind: "upsert" }>;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
 
 function collectAgentUpdates(client: DaemonClient): {
   updates: AgentUpdatePayload[];
@@ -30,6 +26,13 @@ function lastUpsertFor(
 ): AgentUpsertPayload | undefined {
   return updates.findLast(
     (u): u is AgentUpsertPayload => u.kind === "upsert" && u.agent.id === agentId,
+  );
+}
+
+async function waitForMode(updates: AgentUpdatePayload[], agentId: string, modeId: string) {
+  await vi.waitFor(
+    () => expect(lastUpsertFor(updates, agentId)?.agent.currentModeId).toBe(modeId),
+    { timeout: 10_000 },
   );
 }
 
@@ -54,22 +57,8 @@ describe("mode-switch update propagation", () => {
     });
     expect(agent.currentModeId).toBe("default");
 
-    await sleep(300);
-    const beforeCount = updates.length;
-
     await ctx.client.setAgentMode(agent.id, "bypassPermissions");
-    await sleep(500);
-
-    const modeUpdate = updates
-      .slice(beforeCount)
-      .find(
-        (u): u is AgentUpsertPayload =>
-          u.kind === "upsert" &&
-          u.agent.id === agent.id &&
-          u.agent.currentModeId === "bypassPermissions",
-      );
-
-    expect(modeUpdate).toBeDefined();
+    await waitForMode(updates, agent.id, "bypassPermissions");
     unsub();
   });
 
@@ -82,12 +71,12 @@ describe("mode-switch update propagation", () => {
       modeId: "default",
     });
 
-    await sleep(300);
+    await waitForMode(updates, agent.id, "default");
 
     const updatedAtBefore = lastUpsertFor(updates, agent.id)?.agent.updatedAt;
 
     await ctx.client.setAgentMode(agent.id, "bypassPermissions");
-    await sleep(500);
+    await waitForMode(updates, agent.id, "bypassPermissions");
 
     const updatedAtAfter = lastUpsertFor(updates, agent.id)?.agent.updatedAt;
 
@@ -104,10 +93,7 @@ describe("mode-switch update propagation", () => {
       cwd: "/tmp",
       modeId: "default",
     });
-    await sleep(200);
-
     await ctx.client.setAgentMode(agent.id, "plan");
-    await sleep(200);
 
     const client2 = new DaemonClient({
       url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
@@ -124,13 +110,7 @@ describe("mode-switch update propagation", () => {
     const { updates: client2Updates, unsub } = collectAgentUpdates(client2);
 
     await ctx.client.setAgentMode(agent.id, "acceptEdits");
-    await sleep(500);
-
-    const modeUpdate = client2Updates.find(
-      (u): u is AgentUpsertPayload =>
-        u.kind === "upsert" && u.agent.id === agent.id && u.agent.currentModeId === "acceptEdits",
-    );
-    expect(modeUpdate).toBeDefined();
+    await waitForMode(client2Updates, agent.id, "acceptEdits");
 
     unsub();
     await client2.close();
@@ -149,9 +129,7 @@ describe("mode-switch update propagation", () => {
     await ctx.client.setAgentMode(agent.id, "plan");
     await ctx.client.setAgentMode(agent.id, "acceptEdits");
 
-    await sleep(500);
-
-    expect(lastUpsertFor(updates, agent.id)?.agent.currentModeId).toBe("acceptEdits");
+    await waitForMode(updates, agent.id, "acceptEdits");
 
     unsub();
   });
@@ -166,9 +144,7 @@ describe("mode-switch update propagation", () => {
     });
     await ctx.client.setAgentMode(agent.id, "bypassPermissions");
 
-    await sleep(500);
-
-    expect(lastUpsertFor(updates, agent.id)?.agent.currentModeId).toBe("bypassPermissions");
+    await waitForMode(updates, agent.id, "bypassPermissions");
 
     unsub();
   });

@@ -539,7 +539,7 @@ describe("FrameTransport deflate-raw E2E", () => {
         if (child.exitCode !== null || child.signalCode !== null) return;
         const exited = once(child, "exit");
         child.kill("SIGTERM");
-        await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))]);
+        await exited;
       };
 
       let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;

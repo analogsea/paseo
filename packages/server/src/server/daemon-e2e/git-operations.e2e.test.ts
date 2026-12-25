@@ -1,4 +1,4 @@
-import { test, expect, beforeEach, afterEach } from "vitest";
+import { test, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   mkdtempSync,
   writeFileSync,
@@ -37,14 +37,12 @@ async function waitForCondition(options: {
   label: string;
   predicate: () => boolean | Promise<boolean>;
 }): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < options.timeoutMs) {
-    if (await options.predicate()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(`Timed out after ${options.timeoutMs}ms waiting for ${options.label}`);
+  await vi.waitFor(
+    async () => {
+      if (!(await options.predicate())) throw new Error(`Timed out waiting for ${options.label}`);
+    },
+    { timeout: options.timeoutMs },
+  );
 }
 
 async function withShell<T>(shell: string, run: () => Promise<T>): Promise<T> {

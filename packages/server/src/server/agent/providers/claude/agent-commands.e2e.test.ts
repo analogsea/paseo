@@ -10,9 +10,7 @@ describe("claude agent commands E2E", () => {
   });
 
   afterEach(async () => {
-    // Add timeout to prevent hanging on Claude SDK cleanup
-    const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 5000));
-    await Promise.race([ctx?.cleanup(), timeoutPromise]);
+    await ctx?.cleanup();
   }, 10000);
 
   test("lists available slash commands for a claude agent", async () => {

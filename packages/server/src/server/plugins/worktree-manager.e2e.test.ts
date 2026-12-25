@@ -993,7 +993,7 @@ export default function contribute(server) {
         return undefined;
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await client2.ping();
     expect(secondSettled).toBe(false);
 
     // Release the first restore to fail and roll back its partial directory: both callers must reject.
@@ -1126,7 +1126,7 @@ export default function contribute(server) {
         return undefined;
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await client2.ping();
     expect(openSettled).toBe(false);
     expect(restoreSettled).toBe(false);
 
@@ -1294,9 +1294,9 @@ while (!existsSync(${JSON.stringify(releaseTeardownMarker)})) {
 
     // Send Restore, then Undo while teardown is still running.
     const restorePromise = client2.restoreWorkspace(workspaceId);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await client2.ping();
     const undoPromise = client1.undoWorkspaceArchive(workspaceId);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await client1.ping();
 
     await writeFile(releaseTeardownMarker, "go");
     const archiveResult = await archivePromise;
