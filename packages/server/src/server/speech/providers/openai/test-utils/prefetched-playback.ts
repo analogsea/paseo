@@ -1,5 +1,4 @@
 import { createServer } from "node:http";
-import { setTimeout as delay } from "node:timers/promises";
 import pino from "pino";
 import { OpenAITTS } from "../tts.js";
 import { TTSManager } from "../../../../agent/tts-manager.js";
@@ -22,7 +21,19 @@ const server = createServer(async (request, response) => {
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const address = server.address();
 if (!address || typeof address === "string") throw new Error("Missing server address");
-const logger = pino({ level: "silent" });
+const allSegmentsSynthesized = Promise.withResolvers<void>();
+let synthesized = 0;
+const logger = pino(
+  { level: "info" },
+  {
+    write(line: string) {
+      const { msg } = JSON.parse(line) as { msg: string };
+      if (/^TTS segment \d+ synthesized/.test(msg) && ++synthesized === sentences.length) {
+        allSegmentsSynthesized.resolve();
+      }
+    },
+  },
+);
 const provider = new OpenAITTS(
   { apiKey: "test", baseUrl: `http://127.0.0.1:${address.port}/v1` },
   logger,
@@ -40,11 +51,8 @@ try {
       if (emitted.length === 1) {
         // Hold the playback acknowledgement while the other responses are prefetched.
         void (async () => {
-          while (requests.length < sentences.length) await delay(10);
-          for (let cycle = 0; cycle < 20; cycle++) {
-            await delay(25);
-            global.gc!();
-          }
+          await allSegmentsSynthesized.promise;
+          for (let cycle = 0; cycle < 20; cycle++) global.gc!();
           manager.confirmAudioPlayed(message.payload.id);
         })();
       } else {

@@ -51,8 +51,10 @@ describe("SherpaOnnxParakeetSTT session", () => {
     session.on("committed", (payload) => {
       committed.push(payload);
     });
+    const bothTranscripts = Promise.withResolvers<void>();
     session.on("transcript", (payload) => {
       transcripts.push(payload);
+      if (transcripts.length === 2) bothTranscripts.resolve();
     });
 
     await session.connect();
@@ -74,7 +76,7 @@ describe("SherpaOnnxParakeetSTT session", () => {
 
     provider.pending[0]?.resolve({ text: "first", duration: 1 });
     provider.pending[1]?.resolve({ text: "second", duration: 1 });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await bothTranscripts.promise;
 
     expect(transcripts).toHaveLength(2);
     expect(transcripts).toEqual([
