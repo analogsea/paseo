@@ -246,12 +246,13 @@ test("omitted finish notifications only subscribe the recipient's parent", async
         { interval: 0 },
       )
       .toBe(false);
-    expect(notifications).toEqual([]);
+    // Queue first: a notice leaves the queue before the provider records its turn.
     expect(
       (await client.listAgentQueue(parent.id)).items.filter(
         (item) => item.sender.kind === "agent_notification",
       ),
     ).toEqual([]);
+    expect(notifications).toEqual([]);
     finishTask.resolve();
     // The parent's report turn could settle and admit the finish notice without another window.
     await expect
