@@ -893,7 +893,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const undelivered = inbox.messages.filter(
       (message) => isQueued(message) && !message.uncertainSteer,
     );
-    for (const message of undelivered) message.holdError = { error };
+    // One object per failure, so a restored subscription can tell which messages it held together.
+    const holdError = { error };
+    for (const message of undelivered) message.holdError = holdError;
     const messageIds = idsOf(undelivered);
     for (const listener of dispatchHeldListeners)
       try {

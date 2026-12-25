@@ -188,8 +188,8 @@ async function scenario(
   const observation = new Observation();
   const delivery = new Delivery();
   delivery.pendingDispatch = pendingDispatch;
-  for (const id of heldBeforeStart)
-    delivery.holds.set(id, { error: new Error("Failed before startup") });
+  const hold = { error: new Error("Failed before startup") };
+  for (const id of heldBeforeStart) delivery.holds.set(id, hold);
   let active = true;
   const service = createFinishSubscriptions({
     store,
@@ -2378,12 +2378,16 @@ test("a failed dispatch tells each caller once per prompt, also after a restart"
 test("a notice survives a hold from before startup and the withdrawal of its first prompt", async () => {
   const first = await scenario();
   await first.service.register({ ...intent, messageId: "early" }, true);
+  await first.service.register({ ...intent, messageId: "also early" }, true);
   await first.service.close();
   const restarted = await scenario(first.home, 0, 1, undefined, undefined, new Promise(() => {}), [
     "early",
+    "also early",
   ]);
   await until(() => restarted.delivery.prompts.length === 1);
   expect(restarted.delivery.prompts[0]).toContain("Failed before startup");
+  await restarted.service.close();
+  expect(restarted.delivery.prompts).toHaveLength(1);
 
   const state = await scenario();
   await state.service.register({ ...intent, messageId: "one" }, true);

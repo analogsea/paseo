@@ -284,7 +284,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   }
   /** Retries until the caller's queue takes the notice or none of its prompts still waits. */
   async function sendHeldNotice(held: Watch[], error: unknown): Promise<void> {
-    const waits = (watch: Watch) => watch.pending && !watch.controller.signal.aborted;
+    const waits = (watch: Watch) => !closed && watch.pending && !watch.controller.signal.aborted;
     for (let attempt = 0; ; attempt++) {
       const watch = held.find(waits);
       if (!watch) return;
@@ -352,18 +352,21 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (accepted.length) attach(accepted, false);
     for (const { record, dispatched } of queued) {
       const registration = attachPending(record);
-      // Its queue is restored first, so its dispatch may have failed before this watch existed.
-      const hold = record.messageId
-        ? deps.messages().dispatchHoldOf(record.childAgentId, record.messageId)
-        : undefined;
-      if (hold)
-        reportHeld({ recipientId: record.childAgentId, messageIds: [record.messageId!], ...hold });
       void dispatched
         .then(registration.accept, registration.reject)
         .catch((error) =>
           deps.logger.error({ err: error }, "Failed to remove rejected finish subscription"),
         );
     }
+    // Queues are restored first, so a dispatch may have failed before these watches existed.
+    const holds = new Map<{ error: unknown }, string[]>();
+    for (const { record } of queued) {
+      const messageId = record.messageId!;
+      const hold = deps.messages().dispatchHoldOf(record.childAgentId, messageId);
+      if (hold) holds.set(hold, [...(holds.get(hold) ?? []), messageId]);
+    }
+    for (const [{ error }, messageIds] of holds)
+      reportHeld({ recipientId: queued[0]!.record.childAgentId, messageIds, error });
   }
   async function delay(signal: AbortSignal, attempt: number): Promise<void> {
     try {
