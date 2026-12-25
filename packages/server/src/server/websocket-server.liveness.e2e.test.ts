@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test, vi, onTestFinished } from "vitest";
 import { WebSocket, type RawData } from "ws";
 import { createTestPaseoDaemon } from "./test-utils/index.js";
 import { WSOutboundMessageSchema, type WSOutboundMessage } from "./messages.js";
@@ -16,6 +16,7 @@ interface SocketClose {
 
 test("the daemon expires the original socket without disrupting its replacement", async () => {
   // The daemon owns the lease clock; sockets and their messages stay real.
+  onTestFinished(() => void vi.useRealTimers());
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const daemon = await createTestPaseoDaemon();
   const clientId = "stale-physical-socket";
@@ -47,8 +48,8 @@ test("the daemon expires the original socket without disrupting its replacement"
   } finally {
     original?.terminate();
     replacement?.terminate();
-    await daemon.close();
     vi.useRealTimers();
+    await daemon.close();
   }
 }, 30_000);
 

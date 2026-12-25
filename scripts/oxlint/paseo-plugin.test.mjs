@@ -327,6 +327,7 @@ test("real-time waits fail in every test outside the shrinking baseline", () => 
   );
   const source = `
     import { setTimeout as pause } from "node:timers/promises";
+    import * as timers from "node:timers/promises";
     declare const page: { waitForTimeout(ms: number): Promise<void> };
     declare function sleep(ms: number): Promise<void>;
     export async function probe(ms: number) {
@@ -334,15 +335,20 @@ test("real-time waits fail in every test outside the shrinking baseline", () => 
       await new Promise((resolve) => setTimeout(() => resolve("late"), ms));
       await new Promise((resolve) => globalThis.setTimeout(resolve, ms));
       await sleep(20);
+      await sleep(ms);
       await pause(ms);
+      await timers.setTimeout(ms);
       await page.waitForTimeout(20);
       setTimeout(() => {}, 20);
       await new Promise((_resolve, reject) => setTimeout(() => reject(new Error("hung")), 20));
+      [() => {}].forEach((pause) => pause());
     }
   `;
   const fresh = lintWithConfig(source, config, "packages/server/src/server/new.test.ts");
   assert.equal(fresh.failed, true, fresh.output);
-  assert.equal([...fresh.output.matchAll(/paseo\(no-test-sleep\)/g)].length, 6, fresh.output);
+  assert.equal([...fresh.output.matchAll(/paseo\(no-test-sleep\)/g)].length, 8, fresh.output);
+  const script = lintWithConfig(source, config, "packages/desktop/e2e/new-smoke.js");
+  assert.equal(script.failed, true, script.output);
   const product = lintWithConfig(source, config, "packages/server/src/server/new.ts");
   assert.doesNotMatch(product.output, /no-test-sleep/);
 });

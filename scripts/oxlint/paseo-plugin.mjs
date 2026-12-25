@@ -358,23 +358,34 @@ function isPromiseTimer(node) {
 
 const noTestSleep = {
   create(context) {
-    const promiseTimers = new Set();
+    // True when a name used here is an import from node:timers/promises, not a local that shadows it.
+    const isPromiseTimerImport = (identifier) => {
+      let scope = context.sourceCode.getScope(identifier);
+      while (scope && !scope.set.has(identifier.name)) scope = scope.upper;
+      const definition = scope?.set.get(identifier.name)?.defs[0];
+      return (
+        definition?.type === "ImportBinding" &&
+        /^(node:)?timers\/promises$/.test(definition.parent.source.value) &&
+        (definition.node.type !== "ImportSpecifier" ||
+          ["setTimeout", "setInterval"].includes(definition.node.imported.name))
+      );
+    };
     return {
-      ImportDeclaration(node) {
-        if (!/^(node:)?timers\/promises$/.test(node.source.value)) return;
-        for (const specifier of node.specifiers)
-          if (["setTimeout", "setInterval"].includes(specifier.imported?.name))
-            promiseTimers.add(specifier.local.name);
-      },
       CallExpression(node) {
         const { callee } = node;
         const isMember = callee.type === "MemberExpression";
         const name = isMember ? propertyName(callee.property) : callee.name;
         const literalDelay = typeof node.arguments[0]?.value === "number";
+        // `wait` often takes a condition, so only a literal marks it as a sleep.
+        const variableDelay = name !== "wait" && node.arguments[0]?.type === "Identifier";
         if (
           (isMember && name === "waitForTimeout") ||
-          (!isMember && promiseTimers.has(name)) ||
-          (!isMember && sleepHelperNames.has(name) && literalDelay) ||
+          (callee.type === "Identifier" && isPromiseTimerImport(callee)) ||
+          (isMember &&
+            ["setTimeout", "setInterval"].includes(name) &&
+            callee.object.type === "Identifier" &&
+            isPromiseTimerImport(callee.object)) ||
+          (!isMember && sleepHelperNames.has(name) && (literalDelay || variableDelay)) ||
           (name === "setTimeout" && isPromiseTimer(node))
         ) {
           context.report({

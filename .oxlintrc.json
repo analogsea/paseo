@@ -109,7 +109,7 @@
     {
       "files": [
         "**/*.{test,spec}.{ts,tsx,mts,js,mjs,cjs}",
-        "packages/*/e2e/**/*.{ts,tsx,mjs}",
+        "packages/*/e2e/**/*.{ts,tsx,js,mjs}",
         "packages/cli/tests/**/*.ts",
         "packages/server/src/**/test-utils/**/*.ts"
       ],
@@ -272,6 +272,7 @@
         "packages/desktop/e2e/browser-profiles.electron.mjs",
         "packages/desktop/e2e/browser-proxy.e2e.mjs",
         "packages/desktop/e2e/browser-tabs.e2e.mjs",
+        "packages/desktop/e2e/packaged-app-smoke.js",
         "packages/desktop/e2e/plugin-links.electron.mjs",
         "packages/desktop/e2e/support/connect-renderer.mjs",
         "packages/desktop/e2e/support/runtime.ts",

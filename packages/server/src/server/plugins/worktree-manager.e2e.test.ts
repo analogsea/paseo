@@ -3,7 +3,8 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { WorkspaceArchiveOperations } from "../workspace-archive-operations.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { readPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
@@ -143,6 +144,19 @@ process.exit(1);
   }
   await chmod(scriptPath, 0o755);
   return scriptPath;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Resolves when the daemon has queued `count` more calls to an archive operation. */
+function whenQueued(
+  operation: "restore" | "undo" | "withCheckout",
+  count = 1,
+): () => Promise<void> {
+  const queue = vi.spyOn(WorkspaceArchiveOperations.prototype, operation);
+  return () => vi.waitFor(() => expect(queue).toHaveBeenCalledTimes(count), { timeout: 10_000 });
 }
 
 test("plugin-examples/worktrunk manages create, before-hook chaining, archive with kept-commits, and restore across daemon restarts", async () => {
@@ -982,6 +996,7 @@ export default function contribute(server) {
 
     // Second client restores while the first is still running: must wait instead of prematurely unarchiving.
     let secondSettled = false;
+    const secondQueued = whenQueued("restore");
     const secondRestore = client2.restoreWorkspace(workspaceId);
     void secondRestore.then(
       () => {
@@ -993,7 +1008,7 @@ export default function contribute(server) {
         return undefined;
       },
     );
-    await client2.ping();
+    await secondQueued();
     expect(secondSettled).toBe(false);
 
     // Release the first restore to fail and roll back its partial directory: both callers must reject.
@@ -1101,6 +1116,7 @@ export default function contribute(server) {
     // Client 2 opens the project path while manager.remove holds the checkout: openProject must wait,
     // then reject with directory_not_found instead of unarchiving a deleted checkout.
     let openSettled = false;
+    const openQueued = whenQueued("withCheckout");
     const openPromise = client2.openProject(worktreePath);
     void openPromise.then(
       () => {
@@ -1113,8 +1129,11 @@ export default function contribute(server) {
       },
     );
 
+    await openQueued();
+
     // Client 2 also restores while manager.remove still holds the checkout: restore must wait, not unarchive early.
     let restoreSettled = false;
+    const bothQueued = whenQueued("withCheckout", 2);
     const restorePromise = client2.restoreWorkspace(workspaceId);
     void restorePromise.then(
       () => {
@@ -1126,7 +1145,7 @@ export default function contribute(server) {
         return undefined;
       },
     );
-    await client2.ping();
+    await bothQueued();
     expect(openSettled).toBe(false);
     expect(restoreSettled).toBe(false);
 
@@ -1293,10 +1312,12 @@ while (!existsSync(${JSON.stringify(releaseTeardownMarker)})) {
       .toBe(true);
 
     // Send Restore, then Undo while teardown is still running.
+    const restoreQueued = whenQueued("restore");
     const restorePromise = client2.restoreWorkspace(workspaceId);
-    await client2.ping();
+    await restoreQueued();
+    const undoQueued = whenQueued("undo");
     const undoPromise = client1.undoWorkspaceArchive(workspaceId);
-    await client1.ping();
+    await undoQueued();
 
     await writeFile(releaseTeardownMarker, "go");
     const archiveResult = await archivePromise;

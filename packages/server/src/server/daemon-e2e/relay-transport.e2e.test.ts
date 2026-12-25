@@ -12,7 +12,7 @@ import {
   DaemonClient as HostClient,
 } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi, onTestFinished } from "vitest";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { WebSocket } from "ws";
@@ -1276,6 +1276,10 @@ async function waitForCapturedLog(
     process.env.PASEO_PRIMARY_LAN_IP = "192.168.1.12";
 
     const { logger, lines } = createCapturingLogger();
+    onTestFinished(async () => {
+      vi.useRealTimers();
+      await stopRelay();
+    });
     await startRelay();
 
     vi.useFakeTimers({
@@ -1302,10 +1306,24 @@ async function waitForCapturedLog(
 
       // Previously, the daemon would time out waiting for `hello` and reconnect every ~10s.
       // Move the daemon's clock past that deadline and its first 10s keepalive.
-      const pongs = () => lines.filter((l) => l.includes("relay_control_pong_received")).length;
-      await vi.waitFor(() => expect(pongs()).toBeGreaterThan(0), { timeout: 5_000 });
+      const logged = (event: string) => lines.filter((line) => line.includes(event)).length;
+      await vi.waitFor(
+        () => {
+          expect(logged("relay_control_connected")).toBe(1);
+          expect(logged("relay_control_pong_received")).toBeGreaterThan(0);
+        },
+        { timeout: 5_000 },
+      );
+      const pongsBeforeIdle = logged("relay_control_pong_received");
       await vi.advanceTimersByTimeAsync(12_000);
-      await vi.waitFor(() => expect(pongs()).toBeGreaterThan(1), { timeout: 5_000 });
+      await vi.waitFor(
+        () => expect(logged("relay_control_pong_received")).toBeGreaterThan(pongsBeforeIdle),
+        { timeout: 5_000 },
+      );
+      // Still the first connection: the keepalive above was answered on it.
+      expect(logged("relay_control_connected")).toBe(1);
+      expect(logged("relay_control_disconnected")).toBe(0);
+      vi.useRealTimers();
 
       const handshakeFailures = lines.filter((line) =>
         line.includes("relay_e2ee_handshake_failed"),
@@ -1320,13 +1338,6 @@ async function waitForCapturedLog(
       expect(pongLines.length).toBeGreaterThan(0);
       const staleLines = lines.filter((l) => l.includes("relay_control_stale_terminating"));
       expect(staleLines.length).toBe(0);
-      // Guard against the dual-ping regression: if a JSON {type:"ping"} reaches the DO during
-      // the idle window, the DO logs `legacy_json_ping_received`. The current daemon code must
-      // not send JSON pings on the control socket — only protocol pings via socket.ping().
-      const legacyPingLines = relayStdoutLines.filter((l) =>
-        l.includes("legacy_json_ping_received"),
-      );
-      expect(legacyPingLines.length).toBe(0);
 
       const ws = new WebSocket(
         buildRelayWebSocketUrl({
@@ -1415,6 +1426,14 @@ async function waitForCapturedLog(
       });
 
       expect(received).toEqual({ type: "pong" });
+
+      // Guard against the dual-ping regression: if a JSON {type:"ping"} reaches the DO during
+      // the idle window, the DO logs `legacy_json_ping_received`. The current daemon code must
+      // not send JSON pings on the control socket — only protocol pings via socket.ping().
+      const legacyPingLines = relayStdoutLines.filter((l) =>
+        l.includes("legacy_json_ping_received"),
+      );
+      expect(legacyPingLines.length).toBe(0);
     } catch (err) {
       const tail = lines.slice(-50).join("");
       // eslint-disable-next-line no-console

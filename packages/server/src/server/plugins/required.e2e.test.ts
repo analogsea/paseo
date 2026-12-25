@@ -3,9 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import { expect, test, vi, onTestFinished } from "vitest";
 import type { DaemonLifecycleIntent } from "../bootstrap.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { ScheduleService } from "../schedule/service.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
@@ -424,6 +425,7 @@ test("schedules do not dispatch before required plugins finish starting", async 
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
   const schedulesDir = path.join(paseoHome, "schedules");
   const markerPath = path.join(root, "events.jsonl");
+  const releasePath = path.join(root, "release-plugin");
   await mkdir(schedulesDir, { recursive: true });
 
   // The schedule is already due, so it runs as soon as bootstrap lets it.
@@ -451,12 +453,15 @@ test("schedules do not dispatch before required plugins finish starting", async 
     }),
   );
 
-  // Slow plugin that delays module initialization and logs ready + agent.create.before.
+  // The plugin process blocks while loading until the test releases it.
   const pluginDir = await writePlugin(
     root,
     "slow-guard",
     `
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+appendFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ event: "plugin_loading" }) + "\\n");
+const pause = new Int32Array(new SharedArrayBuffer(4));
+while (!existsSync(${JSON.stringify(releasePath)})) Atomics.wait(pause, 0, 0, 10);
 export default function contribute(server) {
   appendFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ event: "plugin_ready" }) + "\\n");
   server.addHook("agent.create.before", async () => {
@@ -468,7 +473,18 @@ export default function contribute(server) {
 `,
   );
 
-  const daemon = await createTestPaseoDaemon({
+  const events = async () =>
+    (await readFile(markerPath, "utf8").catch(() => ""))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => (JSON.parse(line) as { event: string }).event);
+
+  // Only the scheduler's tick is faked, so the test decides when a due schedule could run.
+  onTestFinished(() => void vi.useRealTimers());
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const startScheduler = vi.spyOn(ScheduleService.prototype, "start");
+  onTestFinished(() => startScheduler.mockRestore());
+  const starting = createTestPaseoDaemon({
     daemonVersion: "0.20.4",
     paseoHomeRoot,
     pluginsEnabled: true,
@@ -477,28 +493,23 @@ export default function contribute(server) {
     },
   });
   try {
-    await expect
-      .poll(
-        async () => {
-          const content = await readFile(markerPath, "utf8").catch(() => "");
-          return content
-            .trim()
-            .split("\n")
-            .filter(Boolean)
-            .map((line) => JSON.parse(line) as { event: string });
-        },
-        { timeout: 15_000, interval: 100 },
-      )
-      .toContainEqual({ event: "hook_agent_create" });
-    const lines = (await readFile(markerPath, "utf8"))
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { event: string });
-    expect(lines[0]).toEqual({ event: "plugin_ready" });
-    expect(lines).toContainEqual({ event: "hook_agent_create" });
+    await vi.waitFor(async () => expect(await events()).toEqual(["plugin_loading"]), {
+      timeout: 15_000,
+    });
+    // Without the scheduler, no due schedule can reach the plugin's hook too early.
+    expect(startScheduler).not.toHaveBeenCalled();
+    await writeFile(releasePath, "");
+    await starting;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(
+      async () =>
+        expect(await events()).toEqual(["plugin_loading", "plugin_ready", "hook_agent_create"]),
+      { timeout: 15_000 },
+    );
   } finally {
-    await daemon.close();
+    vi.useRealTimers();
+    await writeFile(releasePath, "");
+    await (await starting).close();
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);

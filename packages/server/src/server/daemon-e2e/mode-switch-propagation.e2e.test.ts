@@ -130,6 +130,10 @@ describe("mode-switch update propagation", () => {
     await ctx.client.setAgentMode(agent.id, "acceptEdits");
 
     await waitForMode(updates, agent.id, "acceptEdits");
+    // The snapshot is read after every switch; nothing older may arrive before the reply.
+    const settled = await ctx.client.fetchAgent(agent.id);
+    expect(settled?.agent.currentModeId).toBe("acceptEdits");
+    expect(lastUpsertFor(updates, agent.id)?.agent.currentModeId).toBe("acceptEdits");
 
     unsub();
   });

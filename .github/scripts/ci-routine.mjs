@@ -298,7 +298,7 @@ export const laneGroups = {
     prerequisite: serverDependencies,
   },
   integration: { prerequisite: workspaceDeclarations },
-  "server-e2e": { shards: 2, prerequisite: workspaceDeclarations },
+  "server-e2e": { shards: 3, prerequisite: workspaceDeclarations },
 };
 export const lanes = Object.entries(laneGroups).flatMap(([group, { shards }]) =>
   shards ? Array.from({ length: shards }, (_, index) => `${group}-${index + 1}`) : [group],
