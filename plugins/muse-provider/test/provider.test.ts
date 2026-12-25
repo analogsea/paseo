@@ -1438,9 +1438,13 @@ test("session readiness accepts initialization beyond the old event polling wind
   const gate = await holdInitialization(h);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const opened = h.open();
-  await gate.wait();
-  await vi.advanceTimersByTimeAsync(3_500);
-  await gate.release();
+  try {
+    await gate.wait();
+    await vi.advanceTimersByTimeAsync(3_500);
+  } finally {
+    await gate.release();
+    await opened.catch(() => undefined);
+  }
   expect(await opened).toMatchObject({ type: "session.ready" });
   expect((await h.recorded()).find((frame) => frame.event === "hostStarted").args).toEqual([
     "serve",
@@ -1843,9 +1847,13 @@ test("status accepts initialization slower than the account deadline without iso
   const gate = await holdInitialization(h);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const status = h.provider.status!({ launch: h.launch });
-  await gate.wait();
-  await vi.advanceTimersByTimeAsync(3_500);
-  await gate.release();
+  try {
+    await gate.wait();
+    await vi.advanceTimersByTimeAsync(3_500);
+  } finally {
+    await gate.release();
+    await status.catch(() => undefined);
+  }
   expect(await status).toEqual({ available: true });
   expect(await h.recorded()).toContainEqual({ event: "hostClosed" });
 }, 10_000);
@@ -1857,13 +1865,19 @@ async function holdInitialization(h: Awaited<ReturnType<typeof harness>>) {
   return {
     async wait() {
       const seen = Promise.withResolvers<void>();
+      const guard = AbortSignal.timeout(5_000);
+      const abort = () =>
+        seen.reject(new Error("Muse initialization never reached its fixture gate"));
       const watcher = watch(h.root, (_event, filename) => {
         if (filename === path.basename(marker)) seen.resolve();
       });
+      watcher.on("error", seen.reject);
+      guard.addEventListener("abort", abort, { once: true });
       try {
         if (await readFile(marker, "utf8").catch(() => null)) return;
         await seen.promise;
       } finally {
+        guard.removeEventListener("abort", abort);
         watcher.close();
       }
     },

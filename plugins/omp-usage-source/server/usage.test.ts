@@ -1,3 +1,6 @@
+import type { ChildProcess } from "node:child_process";
+import diagnosticsChannel from "node:diagnostics_channel";
+import { once } from "node:events";
 import { watch } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -140,6 +143,57 @@ function isProcessAlive(pid: number): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+async function waitForProcessExit(pid: number): Promise<void> {
+  await expect.poll(() => isProcessAlive(pid)).toBe(false);
+}
+
+function trackOmpChild(script: string) {
+  let child: ChildProcess | undefined;
+  const spawned = Promise.withResolvers<ChildProcess>();
+  let exited: Promise<unknown> | undefined;
+  const capture = (message: unknown) => {
+    const candidate = (message as { process: ChildProcess }).process;
+    candidate.once("spawn", () => {
+      if (!candidate.spawnargs.includes(script)) return;
+      child = candidate;
+      spawned.resolve(candidate);
+      exited = once(candidate, "exit", { signal: AbortSignal.timeout(5_000) });
+      void exited.catch(() => undefined);
+    });
+  };
+  diagnosticsChannel.subscribe("child_process", capture);
+  return {
+    spawned: spawned.promise,
+    async waitForExit() {
+      expect(exited).toBeDefined();
+      return await exited;
+    },
+    dispose() {
+      diagnosticsChannel.unsubscribe("child_process", capture);
+      if (!child?.pid) return;
+      // The detached group belongs to this fixture, even after its launcher exits.
+      const pid = process.platform === "win32" ? child.pid : -child.pid;
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    },
+  };
+}
+
+async function withOmpChild<T>(
+  script: string,
+  operation: (child: ReturnType<typeof trackOmpChild>) => Promise<T>,
+): Promise<T> {
+  const child = trackOmpChild(script);
+  try {
+    return await operation(child);
+  } finally {
+    child.dispose();
   }
 }
 
@@ -619,23 +673,21 @@ describe("OmpUsageSource", () => {
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const source = new OmpUsageSource({ timeoutMs: 400, killGraceMs: 80 });
-    const running = source.discover({ kind: "global", launch: launchOf(hungOmp) });
-    const failed = vi.fn();
-    const result = running.catch(failed);
-    // The PID file proves the child installed its SIGTERM handler before the deadline.
-    const pid = await waitForPositiveIntegerFile(pidFile, 5_000);
-    try {
+    await withOmpChild(hungOmp, async () => {
+      const running = source.discover({ kind: "global", launch: launchOf(hungOmp) });
+      const failed = vi.fn();
+      const result = running.catch(failed);
+      // The PID file proves the child installed its SIGTERM handler before the deadline.
+      const pid = await waitForPositiveIntegerFile(pidFile, 5_000);
       await vi.advanceTimersByTimeAsync(480);
       // Reaping the child is an OS event. Keep the fake clock at the deadline.
       vi.useRealTimers();
-      await expect.poll(() => isProcessAlive(pid), { timeout: 2_000 }).toBe(false);
+      await waitForProcessExit(pid);
       await result;
       expect(failed).toHaveBeenCalledWith(
         expect.objectContaining({ message: expect.stringMatching(/timed out/i) }),
       );
-    } finally {
-      if (isProcessAlive(pid)) process.kill(pid, "SIGKILL");
-    }
+    });
   });
 
   test.skipIf(process.platform === "win32")(
@@ -666,28 +718,53 @@ describe("OmpUsageSource", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const controller = new AbortController();
       const source = new OmpUsageSource({ timeoutMs: 10_000, killGraceMs: 60 });
-      const promise = source.discover(
-        { kind: "global", launch: launchOf(wrapperOmp) },
-        { signal: controller.signal },
-      );
+      await withOmpChild(wrapperOmp, async (wrapper) => {
+        const promise = source.discover(
+          { kind: "global", launch: launchOf(wrapperOmp) },
+          { signal: controller.signal },
+        );
 
-      const childPid = await waitForPositiveIntegerFile(childPidFile, 5_000);
-      const failed = vi.fn();
-      const result = promise.catch(failed);
-      try {
+        const childPid = await waitForPositiveIntegerFile(childPidFile, 5_000);
+        const failed = vi.fn();
+        const result = promise.catch(failed);
         controller.abort(new Error("trigger wrapped teardown"));
+        await wrapper.waitForExit();
+        expect(isProcessAlive(childPid)).toBe(true);
         await vi.advanceTimersByTimeAsync(60);
         vi.useRealTimers();
-        await expect.poll(() => isProcessAlive(childPid), { timeout: 2_000 }).toBe(false);
+        await waitForProcessExit(childPid);
         await result;
         expect(failed).toHaveBeenCalledWith(
           expect.objectContaining({ message: expect.stringMatching(/abort|cancel/i) }),
         );
-      } finally {
-        if (isProcessAlive(childPid)) process.kill(childPid, "SIGKILL");
-      }
+      });
     },
   );
+
+  test("reaps a spawned OMP command when PID discovery fails", async () => {
+    const script = await writeFakeOmp(
+      "no-pid.mjs",
+      "process.stdin.resume(); setInterval(() => {}, 1000);",
+    );
+    const source = new OmpUsageSource();
+    const unavailable = new Error("PID discovery failed");
+    let captured: ChildProcess | undefined;
+    let completed: Promise<unknown> | undefined;
+    try {
+      await expect(
+        withOmpChild(script, async (child) => {
+          completed = source.discover({ kind: "global", launch: launchOf(script) }).catch(vi.fn());
+          captured = await child.spawned;
+          throw unavailable;
+        }),
+      ).rejects.toBe(unavailable);
+      await expect.poll(() => captured?.signalCode).toBe("SIGKILL");
+      await completed;
+    } finally {
+      if (captured && captured.exitCode === null && captured.signalCode === null)
+        captured.kill("SIGKILL");
+    }
+  });
 
   test("honors AbortSignal cancellation and terminates the child process", async () => {
     const pidFile = join(tempDir, "aborted.pid");
@@ -702,17 +779,19 @@ describe("OmpUsageSource", () => {
 
     const controller = new AbortController();
     const source = new OmpUsageSource({ timeoutMs: 10_000, killGraceMs: 60 });
-    const promise = source.discover(
-      { kind: "global", launch: launchOf(slowOmp) },
-      { signal: controller.signal },
-    );
+    await withOmpChild(slowOmp, async () => {
+      const promise = source.discover(
+        { kind: "global", launch: launchOf(slowOmp) },
+        { signal: controller.signal },
+      );
 
-    const pid = await waitForPositiveIntegerFile(pidFile, 5_000);
-    expect(pid).toBeGreaterThan(0);
+      const pid = await waitForPositiveIntegerFile(pidFile, 5_000);
+      expect(pid).toBeGreaterThan(0);
 
-    controller.abort(new Error("cancelled by caller"));
-    await expect(promise).rejects.toThrow(/abort|cancel/i);
-    await expect.poll(() => isProcessAlive(pid), { timeout: 2_000 }).toBe(false);
+      controller.abort(new Error("cancelled by caller"));
+      await expect(promise).rejects.toThrow(/abort|cancel/i);
+      await waitForProcessExit(pid);
+    });
   });
 
   test("prevents duplicate OMP accounts across omp, claude, and codex usage sources while preserving native accounts", async () => {

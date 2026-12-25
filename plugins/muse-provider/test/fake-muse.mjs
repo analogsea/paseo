@@ -47,8 +47,10 @@ const lines = createInterface({ input: process.stdin });
 lines.on("line", receive);
 function afterRelease(directory, name, action) {
   const release = path.join(directory, name);
+  let fired = false;
   const checkRelease = () => {
-    if (!existsSync(release)) return;
+    if (fired || !existsSync(release)) return;
+    fired = true;
     watcher.close();
     action();
   };
