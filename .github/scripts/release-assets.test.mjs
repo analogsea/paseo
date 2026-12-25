@@ -6,6 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { expectedAssets, parseDeltaAsset, releaseAssets } from "./release-assets.mjs";
+import { DELTA_BASE_RELEASES } from "./release-mac-index.mjs";
+import { KEPT_RELEASES, releasesToPrune } from "./release-prune.mjs";
 
 // paseo-v0.18.0 asset fixture plus the required signed desktop sidecars: `gh release view paseo-v0.18.0 --json assets` and its index's deltas.
 const published = {
@@ -121,4 +123,33 @@ test("publish's CLI compares the directory and the uploaded listing itself", () 
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("pruning keeps the newest five stable releases and every draft", () => {
+  assert.ok(KEPT_RELEASES >= DELTA_BASE_RELEASES, "the next release needs its delta bases");
+  const release = (id, tag_name, extra) => ({
+    id,
+    tag_name,
+    draft: false,
+    prerelease: false,
+    ...extra,
+  });
+  const releases = [
+    release(1, "paseo-v0.9.0"),
+    release(2, "paseo-v0.10.3"),
+    release(3, "paseo-v0.10.0"),
+    release(4, "paseo-v0.10.1"),
+    release(5, "paseo-v0.8.9"),
+    release(6, "paseo-v0.10.2"),
+    release(7, "paseo-v0.9.1"),
+    release(8, "paseo-v0.11.0"),
+    release(9, "paseo-v0.7.0", { draft: true }),
+    release(10, "paseo-v0.7.1", { prerelease: true }),
+    release(11, "paseo-dryrun-1", { draft: true }),
+    release(12, "v0.1.0"),
+  ];
+  const pruned = (version) => releasesToPrune(releases, version).map(({ id }) => id);
+  assert.deepEqual(pruned("0.10.3"), [1, 5], "0.11.0 is newer than the published version");
+  assert.deepEqual(pruned("0.11.0"), [7, 1, 5]);
+  assert.deepEqual(pruned("0.9.1"), []);
 });

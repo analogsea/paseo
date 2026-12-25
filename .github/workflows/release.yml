@@ -16,6 +16,9 @@ name: Release
 # newer than the latest release. Dispatch without a tag for a dry run: it
 # uploads every asset to a draft tagged paseo-dryrun-<run_id> and never creates
 # a tag or marks a release latest. Delete the draft when done.
+#
+# After publishing, it deletes all but the newest five stable releases and keeps
+# their git tags.
 on:
   workflow_dispatch:
     inputs:
@@ -917,3 +920,8 @@ jobs:
           GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           RELEASE_ID: ${{ steps.draft.outputs.release_id }}
         run: bash .github/scripts/release-publish.sh publish
+      # The release is already out, so a failed cleanup only warns; the next release retries it.
+      - name: Delete old releases
+        if: needs.resolve.outputs.publish == 'true'
+        continue-on-error: true
+        run: node .github/scripts/release-prune.mjs
