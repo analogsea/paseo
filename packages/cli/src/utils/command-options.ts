@@ -6,11 +6,18 @@ const DAEMON_HOST_OPTION_DESCRIPTION =
   "Explicit daemon endpoint: host:port, TCP, socket, SSH, or pairing URL (default: local home). For TLS, use wss://host:port.";
 
 const localCommands = new WeakSet<Command>();
+const explicitHostCommands = new WeakSet<Command>();
 
 export function addLocalDaemonOptions<T extends Command>(command: T): T {
   localCommands.add(command);
   command.option("--home <path>", "Local daemon home (default: ~/.paseo)");
   return command;
+}
+
+/** Local unless `--host` is typed. PASEO_HOST never redirects these commands. */
+export function addLocalDefaultDaemonOptions<T extends Command>(command: T): T {
+  explicitHostCommands.add(command);
+  return addDaemonHostOption(addLocalDaemonOptions(command));
 }
 
 export function collectMultiple(value: string, previous: string[]): string[] {
@@ -51,7 +58,9 @@ export function withGlobalOptions<Args extends unknown[], Result>(
       if (selectors[key].size > 1)
         throw { code: "TARGET_AMBIGUOUS", message: `Conflicting duplicate --${key} selectors.` };
     }
-    const localOnly = localCommands.has(command);
+    const localOnly =
+      localCommands.has(command) &&
+      !(explicitHostCommands.has(command) && options.host !== undefined);
     options.daemonTarget = selectDaemonTarget(options, process.env, localOnly);
     mergedArgs[mergedArgs.length - 2] = options;
     return handler(...(mergedArgs as Args));

@@ -1,4 +1,5 @@
 import { runPluginCatalogCommand } from "./catalog.js";
+import { runPluginInfoCommand, runPluginSearchCommand } from "./registry.js";
 import path from "node:path";
 import { expandUserPath } from "../../classify.js";
 import { createInterface } from "node:readline/promises";
@@ -382,6 +383,20 @@ export function createPluginCommand(): Command {
   addJsonAndDaemonHostOptions(
     plugin.command("remove").description("Remove plugin configuration").argument("<id>"),
   ).action(withOutput(remove));
+  addJsonAndDaemonHostOptions(
+    plugin
+      .command("search")
+      .description(
+        "Browse the plugin gallery, or filter it by words in the ID, name or description",
+      )
+      .argument("[query]"),
+  ).action(withOutput(runPluginSearchCommand));
+  addJsonAndDaemonHostOptions(
+    plugin
+      .command("info")
+      .description("Show a gallery plugin's overview, health, review and history")
+      .argument("<id>", "Gallery ID, such as owner/slug"),
+  ).action(withOutput(runPluginInfoCommand));
   addJsonAndDaemonHostOptions(
     plugin.command("catalog").description("List the host plugin catalog (read-only)"),
   ).action(

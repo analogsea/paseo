@@ -518,7 +518,72 @@ async function callBrowserTool(context, name, args = {}) {
   return output.result;
 }
 
-async function runBrowserCliJourney({ daemonPort, callerAgentId, browserId, artifactDir, env }) {
+/** The crop must hold the element's own pixels, so the element is painted one solid color first. */
+async function verifyElementScreenshot({ page, commandOptions, browserId, ref, artifactDir }) {
+  const evaluate = async (source) => {
+    const reply = await callBrowserCli(["evaluate", browserId, source], {
+      ...commandOptions,
+      label: "element screenshot setup",
+    });
+    assert(reply.ok === true, JSON.stringify(reply));
+    return JSON.parse(reply.result.resultJson);
+  };
+  const expected = await evaluate(`() => {
+    const target = document.querySelector("#typing-target");
+    target.dataset.style = target.getAttribute("style") ?? "";
+    target.style.cssText += ";background:rgb(255,0,0);color:transparent;caret-color:transparent;border:0;border-radius:0;outline:0;box-shadow:none;appearance:none";
+    const { width, height } = target.getBoundingClientRect();
+    return { width, height, scale: window.devicePixelRatio };
+  }`);
+  const outputPath = path.join(artifactDir, "cli-element-screenshot.png");
+  const reply = await callBrowserCli(
+    ["screenshot", browserId, "--ref", ref, "--output", outputPath],
+    { ...commandOptions, label: "element screenshot" },
+  );
+  assert(reply.ok === true, `Element screenshot failed: ${JSON.stringify(reply)}`);
+  const base64 = (await fs.promises.readFile(outputPath)).toString("base64");
+  const image = await page.evaluate(async (data) => {
+    const png = new Image();
+    png.src = `data:image/png;base64,${data}`;
+    await png.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = png.width;
+    canvas.height = png.height;
+    const context = canvas.getContext("2d");
+    context.drawImage(png, 0, 0);
+    const pixel = (x, y) => [...context.getImageData(x, y, 1, 1).data].join();
+    const [right, bottom] = [png.width - 3, png.height - 3];
+    return {
+      width: png.width,
+      height: png.height,
+      corners: [pixel(2, 2), pixel(right, 2), pixel(2, bottom), pixel(right, bottom)],
+    };
+  }, base64);
+  assert(
+    Math.abs(image.width - expected.width * expected.scale) <= 2 &&
+      Math.abs(image.height - expected.height * expected.scale) <= 2 &&
+      image.corners.every((corner) => corner === "255,0,0,255"),
+    `Element screenshot is not the element: ${JSON.stringify({ image, expected })}`,
+  );
+  assert(reply.result.width === image.width && reply.result.height === image.height, "Wrong size");
+  const comment = await callBrowserCli(
+    ["comment", browserId, ref, "--comment", "Make this wider", "--screenshot"],
+    { ...commandOptions, label: "element comment with screenshot" },
+  );
+  assert(comment.ok === true, `Element comment failed: ${JSON.stringify(comment)}`);
+  await evaluate(
+    `() => { const target = document.querySelector("#typing-target"); target.setAttribute("style", target.dataset.style); return true; }`,
+  );
+}
+
+async function runBrowserCliJourney({
+  page,
+  daemonPort,
+  callerAgentId,
+  browserId,
+  artifactDir,
+  env,
+}) {
   const commandOptions = {
     daemonPort,
     callerAgentId,
@@ -567,6 +632,7 @@ async function runBrowserCliJourney({ daemonPort, callerAgentId, browserId, arti
     pngHeader.equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
     `CLI screenshot did not write a PNG: ${screenshotPath}`,
   );
+  await verifyElementScreenshot({ page, commandOptions, browserId, ref, artifactDir });
   return { browserId, snapshot: "passed", fill: "passed", screenshotPath };
 }
 
@@ -1878,6 +1944,7 @@ async function main() {
       artifactDir,
     });
     const browserCli = await runBrowserCliJourney({
+      page,
       daemonPort,
       callerAgentId,
       browserId: report.browserId,

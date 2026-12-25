@@ -1,3 +1,4 @@
+import { cropPng } from "./crop-png.js";
 import {
   BROWSER_ELEMENT_DESCRIPTION_SCRIPT,
   BrowserElementDescriptionSchema,
@@ -110,6 +111,7 @@ export function createBrowserCommand(): Command {
   )
     .option("--output <path>", "Local path for the PNG artifact")
     .option("--attach-to <agent>", "Send the PNG to this chat in the tab's workspace")
+    .option("--ref <ref>", "Scroll to this element and capture only its visible part")
     .option("--full-page", "Capture the full page");
   addBrowserAction(
     browser,
@@ -120,7 +122,9 @@ export function createBrowserCommand(): Command {
       { name: "<browser-id>", description: "Tab ID" },
       { name: "<ref>", description: "Element ref from the latest snapshot" },
     ],
-  ).requiredOption("--comment <text>", "Feedback to send with the selected element");
+  )
+    .requiredOption("--comment <text>", "Feedback to send with the selected element")
+    .option("--screenshot", "Attach a cropped image of the element");
   addBrowserAction(browser, "device", "Set the viewport to a browser device preset", "device", [
     { name: "<browser-id>", description: "Tab ID" },
     { name: "<preset>", description: "Device preset ID, such as iphone-se or responsive" },
@@ -236,16 +240,24 @@ function createBrowserAction(
       }
       const scope = await resolveBrowserActionScope(client, target);
       const { agentId, workspaceId, callerAgentId, recipient } = scope;
-      const response = await client.executeBrowserCommand(
-        {
-          command: parsedCommand,
-          ...(agentId ? { agentId } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(target.browserHostId ? { browserHostId: target.browserHostId } : {}),
-        },
-        { signal: abortController.signal },
+      const execute: ExecuteBrowserCommand = async (tabCommand) => {
+        const { result, context, ...rest } = await client.executeBrowserCommand(
+          {
+            command: tabCommand,
+            ...(agentId ? { agentId } : {}),
+            ...(workspaceId ? { workspaceId } : {}),
+            ...(target.browserHostId ? { browserHostId: target.browserHostId } : {}),
+          },
+          { signal: abortController.signal },
+        );
+        if (!result.ok) throw formatBrowserCommandError(result);
+        return { ...rest, result, context };
+      };
+      const { response, elementImage } = await executeWithElementImage(
+        execute,
+        parsedCommand,
+        target.elementRef,
       );
-      if (!response.result.ok) throw formatBrowserCommandError(response.result);
 
       abortController.signal.throwIfAborted();
       const result =
@@ -256,6 +268,7 @@ function createBrowserAction(
               callerAgentId,
               response,
               result: response.result.result,
+              elementImage,
               feedback: target.feedback,
               signal: abortController.signal,
             })
@@ -275,6 +288,90 @@ function createBrowserAction(
   };
 }
 
+type BrowserCommandSuccess = Omit<BrowserCommandExecuteResponse["payload"], "result"> & {
+  result: Extract<BrowserCommandExecuteResponse["payload"]["result"], { ok: true }>;
+};
+type ExecuteBrowserCommand = (command: BrowserAutomationCommand) => Promise<BrowserCommandSuccess>;
+
+const ElementMeasurementSchema = z.object({
+  boundingRect: BrowserElementDescriptionSchema.shape.boundingRect,
+  viewport: z.object({ width: z.number().positive(), height: z.number().positive() }),
+});
+
+const SCROLL_TO_ELEMENT = `element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });`;
+const VIEWPORT = "{ width: window.innerWidth, height: window.innerHeight }";
+
+/** Runs the command. With an element ref, a screenshot is cropped to that element. */
+async function executeWithElementImage(
+  execute: ExecuteBrowserCommand,
+  command: BrowserAutomationCommand,
+  ref: string | undefined,
+): Promise<{ response: BrowserCommandSuccess; elementImage?: ElementImage }> {
+  if (ref === undefined) return { response: await execute(command) };
+  if (command.command === "evaluate") {
+    // A comment: its element description carries the measurement.
+    const response = await execute(command);
+    const image = await execute(
+      BrowserAutomationCommandSchema.parse({
+        command: "screenshot",
+        args: { browserId: command.args.browserId },
+      }),
+    );
+    assertSameWorkspace(response, image);
+    return { response, elementImage: cropToElement(image, response) };
+  }
+  if (command.command !== "screenshot") return { response: await execute(command) };
+  const measured = await execute(
+    BrowserAutomationCommandSchema.parse({
+      command: "evaluate",
+      args: {
+        browserId: command.args.browserId,
+        ref,
+        function: `function (element) { ${SCROLL_TO_ELEMENT} const { x, y, width, height } = element.getBoundingClientRect(); return { boundingRect: { x, y, width, height }, viewport: ${VIEWPORT} }; }`,
+      },
+    }),
+  );
+  const response = await execute(command);
+  assertSameWorkspace(response, measured);
+  const image = cropToElement(response, measured);
+  const result = { ...response.result, result: { ...response.result.result, ...image } };
+  return { response: { ...response, result: result as BrowserCommandSuccess["result"] } };
+}
+
+function assertSameWorkspace(first: BrowserCommandSuccess, second: BrowserCommandSuccess): void {
+  if (first.context.workspaceId !== second.context.workspaceId)
+    throw invalidBrowserCommand("The browser tab changed workspace while capturing the element.");
+}
+
+interface ElementImage {
+  dataBase64: string;
+  width: number;
+  height: number;
+}
+
+function cropToElement(
+  image: BrowserCommandSuccess,
+  measured: BrowserCommandSuccess,
+): ElementImage {
+  const shot = BrowserAutomationResultSchema.parse(image.result.result);
+  const evaluation = BrowserAutomationResultSchema.parse(measured.result.result);
+  if (shot.command !== "screenshot" || evaluation.command !== "evaluate" || evaluation.truncated)
+    throw invalidBrowserCommand("The browser did not return an element image.");
+  const { boundingRect, viewport } = ElementMeasurementSchema.parse(
+    JSON.parse(evaluation.resultJson),
+  );
+  const scale = shot.width / viewport.width;
+  const clamp = (value: number, limit: number) => Math.min(Math.max(value, 0), limit);
+  const x = clamp(Math.floor(boundingRect.x * scale), shot.width);
+  const y = clamp(Math.floor(boundingRect.y * scale), shot.height);
+  const width = clamp(Math.ceil((boundingRect.x + boundingRect.width) * scale), shot.width) - x;
+  const height = clamp(Math.ceil((boundingRect.y + boundingRect.height) * scale), shot.height) - y;
+  if (width <= 0 || height <= 0)
+    throw invalidBrowserCommand("The element has no visible area to capture.");
+  const png = cropPng(Buffer.from(shot.dataBase64, "base64"), { x, y, width, height });
+  return { dataBase64: png.toString("base64"), width, height };
+}
+
 type BrowserFeedback = { kind: "screenshot" } | { kind: "comment"; comment: string; ref: string };
 
 function readBrowserActionTarget(
@@ -287,6 +384,8 @@ function readBrowserActionTarget(
   agent?: string | undefined;
   output?: string | undefined;
   feedback?: BrowserFeedback;
+  /** Crop the image to this element. */
+  elementRef?: string | undefined;
 } {
   const requestedAgent = readNonemptyBrowserOption(options, "agent");
   const workspaceId = readNonemptyBrowserOption(options, "workspace");
@@ -299,9 +398,17 @@ function readBrowserActionTarget(
       throw invalidBrowserCommand("Comments require an element ref, --agent and --comment.");
     }
     const feedback: BrowserFeedback = { kind: "comment", comment, ref };
-    return { ...scope, agent: requestedAgent, feedback };
+    return {
+      ...scope,
+      agent: requestedAgent,
+      feedback,
+      elementRef: options.screenshot === true ? ref : undefined,
+    };
   }
   if (operation === "screenshot") {
+    const elementRef = readNonemptyBrowserOption(options, "ref");
+    if (elementRef && options.fullPage === true)
+      throw invalidBrowserCommand("Choose either --ref or --full-page.");
     const attachmentTarget = readNonemptyBrowserOption(options, "attachTo", "attach-to");
     const output = readNonemptyBrowserOption(options, "output");
     if (Boolean(attachmentTarget) === Boolean(output)) {
@@ -312,9 +419,9 @@ function readBrowserActionTarget(
         throw invalidBrowserCommand("--attach-to already selects the agent for the screenshot.");
       }
       const feedback: BrowserFeedback = { kind: "screenshot" };
-      return { ...scope, agent: attachmentTarget, feedback };
+      return { ...scope, agent: attachmentTarget, feedback, elementRef };
     }
-    return { ...scope, agent: requestedAgent, output };
+    return { ...scope, agent: requestedAgent, output, elementRef };
   }
   return { ...scope, agent: requestedAgent };
 }
@@ -541,7 +648,9 @@ function buildBrowserCommand(
         "evaluate",
         [
           positional(0, "<browser-id>"),
-          `function (element) { ${BROWSER_ELEMENT_DESCRIPTION_SCRIPT}; return describeBrowserElement(element); }`,
+          options.screenshot === true
+            ? `function (element) { ${BROWSER_ELEMENT_DESCRIPTION_SCRIPT}; ${SCROLL_TO_ELEMENT} return Object.assign(describeBrowserElement(element), { viewport: ${VIEWPORT} }); }`
+            : `function (element) { ${BROWSER_ELEMENT_DESCRIPTION_SCRIPT}; return describeBrowserElement(element); }`,
         ],
         { ref: positional(1, "<ref>") },
       );
@@ -626,8 +735,9 @@ async function sendBrowserFeedback(input: {
   client: BrowserDaemonClient;
   recipient: BrowserFeedbackRecipient;
   callerAgentId: string | undefined;
-  response: BrowserCommandExecuteResponse["payload"];
+  response: BrowserCommandSuccess;
   result: unknown;
+  elementImage: ElementImage | undefined;
   feedback: BrowserFeedback;
   signal: AbortSignal;
 }): Promise<BrowserOutput> {
@@ -673,6 +783,16 @@ async function sendBrowserFeedback(input: {
         text: formatBrowserElementFeedback(element, feedback.comment),
       },
     ],
+    ...(input.elementImage
+      ? {
+          images: [
+            {
+              data: input.elementImage.dataBase64,
+              mimeType: "image/png",
+            },
+          ],
+        }
+      : {}),
   });
   return { command: "comment", browserId: result.browserId, ref: feedback.ref, ...delivery };
 }

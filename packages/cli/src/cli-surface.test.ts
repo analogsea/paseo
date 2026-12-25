@@ -242,6 +242,8 @@ describe("canonical CLI surface", () => {
       "unrequire",
       "remove",
       "catalog",
+      "search",
+      "info",
     ]);
     expect(
       plugin?.commands.find((command) => command.name() === "init")?.helpInformation(),

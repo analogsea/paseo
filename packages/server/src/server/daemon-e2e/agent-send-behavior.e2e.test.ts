@@ -507,6 +507,62 @@ test("real CLI controls a held queue, steers, stops individual work, and switche
   expect(switched).toContain('"mimeType":"image/png"');
 }, 60_000);
 
+test("real CLI revises an earlier message, then clears the chat into a fresh one", async () => {
+  const { client, daemon, agent, cli, send, wait, prompts } = await startCliControlFixture();
+  const image = (name: string) => `emit settled assistant image markdown: ![${name}](${name}.png)`;
+  await send(image("first draft"));
+  expect((await wait()).status).toBe("idle");
+  const { entries } = await client.fetchAgentTimeline(agent.id);
+  const target = entries.flatMap(({ item }) =>
+    item.type === "user_message" && item.messageId ? [item.messageId] : [],
+  )[0];
+  if (!target) throw new Error("Expected a prompt to rewind to");
+
+  await expect(
+    cli("agent", "rewind", agent.id, "--to", target, "--image", "missing.png"),
+  ).rejects.toThrow("need --prompt");
+  const revised = await cli(
+    "agent",
+    "rewind",
+    agent.id,
+    "--to",
+    target,
+    "--prompt",
+    image("second draft"),
+    "--attach",
+    "text:revised context",
+  );
+  expect(revised).toMatchObject({ agentId: agent.id, messageId: target, changed: true });
+  await client.waitForFinish(agent.id, 10_000, { messageId: revised.clientMessageId });
+  expect(JSON.stringify(prompts.at(-1))).toMatch(/second draft.*revised context/);
+  const history = JSON.stringify((await client.fetchAgentTimeline(agent.id)).entries);
+  expect(history).toContain("second draft");
+  expect(history).not.toContain("first draft");
+
+  const before = (await client.fetchAgent({ agentId: agent.id }))?.agent;
+  const cleared = await cli("agent", "clear", agent.id);
+  expect(cleared).toMatchObject({
+    archivedAgentId: agent.id,
+    workspaceId: before?.workspaceId,
+    status: "idle",
+  });
+  const fresh = (await client.fetchAgent({ agentId: cleared.agentId }))?.agent;
+  expect(fresh).toMatchObject({
+    provider: before?.provider,
+    model: before?.model,
+    currentModeId: before?.currentModeId,
+    workspaceId: before?.workspaceId,
+    cwd: daemon.workDir,
+  });
+  expect(fresh?.archivedAt ?? null).toBeNull();
+  expect((await client.fetchAgent({ agentId: agent.id }))?.agent.archivedAt).toBeTruthy();
+  expect((await client.fetchAgentTimeline(cleared.agentId)).entries).toEqual([]);
+
+  const prompted = await cli("agent", "clear", cleared.agentId, image("start over"));
+  await client.waitForFinish(prompted.agentId, 10_000);
+  expect(JSON.stringify(prompts.at(-1))).toContain(image("start over"));
+}, 60_000);
+
 test("real CLI answers a question and approves one plan by request and action ID", async () => {
   const { agent, cli, send, wait, permissionResponses } = await startCliControlFixture();
   await send("emit synthetic questions");
