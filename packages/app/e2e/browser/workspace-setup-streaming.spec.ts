@@ -44,6 +44,10 @@ interface WorkspaceScriptStarter {
   }>;
 }
 
+test.beforeEach(async ({ page }) => {
+  await page.clock.install();
+});
+
 test.describe("Workspace setup streaming", () => {
   test("does not seed the setup tab while workspace setup is running", async ({ page }) => {
     const client = await connectWorkspaceSetupClient();

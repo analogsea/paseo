@@ -177,6 +177,7 @@ test.describe("Settings toggle tab regression", () => {
   test("returning from settings does not flash the composer at maximum height", async ({
     page,
   }) => {
+    await page.clock.install();
     const workspace = await seedWorkspace({ repoPrefix: "settings-composer-height-" });
 
     try {
@@ -207,7 +208,7 @@ test.describe("Settings toggle tab regression", () => {
       await pressSettingsToggleShortcut(page);
       await expect(page).not.toHaveURL(/\/settings(\/|$)/);
       await expect(input).toHaveValue("Keep this short draft in the composer");
-      await page.waitForTimeout(250);
+      await page.clock.runFor(250);
 
       const frames = await stopComposerFrameCapture(page);
       const visibleFrames = frames.filter((frame) => frame.visible);
@@ -332,9 +333,10 @@ test("send shortcut selection persists and controls the composer", async ({ page
       ).toBeVisible();
       await page.getByRole("button", { name: "Send shortcut: Enter", exact: true }).click();
       await expect(page.getByRole("menuitem")).toHaveText(["Enter", `${modifierLabel}+Enter`]);
-      // Let the menu opening animation settle for visual QA.
-      await page.waitForTimeout(300);
-      await page.screenshot({ path: testInfo.outputPath("send-shortcut-selector.png") });
+      await page.screenshot({
+        animations: "disabled",
+        path: testInfo.outputPath("send-shortcut-selector.png"),
+      });
       await page.getByRole("menuitem", { name: `${modifierLabel}+Enter`, exact: true }).click();
       await page.reload();
       await expect(

@@ -10,6 +10,7 @@ const ROOT_LAYOUT_MARKER_VALUE = "alive";
  * after Expo Router's wait window (or exercises late-arrival recovery when > 1000 ms).
  */
 export async function delayBrowserHistoryGo(page: Page, delayMs: number): Promise<void> {
+  await page.clock.install();
   await page.addInitScript((initialDelayMs) => {
     const win = window as typeof window & { __e2eHistoryGoDelayMs?: number };
     win.__e2eHistoryGoDelayMs = initialDelayMs;
@@ -82,12 +83,9 @@ export async function expectRouteStaysOnWorkspace(
 ): Promise<void> {
   const expectedRoute = buildHostWorkspaceRoute(input.serverId, input.workspaceId);
   const observeMs = input.observeMs ?? 1_500;
-  const deadline = Date.now() + observeMs;
-
-  while (Date.now() < deadline) {
+  for (let elapsed = 0; elapsed <= observeMs; elapsed += 100) {
+    if (elapsed > 0) await page.clock.runFor(100);
     const current = new URL(page.url());
-    const route = `${current.pathname}${current.search}`;
-    expect(route).toBe(expectedRoute);
-    await page.waitForTimeout(100);
+    expect(`${current.pathname}${current.search}`).toBe(expectedRoute);
   }
 }

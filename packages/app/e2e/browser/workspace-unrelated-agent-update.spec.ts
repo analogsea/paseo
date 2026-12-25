@@ -34,12 +34,13 @@ test.describe("Updates to agents in other workspaces", () => {
     const openAgentId = await createMockAgent(open, "Open agent");
     const otherAgentId = await createMockAgent(other, "Other agent");
 
+    await page.clock.install();
     await recordReactRenders(page);
     await openAgentRoute(page, { workspaceId: open.workspaceId, agentId: openAgentId });
     await expect(
       page.getByTestId(`workspace-tab-agent_${openAgentId}`).filter({ visible: true }).first(),
     ).toBeVisible({ timeout: 60_000 });
-    await page.waitForTimeout(2_000);
+    await page.clock.runFor(2_000);
     await resetReactRenders(page);
 
     await other.client.sendAgentMessage(otherAgentId, "update");

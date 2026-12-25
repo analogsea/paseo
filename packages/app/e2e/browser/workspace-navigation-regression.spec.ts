@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import {
   buildHostAgentDetailRoute,
   buildHostWorkspaceOpenRoute,
@@ -61,32 +62,35 @@ import { addConnectedHostAndReload, addOfflineHostAndReload } from "../support/h
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 
 const LOADING_WORKSPACE_TEST_ID = "workspace-loading";
-async function expectNoLoadingWorkspacePane(
-  page: Page,
-  input: { label: string; durationMs?: number },
-): Promise<void> {
-  const durationMs = input.durationMs ?? 2000;
-  const startedAt = Date.now();
-  const samples: string[] = [];
-
-  while (Date.now() - startedAt < durationMs) {
-    const url = page.url();
-    const text = await page
-      .locator("body")
-      .innerText({ timeout: 250 })
-      .catch((error) => `[body unavailable: ${error instanceof Error ? error.message : error}]`);
-    samples.push(`${Date.now() - startedAt}ms ${url}\n${text.slice(0, 1000)}`);
-
-    if ((await page.getByTestId(LOADING_WORKSPACE_TEST_ID).count()) > 0) {
-      throw new Error(
-        `${input.label}: loading workspace pane appeared during reconnect window.\n\n${samples.join(
-          "\n\n---\n\n",
-        )}`,
-      );
-    }
-
-    await page.waitForTimeout(100);
-  }
+async function startLoadingWorkspacePaneObservation(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate((testId) => {
+    const selector = `[data-testid="${testId}"]`;
+    const found = [document.querySelector(selector)].filter(Boolean);
+    const inspect = (records: MutationRecord[]) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && (node.matches(selector) || node.querySelector(selector))) {
+            found.push(node);
+          }
+        }
+      }
+    };
+    const observer = new MutationObserver(inspect);
+    observer.observe(document.body, { childList: true, subtree: true });
+    const scope = window as Window & { stopLoadingWorkspacePaneObservation?: () => number };
+    scope.stopLoadingWorkspacePaneObservation = () => {
+      inspect(observer.takeRecords());
+      observer.disconnect();
+      return found.length;
+    };
+  }, LOADING_WORKSPACE_TEST_ID);
+  return async () => {
+    const mounts = await page.evaluate(() => {
+      const scope = window as Window & { stopLoadingWorkspacePaneObservation?: () => number };
+      return scope.stopLoadingWorkspacePaneObservation?.();
+    });
+    expect(mounts, "loading workspace pane mounted during reconnect").toBe(0);
+  };
 }
 
 async function expectNoLoadingPane(page: Page): Promise<void> {
@@ -324,18 +328,16 @@ test.describe("Workspace navigation regression", () => {
       await expectComposerVisible(page);
       await expectNoLoadingPane(page);
 
-      const monitorReconnect = expectNoLoadingWorkspacePane(page, {
-        label: "host reconnect",
-      });
+      const stopMonitoringReconnect = await startLoadingWorkspacePaneObservation(page);
       daemonGate.restore();
       await expectReconnectingToastGone(page);
-      await monitorReconnect;
       await expectWorkspaceHeader(page, {
         title: workspace.workspaceName,
         subtitle: workspace.projectDisplayName,
       });
       await waitForWorkspaceTabsVisible(page);
       await expectComposerVisible(page);
+      await stopMonitoringReconnect();
     } finally {
       daemonGate.restore();
       await workspace.cleanup();
@@ -343,7 +345,17 @@ test.describe("Workspace navigation regression", () => {
   });
 
   test("does not show reconnecting for an inactive host workspace", async ({ page }) => {
+    await page.clock.install();
     const secondaryHost = await startIsolatedHostDaemon("inactive-reconnecting-host");
+    const closed = Promise.withResolvers<void>();
+    function onSecondarySocketClose(): void {
+      closed.resolve();
+    }
+    page.on("websocket", (socket) => {
+      if (Number(new URL(socket.url()).port) === secondaryHost.port) {
+        socket.once("close", onSecondarySocketClose);
+      }
+    });
     const primaryWorkspace = await seedWorkspace({ repoPrefix: "active-reconnecting-host-" });
     const secondaryWorkspace = await seedWorkspace({
       repoPrefix: "inactive-reconnecting-host-",
@@ -388,7 +400,9 @@ test.describe("Workspace navigation regression", () => {
       await waitForWorkspaceTabsVisible(page);
 
       await secondaryHost.close();
-      await page.waitForTimeout(1_500);
+      await closed.promise;
+      await page.clock.runFor(1_500);
+      await waitForBrowserPaint(page);
 
       await expectReconnectingToastGone(page, { timeout: 100 });
     } finally {
