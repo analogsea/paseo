@@ -451,8 +451,7 @@ async function expectStill(subject: Locator) {
 async function qaScreenshot(page: Page, name: string) {
   const directory = process.env.PASEO_QA_SCREENSHOT_DIR;
   if (!directory) return;
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(directory, `${name}.png`) });
+  await page.screenshot({ animations: "disabled", path: path.join(directory, `${name}.png`) });
 }
 
 async function scrollToEndAndExpectPinned(options: {

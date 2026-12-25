@@ -56,13 +56,11 @@ const APP_SETTINGS_KEY = "@paseo:app-settings";
 async function qaScreenshot(page: Page, name: string, area?: Locator) {
   const directory = process.env.PASEO_QA_SCREENSHOT_DIR;
   if (!directory) return;
-  // Let popover, sheet and drawer animations settle so the image shows the final state.
-  await page.waitForTimeout(600);
   // Expo's fast-refresh indicator sits over the footer's Hosts icon.
   await page.addStyleTag({ content: ".__expo_fast_refresh { display: none !important; }" });
   const file = path.join(directory, `${name}.png`);
-  if (area) await area.screenshot({ path: file });
-  else await page.screenshot({ path: file });
+  if (area) await area.screenshot({ animations: "disabled", path: file });
+  else await page.screenshot({ animations: "disabled", path: file });
 }
 
 /** Footer rows sit above the fixed bottom line, spanning it from Add project to Settings. */
