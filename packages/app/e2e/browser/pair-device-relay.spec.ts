@@ -118,13 +118,15 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
   // The journey opens Devices or the setup six times, two of them over a slowed connection.
   test.setTimeout(180_000);
   if (!baseURL) throw new Error("Expected the app base URL");
+  await page.clock.install();
   const daemon = await startTailscaleTestDaemon(baseURL);
-  const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
-  async function releaseResponse(type: string): Promise<void> {
-    await gate.waitForHeldServerMessage(type);
-    gate.releaseHeldServerMessage(type);
-  }
   try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    const statusPolling = observeDaemonStatusPolling(page, daemon.port);
+    async function releaseResponse(type: string): Promise<void> {
+      await gate.waitForHeldServerMessage(type);
+      gate.releaseHeldServerMessage(type);
+    }
     await preparePairingHost(page, daemon);
     await enableTailscale(page);
     await expectTailscaleAddress(page, daemon.tailscaleAddress);
@@ -154,7 +156,7 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
     await test.step("Over Tailscale, turning it off asks first and Cancel changes nothing", async () => {
       await enableTailscale(page);
       await connectThroughTailscale(page, daemon);
-      await cancelTailscaleTurnOff(page, daemon.tailscaleAddress);
+      await cancelTailscaleTurnOff(page, daemon.tailscaleAddress, statusPolling.waitForNextPoll);
     });
     await test.step("Confirming turns it off and cuts this connection", async () => {
       await confirmTailscaleTurnOff(page, daemon.tailscaleAddress);
@@ -171,11 +173,11 @@ test("refreshes Tailscale availability in place after Tailscale starts", async (
   test.skip(process.platform !== "linux", "Uses a second IPv4 loopback address");
   test.setTimeout(120_000);
   if (!baseURL) throw new Error("Expected the app base URL");
-  const daemon = await startTailscaleTestDaemon(baseURL, { initialAvailable: false });
   await page.clock.install();
-  const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
-  const statusPolling = observeDaemonStatusPolling(page, daemon.port);
+  const daemon = await startTailscaleTestDaemon(baseURL, { initialAvailable: false });
   try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    const statusPolling = observeDaemonStatusPolling(page, daemon.port);
     await preparePairingHost(page, daemon);
     await expectTailscaleUnavailable(page);
 

@@ -246,6 +246,7 @@ test.describe("Agent stream UI", () => {
     await historyReceived.promise;
     await waitForBrowserPaint(page);
     await page.clock.runFor(2_000);
+    await waitForBrowserPaint(page);
     await anchor.expectFixed();
   });
 

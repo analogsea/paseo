@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import {
@@ -6,6 +7,15 @@ import {
   waitForTerminalContent,
 } from "../support/helpers/terminal-perf";
 import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
+
+function terminalContainsLine(terminal: Window["__paseoTerminal"], expected: string): boolean {
+  const lines = terminal?.buffer.active;
+  if (!lines) return false;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines.getLine(index)?.translateToString(true).trim() === expected) return true;
+  }
+  return false;
+}
 
 interface AttachOverlayProbeWindow extends Window {
   __terminalAttachOverlaySeen?: boolean;
@@ -52,18 +62,42 @@ test.describe("retained terminal tab streams", () => {
     const first = await harness.createTerminal({ name: "retained-first" });
     const second = await harness.createTerminal({ name: "retained-second" });
 
-    await page.clock.install();
+    async function expectMarker(terminalId: string, suffix: string) {
+      harness.client.sendTerminalInput(terminalId, {
+        type: "input",
+        data: `printf '%s%s\\n' RETAINED_STREAM_ ${suffix}\n`,
+      });
+      const marker = `RETAINED_STREAM_${suffix}`;
+      await waitForTerminalContent(page, (text) => text.split(/\s+/).includes(marker), 15_000);
+    }
     await harness.openTerminal(page, { terminalId: first.id });
+    await expectMarker(first.id, "FIRST");
+    // The latest globally exposed renderer belongs to the second tab after it
+    // mounts. Keep a handle to the first renderer so we can verify its stream.
+    const retained = await page.evaluateHandle(() => window.__paseoTerminal);
     const secondTab = page.getByTestId(`workspace-tab-terminal_${second.id}`).first();
     await secondTab.click();
     await expect(page.getByTestId("terminal-attach-loading")).toBeHidden({ timeout: 10_000 });
+    await expectMarker(second.id, "SECOND");
 
     await watchForTerminalAttachOverlay(page);
     await page.getByTestId(`workspace-tab-terminal_${first.id}`).first().click();
     await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
-    await page.clock.runFor(100);
-
-    expect(await terminalAttachOverlayWasSeen(page)).toBe(false);
+    try {
+      harness.client.sendTerminalInput(first.id, {
+        type: "input",
+        data: "printf '%s%s\\n' RETAINED_STREAM_ RESUMED\n",
+      });
+      await expect
+        .poll(() => retained.evaluate(terminalContainsLine, "RETAINED_STREAM_RESUMED"), {
+          timeout: 15_000,
+        })
+        .toBe(true);
+      await waitForBrowserPaint(page);
+      expect(await terminalAttachOverlayWasSeen(page)).toBe(false);
+    } finally {
+      await retained.dispose();
+    }
   });
 
   for (const { count, retainedMarker } of [

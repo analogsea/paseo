@@ -217,13 +217,16 @@ const TURN_OFF_QUESTION =
  * commits from the tap to after Cancel must still show Tailscale on with its address: nothing
  * changes until the user confirms.
  */
-export async function cancelTailscaleTurnOff(page: Page, address: string): Promise<void> {
-  await page.clock.install();
+export async function cancelTailscaleTurnOff(
+  page: Page,
+  address: string,
+  waitForStatusPoll: () => Promise<void>,
+): Promise<void> {
   const row = await recordTailscaleRow(page);
   const question = answerNextDialog(page, "dismiss");
   await page.getByRole("switch", { name: "Tailscale", exact: true }).click();
   expect(await question).toBe(TURN_OFF_QUESTION);
-  await page.clock.runFor(500);
+  await waitForStatusPoll();
   expect(new Set((await row()).map((state) => `${state.value} ${state.address}`))).toEqual(
     new Set(["on true"]),
   );
@@ -424,20 +427,23 @@ export function observeDaemonStatusPolling(page: Page, port: number) {
     });
   });
 
+  async function waitForNextPoll(): Promise<void> {
+    const nextResponse = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waitingForResponse = null;
+        reject(new Error("Timed out waiting for daemon status poll"));
+      }, 5_000);
+      waitingForResponse = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    await Promise.all([nextResponse, page.clock.runFor(2_000)]);
+  }
   return {
+    waitForNextPoll,
     async waitForFreshPollWindow(): Promise<void> {
-      if (Date.now() - lastResponseAt < 250) return;
-      const nextResponse = new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          waitingForResponse = null;
-          reject(new Error("Timed out waiting for daemon status poll"));
-        }, 5_000);
-        waitingForResponse = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
-      await Promise.all([nextResponse, page.clock.runFor(2_000)]);
+      if (Date.now() - lastResponseAt >= 250) await waitForNextPoll();
     },
     waitForStatusRequest(timeoutMs = 1_000): Promise<void> {
       return new Promise<void>((resolve, reject) => {

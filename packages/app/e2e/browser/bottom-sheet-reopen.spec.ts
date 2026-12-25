@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { expect, test, type Page } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -67,8 +68,11 @@ async function closeBottomSheetWithBackdrop(page: Page) {
     }
     await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
+  // The handle disappearing proves the dismissal released its modal surface.
+  await expect(handle).toHaveCount(0);
   // Guard against the regression where the sheet starts dismissing, then re-presents.
   await page.clock.runFor(500);
+  await waitForBrowserPaint(page);
   await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
 }
 
@@ -97,6 +101,9 @@ async function returnHomeWithBack(page: Page) {
 
 async function openAndCloseTabSwitcherTwice(page: Page) {
   await openTabSwitcher(page);
+  await waitForBrowserPaint(page);
+  // Opening is already observable. Install before the first dismissal arms
+  // the animation and any erroneous re-presentation.
   await page.clock.install();
   await closeBottomSheetWithBackdrop(page);
   await openTabSwitcher(page);

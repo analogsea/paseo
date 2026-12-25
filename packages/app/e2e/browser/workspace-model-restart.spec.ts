@@ -402,11 +402,13 @@ test.describe("Workspace model restart regressions", () => {
     const origin = new URL(
       baseURL ?? getE2EWebBaseURL(Number(process.env.E2E_METRO_PORT ?? "8081")),
     ).origin;
-    const daemon = await startRestartDaemon({ paseoHome: seeded.paseoHome, origin });
-    const serverId = SERVER_ID;
-    const client = await connectRestartDaemonClient(daemon.port);
-
+    let daemon: StartedDaemon | undefined;
+    let clientToClose: RestartDaemonClient | undefined;
     try {
+      daemon = await startRestartDaemon({ paseoHome: seeded.paseoHome, origin });
+      const serverId = SERVER_ID;
+      const client = await connectRestartDaemonClient(daemon.port);
+      clientToClose = client;
       await seedBrowserForDaemon(page, { serverId, port: daemon.port });
 
       await expect
@@ -501,9 +503,12 @@ test.describe("Workspace model restart regressions", () => {
         .poll(() => getVisibleWorkspaceAgentTabIds(page), { timeout: 30_000 })
         .toContain(`workspace-tab-agent_${LEGACY_AGENT_ID}`);
     } finally {
-      await client.close().catch(() => undefined);
-      await daemon.close();
-      seeded.cleanup();
+      try {
+        await clientToClose?.close().catch(() => undefined);
+        await daemon?.close();
+      } finally {
+        seeded.cleanup();
+      }
     }
   });
 });

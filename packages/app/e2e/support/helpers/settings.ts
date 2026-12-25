@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Page } from "@playwright/test";
 import { buildCreateAgentPreferences, buildSeededHost, TEST_HOST_LABEL } from "./daemon-registry";
 import { getServerId } from "./server-id";
@@ -105,7 +106,8 @@ export async function expectSettingsSidebarScrollSettled(
   offset: number,
 ): Promise<void> {
   // RN Web emits its final scroll callback 100 ms after scrolling stops.
-  await page.waitForTimeout(200);
+  await page.clock.runFor(200);
+  await waitForBrowserPaint(page);
   await expectSettingsSidebarScrollOffset(page, offset);
 }
 
@@ -176,9 +178,13 @@ export async function scrollSettingsSidebarToEnd(page: Page): Promise<number> {
   return offset;
 }
 
-export async function expectSettingsSidebarScrollOffset(page: Page, offset: number): Promise<void> {
+export function readSettingsSidebarScrollOffset(page: Page): Promise<number> {
   const scrollBody = page.locator('[data-testid="settings-sidebar-scroll-body"]:visible');
-  await expect.poll(() => scrollBody.evaluate((node) => node.scrollTop)).toBe(offset);
+  return scrollBody.evaluate((node) => node.scrollTop);
+}
+
+export async function expectSettingsSidebarScrollOffset(page: Page, offset: number): Promise<void> {
+  await expect.poll(() => readSettingsSidebarScrollOffset(page)).toBe(offset);
 }
 
 export async function scrollSettingsDetailDown(page: Page): Promise<number> {
@@ -1044,6 +1050,7 @@ export async function captureCompactSidebarReturn(page: Page, returnAction: () =
   });
   await returnAction();
   await page.clock.runFor(1_500);
+  await waitForBrowserPaint(page);
   return page.evaluate(() => {
     const capture = (
       window as typeof window & {

@@ -105,6 +105,7 @@ export async function verifyDelayedWorkspaceCreation(
       }
       await delay.waitForCreateResponse();
       delay.release();
+      await delay.waitForBrowserCreateResponse();
     });
 
     const created = await waitForCreatedWorkspace(client, knownIds);
@@ -120,6 +121,7 @@ export async function verifyDelayedWorkspaceCreation(
       // A negative navigation assertion needs an observation window after completion.
       await waitForBrowserPaint(page);
       await page.clock.runFor(5_000);
+      await waitForBrowserPaint(page);
       const expectedRoute =
         destination === "new-draft"
           ? newDraftRoute

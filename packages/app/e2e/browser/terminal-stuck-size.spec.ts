@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { test, expect, type Page } from "../support/fixtures";
 import { TerminalE2EHarness, withTerminalInApp } from "../support/helpers/terminal-dsl";
 import { getTerminalBufferText } from "../support/helpers/terminal-perf";
@@ -146,6 +147,11 @@ test.describe("terminal PTY size claim under lost window focus", () => {
     await expect.poll(countTerminals, { timeout: 15_000 }).toBe(1);
     const knownIds = new Set(await listTerminalIds(harness));
 
+    await page.waitForFunction(() => Boolean(window.__paseoTerminal), undefined, {
+      timeout: 15_000,
+    });
+    const firstRenderer = await page.evaluateHandle(() => window.__paseoTerminal);
+
     // The user clicks away...
     await setWindowFocused(page, false);
 
@@ -162,7 +168,18 @@ test.describe("terminal PTY size claim under lost window focus", () => {
       "true",
     );
     await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
+    try {
+      // The renderer installs the refit ladder in the same task that exposes its instance.
+      await page.waitForFunction(
+        (previous) => Boolean(window.__paseoTerminal && window.__paseoTerminal !== previous),
+        firstRenderer,
+        { timeout: 15_000 },
+      );
+    } finally {
+      await firstRenderer.dispose();
+    }
     await page.clock.runFor(2_500);
+    await waitForBrowserPaint(page);
 
     await harness.client.subscribeTerminal(newTerminalId);
 

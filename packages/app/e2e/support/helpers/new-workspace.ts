@@ -4,7 +4,7 @@ import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/inte
 import { decodeWorkspaceIdFromPathSegment } from "@/utils/host-routes";
 import { connectDaemonClient, loadProtocolSchemas } from "./daemon-client-loader";
 import { daemonWsRoutePattern } from "./daemon-port";
-import { parseWsJsonFrame } from "./ws-frames";
+import { observeBrowserSessionMessages, parseWsJsonFrame } from "./ws-frames";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectWorkspaceHeader } from "./workspace-ui";
 import { withProjectOwnership } from "./project-ownership";
@@ -674,6 +674,7 @@ export interface WorkspaceCreatedDelayControl {
   release(): void;
   waitForCreateRequest(): Promise<void>;
   waitForCreateResponse(): Promise<void>;
+  waitForBrowserCreateResponse(): Promise<void>;
 }
 
 /**
@@ -696,6 +697,20 @@ export async function delayBrowserWorkspaceCreatedResponse(
   });
 
   const createResponse = Promise.withResolvers<void>();
+  const browserCreateResponse = Promise.withResolvers<void>();
+  observeBrowserSessionMessages<{ type?: string; payload?: { requestId?: string } }>(
+    page,
+    (message) => {
+      const requestId = message.payload?.requestId;
+      if (
+        message.type === "workspace.create.response" &&
+        requestId &&
+        createRequestIds.has(requestId)
+      ) {
+        browserCreateResponse.resolve();
+      }
+    },
+  );
 
   await page.routeWebSocket(daemonPortPattern, (ws) => {
     const server = ws.connectToServer();
@@ -740,6 +755,7 @@ export async function delayBrowserWorkspaceCreatedResponse(
     },
     waitForCreateRequest: () => createRequestSeen,
     waitForCreateResponse: () => createResponse.promise,
+    waitForBrowserCreateResponse: () => browserCreateResponse.promise,
   };
 }
 

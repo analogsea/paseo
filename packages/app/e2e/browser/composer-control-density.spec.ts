@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { test, expect, type Page } from "../support/fixtures";
 import { openWorkspaceWithAgents } from "../support/helpers/archive-tab";
 import {
@@ -116,6 +117,7 @@ test.describe("Composer control density across tab switches", () => {
       await page.clock.runFor(SETTLE_MS);
       await visibleAgentTab(page, second.id).click();
       await page.clock.runFor(SETTLE_MS);
+      await waitForBrowserPaint(page);
 
       await expectNoCollapsedComposerToolbarFrame(page);
     } finally {
@@ -155,6 +157,7 @@ test.describe("Composer control density across tab switches", () => {
       await page.clock.runFor(SETTLE_MS);
       await draftTabs.nth(1).click();
       await page.clock.runFor(SETTLE_MS);
+      await waitForBrowserPaint(page);
 
       await expectNoCollapsedComposerToolbarFrame(page);
     } finally {

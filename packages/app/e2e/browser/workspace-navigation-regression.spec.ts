@@ -348,21 +348,25 @@ test.describe("Workspace navigation regression", () => {
     await page.clock.install();
     const secondaryHost = await startIsolatedHostDaemon("inactive-reconnecting-host");
     const closed = Promise.withResolvers<void>();
-    function onSecondarySocketClose(): void {
-      closed.resolve();
+    let dropping = false;
+    function onSecondarySocketClose() {
+      if (dropping) closed.resolve();
     }
     page.on("websocket", (socket) => {
       if (Number(new URL(socket.url()).port) === secondaryHost.port) {
         socket.once("close", onSecondarySocketClose);
       }
     });
-    const primaryWorkspace = await seedWorkspace({ repoPrefix: "active-reconnecting-host-" });
-    const secondaryWorkspace = await seedWorkspace({
-      repoPrefix: "inactive-reconnecting-host-",
-      port: secondaryHost.port,
-    });
-
+    let primaryWorkspaceToClean: Awaited<ReturnType<typeof seedWorkspace>> | undefined;
+    let secondaryWorkspaceToClean: Awaited<ReturnType<typeof seedWorkspace>> | undefined;
     try {
+      const primaryWorkspace = await seedWorkspace({ repoPrefix: "active-reconnecting-host-" });
+      primaryWorkspaceToClean = primaryWorkspace;
+      const secondaryWorkspace = await seedWorkspace({
+        repoPrefix: "inactive-reconnecting-host-",
+        port: secondaryHost.port,
+      });
+      secondaryWorkspaceToClean = secondaryWorkspace;
       await Promise.all([
         createMockIdleAgent(primaryWorkspace.client, {
           cwd: primaryWorkspace.repoPath,
@@ -399,6 +403,7 @@ test.describe("Workspace navigation regression", () => {
       });
       await waitForWorkspaceTabsVisible(page);
 
+      dropping = true;
       await secondaryHost.close();
       await closed.promise;
       await page.clock.runFor(1_500);
@@ -406,9 +411,12 @@ test.describe("Workspace navigation regression", () => {
 
       await expectReconnectingToastGone(page, { timeout: 100 });
     } finally {
-      await secondaryHost.close();
-      await secondaryWorkspace.cleanup();
-      await primaryWorkspace.cleanup();
+      try {
+        await secondaryWorkspaceToClean?.cleanup();
+        await primaryWorkspaceToClean?.cleanup();
+      } finally {
+        await secondaryHost.close();
+      }
     }
   });
 

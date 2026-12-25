@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { expect, test, type Page } from "../support/fixtures";
 import type { CursorSkillReference } from "@getpaseo/protocol/messages";
 import {
@@ -794,6 +795,7 @@ test.describe("Composer autocomplete", () => {
       await page.keyboard.type("/");
       await expect(page.getByText("/help", { exact: true })).toBeVisible({ timeout: 30_000 });
       await page.clock.runFor(250);
+      await waitForBrowserPaint(page);
       const frames = await stopPopoverFrameRecorder(page);
 
       expectPopoverFramesStable(frames);
@@ -886,6 +888,7 @@ test.describe("Composer autocomplete", () => {
         timeout: 30_000,
       });
       await page.clock.runFor(250);
+      await waitForBrowserPaint(page);
       const frames = await stopPopoverFrameRecorder(page);
 
       expectPopoverDoesNotDisappearAfterFirstVisible(frames);
@@ -1108,6 +1111,7 @@ test.describe("Composer autocomplete", () => {
 
       await input.press("Enter");
       await page.clock.runFor(500);
+      await waitForBrowserPaint(page);
       await expectWorkspaceTabVisible(page, session.agentId);
 
       await input.fill("/");

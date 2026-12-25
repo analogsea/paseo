@@ -1,5 +1,13 @@
 import { expect, type Page } from "@playwright/test";
+import { waitForBrowserPaint } from "./browser-paint";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
+
+declare global {
+  interface Window {
+    __e2eHistoryGoDelayMs?: number;
+    __e2eDelayedHistory?: { started: number; delivered: number };
+  }
+}
 
 const ROOT_LAYOUT_SELECTOR = '[data-testid="wide-shell"]';
 const ROOT_LAYOUT_MARKER_ATTR = "data-e2e-root-marker";
@@ -12,12 +20,21 @@ const ROOT_LAYOUT_MARKER_VALUE = "alive";
 export async function delayBrowserHistoryGo(page: Page, delayMs: number): Promise<void> {
   await page.clock.install();
   await page.addInitScript((initialDelayMs) => {
-    const win = window as typeof window & { __e2eHistoryGoDelayMs?: number };
+    const win = window;
     win.__e2eHistoryGoDelayMs = initialDelayMs;
+    const navigation = { started: 0, delivered: 0 };
+    win.__e2eDelayedHistory = navigation;
+    const pending: number[] = [];
+    win.addEventListener("popstate", () => {
+      const request = pending.shift();
+      if (request !== undefined) navigation.delivered = request;
+    });
     const originalGo = window.history.go.bind(window.history);
     window.history.go = function delayedHistoryGo(delta?: number) {
       const delay = win.__e2eHistoryGoDelayMs ?? 0;
+      const request = ++navigation.started;
       window.setTimeout(() => {
+        pending.push(request);
         originalGo(delta);
       }, delay);
     };
@@ -26,7 +43,7 @@ export async function delayBrowserHistoryGo(page: Page, delayMs: number): Promis
 
 export async function setBrowserHistoryGoDelay(page: Page, delayMs: number): Promise<void> {
   await page.evaluate((ms) => {
-    (window as typeof window & { __e2eHistoryGoDelayMs?: number }).__e2eHistoryGoDelayMs = ms;
+    window.__e2eHistoryGoDelayMs = ms;
   }, delayMs);
 }
 
@@ -84,8 +101,22 @@ export async function expectRouteStaysOnWorkspace(
   const expectedRoute = buildHostWorkspaceRoute(input.serverId, input.workspaceId);
   const observeMs = input.observeMs ?? 1_500;
   for (let elapsed = 0; elapsed <= observeMs; elapsed += 100) {
-    if (elapsed > 0) await page.clock.runFor(100);
+    if (elapsed > 0) {
+      await page.clock.runFor(100);
+      await waitForBrowserPaint(page);
+    }
     const current = new URL(page.url());
     expect(`${current.pathname}${current.search}`).toBe(expectedRoute);
   }
+  // history.go queues native browser navigation. Advancing its delay does not
+  // deliver the popstate event or give the router a chance to apply it.
+  await expect
+    .poll(async () => {
+      const navigation = await page.evaluate(() => window.__e2eDelayedHistory);
+      return navigation && navigation.started > 0 && navigation.delivered === navigation.started;
+    })
+    .toBe(true);
+  await waitForBrowserPaint(page);
+  const current = new URL(page.url());
+  expect(`${current.pathname}${current.search}`).toBe(expectedRoute);
 }

@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Browser, type Locator, type Page } from "@playwright/test";
 import { hideDeveloperToasts } from "../developer-ui.mjs";
 import {
@@ -221,6 +222,7 @@ export async function startQueuedHandoffRecorder(
       try {
         await expectDeliveredOnce(page, promptText);
         await page.clock.runFor(150);
+        await waitForBrowserPaint(page);
       } finally {
         await page.evaluate(() => {
           const controller = (window as unknown as Record<string, { active?: boolean } | undefined>)
