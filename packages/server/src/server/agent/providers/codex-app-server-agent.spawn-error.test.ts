@@ -39,6 +39,8 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
   test("fetchCatalog settles when the refresh deadline aborts an unanswered initialize", async () => {
     const child = createCodexAppServerChildProcess();
     const kill = vi.spyOn(child, "kill");
+    const wire = Promise.withResolvers<string>();
+    child.stdin.once("data", (chunk) => wire.resolve(chunk.toString()));
     const client = new CodexAppServerAgentClient(logger, undefined, {
       appServerProcess: {
         resolvePrefix: async () => ({ command: "codex", args: [] }),
@@ -59,10 +61,14 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
             ),
         }),
       ).rejects.toThrow("Timed out refreshing Codex after 50ms");
-      await vi.advanceTimersByTimeAsync(50);
+      expect(JSON.parse(await wire.promise)).toMatchObject({ method: "initialize" });
+      await vi.advanceTimersByTimeAsync(49);
+      expect(kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       await expired;
       expect(kill).toHaveBeenCalled();
     } finally {
+      kill.mockRestore();
       vi.useRealTimers();
     }
   });

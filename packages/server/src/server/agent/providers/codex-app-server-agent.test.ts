@@ -280,6 +280,18 @@ async function startPublicSteeringSession(
   return { session, paseoTurnId: started.turnId };
 }
 
+async function waitForInterruptReply(appServer: FakeCodexAppServer): Promise<void> {
+  const request = appServer.requests().find((message) => message.method === "turn/interrupt");
+  expect(request?.id).toBeDefined();
+
+  // A request from Codex on the same stdout stream proves the preceding reply was read.
+  const reply = appServer.nextResponse();
+  appServer.child.stdout.write(
+    JSON.stringify({ id: 900_001, method: "test/interrupt-barrier", params: {} }) + "\n",
+  );
+  expect(JSON.parse(await reply)).toMatchObject({ id: 900_001 });
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((resolvePromise) => {
@@ -4678,19 +4690,30 @@ describe("Codex app-server provider", () => {
     });
     const provider = createProviderWithFakeAppServer(appServer);
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => {
+      vi.useRealTimers();
       appServer.child.kill("SIGTERM");
     });
-    await expect(
-      provider.resumeSession({
+    const rejected = vi.fn();
+    const resume = provider
+      .resumeSession({
         sessionId: "archived-thread-id",
         metadata: {
           cwd: "/tmp/codex-question-test",
           modeId: "auto",
           model: "gpt-5.4",
         },
+      })
+      .catch(rejected);
+    await appServer.waitForRequest("thread/resume");
+    await vi.advanceTimersByTimeAsync(499);
+    expect(rejected).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("no tool-call found for thread id archived-thread-id"),
       }),
-    ).rejects.toThrow("no tool-call found for thread id archived-thread-id");
+    );
+    await resume;
 
     expect(threadRequests).toEqual([
       "model/list",
@@ -7151,18 +7174,23 @@ describe("Codex app-server provider", () => {
       await appServer.waitForTurnStart();
 
       let settled = false;
+      const replies = vi.spyOn(appServer.child.stdout, "write");
+      onTestFinished(() => {
+        replies.mockRestore();
+      });
       const interruptPromise = session.interrupt().finally(() => {
         settled = true;
       });
       await appServer.waitForRequest("turn/interrupt");
       expect(interruptedTurns).toEqual([{ threadId: "thread-1", turnId: "" }]);
       // Startup interrupt reply alone does not settle until terminal turn/completed.
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        await vi.advanceTimersByTimeAsync(20);
-      } finally {
-        vi.useRealTimers();
-      }
+      const interruptId = appServer
+        .requests()
+        .find((message) => message.method === "turn/interrupt")?.id;
+      const replied = () =>
+        replies.mock.calls.some(([frame]) => String(frame).includes(`"id":${interruptId},`));
+      await expect.poll(replied).toBe(true);
+      await waitForInterruptReply(appServer);
       expect(settled).toBe(false);
 
       appServer.completeTurn({ status: "interrupted" });
@@ -7203,16 +7231,21 @@ describe("Codex app-server provider", () => {
       await appServer.waitForTurnStart();
 
       let interruptSettled = false;
+      const replies = vi.spyOn(appServer.child.stdout, "write");
+      onTestFinished(() => {
+        replies.mockRestore();
+      });
       const interruptPromise = session.interrupt().finally(() => {
         interruptSettled = true;
       });
       await appServer.waitForRequest("turn/interrupt");
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        await vi.advanceTimersByTimeAsync(20);
-      } finally {
-        vi.useRealTimers();
-      }
+      const interruptId = appServer
+        .requests()
+        .find((message) => message.method === "turn/interrupt")?.id;
+      const replied = () =>
+        replies.mock.calls.some(([frame]) => String(frame).includes(`"id":${interruptId},`));
+      await expect.poll(replied).toBe(true);
+      await waitForInterruptReply(appServer);
       expect(interruptSettled).toBe(false);
 
       appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });
