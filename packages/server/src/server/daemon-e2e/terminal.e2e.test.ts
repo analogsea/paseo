@@ -200,30 +200,35 @@ function toWsBuffer(raw: WebSocket.RawData): Buffer | null {
 
 async function connectRawWebSocket(port: number, chunkedReplay = false): Promise<WebSocket> {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-  await new Promise<void>((resolve, reject) => {
-    ws.once("open", () => resolve());
-    ws.once("error", reject);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
 
-  const helloReady = waitForRawSessionMessage(
-    ws,
-    (message) =>
-      message.message.type === "status" && message.message.payload.status === "server_info",
-    10000,
-  );
+    const helloReady = waitForRawSessionMessage(
+      ws,
+      (message) =>
+        message.message.type === "status" && message.message.payload.status === "server_info",
+      10000,
+    );
 
-  ws.send(
-    JSON.stringify({
-      type: "hello",
-      clientId: `terminal-raw-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      clientType: "cli",
-      protocolVersion: 1,
-      capabilities: { terminal_chunked_replay: chunkedReplay },
-    }),
-  );
+    ws.send(
+      JSON.stringify({
+        type: "hello",
+        clientId: `terminal-raw-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        clientType: "cli",
+        protocolVersion: 1,
+        capabilities: { terminal_chunked_replay: chunkedReplay },
+      }),
+    );
 
-  await helloReady;
-  return ws;
+    await helloReady;
+    return ws;
+  } catch (error) {
+    await closeWebSocket(ws);
+    throw error;
+  }
 }
 
 async function closeWebSocket(ws: WebSocket, timeout = 5000): Promise<void> {
@@ -1077,36 +1082,43 @@ test("fast output to a slow websocket client falls back to a snapshot", async ()
   const terminalId = created.terminal!.id;
   const ws = await connectRawWebSocket(ctx.daemon.port);
 
-  await subscribeRawTerminal(ws, terminalId, "sub-raw");
-  await waitForRawBinaryFrame(ws, (frame) => frame.opcode === TerminalStreamOpcode.Restore, 10000);
-
-  const rawSocket = (ws as WebSocket & { _socket?: { pause: () => void; resume: () => void } })
-    ._socket;
-  expect(rawSocket).toBeDefined();
-
-  const replay = vi.spyOn(ctx.daemon.daemon.terminalManager!, "replayTerminal");
-  rawSocket!.pause();
   try {
-    ctx.client.sendTerminalInput(terminalId, {
-      type: "input",
-      data: `node -e 'process.stdout.write("A".repeat(${8 * 1024 * 1024}))'\r`,
-    });
-
-    await expect
-      .poll(() => replay.mock.calls.some(([id]) => id === terminalId), {
-        timeout: 15_000,
-      })
-      .toBe(true);
-    const catchUpFrame = waitForRawBinaryFrame(
+    await subscribeRawTerminal(ws, terminalId, "sub-raw");
+    await waitForRawBinaryFrame(
       ws,
       (frame) => frame.opcode === TerminalStreamOpcode.Restore,
-      15000,
+      10000,
     );
-    rawSocket!.resume();
-    expect((await catchUpFrame).opcode).toBe(TerminalStreamOpcode.Restore);
+
+    const rawSocket = (ws as WebSocket & { _socket?: { pause: () => void; resume: () => void } })
+      ._socket;
+    expect(rawSocket).toBeDefined();
+
+    const replay = vi.spyOn(ctx.daemon.daemon.terminalManager!, "replayTerminal");
+    rawSocket!.pause();
+    try {
+      ctx.client.sendTerminalInput(terminalId, {
+        type: "input",
+        data: `node -e 'process.stdout.write("A".repeat(${8 * 1024 * 1024}))'\r`,
+      });
+
+      await expect
+        .poll(() => replay.mock.calls.some(([id]) => id === terminalId), {
+          timeout: 15_000,
+        })
+        .toBe(true);
+      const catchUpFrame = waitForRawBinaryFrame(
+        ws,
+        (frame) => frame.opcode === TerminalStreamOpcode.Restore,
+        15000,
+      );
+      rawSocket!.resume();
+      expect((await catchUpFrame).opcode).toBe(TerminalStreamOpcode.Restore);
+    } finally {
+      rawSocket!.resume();
+      replay.mockRestore();
+    }
   } finally {
-    rawSocket!.resume();
-    replay.mockRestore();
     await closeWebSocket(ws);
     rmSync(cwd, { recursive: true, force: true });
   }

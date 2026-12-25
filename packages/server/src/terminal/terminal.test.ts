@@ -617,32 +617,43 @@ describe("createTerminal", () => {
   it.runIf(isPlatform("win32"))(
     "starts a ConPTY program when the event loop stalls past five seconds after spawn",
     async () => {
-      // node-pty reports the ConPTY output worker ready by a worker message, and failed the
-      // spawn with exit code -1 when that message came after 5 s. A loaded runner delays it
-      // that long; blocking the event loop for 6 s makes the delay certain. Spawning and
-      // blocking inside a check-phase callback makes the next loop iteration start with the
-      // timers phase, so the old 5 s timer always runs before the worker message is delivered.
-      const child = await new Promise<pty.IPty>((resolve) => {
-        setImmediate(() => {
-          const spawned = pty.spawn(process.execPath, ["-e", "process.stdout.write('STARTED')"], {
+      // Advance through the old deadline before yielding to the worker's real readiness message.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const timeouts = vi.spyOn(globalThis, "setTimeout");
+      let child: pty.IPty | undefined;
+      try {
+        let output = "";
+        let exited: Promise<number>;
+        try {
+          child = pty.spawn(process.execPath, ["-e", "process.stdout.write('STARTED')"], {
             cols: 80,
             rows: 24,
             cwd: realpathSync(tmpdir()),
           });
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
-          resolve(spawned);
-        });
-      });
-      let output = "";
-      child.onData((data) => {
-        output += data;
-      });
-      const exited = new Promise<number>((resolve) => {
-        child.onExit(({ exitCode }) => resolve(exitCode));
-      });
-
-      expect(await exited).toBe(0);
-      expect(output).toContain("STARTED");
+          child.onData((data) => {
+            output += data;
+          });
+          const spawned = child;
+          exited = new Promise<number>((resolve) => {
+            spawned.onExit(({ exitCode }) => resolve(exitCode));
+          });
+          expect(timeouts).toHaveBeenCalledWith(expect.any(Function), 30_000);
+          vi.advanceTimersByTime(6_000);
+        } finally {
+          timeouts.mockRestore();
+          vi.useRealTimers();
+        }
+        expect(await exited).toBe(0);
+        expect(output).toContain("STARTED");
+      } finally {
+        if (child) {
+          try {
+            child.kill();
+          } catch {
+            // The normal path already observed the child's exit.
+          }
+        }
+      }
     },
     30_000,
   );
@@ -1327,7 +1338,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     });
     try {
       session.send({ type: "input", data: "printf '\\033]0;Pending Shell Title\\007'\r" });
-      await vi.waitUntil(() => scheduled.promise);
+      await vi.waitUntil(() => scheduled.promise, { timeout: 5_000 });
 
       session.setTitle("User terminal");
       await vi.advanceTimersByTimeAsync(250);

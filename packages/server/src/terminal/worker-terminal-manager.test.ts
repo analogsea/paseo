@@ -94,14 +94,28 @@ function nodeTerminalCommand(script: string): { command: string; args: string[] 
 const terminalStopFile = ".test-terminal-stop";
 const terminalStopDirectories = new Set<string>();
 
+function onTerminalFixtureFile(file: string, action: string): string {
+  return `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const file = ${JSON.stringify(file)};
+    let released = false;
+    const release = () => {
+      if (released || !fs.existsSync(file)) return;
+      released = true;
+      watcher.close();
+      ${action}
+    };
+    const watcher = fs.watch(path.dirname(file), release);
+    release();
+  `;
+}
+
 function terminalCommandWithStopFile(cwd: string, script = "") {
   terminalStopDirectories.add(cwd);
   return nodeTerminalCommand(`
     ${script}
-    const { existsSync } = require('node:fs');
-    setInterval(() => {
-      if (existsSync('${terminalStopFile}')) process.exit(0);
-    }, 50);
+    ${onTerminalFixtureFile(terminalStopFile, "process.exit(0);")}
   `);
 }
 
@@ -522,16 +536,18 @@ it("delivers rapid small writes complete and in order through worker coalescing"
       ...nodeTerminalCommand(`
       const fs = require("node:fs");
       const gatePath = process.env.PASEO_TERMINAL_BURST_GATE;
-      const gate = setInterval(() => {
-        if (!gatePath || !fs.existsSync(gatePath)) {
-          return;
-        }
-        clearInterval(gate);
+      let released = false;
+      function startBurst() {
+        if (released || !fs.existsSync(gatePath)) return;
+        released = true;
+        watcher.close();
         for (let i = 0; i < 500; i++) {
           process.stdout.write("[" + i + "]\\n");
         }
-      }, 10);
-      setInterval(() => {}, 1000);
+      }
+      const watcher = fs.watch(require("node:path").dirname(gatePath), startBurst);
+      startBurst();
+      process.stdin.resume();
     `),
     }),
   );
@@ -882,13 +898,10 @@ it.each([false, true])(
       workspaceId: "ws-unfinished-kill",
       cwd,
       ...nodeTerminalCommand(`
-      const { existsSync, writeFileSync } = require("node:fs");
-      setInterval(() => {
-        if (existsSync(${JSON.stringify(exitRequestPath)})) {
-          writeFileSync(${JSON.stringify(exitObservedPath)}, "");
-          process.exit(0);
-        }
-      }, 25);
+      ${onTerminalFixtureFile(
+        exitRequestPath,
+        `fs.writeFileSync(${JSON.stringify(exitObservedPath)}, ""); process.exit(0);`,
+      )}
     `),
     });
     const remaining = await first.createTerminal({
@@ -1958,11 +1971,7 @@ it("replays bounded ANSI chunks independently of live output and reconstructs th
       require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
         if (line !== "before") { process.stdout.write("LIVE-AFTER-REPLAY\\r\\n"); return; }
         process.stdout.write("PRE-CUT");
-        const finish = setInterval(() => {
-          if (!require("node:fs").existsSync(${JSON.stringify(finishBefore)})) return;
-          clearInterval(finish);
-          process.stdout.write("\\r\\n");
-        }, 5);
+        ${onTerminalFixtureFile(finishBefore, 'process.stdout.write("\\r\\n");')}
       });
       // The last history row is the parent's readiness signal. Install input
       // handling first so observing that row means the fixture can answer.
@@ -2401,13 +2410,15 @@ it.each([true, false])(
   async (chunked) => {
     const paseoHome = createTemporaryHome();
     manager = await startRealWorkerManager({ paseoHome });
-    const created = await manager.createTerminal({
-      cwd: paseoHome,
-      workspaceId: "slow-delivery",
-      ...nodeTerminalCommand(
-        'process.stdout.write("READY\\r\\n"); process.stdin.on("data", data => process.stdout.write("ECHO:" + data)); setInterval(() => {}, 1000);',
-      ),
-    });
+    const created = trackTerminal(
+      await manager.createTerminal({
+        cwd: paseoHome,
+        workspaceId: "slow-delivery",
+        ...nodeTerminalCommand(
+          'process.stdout.write("READY\\r\\n"); process.stdin.on("data", data => process.stdout.write("ECHO:" + data)); setInterval(() => {}, 1000);',
+        ),
+      }),
+    );
     await waitForCondition(
       async () => (await manager!.captureTerminal(created.id)).lines.join("").includes("READY"),
       10000,
@@ -2423,19 +2434,33 @@ it.each([true, false])(
     try {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const replay = vi.spyOn(manager, "replayTerminal");
-      await viewers.attach(phone, "slow-phone");
-      await waitForCondition(viewers.started, 10000);
-      await replay.mock.results.at(-1)?.value;
-      await vi.advanceTimersByTimeAsync(1100);
-      replay.mockRestore();
-      vi.useRealTimers();
-      expect(viewers.ended(phone)).toHaveLength(0);
-      expect((await manager.captureTerminal(session.id)).lines.join("")).toContain("READY");
-      session.send({ type: "input", data: "AFTER-DEADLINE\r" });
-      await waitForCondition(() => viewers.text(phone).includes("ECHO:AFTER-DEADLINE"), 3000);
+      try {
+        await viewers.attach(phone, "slow-phone");
+        // Keep the clock at the time of attachment while the worker sends replay over IPC.
+        await expect.poll(viewers.started, { interval: 0 }).toBe(true);
+        expect(replay).toHaveBeenCalledWith(session.id, expect.anything(), expect.any(Function));
+        const read = replay.mock.results[0]?.value;
+        expect(read).toBeInstanceOf(Promise);
+        await read;
+        await vi.advanceTimersByTimeAsync(799);
+        expect(viewers.ended(phone)).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(viewers.ended(phone)).toHaveLength(0);
+
+        session.send({ type: "input", data: "AFTER-DEADLINE\r" });
+        await expect
+          .poll(async () => (await manager!.captureTerminal(session.id)).lines.join(""), {
+            interval: 0,
+          })
+          .toContain("ECHO:AFTER-DEADLINE");
+        expect(viewers.text(phone)).not.toContain("ECHO:AFTER-DEADLINE");
+        viewers.finish();
+        await expect.poll(() => viewers.text(phone)).toContain("ECHO:AFTER-DEADLINE");
+      } finally {
+        replay.mockRestore();
+        vi.useRealTimers();
+      }
     } finally {
-      vi.restoreAllMocks();
-      vi.useRealTimers();
       viewers.finish();
       await viewers.delivery.close();
     }
@@ -2498,8 +2523,7 @@ it.each(["replacement", "socket-overflow"] as const)(
           const { dirname } = require("node:path");
           const signal = new Int32Array(workerData.signal);
           function check() {
-            if (!existsSync(workerData.marker)) return;
-            Atomics.store(signal, 0, 1);
+            if (!existsSync(workerData.marker) || Atomics.compareExchange(signal, 0, 0, 1) !== 0) return;
             Atomics.notify(signal, 0);
             watcher.close();
           }
@@ -2671,10 +2695,17 @@ it.each([3000, 12050])(
         cols: 80,
         ...nodeTerminalCommand(
           `const fs=require("node:fs");
-          const watcher=fs.watch(${JSON.stringify(gate)},()=>{
-            if(fs.existsSync(${JSON.stringify(releaseNewline)})){
-              watcher.close();process.stdout.write("\\r\\nROWS-COMPLETE");
-            }
+          let released = false;
+          function release() {
+            if (released || !fs.existsSync(${JSON.stringify(releaseNewline)})) return "";
+            released = true;
+            watcher.close();
+            return "\\r\\nROWS-COMPLETE";
+          }
+          const watcher=fs.watch(${JSON.stringify(gate)}, () => {
+            // A single write can notify more than once. Keep the assertion output in one PTY write.
+            const output = release() + release();
+            if (output) process.stdout.write(output);
           });
           // Batch writes so Windows ConPTY does not spend 15s on 12,050 individual TTY writes.
           for(let start=0;start<${count};start+=256){
@@ -2702,6 +2733,8 @@ it.each([3000, 12050])(
         (await manager!.captureTerminal(session.id, { start: -1 })).lines[0] === "ROWS-COMPLETE",
       15000,
     );
+    const completedRows = await manager.captureTerminal(session.id, { start: -4 });
+    expect(completedRows.lines.join("\n").match(/ROWS-COMPLETE/g)).toHaveLength(1);
     for (const history of [0, 200, 1000, 10000]) {
       const chunks: Uint8Array[] = [];
       const metadata = await manager.replayTerminal(

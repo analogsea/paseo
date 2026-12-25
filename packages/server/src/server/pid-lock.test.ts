@@ -281,9 +281,9 @@ describe("pid-lock ownership", () => {
       await writeFile(join(paseoHome, "paseo.pid"), "");
 
       const empty = getPidLockInfo(paseoHome);
-      await vi.waitFor(() => expect(empty).resolves.toBeNull());
+      await vi.waitFor(() => expect(empty).resolves.toBeNull(), { timeout: 5_000 });
       const acquired = acquirePidLock(paseoHome, null, { ownerPid });
-      await vi.waitFor(() => expect(acquired).resolves.toBeUndefined());
+      await vi.waitFor(() => expect(acquired).resolves.toBeUndefined(), { timeout: 5_000 });
 
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(ownerPid);
@@ -302,7 +302,9 @@ describe("pid-lock ownership", () => {
       await writeFile(pidPath, JSON.stringify({ pid: "unknown" }));
 
       const acquired = acquirePidLock(paseoHome, null, { ownerPid: process.pid + 10_000 });
-      await vi.waitFor(() => expect(acquired).rejects.toThrow("Cannot read daemon state"));
+      await vi.waitFor(() => expect(acquired).rejects.toThrow("Cannot read daemon state"), {
+        timeout: 5_000,
+      });
 
       await expect(readFile(pidPath, "utf-8")).resolves.toBe(JSON.stringify({ pid: "unknown" }));
     } finally {

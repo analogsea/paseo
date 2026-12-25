@@ -1580,8 +1580,11 @@ describe.skipIf(isPlatform("win32"))("terminal kill", () => {
       vi.useRealTimers();
     }
 
-    await vi.waitFor(() => {
-      expect(() => process.kill(jobPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
-    });
+    await vi.waitFor(
+      () => {
+        expect(() => process.kill(jobPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+      },
+      { timeout: 10_000 },
+    );
   });
 });

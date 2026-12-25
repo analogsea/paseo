@@ -143,19 +143,19 @@ function attachDrainAndCollect(socket: Socket, receivedChunks: Buffer[], onDone:
 }
 
 afterEach(async () => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-  for (const session of sessions.splice(0)) {
-    session.close();
+  try {
+    for (const session of sessions.splice(0)) {
+      session.close();
+    }
+    await Promise.all(
+      servers
+        .splice(0)
+        .map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    );
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   }
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-    ),
-  );
 });
 
 describe("TunnelSession binary TCP multiplexer", () => {
@@ -370,9 +370,11 @@ describe("TunnelSession binary TCP multiplexer", () => {
 
     // The next deadline closes the session and tears down the upstream TCP socket.
     const closed = waitForSocketClose(serverSockets[0]!);
-    await vi.advanceTimersByTimeAsync(60);
-    await closed;
+    await vi.advanceTimersByTimeAsync(59);
+    expect(session.isClosed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     expect(session.isClosed).toBe(true);
+    await closed;
     expect(session.activeStreamCount).toBe(0);
     expect(ws.closes.at(-1)).toMatchObject({ code: 1001 });
   });

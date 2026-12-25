@@ -452,13 +452,21 @@ test("unsubscribe cancels reconciliation queued by a write burst", async () => {
     ),
   );
 
-  await expect.poll(() => observer.getDiagnostics().pendingEventCount).toBeGreaterThan(0);
+  await expect
+    .poll(() => observer.getDiagnostics().pendingEventCount, { interval: 0 })
+    .toBeGreaterThan(0);
   await expect(subscription.unsubscribe()).resolves.toBeUndefined();
   expect(vi.getTimerCount()).toBe(0);
   const callsAtClose = callback.mock.calls.length;
-  await writeFile(join(root, "after-burst-close.txt"), "closed");
-  await vi.runOnlyPendingTimersAsync();
-  expect(vi.getTimerCount()).toBe(0);
+  const marker = join(root, "after-burst-close.txt");
+  const delivered = expectFileChanges([marker]);
+  const active = await subscribeAndWaitForNativeEvents(createObserver(), root, (error, events) => {
+    expect(error).toBeNull();
+    for (const event of events) delivered.record(event);
+  });
+  await writeFile(marker, "closed");
+  await delivered.wait();
+  await active.unsubscribe();
   expect(callback).toHaveBeenCalledTimes(callsAtClose);
 }, 20_000);
 
@@ -490,9 +498,19 @@ test("aborting a pending subscription stops its startup scan and rejects", async
     nativeHandleCount: 0,
     pendingReconciliationWorkCount: 0,
   });
-  await writeFile(join(root, "dir-0", "after-abort.txt"), "late");
-  await vi.runOnlyPendingTimersAsync();
-  expect(vi.getTimerCount()).toBe(0);
+  const marker = join(root, "dir-0", "after-abort.txt");
+  const delivered = expectFileChanges([marker]);
+  const active = await subscribeAndWaitForNativeEvents(
+    createObserver(),
+    join(root, "dir-0"),
+    (error, events) => {
+      expect(error).toBeNull();
+      for (const event of events) delivered.record(event);
+    },
+  );
+  await writeFile(marker, "late");
+  await delivered.wait();
+  await active.unsubscribe();
   expect(callback).not.toHaveBeenCalled();
 }, 20_000);
 

@@ -3,7 +3,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
+import * as fsPromises from "node:fs/promises";
 import { isPlatform } from "../test-utils/platform.js";
 import { classifyTerminalProgramProcess } from "./terminal-worker-ownership.js";
 import { currentBootId } from "../server/pid-lock.js";
@@ -26,6 +26,11 @@ import {
   type TerminalWorkerRecord,
 } from "./terminal-worker-record.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
+
 // Route the reaper's promise-based polling through the same fake clock as its
 // socket deadline. Abortable waits still use the native timer API.
 vi.mock("node:timers/promises", async (importOriginal) => {
@@ -34,6 +39,7 @@ vi.mock("node:timers/promises", async (importOriginal) => {
     ...actual,
     setTimeout<T>(ms?: number, value?: T, options?: Parameters<typeof actual.setTimeout>[2]) {
       if (options || !vi.isFakeTimers()) return actual.setTimeout(ms, value, options);
+      // eslint-disable-next-line paseo/no-test-sleep -- This branch requires an installed fake clock.
       return new Promise<T | undefined>((resolve) => setTimeout(resolve, ms, value));
     },
   };
@@ -168,37 +174,21 @@ function withSessionMember(input: {
   };
 }
 
-// A record this process cannot open until another thread restores it, the way a worker's
-// rename over its record ends a Windows sharing violation. The thread waits for `release()`, then
-// restores the record while this thread is still inside the (synchronous) record read.
-async function unreadableUntilReleased(
-  recordPath: string,
-): Promise<{ release: () => void; restored: Promise<void> }> {
+// Restore the record only after the first open actually fails, as in a sharing violation.
+function recoverRecordAfterReadFailure(recordPath: string) {
   chmodSync(recordPath, 0);
-  const signal = new Int32Array(new SharedArrayBuffer(8));
-  const thread = new Worker(
-    `
-    const { parentPort, workerData } = require("node:worker_threads");
-    const signal = new Int32Array(workerData.signal);
-    parentPort.postMessage("ready");
-    Atomics.wait(signal, 0, 0);
-    Atomics.wait(signal, 1, 0, 30);
-    require("node:fs").chmodSync(workerData.recordPath, 0o600);
-    `,
-    { eval: true, workerData: { recordPath, signal: signal.buffer } },
-  );
-  await new Promise((resolve) => thread.once("message", resolve));
-  const restored = new Promise<void>((resolve, reject) => {
-    thread.once("exit", () => resolve());
-    thread.once("error", reject);
+  const readFile = vi.mocked(fsPromises.readFile);
+  const original = readFile.getMockImplementation()!;
+  return readFile.mockImplementation(async (...args) => {
+    try {
+      return await original(...args);
+    } catch (error) {
+      if (args[0] === recordPath && (error as NodeJS.ErrnoException).code === "EACCES") {
+        chmodSync(recordPath, 0o600);
+      }
+      throw error;
+    }
   });
-  return {
-    release: () => {
-      Atomics.store(signal, 0, 1);
-      Atomics.notify(signal, 0);
-    },
-    restored,
-  };
 }
 
 function makeHome(): string {
@@ -583,16 +573,29 @@ describe.skipIf(isPlatform("win32"))("terminal worker reaper", () => {
       const home = makeHome();
       const recordPath = writeRecord(home, { pid: process.pid });
       chmodSync(recordPath, 0);
-      let serviced = false;
-      setImmediate(() => {
-        serviced = true;
-      });
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const timeouts = vi.spyOn(globalThis, "setTimeout");
       try {
-        await expect(
-          Promise.resolve().then(() => readUnconfirmedTerminalCleanup(home)),
-        ).rejects.toBeInstanceOf(TerminalCleanupNotConfirmedError);
-        expect(serviced).toBe(true);
+        let finished = false;
+        const status = readUnconfirmedTerminalCleanup(home)
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          )
+          .finally(() => {
+            finished = true;
+          });
+        const retryArmed = () => timeouts.mock.calls.some(([, delay]) => delay === 10);
+        await expect.poll(() => retryArmed() || finished, { interval: 0 }).toBe(true);
+        expect(retryArmed()).toBe(true);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(finished).toBe(false);
+
+        await vi.waitUntil(() => finished, { timeout: 5_000, interval: 10 });
+        expect(await status).toBeInstanceOf(TerminalCleanupNotConfirmedError);
       } finally {
+        timeouts.mockRestore();
+        vi.useRealTimers();
         chmodSync(recordPath, 0o600);
       }
     },
@@ -629,16 +632,17 @@ describe.skipIf(isPlatform("win32"))("terminal worker reaper", () => {
           commandLine: "node -e --paseo-terminal-worker record-under-test",
         },
       });
-      const record = await unreadableUntilReleased(recordPath);
-
-      record.release();
-      const result = await reapTerminalWorkers({ paseoHome: home, inspector, gracefulMs: 0 });
-      await record.restored;
-
-      await waitUntilGone(worker.pid!);
-      expect(isAlive(worker.pid!)).toBe(false);
-      expect(result.signaled).toContain(worker.pid!);
-      expect(existsSync(recordPath)).toBe(false);
+      const read = recoverRecordAfterReadFailure(recordPath);
+      try {
+        const result = await reapTerminalWorkers({ paseoHome: home, inspector, gracefulMs: 0 });
+        await waitUntilGone(worker.pid!);
+        expect(isAlive(worker.pid!)).toBe(false);
+        expect(result.signaled).toContain(worker.pid!);
+        expect(existsSync(recordPath)).toBe(false);
+      } finally {
+        read.mockReset();
+        if (existsSync(recordPath)) chmodSync(recordPath, 0o600);
+      }
     });
 
     it("confirms the cleanup of a worker that already exited, then retires the record", async () => {
@@ -648,16 +652,17 @@ describe.skipIf(isPlatform("win32"))("terminal worker reaper", () => {
         pid: await goneProcessPid(),
         terminals: [{ id: "t1", pid: program.pid!, startedAt: await birthOf(program.pid!) }],
       });
-      const record = await unreadableUntilReleased(recordPath);
-
-      record.release();
-      const result = await reapTerminalWorkers({ paseoHome: home, inspector, gracefulMs: 0 });
-      await record.restored;
-
-      await waitUntilGone(program.pid!);
-      expect(isAlive(program.pid!)).toBe(false);
-      expect(result.retired).toBe(1);
-      expect(existsSync(recordPath)).toBe(false);
+      const read = recoverRecordAfterReadFailure(recordPath);
+      try {
+        const result = await reapTerminalWorkers({ paseoHome: home, inspector, gracefulMs: 0 });
+        await waitUntilGone(program.pid!);
+        expect(isAlive(program.pid!)).toBe(false);
+        expect(result.retired).toBe(1);
+        expect(existsSync(recordPath)).toBe(false);
+      } finally {
+        read.mockReset();
+        if (existsSync(recordPath)) chmodSync(recordPath, 0o600);
+      }
     });
 
     it("still reports a record that stays unreadable, and signals nothing it names", async () => {
@@ -772,6 +777,7 @@ describe("terminal worker reaper without process identity", () => {
     });
 
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const log = vi.fn();
     let result: Awaited<ReturnType<typeof reapTerminalWorkers>>;
     try {
       const hello = new Promise<void>((resolve) => listener.stdout!.once("data", () => resolve()));
@@ -779,9 +785,17 @@ describe("terminal worker reaper without process identity", () => {
         paseoHome: home,
         inspector: noIdentity,
         gracefulMs: 300,
+        log,
       });
       await Promise.race([hello, reaping]);
-      await vi.advanceTimersByTimeAsync(300);
+      const reportedHandshakeTimeout = () =>
+        log.mock.calls.some(
+          ([message]) => message === "Terminal worker did not accept a shutdown request",
+        );
+      await vi.advanceTimersByTimeAsync(299);
+      expect(reportedHandshakeTimeout()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reportedHandshakeTimeout()).toBe(true);
       const reaped = reaping.then(() => true);
       await vi.waitUntil(() => reaped, { timeout: 5_000 });
       result = await reaping;
