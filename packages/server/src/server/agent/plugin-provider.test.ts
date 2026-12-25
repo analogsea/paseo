@@ -1,3 +1,4 @@
+import { watch as watchDirectory } from "node:fs/promises";
 import {
   mkdir as makeDir,
   mkdtemp,
@@ -3090,7 +3091,8 @@ describe("timed-out plugin catalogue refresh", () => {
           send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
         } else if (msg.method === "session/new" && msg.params.cwd === catalogCwd) {
           setInterval(() => undefined, 1_000);
-          fs.writeFileSync(path.join(catalogCwd, "probe.pid"), String(process.pid));
+          fs.writeFileSync(path.join(catalogCwd, "probe.pid.tmp"), String(process.pid));
+          fs.renameSync(path.join(catalogCwd, "probe.pid.tmp"), path.join(catalogCwd, "probe.pid"));
         } else if (msg.method === "session/new") {
           send({ id: msg.id, result: { sessionId: "live-1", configOptions: [] } });
         } else if (msg.method === "session/prompt") {
@@ -3122,19 +3124,29 @@ describe("timed-out plugin catalogue refresh", () => {
       onTestFinished(() => {
         vi.useRealTimers();
       });
+      const probeReady = (async () => {
+        for await (const { filename } of watchDirectory(catalogCwd, {
+          signal: AbortSignal.timeout(5_000),
+        })) {
+          if (filename === "probe.pid")
+            return Number(await readFile(join(catalogCwd, filename), "utf8"));
+        }
+        throw new Error("ACP catalog probe did not report its PID");
+      })();
       const refresh = runProviderRefreshWithDeadline({
         label: registration.label,
         timeoutMs: 1_000,
         operation: (context) =>
           client.fetchCatalog({ scope: "workspace", cwd: catalogCwd }, context),
       });
-      const pidFile = join(catalogCwd, "probe.pid");
-      await expect.poll(() => readIfPresent(pidFile), { timeout: 5_000 }).not.toBe("");
-      const pid = Number(await readFile(pidFile, "utf8"));
-      const deadline = expect(refresh).rejects.toThrow(
+      const settled = vi.fn();
+      const deadline = expect(refresh.finally(settled)).rejects.toThrow(
         "Timed out refreshing Hanging Catalog ACP after 1000ms",
       );
-      await vi.advanceTimersByTimeAsync(1_000);
+      const pid = await probeReady;
+      await vi.advanceTimersByTimeAsync(999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       await deadline;
       vi.useRealTimers();
       await expect.poll(() => isRunning(pid), { timeout: 3_000 }).toBe(false);
@@ -3152,6 +3164,7 @@ describe("timed-out plugin catalogue refresh", () => {
         .poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 })
         .toBe("idle");
     } finally {
+      vi.useRealTimers();
       await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
       await plugins.shutdown();
       await storage.flush();
@@ -3628,9 +3641,6 @@ test.each(["goose", "hermes"])(
 );
 
 test("preserves a deferred ACP background job on steer and cancels it on explicit Stop through AgentManager", async () => {
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
   const logger = createTestLogger();
   const home = await mkdtemp(join(tmpdir(), "paseo-acp-deferred-daemon-"));
   const storage = new AgentStorage(join(home, "agents"), logger);
@@ -3652,11 +3662,13 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
       ],
     },
   ];
+  const settleDelayMs = 27;
+  const quietLimitMs = 1_017;
   const registration = runAcpProvider({
     id: "deferred-acp-daemon",
     label: "Deferred ACP Daemon",
     acpOptions: {
-      deferTurnOnRunningTools: { settleDelayMs: 25, quietLimitMs: 1_000 },
+      deferTurnOnRunningTools: { settleDelayMs, quietLimitMs },
     },
     connector() {
       let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
@@ -3768,6 +3780,38 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
   const plugins = new PluginAgentClientRegistry(logger);
   plugins.replace([registration]);
   const manager = new AgentManager({ clients: plugins.clients(), registry: storage, logger });
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const fakeSetTimeout = globalThis.setTimeout;
+  const fakeClearTimeout = globalThis.clearTimeout;
+  const deferredTimers = new Map<ReturnType<typeof setTimeout>, number>();
+  let settleArmed: (() => void) | undefined;
+  // The ACP connector still needs real scheduling to deliver its request and notification frames.
+  const setTimer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: () => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    if (ms !== settleDelayMs && ms !== quietLimitMs) return realSetTimeout(callback, ms, ...args);
+    const timer = fakeSetTimeout(() => {
+      deferredTimers.delete(timer);
+      callback();
+    }, ms);
+    deferredTimers.set(timer, ms);
+    if (ms === settleDelayMs) settleArmed?.();
+    return timer;
+  }) as typeof setTimeout);
+  const clearTimer = vi.spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+    if (timer && deferredTimers.delete(timer as ReturnType<typeof setTimeout>))
+      fakeClearTimeout(timer);
+    else realClearTimeout(timer);
+  });
+  const settlementScheduled = () => [...deferredTimers.values()].includes(settleDelayMs);
+  const sawRunningJob = async (id: string, callId: string) =>
+    (await manager.getTimeline(id)).some(
+      (item) => item.type === "tool_call" && item.callId === callId && item.status === "running",
+    );
   try {
     const agent = await manager.createAgent({ provider: registration.id, cwd: home }, undefined, {
       workspaceId: undefined,
@@ -3781,9 +3825,8 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     });
     expect(first.disposition).toBe("turn_started");
     if (first.disposition === "turn_started") await first.started;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await expect.poll(() => sawRunningJob(agent.id, "bg-job-1")).toBe(true);
     await vi.advanceTimersByTimeAsync(40);
-    vi.useRealTimers();
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
     // Follow-up steer through AgentManager preserves the background job without session/cancel.
@@ -3797,13 +3840,13 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     });
     expect(followUp.disposition).toBe("steered");
     expect(cancelCount).toBe(0);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await expect.poll(() => promptCount).toBe(2);
     await vi.advanceTimersByTimeAsync(40);
-    vi.useRealTimers();
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
     // Completing the job + reply + usage_update settles the turn cleanly.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const armed = Promise.withResolvers<void>();
+    settleArmed = armed.resolve;
     notifyAgent!({
       jsonrpc: "2.0",
       method: "session/update",
@@ -3831,8 +3874,12 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
         update: { sessionUpdate: "usage_update", used: 120, size: 1000 },
       },
     });
-    await vi.advanceTimersByTimeAsync(1_026);
-    vi.useRealTimers();
+    await armed.promise;
+    await vi.advanceTimersByTimeAsync(settleDelayMs - 1);
+    expect(settlementScheduled()).toBe(true);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settlementScheduled()).toBe(false);
     await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
     expect(cancelCount).toBe(0);
 
@@ -3846,9 +3893,8 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
       logger,
     });
     if (second.disposition === "turn_started") await second.started;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await expect.poll(() => sawRunningJob(agent.id, "bg-job-2")).toBe(true);
     await vi.advanceTimersByTimeAsync(40);
-    vi.useRealTimers();
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
     // Hold the next steer prompt so Stop races with a queued second steer.
@@ -3889,6 +3935,8 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(currentMode).toBe("plan");
   } finally {
+    clearTimer.mockRestore();
+    setTimer.mockRestore();
     vi.useRealTimers();
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
     await plugins.shutdown();
@@ -3917,10 +3965,16 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
       options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }],
     }];
     let holdShutdown = false;
+    let releaseWatcher;
+    let released = false;
     process.on("SIGTERM", () => {
       if (!holdShutdown) process.exit(0);
-      watch(${JSON.stringify(home)}, { persistent: false }, () => {
-        if (existsSync(${JSON.stringify(releaseFile)})) process.exit(0);
+      if (releaseWatcher) return;
+      releaseWatcher = watch(${JSON.stringify(home)}, { persistent: false }, () => {
+        if (released || !existsSync(${JSON.stringify(releaseFile)})) return;
+        released = true;
+        releaseWatcher.close();
+        process.exit(0);
       });
       writeFileSync(${JSON.stringify(stoppingFile)}, String(process.pid));
     });

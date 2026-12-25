@@ -278,9 +278,11 @@ rl.on("line", (line) => {
         write({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "tool terminal" } } } });
         return;
       }
-      const watcher = watch(process.cwd(), finish);
+      let finished = false;
+      const watcher = watch(process.cwd(), { persistent: false }, finish);
       function finish() {
-        if (!existsSync("finish-turn")) return;
+        if (finished || !existsSync("finish-turn")) return;
+        finished = true;
         watcher.close();
         if (ending === "cancel" || ending === "outside_cancel") {
           write({ id: message.id, result: { stopReason: "cancelled" } });

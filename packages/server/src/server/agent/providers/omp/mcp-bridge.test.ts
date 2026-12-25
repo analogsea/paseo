@@ -120,37 +120,69 @@ describe("OMP MCP host tools", () => {
 
   test("starts with a healthy server when another never answers initialize", async () => {
     await mkdir("/tmp/paseo-omp-agent-test", { recursive: true });
-    const serverTimeoutMs = 2_000;
+    const serverTimeoutMs = 2_031;
     const omp = new OmpHarness({ mcpServerTimeoutMs: serverTimeoutMs });
+    const realSchedule = globalThis.setTimeout;
+    const realClear = globalThis.clearTimeout;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const timers = vi.spyOn(globalThis, "setTimeout");
-    const cleared = vi.spyOn(globalThis, "clearTimeout");
-    const starting = omp.start({
-      mcpServers: {
-        silent: {
-          type: "stdio",
-          command: process.execPath,
-          args: ["-e", "process.stdin.resume()"],
-        },
-        local: healthy,
-      },
+    const schedule = globalThis.setTimeout;
+    const clear = globalThis.clearTimeout;
+    const healthyReady = Promise.withResolvers<void>();
+    const deadlines = new Set<ReturnType<typeof setTimeout>>();
+    const fired = new Set<ReturnType<typeof setTimeout>>();
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms !== serverTimeoutMs) return realSchedule(callback, ms, ...args);
+      const timer = schedule(onDeadline, ms);
+      function onDeadline() {
+        fired.add(timer);
+        callback(...args);
+      }
+      deadlines.add(timer);
+      return timer;
+    }) as typeof setTimeout);
+    const clearedDeadlines = new Set<ReturnType<typeof setTimeout>>();
+    const cleared = vi.spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+      const handle = timer as ReturnType<typeof setTimeout>;
+      if (deadlines.has(handle)) {
+        clearedDeadlines.add(handle);
+        healthyReady.resolve();
+        clear(timer);
+      } else realClear(timer);
     });
+    let starting: Promise<unknown> | undefined;
+    let startupFinished = false;
     try {
+      const startupSettled = vi.fn();
+      starting = omp
+        .start({
+          mcpServers: {
+            silent: {
+              type: "stdio",
+              command: process.execPath,
+              args: ["-e", "process.stdin.resume()"],
+            },
+            local: healthy,
+          },
+        })
+        .then(startupSettled);
       // Both servers start together. Let the healthy child finish its real handshake before
       // advancing the deadline for the silent child.
-      const deadlines = () =>
-        timers.mock.calls.flatMap(([, ms], index) =>
-          ms === serverTimeoutMs ? [timers.mock.results[index]?.value] : [],
-        );
-      const clearedDeadlines = () => {
-        const clearedTimers = new Set(cleared.mock.calls.flat());
-        return deadlines().filter((timer) => clearedTimers.has(timer));
-      };
-      await expect.poll(clearedDeadlines).toHaveLength(1);
+      await healthyReady.promise;
+      expect(deadlines.size).toBe(2);
+      expect(clearedDeadlines.size).toBe(1);
+      const silentDeadline = [...deadlines].find((timer) => !clearedDeadlines.has(timer));
+      expect(silentDeadline).toBeDefined();
       await vi.advanceTimersByTimeAsync(serverTimeoutMs - 1);
-      expect(omp.registeredHostTools()).toHaveLength(0);
+      expect(startupSettled).not.toHaveBeenCalled();
+      expect(fired).not.toContain(silentDeadline);
       await vi.advanceTimersByTimeAsync(1);
+      expect(fired).toContain(silentDeadline);
       await starting;
+      startupFinished = true;
       expect(
         omp
           .registeredHostTools()
@@ -158,10 +190,21 @@ describe("OMP MCP host tools", () => {
           ?.map((tool) => tool.name),
       ).toEqual([expect.stringMatching(/^mcp_local__echo_secret/)]);
     } finally {
-      timers.mockRestore();
-      cleared.mockRestore();
-      vi.useRealTimers();
-      await omp.close();
+      // Finish any pending fake deadlines on an assertion failure before returning to real I/O.
+      try {
+        if (!startupFinished) await vi.runOnlyPendingTimersAsync();
+      } finally {
+        timers.mockRestore();
+        cleared.mockRestore();
+        vi.useRealTimers();
+      }
+      if (starting) {
+        const started = await starting.then(
+          () => true,
+          () => false,
+        );
+        if (started) await omp.close();
+      }
     }
   }, 20_000);
 

@@ -1,5 +1,5 @@
 import { buildProviderRegistry } from "../provider-registry.js";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -217,8 +217,9 @@ describe("GenericACPAgentClient diagnostics", () => {
       });
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const ready = expectProviderReady(pidPath);
       const diagnostics = client.getDiagnostic();
-      await expectProviderReady(pidPath);
+      await ready;
       await vi.advanceTimersByTimeAsync(TEST_ACP_TIMEOUT_MS);
       const { diagnostic } = await diagnostics;
       vi.useRealTimers();
@@ -267,6 +268,7 @@ describe("GenericACPAgentClient diagnostics", () => {
       });
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const ready = expectProviderReady(pidPath);
       const expired = expect(
         runProviderRefreshWithDeadline({
           label: "Grok",
@@ -278,7 +280,7 @@ describe("GenericACPAgentClient diagnostics", () => {
         `Timed out refreshing Grok after ${TEST_ACP_TIMEOUT_MS}ms; pending: session/new`,
       );
 
-      await expectProviderReady(pidPath);
+      await ready;
       await vi.advanceTimersByTimeAsync(TEST_ACP_TIMEOUT_MS);
       await vi.advanceTimersByTimeAsync(2_000);
       await expired;
@@ -394,11 +396,19 @@ async function withTempDir(prefix: string, run: (testDir: string) => Promise<voi
 }
 
 async function expectProviderReady(pidPath: string): Promise<void> {
-  await expect.poll(() => readFile(pidPath, "utf8")).toMatch(/^\d+$/);
+  for await (const { filename } of watch(path.dirname(pidPath), {
+    signal: AbortSignal.timeout(5_000),
+  })) {
+    if (filename === path.basename(pidPath)) {
+      expect(await readFile(pidPath, "utf8")).toMatch(/^\d+$/);
+      return;
+    }
+  }
+  throw new Error("ACP provider did not report its PID");
 }
 
 async function expectProcessExit(pid: number): Promise<void> {
-  await vi.waitFor(() => expect(isProcessRunning(pid)).toBe(false), { timeout: 2_000 });
+  await vi.waitFor(() => expect(isProcessRunning(pid)).toBe(false), { timeout: 5_000 });
 }
 
 function isProcessRunning(pid: number): boolean {
@@ -460,7 +470,10 @@ rl.on("line", (line) => {
 
   if (message.method === "session/new") {
     if (mode === "hang-session") {
-      if (pidPath) fs.writeFileSync(pidPath, String(process.pid));
+      if (pidPath) {
+        fs.writeFileSync(pidPath + ".tmp", String(process.pid));
+        fs.renameSync(pidPath + ".tmp", pidPath);
+      }
       return;
     }
 

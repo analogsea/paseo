@@ -6091,6 +6091,21 @@ new AgentSideConnection(
 );
 `;
 
+function observeTimerRegistration(delay: number) {
+  const registered = Promise.withResolvers<void>();
+  const schedule = globalThis.setTimeout;
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: () => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    const timer = schedule(callback, ms, ...args);
+    if (ms === delay) registered.resolve();
+    return timer;
+  }) as typeof setTimeout);
+  return { registered: registered.promise, restore: () => spy.mockRestore() };
+}
+
 function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -6783,7 +6798,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       const firstPid = Number((await readFile(pidLog, "utf8")).trim());
 
       const { turnId } = await session.startTurn("hang-1");
-      await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true));
+      await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true), { timeout: 5_000 });
 
       let stopped = false;
       const stop = session.interrupt().finally(() => {
@@ -6863,24 +6878,32 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
           }
         })();
         await manager.waitForAgentRunStart(agent.id);
-        await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true));
+        await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true), { timeout: 5_000 });
 
         // Overlapping interrupts coalesce into a single retirement.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const grace = observeTimerRegistration(120);
         onTestFinished(() => {
+          grace.restore();
           vi.useRealTimers();
         });
         const cancellation = Promise.all([
           manager.cancelAgentRun(agent.id),
           manager.cancelAgentRun(agent.id),
         ]);
+        await grace.registered;
+        await vi.advanceTimersByTimeAsync(119);
+        const internals = asInternals<{ retiringForInterrupt: boolean }>(firstSession);
+        expect(internals.retiringForInterrupt).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(internals.retiringForInterrupt).toBe(true);
         await expect.poll(() => readFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
-        await vi.advanceTimersByTimeAsync(120);
         await vi.waitFor(() => expect(isProcessAlive(Number(firstPid))).toBe(false), {
           interval: 25,
-          timeout: 1_000,
+          timeout: 5_000,
         });
         const [firstCancel, secondCancel] = await cancellation;
+        grace.restore();
         vi.useRealTimers();
         expect(firstCancel).toEqual({ status: "settled" });
         expect(secondCancel).toEqual({ status: "not_running" });
@@ -6943,13 +6966,20 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       const firstPid = Number((await readFile(pidLog, "utf8")).trim());
 
       const { turnId } = await session.startTurn("hang-forever");
-      await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true));
+      await vi.waitFor(() => expect(hasToolCallEvent(events)).toBe(true), { timeout: 5_000 });
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const grace = observeTimerRegistration(120);
+      onTestFinished(grace.restore);
       const interruption = session.interrupt();
-      await expect.poll(() => readFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
-      await vi.advanceTimersByTimeAsync(120);
+      await grace.registered;
+      await vi.advanceTimersByTimeAsync(119);
+      const internals = asInternals<{ retiringForInterrupt: boolean }>(session);
+      expect(internals.retiringForInterrupt).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       await interruption;
+      await expect.poll(() => readFile(methodLog, "utf8")).toContain('"method":"session/cancel"');
+      grace.restore();
       vi.useRealTimers();
 
       expect(() => process.kill(firstPid, 0)).toThrow();
