@@ -77,8 +77,8 @@ export interface DesktopRuntimeConfig {
   daemonListen?: string;
   /** Keep start_desktop_daemon pending to hold the desktop startup blocker open. */
   hangDaemonStart?: boolean;
-  /** Delay the desktop settings IPC response to exercise startup ordering. */
-  desktopSettingsDelayMs?: number;
+  /** Hold the desktop settings IPC response on reload until the test releases it. */
+  holdDesktopSettingsOnReload?: boolean;
   /**
    * Controls what dialog.ask returns when the daemon management confirm dialog
    * fires. True = confirm (proceed with the action), false = cancel. Defaults to
@@ -115,8 +115,12 @@ declare global {
     __capturedDialogCall: ConfirmDialogCall | undefined;
     __capturedDialogOpenCalls: Array<Record<string, unknown> | undefined>;
     __capturedUpdateChecks?: Array<{ intent: unknown; releaseChannel: unknown }>;
+    __pendingUpdateRecheckArmed?: boolean;
+    __restoreUpdateInterval?: () => void;
     __recordDesktopEditorOpen?: (input: DesktopEditorOpenRecord) => Promise<void>;
     __desktopDaemonStartRequested?: boolean;
+    __releaseDesktopSettings?: () => void;
+    __advanceDesktopInstall?: () => void;
   }
 }
 
@@ -191,11 +195,28 @@ export async function installDesktopRuntime(
       return buildDaemonStatus();
     }
 
-    async function waitForDesktopSettingsResponse() {
-      const delayMs = cfg.desktopSettingsDelayMs ?? 0;
-      if (delayMs > 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-      }
+    const holdSettings =
+      cfg.holdDesktopSettingsOnReload &&
+      performance
+        .getEntriesByType("navigation")
+        .some((entry) => (entry as PerformanceNavigationTiming).type === "reload");
+    const settingsReady = holdSettings
+      ? new Promise<void>((resolve) => {
+          window.__releaseDesktopSettings = resolve;
+        })
+      : Promise.resolve();
+
+    function waitForDesktopSettingsResponse() {
+      return settingsReady;
+    }
+
+    function waitForInstallStep() {
+      return new Promise<void>((resolve) => {
+        window.__advanceDesktopInstall = () => {
+          delete window.__advanceDesktopInstall;
+          resolve();
+        };
+      });
     }
 
     function buildAppUpdateCheckResult(
@@ -254,11 +275,11 @@ export async function installDesktopRuntime(
             total: 100_000_000,
             bytesPerSecond: 5_000_000,
           });
-          await new Promise<void>((resolve) => setTimeout(resolve, 600));
+          await waitForInstallStep();
         }
       }
       if (cfg.slowInstall) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 3000));
+        await waitForInstallStep();
       }
       emitDesktopEvent("app-update-download-progress", null);
       return {
@@ -432,8 +453,9 @@ export async function openDesktopAboutSettings(page: Page): Promise<void> {
   await openSettings(page);
   await openSettingsSection(page, "about");
   await expect(
-    page.getByTestId("desktop-fork-update-row").getByText("Fork updates", { exact: true }),
+    page.getByTestId("settings-detail-scroll-body").getByText("Fork updates", { exact: true }),
   ).toBeVisible();
+  await expect(page.getByTestId("desktop-fork-update-row")).toBeVisible();
 }
 
 export async function expectUpdateBanner(page: Page, version: string): Promise<void> {
@@ -447,23 +469,24 @@ export async function clickCheckForUpdates(page: Page): Promise<void> {
 }
 
 export async function expectPendingUpdateCheckResult(page: Page, version: string): Promise<void> {
+  const about = page.getByTestId("settings-detail-scroll-body");
   const row = page.getByTestId("desktop-fork-update-row");
   const normalizedVersion = `v${version.replace(/^v/i, "")}`;
   await expect(
-    row.getByText(
+    about.getByText(
       new RegExp(`Update found: ${escapeRegex(normalizedVersion)}\\. Downloading\\.\\.\\.`),
     ),
   ).toBeVisible();
-  await expect(row.getByText(`Update ready: ${normalizedVersion}`)).toHaveCount(0);
+  await expect(about.getByText(`Update ready: ${normalizedVersion}`)).toHaveCount(0);
   await expect(row.getByRole("button", { name: "Update" })).toBeDisabled();
 }
 
 export async function expectReadyUpdateCheckResult(page: Page, version: string): Promise<void> {
   const row = page.getByTestId("desktop-fork-update-row");
   const normalizedVersion = `v${version.replace(/^v/i, "")}`;
-  await expect(row.getByText(`Update ready: ${normalizedVersion}`)).toBeVisible({
-    timeout: 15_000,
-  });
+  await expect(
+    page.getByTestId("settings-detail-scroll-body").getByText(`Update ready: ${normalizedVersion}`),
+  ).toBeVisible({ timeout: 15_000 });
   await expect(row.getByRole("button", { name: `Update to ${normalizedVersion}` })).toBeEnabled();
 }
 
@@ -473,6 +496,13 @@ export async function clickInstallUpdate(page: Page): Promise<void> {
 
 export async function expectInstallInProgress(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Installing..." })).toBeVisible();
+}
+
+export async function advanceDesktopInstall(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    if (!window.__advanceDesktopInstall) throw new Error("Desktop install is not awaiting a step");
+    window.__advanceDesktopInstall();
+  });
 }
 
 /**

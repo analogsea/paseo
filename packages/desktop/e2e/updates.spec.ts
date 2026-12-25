@@ -19,6 +19,7 @@ import {
   expectReadyUpdateCheckResult,
   clickInstallUpdate,
   expectInstallInProgress,
+  advanceDesktopInstall,
   interceptDaemonManagementConfirmDialog,
   interceptDaemonStopConfirmDialog,
   toggleDaemonManagement,
@@ -63,6 +64,7 @@ test.describe("Desktop updates", () => {
     await expectUpdateBanner(page, "1.2.3");
     await clickInstallUpdate(page);
     await expectInstallInProgress(page);
+    await advanceDesktopInstall(page);
   });
 
   test("About offers Retry when the fork update is waiting for idle", async ({ page }) => {
@@ -114,9 +116,47 @@ test.describe("Desktop updates", () => {
     await gotoAppShell(page);
     await openDesktopAboutSettings(page);
 
-    await clickCheckForUpdates(page);
-    await expectPendingUpdateCheckResult(page, "1.2.3");
-    await expectReadyUpdateCheckResult(page, "1.2.3");
+    const recheckMs = 10_000;
+    const clockStart = Date.now();
+    await page.clock.install({ time: clockStart });
+    try {
+      await page.clock.pauseAt(clockStart + 1_000);
+      await page.evaluate((delay) => {
+        const setInterval = window.setInterval;
+        window.setInterval = (...args) => {
+          if (args[1] === delay) window.__pendingUpdateRecheckArmed = true;
+          return setInterval.apply(window, args);
+        };
+        window.__restoreUpdateInterval = () => {
+          window.setInterval = setInterval;
+          delete window.__pendingUpdateRecheckArmed;
+          delete window.__restoreUpdateInterval;
+        };
+      }, recheckMs);
+      await clickCheckForUpdates(page);
+      await expectPendingUpdateCheckResult(page, "1.2.3");
+      const isRecheckArmed = () => page.evaluate(() => window.__pendingUpdateRecheckArmed);
+      await expect.poll(isRecheckArmed, { timeout: 10_000 }).toBe(true);
+      const checksBeforeRecheck = await page.evaluate(() => window.__capturedUpdateChecks ?? []);
+
+      await page.clock.runFor(recheckMs - 1);
+      expect(await page.evaluate(() => window.__capturedUpdateChecks ?? [])).toEqual(
+        checksBeforeRecheck,
+      );
+      await expectPendingUpdateCheckResult(page, "1.2.3");
+
+      await page.clock.runFor(1);
+      await expectReadyUpdateCheckResult(page, "1.2.3");
+      expect(await page.evaluate(() => window.__capturedUpdateChecks?.at(-1)?.intent)).toBe(
+        "automatic",
+      );
+    } finally {
+      try {
+        await page.evaluate(() => window.__restoreUpdateInterval?.());
+      } finally {
+        await page.clock.resume();
+      }
+    }
   });
 
   test("off mode skips automatic update checks until Check is clicked", async ({ page }) => {
@@ -148,7 +188,6 @@ test.describe("Desktop updates", () => {
       updateAvailable: true,
       latestVersion: "1.2.3",
       downloadProgressSteps: [42, 78],
-      slowInstall: true,
     });
     await gotoAppShell(page);
 
@@ -158,6 +197,9 @@ test.describe("Desktop updates", () => {
     await page.getByRole("button", { name: "Download", exact: true }).click();
     await expect(callout).toContainText("Downloading v1.2.3... 42%");
     await expect(callout.getByRole("progressbar")).toBeVisible();
+    await advanceDesktopInstall(page);
+    await expect(callout).toContainText("Downloading v1.2.3... 78%");
+    await advanceDesktopInstall(page);
   });
 
   test("starting download in About updates the sidebar callout and disables its action", async ({
@@ -169,7 +211,6 @@ test.describe("Desktop updates", () => {
       updateAvailable: true,
       latestVersion: "1.2.3",
       downloadProgressSteps: [55],
-      slowInstall: true,
       confirmShouldAccept: true,
     });
     await gotoAppShell(page);
@@ -185,6 +226,7 @@ test.describe("Desktop updates", () => {
     const callout = page.getByTestId("update-callout");
     await expect(callout).toContainText("Downloading v1.2.3... 55%");
     await expect(callout.getByRole("button", { name: "Downloading..." })).toBeDisabled();
+    await advanceDesktopInstall(page);
   });
 });
 
@@ -297,9 +339,11 @@ test.describe("Nix app and local host update status", () => {
       "Waiting for agents to finish",
     );
     await page.getByTestId(`about-host-${serverId}`).click();
-    await expect(page.getByTestId("host-daemon-upgrade-status")).toHaveText(
-      "Waiting for agents to finish",
-    );
+    await expect(
+      page
+        .getByTestId("host-daemon-upgrade-status")
+        .getByText("Waiting for agents to finish", { exact: true }),
+    ).toBeVisible();
     await expect(page.getByTestId("host-daemon-upgrade-version")).toHaveText("v0.22.0 → v0.23.0");
     await expect(
       page.getByText("App and daemon versions don't match.", { exact: false }),
@@ -309,12 +353,20 @@ test.describe("Nix app and local host update status", () => {
       fullPage: true,
     });
     await setDaemonUpgrade(page, "failed");
-    await expect(page.getByTestId("host-daemon-upgrade-status")).toHaveText("Daemon update failed");
+    await expect(
+      page
+        .getByTestId("host-daemon-upgrade-status")
+        .getByText("Daemon update failed", { exact: true }),
+    ).toBeVisible();
     await page.getByTestId("host-daemon-upgrade-retry").click();
     await setDaemonUpgrade(page, "upgrading");
-    await expect(page.getByTestId("host-daemon-upgrade-status")).toHaveText("Updating daemon");
+    await expect(
+      page.getByTestId("host-daemon-upgrade-status").getByText("Updating daemon", { exact: true }),
+    ).toBeVisible();
     await setDaemonUpgrade(page, null, "0.23.0");
-    await expect(page.getByTestId("host-daemon-upgrade-status")).toHaveText("Daemon version");
+    await expect(
+      page.getByTestId("host-daemon-upgrade-status").getByText("Daemon version", { exact: true }),
+    ).toBeVisible();
     await expect(page.getByTestId("host-daemon-upgrade-version")).toHaveText("v0.23.0");
     const commands = await page.evaluate(
       () => (window as unknown as { __updateCommands: string[] }).__updateCommands,
@@ -324,9 +376,11 @@ test.describe("Nix app and local host update status", () => {
     expect(commands).not.toContain("restart_desktop_daemon");
     expect(commands).not.toContain("nix_update_restart");
     await setDaemonUpgrade(page, "waiting", "0.22.0");
-    await expect(page.getByTestId("host-daemon-upgrade-status")).toHaveText(
-      "Waiting for agents to finish",
-    );
+    await expect(
+      page
+        .getByTestId("host-daemon-upgrade-status")
+        .getByText("Waiting for agents to finish", { exact: true }),
+    ).toBeVisible();
     await toggleDaemonManagement(page, "disable");
     await expectDaemonManagementDisabled(page);
     await openSettingsSection(page, "about");
@@ -344,8 +398,11 @@ test.describe("Nix app and local host update status", () => {
     await gotoAppShell(page);
     await openSettings(page);
     await openSettingsHost(page, serverId);
-    await openHostSection(page, serverId, "host");
-    await expect(page.getByTestId("host-daemon-upgrade-status")).toHaveText("Daemon update failed");
+    await expect(
+      page
+        .getByTestId("host-daemon-upgrade-status")
+        .getByText("Daemon update failed", { exact: true }),
+    ).toBeVisible();
     await expect(page.getByTestId("host-daemon-upgrade-retry")).toBeVisible();
   });
 

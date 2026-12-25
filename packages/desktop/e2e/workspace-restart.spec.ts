@@ -95,7 +95,7 @@ test("refresh keeps one continuous splash before restoring the desktop workspace
       serverId,
       manageBuiltInDaemon: true,
       hangDaemonStart: true,
-      desktopSettingsDelayMs: 250,
+      holdDesktopSettingsOnReload: true,
       daemonListen: `127.0.0.1:${getE2EDaemonPort()}`,
     });
     await gotoAppShell(page);
@@ -108,6 +108,12 @@ test("refresh keeps one continuous splash before restoring the desktop workspace
     await observeStartupPresentation(page);
     await daemonGate.drop();
     await page.reload();
+    await expect(page.getByTestId("startup-splash")).toBeVisible();
+    await page.evaluate(() => {
+      if (!window.__releaseDesktopSettings)
+        throw new Error("Desktop settings were not held on reload");
+      window.__releaseDesktopSettings();
+    });
     await waitForDesktopDaemonStartRequest(page);
     daemonGate.restore();
     await waitForSidebarHydration(page);
