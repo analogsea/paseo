@@ -14,6 +14,7 @@ import {
   openListingPage,
   uninstallFromPage,
   verifyLocalizedMediaInDirectory,
+  waitForBrowserListingDetail,
 } from "../support/helpers/plugin-directory";
 
 test("installs a listed plugin from Browse and uninstalls it from either of its pages", async ({
@@ -46,8 +47,10 @@ test("shows scorecard progressive disclosure, updates, custom links, and related
   await expect(page.getByTestId("plugin-related-acme/pr-radar")).toBeVisible();
 
   if (captureDir) {
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(captureDir, "live-app-desktop-overview.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(captureDir, "live-app-desktop-overview.png"),
+    });
   }
 
   // Open Scorecard tab and expand a capability row.
@@ -58,8 +61,10 @@ test("shows scorecard progressive disclosure, updates, custom links, and related
   await expect(page.getByText(/index\.client\.ts/)).toBeVisible();
 
   if (captureDir) {
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(captureDir, "live-app-desktop-scorecard.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(captureDir, "live-app-desktop-scorecard.png"),
+    });
   }
 
   // Open Updates tab and custom actions menu.
@@ -70,8 +75,10 @@ test("shows scorecard progressive disclosure, updates, custom links, and related
   await expect(page.getByText("Documentation", { exact: true })).toBeVisible();
 
   if (captureDir) {
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(captureDir, "live-app-desktop-updates.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(captureDir, "live-app-desktop-updates.png"),
+    });
   }
   await page.keyboard.press("Escape");
 
@@ -81,8 +88,10 @@ test("shows scorecard progressive disclosure, updates, custom links, and related
   await expect(page.getByText("This plugin is actively maintained.")).toBeVisible();
 
   if (captureDir) {
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(captureDir, "live-app-mobile-scorecard.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(captureDir, "live-app-mobile-scorecard.png"),
+    });
   }
 });
 
@@ -104,8 +113,10 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
   await expect(singleGithub.locator("svg")).toHaveAttribute("fill", "#ea7bb3");
 
   if (captureDir) {
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(captureDir, "app-gallery-single-dark.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(captureDir, "app-gallery-single-dark.png"),
+    });
   }
 
   await page.emulateMedia({ colorScheme: "light" });
@@ -114,8 +125,10 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
   await expect(singleGithub).toHaveCSS("border-top-color", "rgba(191, 57, 137, 0.3)");
   await expect(singleGithub.locator("svg")).toHaveAttribute("fill", "#bf3989");
   if (captureDir) {
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(captureDir, "app-gallery-single-light.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(captureDir, "app-gallery-single-light.png"),
+    });
   }
 
   await page.getByTestId("plugin-related-acme/pr-radar").click();
@@ -140,8 +153,10 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
   await expect(stackedKofi).toHaveCSS("background-color", "rgba(217, 67, 64, 0.08)");
   await expect(stackedKofi.locator("svg")).toHaveAttribute("fill", "#d94340");
   if (captureDir) {
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(captureDir, "app-gallery-stacked-light.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(captureDir, "app-gallery-stacked-light.png"),
+    });
   }
 
   await page.emulateMedia({ colorScheme: "dark" });
@@ -153,8 +168,10 @@ test("renders branded sponsor buttons for single and stacked platforms in light 
   await expect(stackedKofi).toHaveCSS("background-color", "rgba(255, 94, 91, 0.1)");
   await expect(stackedKofi.locator("svg")).toHaveAttribute("fill", "#ff7a78");
   if (captureDir) {
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(captureDir, "app-gallery-stacked-dark.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(captureDir, "app-gallery-stacked-dark.png"),
+    });
   }
 });
 
@@ -163,13 +180,17 @@ test("opens plugin pages without empty markdown collapse, stacked back flash, or
   directoryHost,
 }) => {
   await page.setViewportSize({ width: 1280, height: 960 });
-  directoryHost.setDetailDelayMs(250);
-  await openDirectory(page, directoryHost);
-
-  await expectStableUncachedListingOpen(page);
-  await expectInstantPrefetchedRelatedOpen(page, directoryHost);
-  await expectStableDesktopBackToListing(page);
-  await expectStackedFirstFrameOnNarrowDesktop(page);
+  const releaseDetail = directoryHost.holdListingDetail();
+  const prefetchedDetail = waitForBrowserListingDetail(page, "acme/pr-radar");
+  try {
+    await openDirectory(page, directoryHost);
+    await expectStableUncachedListingOpen(page, releaseDetail);
+    await expectInstantPrefetchedRelatedOpen(page, prefetchedDetail);
+    await expectStableDesktopBackToListing(page);
+    await expectStackedFirstFrameOnNarrowDesktop(page);
+  } finally {
+    releaseDetail();
+  }
 });
 
 test("shows localized featured card and detail screenshots when the app language changes", async ({

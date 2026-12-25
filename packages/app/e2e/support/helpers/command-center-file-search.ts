@@ -41,21 +41,6 @@ function parseSessionMessage(message: WebSocketMessage): Record<string, unknown>
     : null;
 }
 
-export async function delayDirectorySuggestionResponses(page: Page, delayMs = 400): Promise<void> {
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const sessionMessage = parseSessionMessage(message);
-      if (sessionMessage?.type === "directory_suggestions_response") {
-        setTimeout(() => ws.send(message), delayMs);
-        return;
-      }
-      ws.send(message);
-    });
-  });
-}
-
 export async function failDirectorySuggestionRequests(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
@@ -161,8 +146,10 @@ export async function startCommandCenterLayoutObservation(page: Page): Promise<v
 }
 
 export async function expectStableCommandCenterLayout(page: Page): Promise<void> {
-  await page.waitForTimeout(500);
-  const observation = await page.evaluate(() => {
+  const observation = await page.evaluate(async () => {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
     const state = (window as LayoutOracleWindow).__commandCenterLayoutObservation;
     if (!state) throw new Error("Command center layout observer was not installed");
     state.active = false;

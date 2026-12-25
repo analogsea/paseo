@@ -10,7 +10,6 @@ import {
   selectCommandCenterTab,
 } from "../support/helpers/command-center";
 import {
-  delayDirectorySuggestionResponses,
   holdDirectorySuggestionResponses,
   expectOneLineTruncatedFileResult,
   expectStableCommandCenterLayout,
@@ -71,7 +70,7 @@ test("workspace file search stays geometrically stable through delayed loading a
   });
 
   try {
-    await delayDirectorySuggestionResponses(page, 800);
+    const suggestions = await holdDirectorySuggestionResponses(page);
     await gotoWorkspace(page, seeded.workspaceId);
     await page.keyboard.press("Meta+P");
 
@@ -80,7 +79,11 @@ test("workspace file search stays geometrically stable through delayed loading a
     await expectCommandCenterSublist(panel, "Search files", "Search files...");
     await startCommandCenterLayoutObservation(page);
 
+    const loading = panel.getByTestId("command-center-file-search-loading");
+    suggestions.hold();
     await panel.getByTestId("command-center-input").fill(FILE_NAME);
+    await expect(loading).toBeVisible();
+    await suggestions.release();
     const row = panel.getByRole("button", {
       name: `${FILE_NAME} ${FILE_DIRECTORY}`,
     });
@@ -90,12 +93,13 @@ test("workspace file search stays geometrically stable through delayed loading a
       path: FILE_DIRECTORY,
     });
 
+    suggestions.hold();
     await panel.getByTestId("command-center-input").fill("needle-layout");
-    await page.waitForTimeout(150);
-    expect(await row.isVisible()).toBe(true);
-    await expect(panel.getByTestId("command-center-file-search-loading")).toBeVisible();
+    await expect(loading).toBeVisible();
+    await expect(row).toBeVisible();
     await expect(panel.getByText("Searching files...", { exact: true })).toHaveCount(0);
-    await expect(panel.getByTestId("command-center-file-search-loading")).toBeHidden();
+    await suggestions.release();
+    await expect(loading).toBeHidden();
     await shiftOutsideCommandCenter(page);
     await expectStableCommandCenterLayout(page);
     await expectLayoutObservationToCatchPanelShift(page);

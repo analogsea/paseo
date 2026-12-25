@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { createIdleAgent, createMockIdleAgent } from "../support/helpers/archive-tab";
+import { createMockIdleAgent } from "../support/helpers/archive-tab";
 import {
   openCommandCenter,
   selectCommandCenterTab,
@@ -11,7 +11,7 @@ import {
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
-import { parseWsJsonFrame } from "../support/helpers/ws-frames";
+import { observeBrowserSessionMessages, parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 const QA_SCREENSHOT_DIR = process.env.CC_QA_SCREENSHOT_DIR;
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
@@ -116,7 +116,7 @@ test.describe("Command Center search jank-free QA", () => {
         title: "Billing cleanup",
       });
       seeded.push(warmArchived);
-      await createIdleAgent(warmArchived.client, {
+      await createMockIdleAgent(warmArchived.client, {
         cwd: warmArchived.repoPath,
         workspaceId: warmArchived.workspaceId,
         title: "Clean up old plans",
@@ -130,7 +130,7 @@ test.describe("Command Center search jank-free QA", () => {
       });
       seeded.push(deepArchived);
       const deep = { cwd: deepArchived.repoPath, workspaceId: deepArchived.workspaceId };
-      await createIdleAgent(deepArchived.client, { ...deep, title: "Audit billing ledger" });
+      await createMockIdleAgent(deepArchived.client, { ...deep, title: "Audit billing ledger" });
       await Promise.all(
         Array.from({ length: 50 }, (_, index) =>
           createMockIdleAgent(deepArchived.client, { ...deep, title: `Weekly totals ${index}` }),
@@ -146,6 +146,20 @@ test.describe("Command Center search jank-free QA", () => {
       ).toBeNull();
 
       const archiveGate = await holdArchivedSearchResponses(page);
+      const archiveReady = Promise.withResolvers<void>();
+      observeBrowserSessionMessages<{
+        type?: string;
+        payload?: {
+          snapshot?: { items: Array<{ value: { workspaceId: string } }> };
+          delta?: { upserts: Array<{ value: { workspaceId: string } }> };
+        };
+      }>(page, (message) => {
+        if (message.type !== "workspace.archive.sync.response") return;
+        const rows = message.payload?.snapshot?.items ?? message.payload?.delta?.upserts ?? [];
+        for (const { value } of rows) {
+          if (value.workspaceId === warmArchived.workspaceId) archiveReady.resolve();
+        }
+      });
       await gotoAppShell(page);
 
       const serverId = getServerId();
@@ -161,8 +175,7 @@ test.describe("Command Center search jank-free QA", () => {
         const desktopPanel = await openCommandCenter(page);
         await selectCommandCenterTab(desktopPanel, "Workspaces");
         await expect(desktopPanel.getByTestId(activeTestId)).toBeVisible({ timeout: 30_000 });
-        // Give the archive head a moment to settle on open before typing.
-        await page.waitForTimeout(300);
+        await archiveReady.promise;
 
         archiveGate.hold();
         await desktopPanel.getByTestId("command-center-input").fill("billing");
@@ -200,7 +213,6 @@ test.describe("Command Center search jank-free QA", () => {
         const mobilePanel = await openPhoneCommandCenter(page);
         await selectCommandCenterTab(mobilePanel, "Workspaces");
         await expect(mobilePanel.getByTestId(activeTestId)).toBeVisible({ timeout: 30_000 });
-        await page.waitForTimeout(300);
 
         archiveGate.hold();
         await mobilePanel.getByTestId("command-center-input").fill("billing");

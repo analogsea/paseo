@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { inflateRawSync } from "node:zlib";
 
 const FRAME_OPCODE = 0x31;
@@ -177,4 +178,22 @@ export function sendWsFrames(
     return;
   }
   target.send(frames as string | Buffer);
+}
+
+/** Observes session messages as the browser receives them, including compressed or split frames. */
+export function observeBrowserSessionMessages<Message>(
+  page: Page,
+  receive: (message: Message) => void,
+): void {
+  page.on("websocket", (socket) => {
+    const assemble = createWsFrameAssembler();
+    socket.on("framereceived", ({ payload }) => {
+      const frame = assemble(payload);
+      if (frame?.text == null) return;
+      const envelope = parseWsJsonFrame<{ type?: string; message?: Message }>(frame.text);
+      if (envelope?.type === "session" && envelope.message !== undefined) {
+        receive(envelope.message);
+      }
+    });
+  });
 }
