@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   createClientChannel,
   createDaemonChannel,
@@ -13,6 +13,12 @@ import {
   importPublicKey,
 } from "./crypto.js";
 import { arrayBufferToBase64 } from "./base64.js";
+
+beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 /**
  * Creates a pair of connected mock transports.
@@ -37,18 +43,14 @@ function createMockTransportPair(): [Transport, Transport] {
 
   // Wire them together
   (transportA.send as ReturnType<typeof vi.fn>).mockImplementation((data: string | ArrayBuffer) => {
-    setTimeout(() => transportB.onmessage?.({ data, isBinary: data instanceof ArrayBuffer }), 0);
+    queueMicrotask(() => transportB.onmessage?.({ data, isBinary: data instanceof ArrayBuffer }));
   });
 
   (transportB.send as ReturnType<typeof vi.fn>).mockImplementation((data: string | ArrayBuffer) => {
-    setTimeout(() => transportA.onmessage?.({ data, isBinary: data instanceof ArrayBuffer }), 0);
+    queueMicrotask(() => transportA.onmessage?.({ data, isBinary: data instanceof ArrayBuffer }));
   });
 
   return [transportA, transportB];
-}
-
-async function waitForAsyncDelivery(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 50));
 }
 
 describe("EncryptedChannel", () => {
@@ -170,7 +172,7 @@ describe("EncryptedChannel", () => {
     await clientChannel.send("Second message from client");
 
     // Wait for async delivery
-    await waitForAsyncDelivery();
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(daemonMessages).toEqual(["Hello from client", "Second message from client"]);
     expect(clientMessages).toEqual(["Hello from daemon"]);
@@ -299,7 +301,7 @@ describe("EncryptedChannel", () => {
       }),
       isBinary: false,
     });
-    await waitForAsyncDelivery();
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(onerror).toHaveBeenCalledTimes(1);
     expect((onerror.mock.calls[0][0] as Error).message).toBe("backlog send failed");
@@ -314,9 +316,7 @@ describe("EncryptedChannel", () => {
     const daemonChannelPromise = createDaemonChannel(daemonTransport, daemonKeyPair);
 
     // Send invalid hello
-    setTimeout(() => {
-      daemonTransport.onmessage?.({ data: '{"type":"invalid"}', isBinary: false });
-    }, 0);
+    daemonTransport.onmessage?.({ data: '{"type":"invalid"}', isBinary: false });
 
     await expect(daemonChannelPromise).rejects.toThrow("Invalid hello message");
   });
@@ -350,12 +350,12 @@ describe("EncryptedChannel", () => {
     expect(typeof firstHello).toBe("string");
 
     daemonTransport.onmessage?.({ data: firstHello as string, isBinary: false });
-    await waitForAsyncDelivery();
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(daemonTransport.close).not.toHaveBeenCalled();
 
     await clientChannel.send("still encrypted with original key");
-    await waitForAsyncDelivery();
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(daemonMessages).toEqual(["still encrypted with original key"]);
   });
@@ -387,7 +387,7 @@ describe("EncryptedChannel", () => {
     });
 
     daemonTransport.onmessage?.({ data: attackerHello, isBinary: false });
-    await waitForAsyncDelivery();
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(daemonTransport.close).toHaveBeenCalledWith(1008, "E2EE re-handshake key mismatch");
   });
@@ -415,7 +415,7 @@ describe("EncryptedChannel", () => {
     const binary = new TextEncoder().encode("ASCII terminal output").buffer;
     (clientTransport.send as ReturnType<typeof vi.fn>).mockClear();
     await clientChannel.send(binary);
-    await waitForAsyncDelivery();
+    await vi.advanceTimersByTimeAsync(50);
 
     const ciphertext = (clientTransport.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
     expect(ciphertext).toBeInstanceOf(ArrayBuffer);
@@ -445,7 +445,7 @@ describe("EncryptedChannel", () => {
 
     (clientTransport.send as ReturnType<typeof vi.fn>).mockClear();
     await clientChannel.send("text payload");
-    await waitForAsyncDelivery();
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(typeof (clientTransport.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe(
       "string",
@@ -517,7 +517,7 @@ describe("EncryptedChannel", () => {
     });
 
     const daemonChannel = await channelPromise;
-    await waitForAsyncDelivery();
+    await vi.advanceTimersByTimeAsync(50);
     expect(daemonMessages).toEqual(["pipelined legacy text"]);
     expect(
       JSON.parse((daemonTransport.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]),
@@ -581,7 +581,7 @@ describe("EncryptedChannel ordered receive", () => {
     deliverEncrypted(LARGE);
     deliver(hello);
     deliverEncrypted("small");
-    await vi.waitFor(() => expect(events).toHaveLength(3));
+    await vi.runAllTimersAsync();
     vi.restoreAllMocks();
 
     expect(events).toEqual([`message:${LARGE.length}`, "sent", "message:5"]);
@@ -593,9 +593,10 @@ describe("EncryptedChannel ordered receive", () => {
     const { channel, deliverEncrypted } = openChannel((event) => events.push(event));
 
     deliverEncrypted(LARGE);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
     channel.close();
-    await waitForAsyncDelivery();
+    await vi.runAllTimersAsync();
     vi.restoreAllMocks();
 
     expect(events).toEqual([]);

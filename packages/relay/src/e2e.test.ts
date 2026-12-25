@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { WebSocket } from "ws";
 import net from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -40,10 +40,6 @@ async function getAvailablePort(): Promise<number> {
       server.close(() => resolve(address.port));
     });
   });
-}
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function rawToText(raw: unknown): string {
@@ -103,21 +99,13 @@ async function waitForServer(
   relayProcess: ChildProcess,
   timeout = 15000,
 ): Promise<void> {
-  const deadline = Date.now() + timeout;
-  async function poll(): Promise<void> {
-    if (Date.now() >= deadline) {
-      throw new Error(`Server did not start on port ${port} within ${timeout}ms`);
-    }
-    assertRelayStillRunning(relayProcess);
-    try {
+  await vi.waitFor(
+    async () => {
+      assertRelayStillRunning(relayProcess);
       await tryConnect(port);
-      return;
-    } catch {
-      await sleep(100);
-      return poll();
-    }
-  }
-  return poll();
+    },
+    { timeout, interval: 100 },
+  );
 }
 
 function probeRelayWebSocket(port: number): Promise<boolean> {
@@ -152,44 +140,29 @@ async function waitForRelayWebSocketReady(
   relayProcess: ChildProcess,
   timeout = 60000,
 ): Promise<void> {
-  const deadline = Date.now() + timeout;
-  async function poll(): Promise<void> {
-    if (Date.now() >= deadline) {
-      throw new Error(`Relay WebSocket endpoint not ready on port ${port} within ${timeout}ms`);
-    }
-    assertRelayStillRunning(relayProcess);
-    const opened = await probeRelayWebSocket(port);
-    if (opened) return;
-    await sleep(250);
-    return poll();
-  }
-  return poll();
+  await vi.waitFor(
+    async () => {
+      assertRelayStillRunning(relayProcess);
+      expect(await probeRelayWebSocket(port)).toBe(true);
+    },
+    { timeout, interval: 250 },
+  );
 }
 
-async function waitForProcessExit(relayProcess: ChildProcess, deadline: number): Promise<void> {
-  if (relayProcess.exitCode !== null) return;
-  if (Date.now() >= deadline) return;
-  await sleep(50);
-  return waitForProcessExit(relayProcess, deadline);
+function relayHasExited(relayProcess: ChildProcess): boolean {
+  return relayProcess.exitCode !== null || relayProcess.signalCode !== null;
 }
 
 async function stopRelayProcess(relayProcess: ChildProcess): Promise<void> {
-  if (relayProcess.exitCode !== null) {
-    return;
-  }
-
+  if (relayHasExited(relayProcess)) return;
   relayProcess.kill("SIGTERM");
-  await waitForProcessExit(relayProcess, Date.now() + SHUTDOWN_TIMEOUT_MS);
-
-  if (relayProcess.exitCode !== null) {
-    return;
-  }
-
-  relayProcess.kill("SIGKILL");
-  await waitForProcessExit(relayProcess, Date.now() + 2000);
-
-  if (relayProcess.exitCode === null) {
-    throw new Error("relay process did not exit after SIGTERM/SIGKILL");
+  try {
+    await vi.waitFor(() => expect(relayHasExited(relayProcess)).toBe(true), {
+      timeout: SHUTDOWN_TIMEOUT_MS,
+    });
+  } catch {
+    relayProcess.kill("SIGKILL");
+    await vi.waitFor(() => expect(relayHasExited(relayProcess)).toBe(true), { timeout: 2_000 });
   }
 }
 

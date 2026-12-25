@@ -14,10 +14,7 @@ import {
 // need to provision trusted certificates.
 const RELAY_BASE_URL = process.env.PASEO_LIVE_RELAY_URL ?? "wss://relay.paseo.sh";
 
-async function withRetry<T>(
-  fn: () => Promise<T>,
-  options: { retries: number; delayMs: number },
-): Promise<T> {
+async function withRetry<T>(fn: () => Promise<T>, options: { retries: number }): Promise<T> {
   async function attempt(attemptNumber: number, lastError: unknown): Promise<T> {
     if (attemptNumber > options.retries) {
       throw lastError instanceof Error ? lastError : new Error(String(lastError));
@@ -25,9 +22,6 @@ async function withRetry<T>(
     try {
       return await fn();
     } catch (error) {
-      if (attemptNumber < options.retries) {
-        await new Promise((r) => setTimeout(r, options.delayMs));
-      }
       return attempt(attemptNumber + 1, error);
     }
   }
@@ -197,7 +191,7 @@ describe("Live relay (relay.paseo.sh) E2E", () => {
           clientWs.close();
         }
       },
-      { retries: 2, delayMs: 250 },
+      { retries: 2 },
     );
   });
 });

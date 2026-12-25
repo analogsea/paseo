@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   openClientSecureChannel,
   openDaemonSecureChannel,
@@ -19,6 +19,12 @@ import {
   MAX_CHUNK_DATA_BYTES,
   protectedRecordByteLength,
 } from "./protected-records.js";
+
+beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 interface Frame {
   data: string | ArrayBuffer;
@@ -47,7 +53,7 @@ function createLink() {
       const recorded = toFrame(data);
       toClient.push(recorded);
       const frame = interceptToClient(recorded);
-      if (frame) setTimeout(() => client.onmessage?.(frame), 0);
+      if (frame) queueMicrotask(() => client.onmessage?.(frame));
     }),
     close: vi.fn(),
     onmessage: null,
@@ -59,7 +65,7 @@ function createLink() {
       const recorded = toFrame(data);
       toDaemon.push(recorded);
       const frame = interceptToDaemon(recorded);
-      if (frame) setTimeout(() => daemon.onmessage?.(frame), 0);
+      if (frame) queueMicrotask(() => daemon.onmessage?.(frame));
     }),
     // The client may run in a browser: WebSocket.close throws on any code other
     // than 1000 or 3000-4999 and leaves the socket open, so mirror that here.
@@ -70,7 +76,7 @@ function createLink() {
           "InvalidAccessError",
         );
       }
-      setTimeout(() => client.onclose?.(code ?? 1005, reason ?? ""), 0);
+      queueMicrotask(() => client.onclose?.(code ?? 1005, reason ?? ""));
     }),
     onmessage: null,
     onclose: null,
@@ -92,10 +98,6 @@ function createLink() {
 
 function toFrame(data: string | ArrayBuffer): Frame {
   return { data, isBinary: data instanceof ArrayBuffer };
-}
-
-async function settle(ms = 30): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function deferred<T = void>() {
@@ -157,7 +159,7 @@ describe("secure channel: protected mode", () => {
     await pair.client.send(bytes(5));
     await pair.daemon.send("hello client");
     await pair.daemon.send(bytes(7));
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
 
     expect(pair.daemonReceived[0]).toBe("hello daemon");
     expect(new Uint8Array(pair.daemonReceived[1] as ArrayBuffer)).toEqual(new Uint8Array(bytes(5)));
@@ -184,7 +186,7 @@ describe("secure channel: protected mode", () => {
     await pair.client.send(binaryPayload);
     await pair.daemon.send(jsonText);
     await pair.daemon.send(binaryPayload);
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
 
     expect(pair.link.recordedToDaemon.map((frame) => frame.isBinary)).toEqual([true, true]);
     expect(pair.link.recordedToClient.map((frame) => frame.isBinary)).toEqual([true, true]);
@@ -239,7 +241,7 @@ describe("secure channel: protected mode", () => {
     await oldClientPair.client.send(largeText);
     await oldClientPair.daemon.send("from new daemon");
     await oldClientPair.daemon.send(bytes(11));
-    await settle(100);
+    await vi.advanceTimersByTimeAsync(100);
 
     expect(oldClientPair.link.recordedToClient.map((f) => f.isBinary)).toEqual([true, true]);
     expect(oldClientPair.daemonReceived[0]).toBe("from old client");
@@ -267,7 +269,7 @@ describe("secure channel: protected mode", () => {
     await oldDaemonPair.daemon.send("from old daemon");
     await oldDaemonPair.daemon.send(bytes(8));
     await oldDaemonPair.daemon.send(largeText);
-    await settle(100);
+    await vi.advanceTimersByTimeAsync(100);
 
     expect(oldDaemonPair.link.recordedToDaemon.map((f) => f.isBinary)).toEqual([true, true]);
     expect(oldDaemonPair.daemonReceived[0]).toBe("from new client");
@@ -334,7 +336,7 @@ describe("secure channel: protected mode", () => {
     const binaryPayload = bytes(5);
     await daemon.send(textPayload);
     await daemon.send(binaryPayload);
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
 
     expect(daemonWireFrames.map((f) => f.isBinary)).toEqual([false, false]);
     expect(daemon.outboundWireByteLength(textPayload)).toBe(
@@ -366,7 +368,7 @@ describe("secure channel: protected mode", () => {
       clientSend,
     );
     link.client.send(Buffer.from(clientRecord).toString("base64"));
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(daemonReceived).toEqual(["client fallback"]);
   });
 
@@ -374,12 +376,18 @@ describe("secure channel: protected mode", () => {
     const pair = await openProtectedPair();
     const big = bytes(MAX_CHUNK_DATA_BYTES * 2 + 100);
     await pair.client.send(big);
-    await settle(100);
+    await vi.advanceTimersByTimeAsync(100);
     expect(new Uint8Array(pair.daemonReceived[0] as ArrayBuffer)).toEqual(new Uint8Array(big));
   });
 
   it("flushes sends queued before the handshake completes, in order", async () => {
     const link = createLink();
+    const releaseReady = deferred();
+    const send = link.daemon.send;
+    link.daemon.send = async (data) => {
+      await releaseReady.promise;
+      await send(data);
+    };
     const daemonKeyPair = generateKeyPair();
     const daemonReceived: Array<string | ArrayBuffer> = [];
     const daemonPromise = openDaemonSecureChannel(link.daemon, {
@@ -392,8 +400,9 @@ describe("secure channel: protected mode", () => {
     await client.send("one");
     await client.send("two");
     expect(client.isOpen()).toBe(false);
+    releaseReady.resolve();
     await daemonPromise;
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(daemonReceived).toEqual(["one", "two"]);
   });
 
@@ -405,11 +414,11 @@ describe("secure channel: protected mode", () => {
       return frame;
     });
     await pair.client.send("once");
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.daemonReceived).toEqual(["once"]);
 
     pair.link.daemon.onmessage?.(captured!);
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.daemonReceived).toEqual(["once"]);
     expect(pair.link.daemon.close).toHaveBeenCalledWith(1011, expect.any(String));
   });
@@ -422,9 +431,9 @@ describe("secure channel: protected mode", () => {
       return frame;
     });
     await pair.client.send("mine");
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     pair.link.client.onmessage?.(captured!);
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.clientReceived).toEqual([]);
     expect(pair.link.client.close).toHaveBeenCalledWith(4003, expect.any(String));
   });
@@ -439,12 +448,12 @@ describe("secure channel: protected mode", () => {
       events: { onclose: (code, reason) => closes.push([code, reason]) },
     });
     await daemonPromise;
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     link.client.onmessage?.({
       data: Buffer.from("not a record").toString("base64"),
       isBinary: false,
     });
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(client.isOpen()).toBe(false);
     expect(closes).toEqual([[4003, expect.any(String)]]);
   });
@@ -458,14 +467,14 @@ describe("secure channel: protected mode", () => {
     });
     await pair.client.send("first");
     await pair.client.send("second");
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(held).toHaveLength(2);
     pair.link.daemon.onmessage?.(held[1]);
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.daemonReceived).toEqual([]);
     expect(pair.link.daemon.close).toHaveBeenCalledWith(1011, expect.any(String));
     pair.link.daemon.onmessage?.(held[0]);
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.daemonReceived).toEqual([]);
   });
 
@@ -477,7 +486,7 @@ describe("secure channel: protected mode", () => {
       return { data: tampered.buffer, isBinary: true };
     });
     await pair.client.send(bytes(10));
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.daemonReceived).toEqual([]);
     expect(pair.link.daemon.close).toHaveBeenCalledWith(1011, expect.any(String));
   });
@@ -485,7 +494,7 @@ describe("secure channel: protected mode", () => {
   it("closes on plaintext application traffic", async () => {
     const pair = await openProtectedPair();
     pair.link.daemon.onmessage?.({ data: JSON.stringify({ type: "hello" }), isBinary: false });
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.link.daemon.close).toHaveBeenCalledWith(1011, expect.any(String));
     expect(pair.daemonReceived).toEqual([]);
   });
@@ -503,14 +512,14 @@ describe("secure channel: protected mode", () => {
     expect(readyFrames()).toHaveLength(1);
 
     pair.link.daemon.onmessage?.(hello!);
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(readyFrames()).toHaveLength(2);
     expect(readyFrames()[0]).toBe(readyFrames()[1]);
     expect(pair.link.daemon.close).not.toHaveBeenCalled();
 
     await pair.client.send("still protected");
     await pair.daemon.send("both ways");
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.daemonReceived).toEqual(["still protected"]);
     expect(pair.clientReceived).toEqual(["both ways"]);
   });
@@ -523,7 +532,7 @@ describe("secure channel: protected mode", () => {
     const changed = (hello.data as string).replace('"v":1', '"v":1 ');
     expect(changed).not.toBe(hello.data);
     pair.link.daemon.onmessage?.({ data: changed, isBinary: false });
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(pair.link.daemon.close).toHaveBeenCalledWith(1008, expect.stringContaining("mismatch"));
   });
 
@@ -531,8 +540,9 @@ describe("secure channel: protected mode", () => {
     const link = createLink();
     const daemonKeyPair = generateKeyPair();
     const sendFromDaemon = link.daemon.send;
+    const releaseReady = deferred();
     link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
-      await settle(20);
+      await releaseReady.promise;
       sendFromDaemon(data);
     });
     link.setToDaemon((frame) => {
@@ -546,8 +556,10 @@ describe("secure channel: protected mode", () => {
     const client = await openClientSecureChannel(link.client, {
       daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
     });
+    await vi.advanceTimersByTimeAsync(5);
+    releaseReady.resolve();
     const daemon = await daemonPromise;
-    await settle(80);
+    await vi.advanceTimersByTimeAsync(0);
     const readyFrames = link.recordedToClient.filter(
       (frame) => typeof frame.data === "string" && frame.data.includes('"e2ee_ready"'),
     );
@@ -562,8 +574,9 @@ describe("secure channel: protected mode", () => {
     const link = createLink();
     const daemonKeyPair = generateKeyPair();
     const sendFromDaemon = link.daemon.send;
+    const releaseReady = deferred();
     link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
-      await settle(20);
+      await releaseReady.promise;
       sendFromDaemon(data);
     });
     link.setToDaemon((frame) => {
@@ -577,8 +590,10 @@ describe("secure channel: protected mode", () => {
     await openClientSecureChannel(link.client, {
       daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
     });
+    await vi.advanceTimersByTimeAsync(5);
+    releaseReady.resolve();
     const daemon = await daemonPromise;
-    await settle(80);
+    await vi.advanceTimersByTimeAsync(0);
     expect(link.daemon.close).toHaveBeenCalledWith(1008, expect.stringContaining("mismatch"));
     expect(daemon.isOpen()).toBe(false);
   });
@@ -588,7 +603,7 @@ describe("secure channel: protected mode", () => {
     const first = await openProtectedPair();
     await first.client.send("secret command");
     await first.client.send(bytes(4));
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(first.daemonReceived).toHaveLength(2);
     const transcript = first.link.recordedToDaemon.slice();
     expect(transcript.length).toBeGreaterThanOrEqual(3);
@@ -602,7 +617,7 @@ describe("secure channel: protected mode", () => {
     });
     for (const frame of transcript) link.daemon.onmessage?.(frame);
     const daemon = await daemonPromise;
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(daemon.securityMode()).toBe("protected");
     expect(replayed).toEqual([]);
     expect(link.daemon.close).toHaveBeenCalledWith(1011, expect.any(String));
@@ -657,7 +672,7 @@ describe("secure channel: negotiation and policy", () => {
         daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
       });
       await daemonPromise;
-      await settle(40);
+      await vi.advanceTimersByTimeAsync(40);
       expect(link.client.close).toHaveBeenCalledWith(4002, expect.stringContaining("malformed"));
       expect(client.isOpen()).toBe(false);
       await expect(client.send("never")).rejects.toThrow("Channel not open");
@@ -682,7 +697,7 @@ describe("secure channel: negotiation and policy", () => {
       events: { onerror: (error) => errors.push(error) },
     });
     await daemonPromise;
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(client.isOpen()).toBe(false);
     expect(link.client.close).toHaveBeenCalledWith(4002, expect.any(String));
     expect(errors).toHaveLength(1);
@@ -705,7 +720,7 @@ describe("secure channel: negotiation and policy", () => {
       daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
     });
     await daemonPromise;
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     // Unauthenticated outer capabilities are ignored in protected mode.
     expect(client.isOpen()).toBe(true);
     expect(client.securityMode()).toBe("protected");
@@ -729,10 +744,10 @@ describe("secure channel: negotiation and policy", () => {
       daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
     });
     await daemonPromise;
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(client.securityMode()).toBe("legacy");
     await client.send("legacy record");
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(daemonReceived).toEqual([]);
     expect(link.daemon.close).toHaveBeenCalledWith(1011, expect.any(String));
   });
@@ -748,7 +763,7 @@ describe("secure channel: negotiation and policy", () => {
       events: { onerror: (error) => errors.push(error) },
     });
     await daemonPromise;
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(client.isOpen()).toBe(false);
     expect(link.client.close).toHaveBeenCalledWith(4002, expect.stringContaining("legacy"));
   });
@@ -789,7 +804,7 @@ describe("secure channel: legacy compatibility", () => {
     expect(client.securityMode()).toBe("legacy");
     await client.send("from new client");
     await daemon.send("from old daemon");
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(daemonReceived).toEqual(["from new client"]);
     expect(clientReceived).toEqual(["from old daemon"]);
   });
@@ -817,10 +832,10 @@ describe("secure channel: legacy compatibility", () => {
       ([data]) => typeof data === "string" && data.includes('"e2ee_hello"'),
     )?.[0] as string;
     link.daemon.onmessage?.({ data: hello, isBinary: false });
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(link.daemon.close).not.toHaveBeenCalled();
     await client.send("legacy still works");
-    await settle();
+    await vi.advanceTimersByTimeAsync(30);
     expect(daemonReceived).toEqual(["legacy still works"]);
   });
 });
