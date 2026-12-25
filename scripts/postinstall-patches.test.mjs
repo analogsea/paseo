@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
+import ts from "typescript";
 
 const script = path.resolve("scripts", "postinstall-patches.mjs");
 const bin = path.resolve("node_modules", ".bin");
@@ -615,4 +624,33 @@ test("patched react-native-gesture-handler Android root view passes mouse button
   );
   const extensions = readFileSync(path.resolve(gestureHandlerDir, "react/Extensions.kt"), "utf8");
   assert.match(extensions, /fun MotionEvent\.isButtonAction\(\)[\s\S]*?ACTION_BUTTON_PRESS/);
+});
+
+test("patched react-native-draggable-flatlist only uses values react-native still exports", () => {
+  // Metro bundles this package from src. A release build reads a removed export as undefined, so
+  // the list crashes at the call site instead of failing the build.
+  const reactNative = readFileSync(path.resolve("node_modules/react-native/index.js"), "utf8");
+  const exported = new Set(
+    Array.from(reactNative.matchAll(/^ {2}get (\w+)\(\)/gm), (match) => match[1]),
+  );
+  assert.ok(exported.has("View"));
+
+  const src = path.resolve("node_modules", packageName, "src");
+  const used = [];
+  for (const file of readdirSync(src, { recursive: true })) {
+    if (!/\.tsx?$/.test(file)) continue;
+    // Transpiling drops the type-only imports.
+    const { outputText } = ts.transpileModule(readFileSync(path.join(src, file), "utf8"), {
+      fileName: file,
+      compilerOptions: { jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext },
+    });
+    for (const [, names] of outputText.matchAll(/import \{([^}]*)\} from "react-native";/g)) {
+      for (const [name] of names.matchAll(/\w+(?: as \w+)?/g)) used.push(name.split(" as ")[0]);
+    }
+  }
+  assert.ok(used.length > 0);
+  assert.deepEqual(
+    used.filter((name) => !exported.has(name)),
+    [],
+  );
 });

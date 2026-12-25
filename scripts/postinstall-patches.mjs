@@ -99,6 +99,8 @@ const patchedPackages = [
   // A nested list measures its position in that container again when a drag begins: content above
   // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
   // autoscroll then worked from the old position. No upstream fix.
+  // React Native 0.88 removed InteractionManager, so a data change resets the drag state with
+  // setImmediate, which is all runAfterInteractions did in 0.86. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",
