@@ -52,6 +52,12 @@ describe("Pi extension host", () => {
     ]);
     const reads = vi.spyOn(PiChildSessionFollower.prototype, "readNew");
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const tickFollower = async () => {
+      const priorReads = reads.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(250);
+      await expect.poll(() => reads.mock.calls.length).toBeGreaterThan(priorReads);
+      await reads.mock.results[priorReads]!.value;
+    };
     try {
       host.follow((event) => {
         if (event.type === "provider_subagent" && event.event.type === "timeline") {
@@ -69,23 +75,19 @@ describe("Pi extension host", () => {
         file,
         '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"BEGIN"}]}}\n',
       );
-      await vi.advanceTimersByTimeAsync(250);
-      await reads.mock.results.at(-1)?.value;
+      await tickFollower();
       expect(received).toHaveLength(1);
       await appendFile(
         file,
         '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"DO',
       );
-      await vi.advanceTimersByTimeAsync(250);
-      await reads.mock.results.at(-1)?.value;
+      await tickFollower();
       expect(received).toHaveLength(1);
       await appendFile(file, 'NE"}]}}');
-      await vi.advanceTimersByTimeAsync(250);
-      await reads.mock.results.at(-1)?.value;
+      await tickFollower();
       expect(received).toHaveLength(1);
       await appendFile(file, "\n");
-      await vi.advanceTimersByTimeAsync(250);
-      await reads.mock.results.at(-1)?.value;
+      await tickFollower();
       expect(received).toHaveLength(2);
       expect(received.join(" ")).toContain("DONE");
     } finally {

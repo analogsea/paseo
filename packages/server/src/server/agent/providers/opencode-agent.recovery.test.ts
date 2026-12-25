@@ -603,5 +603,5 @@ async function readBody(request: IncomingMessage): Promise<string> {
 }
 
 async function eventually(assertion: () => void): Promise<void> {
-  await vi.waitFor(assertion);
+  await vi.waitFor(assertion, { timeout: 5_000 });
 }

@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, Server } from "node:http";
+import { access } from "node:fs/promises";
 import type { FormInfo, ModelInfo, SessionInfo, SessionMessageInfo } from "@opencode/client";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 
@@ -10,6 +11,7 @@ import { AgentTimeline } from "../../../timeline/index.js";
 import type { V2RuntimeAcquireOptions } from "./runtime.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { OpenCodeV2Session } from "./session.js";
+import { ScriptedOpenCodeService } from "../test-utils/v2-scripted-server.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import type { V2Api } from "./api.js";
 import { V2Runtime } from "./runtime.js";
@@ -2290,6 +2292,27 @@ describe("OpenCode v2 session lifecycle", () => {
     }
   });
 
+  test("releases the scripted HTTP fixture when startup preparation fails", async () => {
+    const listen = vi.spyOn(Server.prototype, "listen");
+    const preparationError = new Error("Fixture startup preparation failed");
+    let configDirectory: string | undefined;
+    try {
+      const starting = ScriptedOpenCodeService.start({
+        beforeStart(preparation) {
+          configDirectory = preparation.configDirectory;
+          throw preparationError;
+        },
+      });
+      await expect(starting).rejects.toHaveProperty("cause", preparationError);
+      expect(listen).toHaveBeenCalledOnce();
+      expect(listen.mock.contexts[0]?.listening).toBe(false);
+      await expect(access(configDirectory!)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      for (const server of listen.mock.contexts) server.close();
+      listen.mockRestore();
+    }
+  });
+
   test("multi-subagent burst over real V2Runtime HTTP avoids MaxListenersExceededWarning and HTTP polling storms", async () => {
     const warnings: Error[] = [];
     const onWarning = (warning: Error) => warnings.push(warning);
@@ -2433,22 +2456,23 @@ describe("OpenCode v2 session lifecycle", () => {
       }
       writeJson(response, 200, { data: [] });
     });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Missing port");
-
-    const runtime = new V2Runtime({
-      logger: createTestLogger(),
-      selection: { kind: "explicit", server: { url: `http://127.0.0.1:${address.port}` } },
-    });
-    const client = new OpenCodeV2AgentClient({
-      logger: createTestLogger(),
-      runtime,
-    });
+    let runtime: V2Runtime | undefined;
     let session: Awaited<ReturnType<OpenCodeV2AgentClient["resumeSession"]>> | undefined;
     const fetchCalls = vi.spyOn(globalThis, "fetch");
     try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing port");
+
+      runtime = new V2Runtime({
+        logger: createTestLogger(),
+        selection: { kind: "explicit", server: { url: `http://127.0.0.1:${address.port}` } },
+      });
+      const client = new OpenCodeV2AgentClient({
+        logger: createTestLogger(),
+        runtime,
+      });
       session = await client.resumeSession({
         provider: "opencode",
         sessionId: "parent",
@@ -2522,7 +2546,7 @@ describe("OpenCode v2 session lifecycle", () => {
       process.off("warning", onWarning);
       await session?.close();
       sseStream?.end();
-      await runtime.shutdown();
+      await runtime?.shutdown();
       server.closeAllConnections();
       server.close();
     }

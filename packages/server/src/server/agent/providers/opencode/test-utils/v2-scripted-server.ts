@@ -97,34 +97,36 @@ export class ScriptedOpenCodeService {
       if (!script) return textStream("OK");
       return toolCallStream(`call-${requests.length}`, script.call, script.input);
     }
-    await new Promise<void>((resolve) => llm.listen(0, "127.0.0.1", resolve));
-    const llmUrl = `http://127.0.0.1:${(llm.address() as AddressInfo).port}/v1`;
-    await writeFile(
-      path.join(configDirectory, "opencode.json"),
-      JSON.stringify({
-        ...config(llmUrl),
-        ...(options.mcpServers ? { mcp: { servers: options.mcpServers } } : {}),
-        ...(options.permissions ? { permissions: options.permissions } : {}),
-      }),
-    );
-    await options.beforeStart?.({ configDirectory });
-    const child = spawn(
-      OPENCODE_V2_COMMAND,
-      ["serve", "--service", "--hostname", "127.0.0.1", "--port", "0"],
-      {
-        cwd: root,
-        detached: process.platform !== "win32",
-        stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, ...isolatedEnvironment(root) },
-      },
-    );
-    child.stdout?.on("data", () => undefined);
-    child.stderr?.on("data", () => undefined);
-    const registration = path.join(root, "state", "opencode", "service.json");
+    let child: ChildProcess | undefined;
     try {
+      await new Promise<void>((resolve) => llm.listen(0, "127.0.0.1", resolve));
+      const llmUrl = `http://127.0.0.1:${(llm.address() as AddressInfo).port}/v1`;
+      await writeFile(
+        path.join(configDirectory, "opencode.json"),
+        JSON.stringify({
+          ...config(llmUrl),
+          ...(options.mcpServers ? { mcp: { servers: options.mcpServers } } : {}),
+          ...(options.permissions ? { permissions: options.permissions } : {}),
+        }),
+      );
+      await options.beforeStart?.({ configDirectory });
+      const spawned = spawn(
+        OPENCODE_V2_COMMAND,
+        ["serve", "--service", "--hostname", "127.0.0.1", "--port", "0"],
+        {
+          cwd: root,
+          detached: process.platform !== "win32",
+          stdio: ["ignore", "pipe", "pipe"],
+          env: { ...process.env, ...isolatedEnvironment(root) },
+        },
+      );
+      child = spawned;
+      spawned.stdout?.on("data", () => undefined);
+      spawned.stderr?.on("data", () => undefined);
+      const registration = path.join(root, "state", "opencode", "service.json");
       const service = await vi.waitFor(
         async () => {
-          if (child.exitCode !== null || child.signalCode !== null) return null;
+          if (spawned.exitCode !== null || spawned.signalCode !== null) return null;
           const content = await readFile(registration, "utf8").catch(() => "");
           const parsed = content
             ? (JSON.parse(content) as { url: string; password: string })
@@ -138,12 +140,19 @@ export class ScriptedOpenCodeService {
         { timeout: 30_000 },
       );
       if (!service) throw new Error("OpenCode v2 fixture exited");
-      return new ScriptedOpenCodeService(requests, root, service.url, service.password, child, llm);
+      return new ScriptedOpenCodeService(
+        requests,
+        root,
+        service.url,
+        service.password,
+        spawned,
+        llm,
+      );
     } catch (error) {
-      child.kill();
+      child?.kill();
       llm.close();
       await rm(root, { recursive: true, force: true });
-      throw new Error(`OpenCode v2 service did not register (exit ${child.exitCode})`, {
+      throw new Error(`OpenCode v2 service did not register (exit ${child?.exitCode})`, {
         cause: error,
       });
     }
