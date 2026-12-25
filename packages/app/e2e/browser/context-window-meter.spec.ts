@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test as base } from "../support/fixtures";
 import {
@@ -322,6 +323,7 @@ for (const theme of ["light", "dark"] as const) {
   }) => {
     test.setTimeout(240_000);
     const [claude] = claudeAndCodexReports();
+    await page.clock.install();
     const usage = await scriptAgentUsage(page);
     await page.emulateMedia({ colorScheme: theme });
     await page.setViewportSize(DESKTOP);
@@ -338,7 +340,7 @@ for (const theme of ["light", "dark"] as const) {
     await test.step("the card stays open while the pointer moves onto it", async () => {
       const card = contextWindowDetails(page);
       await moveOntoContextWindowDetails(page, card);
-      await page.waitForTimeout(300);
+      await page.clock.runFor(300);
       await expect(card).toBeVisible();
     });
 
@@ -349,7 +351,7 @@ for (const theme of ["light", "dark"] as const) {
       await refreshUsageCard(card, "Claude");
       await expect(card.getByRole("button", { name: "Refresh Claude" })).toBeDisabled();
       // Past the card's close grace, with the pointer still on the card.
-      await page.waitForTimeout(500);
+      await page.clock.runFor(500);
       await expect(card).toBeVisible();
       refreshed.open();
       await expect(card.getByText(LOGIN_EXPIRED)).toBeVisible();
@@ -464,15 +466,19 @@ test("an open with loaded usage paints it in its first frame and never moves", a
   await expect(usageCard(loaded, "claude:work")).toBeVisible();
   await leaveContextWindowMeter(page);
 
-  // The reopen's own request stays unanswered until the card has been on screen a while.
+  // Keep the newer report held while verifying the cached card is already painted.
   const refetch = gate();
-  usage.answerNext({ stream: [refetch.promise, onWorkLogin(claude!)] });
+  const updated = structuredClone(onWorkLogin(claude!));
+  if (updated.report.status !== "available") throw new Error("Expected an available usage fixture");
+  for (const window of updated.report.windows) window.usedPct = 43;
+  usage.answerNext({ stream: [refetch.promise, updated] });
   const recording = await recordContextWindowFrames(page);
   const reopened = await hoverContextWindowMeter(page);
-  await page.waitForTimeout(300);
+  await expect(usageCard(reopened, "claude:work")).toContainText("31%");
+  await waitForBrowserPaint(page);
   refetch.open();
-  await page.waitForTimeout(300);
-  await expect(usageCard(reopened, "claude:work")).toBeVisible();
+  await expect(usageCard(reopened, "claude:work")).toContainText("43%");
+  await waitForBrowserPaint(page);
   const frames = (await recording.stop()).filter((frame) => frame.mounted);
   await leaveContextWindowMeter(page);
 
@@ -494,7 +500,7 @@ test("usage arriving after the card opens never moves its bottom edge", async ({
   await expect(card.getByText("Loading usage...", { exact: true })).toBeVisible();
   arrival.open();
   await expect(usageCard(card, "claude:work")).toBeVisible();
-  await page.waitForTimeout(300);
+  await waitForBrowserPaint(page);
   const frames = (await recording.stop()).filter((frame) => frame.mounted);
   await leaveContextWindowMeter(page);
 

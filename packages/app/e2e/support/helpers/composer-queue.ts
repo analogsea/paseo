@@ -220,7 +220,7 @@ export async function startQueuedHandoffRecorder(
     finish: async () => {
       try {
         await expectDeliveredOnce(page, promptText);
-        await page.waitForTimeout(150);
+        await page.clock.runFor(150);
       } finally {
         await page.evaluate(() => {
           const controller = (window as unknown as Record<string, { active?: boolean } | undefined>)

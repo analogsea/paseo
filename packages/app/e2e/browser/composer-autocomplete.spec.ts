@@ -781,6 +781,7 @@ test.describe("Composer autocomplete", () => {
   test("does not flash at the wrong position on the first slash command paint", async ({
     page,
   }) => {
+    await page.clock.install();
     await installListCommandsStub(page);
     const agent = await openReadyMockAgent(page);
 
@@ -792,7 +793,7 @@ test.describe("Composer autocomplete", () => {
       await startPopoverFrameRecorder(page);
       await page.keyboard.type("/");
       await expect(page.getByText("/help", { exact: true })).toBeVisible({ timeout: 30_000 });
-      await page.waitForTimeout(250);
+      await page.clock.runFor(250);
       const frames = await stopPopoverFrameRecorder(page);
 
       expectPopoverFramesStable(frames);
@@ -862,6 +863,7 @@ test.describe("Composer autocomplete", () => {
   });
 
   test("stays visible while filtering slash command results", async ({ page }) => {
+    await page.clock.install();
     await installListCommandsStub(page);
     const agent = await openReadyMockAgent(page);
 
@@ -876,11 +878,14 @@ test.describe("Composer autocomplete", () => {
       });
 
       await startPopoverFrameRecorder(page);
-      await page.keyboard.type("tdd", { delay: 40 });
+      for (const key of "tdd") {
+        await page.keyboard.press(key);
+        await page.clock.runFor(40);
+      }
       await expect(popover.getByText("/tdd", { exact: true }).first()).toBeVisible({
         timeout: 30_000,
       });
-      await page.waitForTimeout(250);
+      await page.clock.runFor(250);
       const frames = await stopPopoverFrameRecorder(page);
 
       expectPopoverDoesNotDisappearAfterFirstVisible(frames);
@@ -1077,6 +1082,7 @@ test.describe("Composer autocomplete", () => {
   test("shows why commands failed, keeps Enter from choosing a hidden command, and retries", async ({
     page,
   }) => {
+    await page.clock.install();
     let reply: () => ListCommandsReply | Promise<ListCommandsReply> = () => ({
       commands: [],
       error: "Timed out waiting for the agent session",
@@ -1101,7 +1107,7 @@ test.describe("Composer autocomplete", () => {
       });
 
       await input.press("Enter");
-      await page.waitForTimeout(500);
+      await page.clock.runFor(500);
       await expectWorkspaceTabVisible(page, session.agentId);
 
       await input.fill("/");

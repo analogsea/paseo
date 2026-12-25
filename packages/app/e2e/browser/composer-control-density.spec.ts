@@ -53,6 +53,7 @@ test.describe("Composer trailing action", () => {
   test("swaps in place between voice mode and Send at wide and compact widths", async ({
     page,
   }) => {
+    await page.clock.install();
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "composer-trailing-action-",
       title: "Trailing action",
@@ -75,7 +76,7 @@ test.describe("Composer trailing action", () => {
           await recordTrailingActionFrames(page);
           await composer.press("x");
           await expect(composer).toHaveValue("x");
-          await page.waitForTimeout(TRAILING_ACTION_SETTLE_MS);
+          await page.clock.runFor(TRAILING_ACTION_SETTLE_MS);
           expectTrailingActionSwap(await readTrailingActionFrames(page), {
             from: VOICE_MODE,
             to: SEND,
@@ -84,7 +85,7 @@ test.describe("Composer trailing action", () => {
           await recordTrailingActionFrames(page);
           await composer.press("Backspace");
           await expect(composer).toHaveValue("");
-          await page.waitForTimeout(TRAILING_ACTION_SETTLE_MS);
+          await page.clock.runFor(TRAILING_ACTION_SETTLE_MS);
           expectTrailingActionSwap(await readTrailingActionFrames(page), {
             from: SEND,
             to: VOICE_MODE,
@@ -103,6 +104,7 @@ test.describe("Composer control density across tab switches", () => {
   test("switching between agent tabs never paints a collapsed composer toolbar", async ({
     page,
   }) => {
+    await page.clock.install();
     const workspace = await seedWorkspace({ repoPrefix: "composer-density-agents-" });
     try {
       const first = await seedSettledMockAgent(workspace, "First chat");
@@ -111,9 +113,9 @@ test.describe("Composer control density across tab switches", () => {
 
       await recordComposerToolbarFrames(page);
       await visibleAgentTab(page, first.id).click();
-      await page.waitForTimeout(SETTLE_MS);
+      await page.clock.runFor(SETTLE_MS);
       await visibleAgentTab(page, second.id).click();
-      await page.waitForTimeout(SETTLE_MS);
+      await page.clock.runFor(SETTLE_MS);
 
       await expectNoCollapsedComposerToolbarFrame(page);
     } finally {
@@ -124,6 +126,7 @@ test.describe("Composer control density across tab switches", () => {
   test("switching between draft tabs never paints a collapsed composer toolbar", async ({
     page,
   }) => {
+    await page.clock.install();
     const workspace = await seedWorkspace({ repoPrefix: "composer-density-drafts-" });
     try {
       await page.addInitScript(() => {
@@ -149,9 +152,9 @@ test.describe("Composer control density across tab switches", () => {
 
       await recordComposerToolbarFrames(page);
       await draftTabs.nth(0).click();
-      await page.waitForTimeout(SETTLE_MS);
+      await page.clock.runFor(SETTLE_MS);
       await draftTabs.nth(1).click();
-      await page.waitForTimeout(SETTLE_MS);
+      await page.clock.runFor(SETTLE_MS);
 
       await expectNoCollapsedComposerToolbarFrame(page);
     } finally {

@@ -352,6 +352,7 @@ test.describe("Composer queue", () => {
   test("queued prompts hand off to the transcript atomically on Send now, auto-dequeue, and scrolled-up Send now", async ({
     page,
   }) => {
+    await page.clock.install();
     const workspace = await seedWorkspace({ repoPrefix: "queue-handoff-" });
     try {
       const agent = await createSettledMockAgent(workspace, "Queue handoff");
