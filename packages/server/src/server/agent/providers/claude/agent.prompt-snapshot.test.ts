@@ -460,12 +460,13 @@ describe("Claude prompt snapshot on resume", () => {
       model: "claude-opus-4-8",
       pluginAppendSystemPrompt: ["Plugin A"],
     });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       // Listing commands launches the query; the turn arrives while its setup is pending.
       const commands = session.listCommands?.();
       await started;
       const turn = session.run("during setup");
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
       expect(harness.userMessageIds).toHaveLength(0);
 
       releaseFlagSettings();
@@ -473,6 +474,8 @@ describe("Claude prompt snapshot on resume", () => {
       expect(harness.userMessageIds).toHaveLength(1);
       expect(harness.launches).toHaveLength(1);
     } finally {
+      releaseFlagSettings();
+      vi.useRealTimers();
       await session.close();
     }
   });

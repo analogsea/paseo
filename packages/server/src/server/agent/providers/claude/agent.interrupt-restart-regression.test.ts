@@ -246,15 +246,10 @@ async function waitFor(
   predicate: () => boolean,
   options?: { timeoutMs?: number; intervalMs?: number },
 ): Promise<void> {
-  const timeoutMs = options?.timeoutMs ?? 2_000;
-  const intervalMs = options?.intervalMs ?? 5;
-  const startedAt = Date.now();
-  while (!predicate()) {
-    if (Date.now() - startedAt > timeoutMs) {
-      throw new Error("Timed out waiting for condition");
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
+  await vi.waitFor(() => expect(predicate()).toBe(true), {
+    timeout: options?.timeoutMs ?? 2_000,
+    interval: options?.intervalMs ?? 5,
+  });
 }
 
 /**
