@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import * as promiseTimers from "node:timers/promises";
 import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import pino from "pino";
@@ -15,6 +16,42 @@ import {
   type DecodedNetworkTunnelFrame,
   type NetworkTunnelFrame,
 } from "@getpaseo/protocol/network-tunnel";
+
+vi.mock("node:timers/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof promiseTimers>()),
+}));
+
+function trackFinishBackoffs() {
+  const armed: number[] = [];
+  const realTimeout = promiseTimers.setTimeout;
+  const spy = vi.spyOn(promiseTimers, "setTimeout").mockImplementation((ms, value, options) => {
+    if (!options?.signal || (ms !== 1_000 && ms !== 2_000)) {
+      return realTimeout(ms, value, options);
+    }
+    const signal = options.signal;
+    armed.push(ms);
+    return new Promise<typeof value>((resolve, reject) => {
+      signal.throwIfAborted();
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      }, ms);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  });
+  return {
+    async advance(ms: number) {
+      await expect.poll(() => armed[0], { timeout: 5_000, interval: 0 }).toBe(ms);
+      armed.shift();
+      await vi.advanceTimersByTimeAsync(ms);
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
 
 const cleanup: (() => Promise<unknown>)[] = [];
 
@@ -101,7 +138,10 @@ async function online(paseo: ReturnType<typeof createPaseoApi>): Promise<HostDir
 
 async function elapseAgentMessageWindow(client: DaemonClient, recipient: string) {
   await expect
-    .poll(async () => (await client.listAgentQueue(recipient)).items.length, { timeout: 5_000 })
+    .poll(async () => (await client.listAgentQueue(recipient)).items.length, {
+      timeout: 5_000,
+      interval: 0,
+    })
     .toBeGreaterThan(0);
   await vi.advanceTimersByTimeAsync(2_000);
 }
@@ -577,6 +617,7 @@ test("server plugins use ordinary remote SDK operations and retain qualified sou
     `
 import { defineRpc } from "@getpaseo/plugin";
 import { randomBytes } from "node:crypto";
+import * as promiseTimers from "node:timers/promises";
 import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 const operate = defineRpc({ name: "operate", input: z.object({ serverId: z.string(), path: z.string() }), output: z.object({ workspaceId: z.string(), registrationId: z.string(), sourceId: z.string() }) });
@@ -2553,10 +2594,21 @@ test.each(["removed", "disabled"] as const)(
     expect(response.isError).not.toBe(true);
     const childId = (response.structuredContent as { agentId: string }).agentId;
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    if (availability === "removed") await origin.paseo.hosts.remove(saved.registrationId);
-    else await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
-    await elapseAgentMessageWindow(origin.client, parent.id);
-    await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
+    const backoffs = trackFinishBackoffs();
+    try {
+      if (availability === "removed") {
+        await origin.paseo.hosts.remove(saved.registrationId);
+      } else {
+        await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
+        await backoffs.advance(1_000);
+        expect(parentPrompts).toEqual([]);
+        await backoffs.advance(2_000);
+      }
+      await elapseAgentMessageWindow(origin.client, parent.id);
+      await expect.poll(() => parentPrompts, { timeout: 15_000 }).toHaveLength(1);
+    } finally {
+      backoffs.restore();
+    }
     expect(parentPrompts[0]).toContain(`Status of child agent ${childId}`);
     expect(parentPrompts[0]).toContain(`Server: ${serverId}`);
     expect(parentPrompts[0]).toContain(
@@ -2872,6 +2924,7 @@ test.each([false, true])(
       await b.daemon.agentManager.closeAgent(child.id);
     }
     expect((await destination.client.fetchAgent(child.id))?.agent.status).toBe("closed");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const mcp = a.nativeTools(parent.id);
     const result = await mcp.callTool({
       name: "send_agent_prompt",
@@ -2884,8 +2937,11 @@ test.each([false, true])(
     });
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({ deliveryStatus: "queued", status: "closed" });
+    await vi.advanceTimersByTimeAsync(2_000);
     await started.promise;
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    // The destination turn is observable over the socket before checking for a stale closure.
+    expect((await destination.client.fetchAgent(child.id))?.agent.status).toBe("running");
+    await origin.client.ping();
     expect(parentPrompts).toEqual([]);
     expect((await origin.client.listAgentQueue(parent.id)).items).toEqual([]);
     finish.resolve();

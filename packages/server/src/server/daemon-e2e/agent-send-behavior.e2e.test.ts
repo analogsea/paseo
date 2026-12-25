@@ -14,10 +14,11 @@ import type { AgentPermissionResponse, AgentPromptInput } from "../agent/agent-s
 import type { PaseoToolCatalog } from "../agent/tools/types.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
+import { installTimeoutClock } from "../test-utils/timeout-clock.js";
 
 async function elapseNotificationWindow(client: DaemonClient, recipient: string): Promise<void> {
   await expect
-    .poll(async () => (await client.listAgentQueue(recipient)).items)
+    .poll(async () => (await client.listAgentQueue(recipient)).items, { interval: 0 })
     .toContainEqual(
       expect.objectContaining({ sender: expect.objectContaining({ kind: "agent_notification" }) }),
     );
@@ -172,10 +173,12 @@ test("an accepted notified send reports a later dispatch failure to its caller",
 
 test("omitted finish notifications only subscribe the recipient's parent", async () => {
   const notifications: string[] = [];
+  let taskStarted = false;
   const finishTask = Promise.withResolvers<void>();
   const daemon = await createTestPaseoDaemon({
     agentClients: createTestAgentClients({
       onStartTurn: (prompt) => {
+        if (String(prompt).includes("Delegated task")) taskStarted = true;
         if (String(prompt).includes('kind="agent-notification"'))
           notifications.push(String(prompt));
       },
@@ -185,22 +188,25 @@ test("omitted finish notifications only subscribe the recipient's parent", async
     }),
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  let clock: ReturnType<typeof installTimeoutClock> | undefined;
   try {
     await client.connect();
+    clock = installTimeoutClock([2_000]);
     const create = (title: string, labels?: Record<string, string>) =>
       client.createAgent({ provider: "codex", cwd: daemon.paseoHome, title, labels });
     const parent = await create("Parent");
     const child = await create("Child", { [PARENT_AGENT_ID_LABEL]: parent.id });
     const detached = await create("Detached");
-    const before = await client.sendAgentMessage(child.id, "Delegated task", {
-      sourceAgentId: parent.id,
-    });
-    expect(before).toMatchObject({ deliveryStatus: "queued", notifyOnFinish: true });
-
+    // This report tests omitted notification defaults, independently of the later
+    // delegated turn. A report from that turn would intentionally suppress its finish notice.
     const report = await client.sendAgentMessage(parent.id, "Child status report", {
       sourceAgentId: child.id,
     });
     expect(report.notifyOnFinish).toBeUndefined();
+    const before = await client.sendAgentMessage(child.id, "Delegated task", {
+      sourceAgentId: parent.id,
+    });
+    expect(before).toMatchObject({ deliveryStatus: "queued", notifyOnFinish: true });
     await client.sendAgentMessage(parent.id, "Detached status report", {
       sourceAgentId: detached.id,
     });
@@ -218,10 +224,40 @@ test("omitted finish notifications only subscribe the recipient's parent", async
         requireParentOwnership: true,
       }),
     ]);
+    await expect.poll(() => clock!.pendingCount(2_000), { interval: 0 }).toBeGreaterThanOrEqual(2);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(notifications).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect.poll(() => taskStarted, { interval: 0 }).toBe(true);
+    await expect
+      .poll(async () => (await client.fetchAgent(child.id))?.agent.status, { interval: 0 })
+      .toBe("running");
+    await expect
+      .poll(
+        async () =>
+          (await client.listAgentQueue(child.id)).items.some(
+            (item) => item.text === "Delegated task",
+          ),
+        { interval: 0 },
+      )
+      .toBe(false);
     finishTask.resolve();
-    await expect.poll(() => notifications, { timeout: 10_000 }).toHaveLength(1);
+    // The parent's report turn could settle and admit the finish notice without another window.
+    await expect
+      .poll(
+        async () =>
+          notifications.length > 0 ||
+          (await client.listAgentQueue(parent.id)).items.some(
+            (item) => item.sender.kind === "agent_notification",
+          ),
+        { interval: 0 },
+      )
+      .toBe(true);
+    if (!notifications.length) await clock.advance(2_000);
+    await expect.poll(() => notifications, { interval: 0, timeout: 10_000 }).toHaveLength(1);
     expect(notifications[0]).toContain(`source-agent-id="${child.id}"`);
   } finally {
+    clock?.restore();
     finishTask.resolve();
     await client.close();
     await daemon.close();
@@ -242,6 +278,8 @@ test("connected-host sends subscribe only for direct children unless explicitly 
   });
   agentClients.codex!.capabilities.supportsNativePaseoTools = true;
   const origin = await createTestPaseoDaemon({ agentClients });
+  let originClosed = false;
+  onTestFinished(() => (originClosed ? undefined : origin.close()));
   const remote = await createTestPaseoDaemon({
     agentClients: createTestAgentClients({
       beforeTurnComplete: () => finishTask.promise,
@@ -323,6 +361,7 @@ test("connected-host sends subscribe only for direct children unless explicitly 
     finishTask.resolve();
     await Promise.all([caller.close(), recipient.close()]);
     await Promise.all([origin.close(), remote.close()]);
+    originClosed = true;
   }
 }, 30_000);
 
@@ -352,7 +391,7 @@ function createFixtureCli(daemon: Awaited<ReturnType<typeof createTestPaseoDaemo
   };
 }
 
-async function startCliControlFixture() {
+async function startCliControlFixture(assistantResponse?: string) {
   const mock = new MockLoadTestAgentClient();
   const openMockSession = mock.createSession.bind(mock);
   const prompts: AgentPromptInput[] = [];
@@ -421,7 +460,13 @@ async function startCliControlFixture() {
   });
   await client.connect();
   const cli = createFixtureCli(daemon);
-  const agent = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
+  const agent = await client.createAgent({
+    provider: "mock",
+    cwd: daemon.workDir,
+    ...(assistantResponse === undefined
+      ? {}
+      : { providerOptions: { mockAssistantResponse: assistantResponse } }),
+  });
   const send = (text: string, ...options: string[]) =>
     cli("send", agent.id, text, "--no-wait", ...options);
   const wait = () => client.waitForFinish(agent.id, 10_000);
@@ -441,7 +486,7 @@ async function startCliControlFixture() {
 }
 
 test("real CLI controls a held queue, steers, stops individual work, and switches the same chat", async () => {
-  const { client, daemon, agent, cli, send, wait, switchedPrompt, setProviderTasks, stoppedTasks } =
+  const { client, daemon, agent, cli, send, switchedPrompt, setProviderTasks, stoppedTasks } =
     await startCliControlFixture();
   await send("hold a running shell tool call for 60000ms");
   await expect
@@ -508,7 +553,9 @@ test("real CLI controls a held queue, steers, stops individual work, and switche
   );
   expect((await client.fetchAgent({ agentId: agent.id }))?.agent.provider).toBe("mock");
   await expect(cli("agent", "stop", agent.id)).resolves.toMatchObject({ success: true });
-  expect((await wait()).status).toBe("idle");
+  await expect
+    .poll(async () => (await client.fetchAgent({ agentId: agent.id }))?.agent.status)
+    .toBe("idle");
   const imagePath = join(daemon.workDir, "switch.png");
   await writeFile(
     imagePath,
@@ -530,16 +577,22 @@ test("real CLI controls a held queue, steers, stops individual work, and switche
       imagePath,
     ),
   ).resolves.toMatchObject({ agentId: agent.id, provider: "codex", status: "switched" });
-  const final = await wait();
-  expect(final.final).toMatchObject({ id: agent.id, provider: "codex" });
-  const switched = JSON.stringify(await switchedPrompt.promise);
+  let switched: string | undefined;
+  void switchedPrompt.promise.then((prompt) => (switched = JSON.stringify(prompt)));
+  await expect.poll(() => switched).toBeDefined();
+  expect((await client.fetchAgent({ agentId: agent.id }))?.agent).toMatchObject({
+    id: agent.id,
+    provider: "codex",
+  });
   expect(switched).toContain("state saved");
   expect(switched).toContain("attached context");
   expect(switched).toContain('"mimeType":"image/png"');
 }, 60_000);
 
 test("real CLI revises an earlier message, then clears the chat into a fresh one", async () => {
-  const { client, daemon, agent, cli, send, wait, prompts } = await startCliControlFixture();
+  const assistantResponse = "Revision completed.";
+  const { client, daemon, agent, cli, send, wait, prompts } =
+    await startCliControlFixture(assistantResponse);
   const image = (name: string) => `emit settled assistant image markdown: ![${name}](${name}.png)`;
   await send(image("first draft"));
   expect((await wait()).status).toBe("idle");
@@ -565,7 +618,12 @@ test("real CLI revises an earlier message, then clears the chat into a fresh one
   );
   expect(revised).toMatchObject({ agentId: agent.id, messageId: target, changed: true });
   await expect.poll(() => JSON.stringify(prompts.at(-1))).toMatch(/second draft.*revised context/);
-  const history = JSON.stringify((await client.fetchAgentTimeline(agent.id)).entries);
+  await expect.poll(() => daemon.daemon.agentManager.hasInFlightRun(agent.id)).toBe(false);
+  const { entries: revisedEntries } = await client.fetchAgentTimeline(agent.id);
+  expect(revisedEntries.map(({ item }) => item)).toContainEqual(
+    expect.objectContaining({ type: "assistant_message", text: assistantResponse }),
+  );
+  const history = JSON.stringify(revisedEntries);
   expect(history).toContain("second draft");
   expect(history).not.toContain("first draft");
 

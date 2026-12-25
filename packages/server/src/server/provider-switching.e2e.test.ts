@@ -985,26 +985,35 @@ describe("Provider switching with the daemon message queue", () => {
       text: "Switch with M1",
       messageId: "msg-m1",
     });
-    await opened.promise;
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    await client.sendMessage(agentId, "Report M2", {
-      messageId: "msg-m2",
-      sourceAgentId: sender.id,
-      activeTurnBehavior: "queue",
-    });
-    // Longer than the quiet window an agent's message waits out before it is delivered.
-    await vi.advanceTimersByTimeAsync(2_500);
-    expect(await queuedIds()).toEqual(["msg-m2"]);
-    expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
+    void switched.catch(() => {});
+    try {
+      let targetOpening = false;
+      void opened.promise.then(() => (targetOpening = true));
+      await expect.poll(() => targetOpening).toBe(true);
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      await client.sendMessage(agentId, "Report M2", {
+        messageId: "msg-m2",
+        sourceAgentId: sender.id,
+        activeTurnBehavior: "queue",
+      });
+      // Longer than the quiet window an agent's message waits out before it is delivered.
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(await queuedIds()).toEqual(["msg-m2"]);
+      expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
 
-    opening.resolve();
-    await switched;
-    codex.turnCompletionGate = null;
-    firstTurn.resolve();
+      opening.resolve();
+      await switched;
+      codex.turnCompletionGate = null;
+      firstTurn.resolve();
 
-    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
-    expect(promptsOn(codex)[1]).toContain("Report M2");
-    expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
+      await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+      expect(promptsOn(codex)[1]).toContain("Report M2");
+      expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
+    } finally {
+      codex.turnCompletionGate = null;
+      opening.resolve();
+      firstTurn.resolve();
+    }
   });
 
   it("runs a queue held by Stop on its own provider before the switch", async () => {

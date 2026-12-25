@@ -1015,17 +1015,17 @@ const fileGate = (entered: string, gate: string) => `
 const entered = ${JSON.stringify(entered)};
 const gate = ${JSON.stringify(gate)};
 await new Promise((resolve, reject) => {
-  const watcher = watch(dirname(gate), () => {
-    if (!existsSync(gate)) return;
+  let released = false;
+  const check = () => {
+    if (released || !existsSync(gate)) return;
+    released = true;
     watcher.close();
     resolve();
-  });
+  };
+  const watcher = watch(dirname(gate), check);
   watcher.on("error", reject);
   writeFileSync(entered, "");
-  if (existsSync(gate)) {
-    watcher.close();
-    resolve();
-  }
+  check();
 });
 `;
 
@@ -1111,19 +1111,15 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
     await writeFile(arm, "");
     const reloading = h.client.reloadPlugin("tools-test");
     held = reloading;
+    void reloading.catch(() => {});
     await expect.poll(() => existsSync(entered)).toBe(true);
     const manager = h.daemon.daemon.agentManager;
-    const refreshing = Promise.withResolvers<void>();
-    const refreshPluginTools = manager.refreshPluginTools.bind(manager);
-    const requestRefresh = vi.spyOn(manager, "refreshPluginTools").mockImplementationOnce((id) => {
-      const result = refreshPluginTools(id);
-      refreshing.resolve();
-      return result;
-    });
+    const requestRefresh = vi.spyOn(manager, "refreshPluginTools");
     const refreshAttachments = vi.spyOn(SessionAttachments.prototype, "refresh");
     const prompting = sendAndFinish(h, a.id, "during restart");
+    void prompting.catch(() => {});
     try {
-      await refreshing.promise;
+      await expect.poll(() => requestRefresh.mock.calls.length).toBeGreaterThan(0);
       expect(refreshAttachments).not.toHaveBeenCalled();
     } finally {
       requestRefresh.mockRestore();
@@ -1235,30 +1231,29 @@ test("a reopen during a tool replay keeps the reopen's tool definitions in the p
     // The restarted process counts from zero, so its first open is the replay. Hold it at the gate.
     const replaying = h.nativeTools(a.id).listTools();
     held = replaying;
+    void replaying.catch(() => {});
     await expect.poll(() => existsSync(entered)).toBe(true);
     // The restarted plugin attaches the same definition, so only an explicit reload reopens the session here.
-    const opening = Promise.withResolvers<ReturnType<typeof vi.spyOn>>();
+    let detach: ReturnType<typeof vi.spyOn> | undefined;
     const open = SessionAttachments.prototype.open;
     const spy = vi.spyOn(SessionAttachments.prototype, "open").mockImplementation(function (
       this: SessionAttachments,
       request,
     ) {
-      const detach = vi.spyOn(this["plugins"], "detachEverywhere");
-      const result = open.call(this, request);
-      opening.resolve(detach);
-      return result;
+      detach = vi.spyOn(this["plugins"], "detachEverywhere");
+      return open.call(this, request);
     });
     const reopening = h.daemon.daemon.agentManager.reloadAgentSession(a.id);
-    const detach = await opening.promise;
+    void reopening.catch(() => {});
     try {
+      await expect.poll(() => detach).toBeDefined();
       expect(detach).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
-      detach.mockRestore();
+      detach?.mockRestore();
       await writeFile(gate, "");
+      await Promise.all([replaying, reopening]);
     }
-    await replaying;
-    await reopening;
     expect(h.launches).toHaveLength(2);
     const mcpAfter = h.nativeTools(a.id);
     expect((await mcpAfter.listTools()).tools.find((t) => t.name === "which_open")).toMatchObject({
