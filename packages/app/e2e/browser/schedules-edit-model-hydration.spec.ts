@@ -1,4 +1,5 @@
-import { expect, test } from "../support/fixtures";
+import { observeBrowserSessionMessages } from "../support/helpers/ws-frames";
+import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   addScheduleHostAndReload,
@@ -7,7 +8,7 @@ import {
   SECONDARY_MODEL_LABEL,
 } from "../support/helpers/schedule-host";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
-import { expectSettled, expectStableHeight } from "../support/helpers/settled";
+import { expectSettled, expectSheetHeightStableThrough } from "../support/helpers/settled";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import { buildSchedulesRoute } from "../../src/utils/host-routes";
 
@@ -69,6 +70,29 @@ async function deleteSeededSchedule(workspace: SeededWorkspace, id: string): Pro
     .catch(ignoreScheduleDeleteError);
 }
 
+function watchProviderHydration(page: Page) {
+  const received = new Set<string>();
+  const stop = observeBrowserSessionMessages<{
+    type: string;
+    payload?: { cwd?: string };
+  }>(page, (message) => {
+    if (message.type === "get_providers_snapshot_response" && message.payload?.cwd) {
+      received.add(message.payload.cwd);
+    }
+  });
+  return {
+    expectSnapshot(cwd: string) {
+      return expect
+        .poll(() => received.has(cwd), {
+          message: "The browser should receive a provider snapshot for the saved project",
+          timeout: 30_000,
+        })
+        .toBe(true);
+    },
+    stop,
+  };
+}
+
 test.beforeEach(async ({ page }) => {
   await page.clock.install();
 });
@@ -92,25 +116,29 @@ test.describe("Schedules", () => {
     const scheduleId = await seedMockSchedule(workspace, scheduleName);
     cleanupTasks.push(() => deleteSeededSchedule(workspace, scheduleId));
 
+    const providers = watchProviderHydration(page);
+    cleanupTasks.push(async () => providers.stop());
     await page.goto(buildSchedulesRoute());
     const row = page.getByTestId(`schedule-row-${scheduleId}`);
     await expect(row).toBeVisible({ timeout: 30_000 });
     await expect(row).toContainText(workspace.projectDisplayName, { timeout: 30_000 });
 
-    await row.click();
     const formSheet = page.getByTestId("schedule-form-sheet");
     const hostTrigger = page.getByTestId("schedule-host-trigger");
     const projectTrigger = page.getByTestId("schedule-project-trigger");
     const modelTrigger = page.getByTestId("schedule-model-trigger");
     const thinkingTrigger = page.getByTestId("schedule-thinking-trigger");
     const modeTrigger = page.getByTestId("schedule-mode-trigger");
-    await test.step("edit form hydrates the saved model and controls", async () => {
+    await expectSheetHeightStableThrough(formSheet, async () => {
+      await row.click();
+      await providers.expectSnapshot(workspace.repoPath);
       await expect(formSheet).toBeVisible({ timeout: 10_000 });
-      await expectStableHeight(formSheet);
       await expect(hostTrigger).toBeVisible({ timeout: 30_000 });
       await expect(hostTrigger).toBeDisabled();
       await expectSettled(hostTrigger);
-      await expect(projectTrigger).toContainText(workspace.projectDisplayName, { timeout: 30_000 });
+      await expect(projectTrigger).toContainText(workspace.projectDisplayName, {
+        timeout: 30_000,
+      });
       await expectSettled(projectTrigger);
       await expect(modelTrigger).toContainText("Ten second stream", { timeout: 30_000 });
       await expectSettled(modelTrigger);
@@ -152,6 +180,8 @@ test.describe("Schedules", () => {
     );
     cleanupTasks.push(() => deleteSeededSchedule(secondary, scheduleId));
 
+    const providers = watchProviderHydration(page);
+    cleanupTasks.push(async () => providers.stop());
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
     await page.goto(buildSchedulesRoute());
@@ -165,26 +195,26 @@ test.describe("Schedules", () => {
 
     const row = page.getByTestId(`schedule-row-${scheduleId}`);
     await expect(row).toBeVisible({ timeout: 30_000 });
-    await row.click();
-
     const formSheet = page.getByTestId("schedule-form-sheet");
-    await expect(formSheet).toBeVisible({ timeout: 10_000 });
-    await expectStableHeight(formSheet);
     const hostTrigger = page.getByTestId("schedule-host-trigger");
     const projectTrigger = page.getByTestId("schedule-project-trigger");
     const modelTrigger = page.getByTestId("schedule-model-trigger");
     const modeTrigger = page.getByTestId("schedule-mode-trigger");
 
-    await expect(hostTrigger).toContainText(secondary.label, { timeout: 30_000 });
-    await expect(hostTrigger).toBeDisabled();
-    await expectSettled(hostTrigger);
-    await expect(projectTrigger).toContainText(secondary.projectDisplayName, { timeout: 30_000 });
-    await expectSettled(projectTrigger);
-    await expect(modelTrigger).toContainText(SECONDARY_MODEL_LABEL, { timeout: 30_000 });
-    await expectSettled(modelTrigger);
-    await expect(modeTrigger).toContainText("Load Test", { timeout: 30_000 });
-    await expectSettled(modeTrigger);
-    await expect(page.getByTestId("cadence-mode")).toHaveCount(0);
-    await expect(page.getByTestId("schedule-cadence-preset-trigger")).toContainText("Daily 9:00");
+    await expectSheetHeightStableThrough(formSheet, async () => {
+      await row.click();
+      await providers.expectSnapshot(secondary.repoPath);
+      await expect(hostTrigger).toContainText(secondary.label, { timeout: 30_000 });
+      await expect(hostTrigger).toBeDisabled();
+      await expectSettled(hostTrigger);
+      await expect(projectTrigger).toContainText(secondary.projectDisplayName, { timeout: 30_000 });
+      await expectSettled(projectTrigger);
+      await expect(modelTrigger).toContainText(SECONDARY_MODEL_LABEL, { timeout: 30_000 });
+      await expectSettled(modelTrigger);
+      await expect(modeTrigger).toContainText("Load Test", { timeout: 30_000 });
+      await expectSettled(modeTrigger);
+      await expect(page.getByTestId("cadence-mode")).toHaveCount(0);
+      await expect(page.getByTestId("schedule-cadence-preset-trigger")).toContainText("Daily 9:00");
+    });
   });
 });

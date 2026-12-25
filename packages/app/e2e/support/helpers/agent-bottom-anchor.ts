@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "./browser-paint";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 const NEAR_BOTTOM_THRESHOLD_PX = 72;
@@ -10,8 +11,10 @@ export interface ScrollMetrics {
   distanceFromBottom: number;
 }
 
+const CHAT_SCROLL_SELECTOR = '[data-testid="agent-chat-scroll"]';
+
 function getVisibleChatScroll(page: Page) {
-  return page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  return page.locator(CHAT_SCROLL_SELECTOR).filter({ visible: true }).first();
 }
 
 interface PositionedToolCall {
@@ -41,22 +44,7 @@ function closestToolCallToY(toolCalls: PositionedToolCall[], targetY: number) {
 
 export async function readScrollMetrics(page: Page): Promise<ScrollMetrics> {
   return getVisibleChatScroll(page).evaluate((root: Element) => {
-    const candidates = [root, ...Array.from(root.querySelectorAll("*"))]
-      .filter((element): element is HTMLElement => element instanceof HTMLElement)
-      .filter((element) => {
-        const tagName = element.tagName.toLowerCase();
-        const isEditable =
-          tagName === "textarea" ||
-          tagName === "input" ||
-          element.getAttribute("contenteditable") === "true";
-        return !isEditable && element.scrollHeight - element.clientHeight > 1;
-      });
-    const scrollElement =
-      candidates.sort(
-        (left, right) =>
-          right.scrollHeight - right.clientHeight - (left.scrollHeight - left.clientHeight),
-      )[0] ?? (root as HTMLElement);
-
+    const scrollElement = root as HTMLElement;
     const offsetY = Math.max(0, scrollElement.scrollTop);
     const contentHeight = Math.max(0, scrollElement.scrollHeight);
     const viewportHeight = Math.max(0, scrollElement.clientHeight);
@@ -260,45 +248,51 @@ export async function clickToolCallBesideScrollToBottomButton(page: Page): Promi
   };
 }
 
-/** Watches the actual scroll surface through content changes and keeps the largest offset seen. */
+/** Watches the visible scroll surface, including any replacement, through native paints. */
 export async function watchScrollAnchor(page: Page, baseline: ScrollMetrics) {
-  const scroll = getVisibleChatScroll(page);
-  const recorder = await scroll.evaluateHandle((root, initialHeight) => {
-    const node = root as HTMLElement;
-    const heights = new Set<number>();
-    let greatestOffset = node.scrollTop;
-    let stopped = false;
-    const sample = () => {
-      if (stopped) return;
-      if (node.scrollHeight > initialHeight) heights.add(node.scrollHeight);
-      greatestOffset = Math.max(greatestOffset, node.scrollTop);
-      requestAnimationFrame(sample);
-    };
-    sample();
-    return {
-      growths: () => heights.size,
-      stop: () => {
-        sample();
-        stopped = true;
-        return greatestOffset;
-      },
-    };
-  }, baseline.contentHeight);
-  return {
-    async waitForContentGrowths(count: number): Promise<void> {
-      await expect
-        .poll(() => recorder.evaluate((state) => state.growths()), {
-          message: "The stream should grow while the viewport stays anchored",
-          timeout: 45_000,
-        })
-        .toBeGreaterThanOrEqual(count);
+  const recorder = await page.evaluateHandle(
+    ({ selector, offset }) => {
+      let greatestDrift = 0;
+      const sample = () => {
+        const scroll = Array.from(document.querySelectorAll<HTMLElement>(selector)).find((node) => {
+          const box = node.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && getComputedStyle(node).visibility === "visible";
+        });
+        if (scroll) greatestDrift = Math.max(greatestDrift, Math.abs(scroll.scrollTop - offset));
+      };
+      const observer = new MutationObserver(sample);
+      observer.observe(document, { childList: true, subtree: true, attributes: true });
+      document.addEventListener("scroll", sample, true);
+      sample();
+      return {
+        drift: () => greatestDrift,
+        stop() {
+          observer.disconnect();
+          document.removeEventListener("scroll", sample, true);
+        },
+      };
     },
+    { selector: CHAT_SCROLL_SELECTOR, offset: baseline.offsetY },
+  );
+  return {
     async expectFixed(): Promise<void> {
-      const greatestOffset = await recorder.evaluate((state) => state.stop());
-      await recorder.dispose();
-      expect(greatestOffset, JSON.stringify({ baseline, greatestOffset })).toBeLessThanOrEqual(
-        baseline.offsetY + DEFAULT_SCROLL_TOLERANCE_PX,
+      await waitForBrowserPaint(page);
+      const final = await readScrollMetrics(page);
+      const greatestDrift = await recorder.evaluate((state) => state.drift());
+      expect(greatestDrift, JSON.stringify({ baseline, final })).toBeLessThanOrEqual(
+        DEFAULT_SCROLL_TOLERANCE_PX,
       );
+      expect(
+        Math.abs(final.offsetY - baseline.offsetY),
+        JSON.stringify({ baseline, final }),
+      ).toBeLessThanOrEqual(DEFAULT_SCROLL_TOLERANCE_PX);
+    },
+    async dispose(): Promise<void> {
+      try {
+        await recorder.evaluate((state) => state.stop());
+      } finally {
+        await recorder.dispose();
+      }
     },
   };
 }

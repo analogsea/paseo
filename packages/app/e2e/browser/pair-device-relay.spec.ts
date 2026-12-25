@@ -1,3 +1,4 @@
+import { waitForBrowserPaint } from "../support/helpers/browser-paint";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { createHostClient } from "@getpaseo/client/node";
 import { expect } from "@playwright/test";
@@ -110,6 +111,20 @@ test("asks for a host update when Tailscale controls are unavailable", async ({ 
   }
 });
 
+async function expectPendingTailscaleStatus(page: import("@playwright/test").Page) {
+  await expect(page.getByText("Tailscale", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("devices-tailscale-address")).toHaveCount(0);
+}
+
+async function expectPendingTailscaleToggle(
+  toggle: import("@playwright/test").Locator,
+  checked: boolean,
+) {
+  await expect(toggle).toBeChecked({ checked });
+  await expect(toggle).toBeDisabled();
+}
+
 test("turns Tailscale on and off from Devices, asking first over Tailscale", async ({
   page,
   baseURL,
@@ -123,9 +138,16 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
   try {
     const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
     const statusPolling = observeDaemonStatusPolling(page, daemon.port);
-    async function releaseResponse(type: string): Promise<void> {
+    async function holdThroughPaint(type: string, pending: () => Promise<void>): Promise<void> {
       await gate.waitForHeldServerMessage(type);
-      gate.releaseHeldServerMessage(type);
+      try {
+        await pending();
+        await page.clock.runFor(500);
+        await waitForBrowserPaint(page);
+        await pending();
+      } finally {
+        gate.releaseHeldServerMessage(type);
+      }
     }
     await preparePairingHost(page, daemon);
     await enableTailscale(page);
@@ -137,16 +159,19 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
       await expectTailscaleRowLoadsOn(page, address, () => openSetupMobileStep(page, daemon));
       const status = "daemon.get_status.response";
       gate.holdNextServerMessage(status);
-      await Promise.all([
-        expectTailscaleRowLoadsOn(page, address, () => preparePairingHost(page, daemon)),
-        releaseResponse(status),
-      ]);
+      await expectTailscaleRowLoadsOn(page, address, async () => {
+        await preparePairingHost(page, daemon);
+        await holdThroughPaint(status, expectPendingTailscaleStatus.bind(null, page));
+      });
       await test.step("Turning Tailscale off and back on settles after held responses", async () => {
         const change = "daemon.tailscale.set.response";
+        const toggle = page.getByRole("switch", { name: "Tailscale", exact: true });
+        const pendingToggle = (checked: boolean) =>
+          holdThroughPaint(change, expectPendingTailscaleToggle.bind(null, toggle, checked));
         gate.holdNextServerMessage(change);
-        await Promise.all([disableTailscale(page, address), releaseResponse(change)]);
+        await Promise.all([disableTailscale(page, address), pendingToggle(false)]);
         gate.holdNextServerMessage(change);
-        await Promise.all([enableTailscale(page), releaseResponse(change)]);
+        await Promise.all([enableTailscale(page), pendingToggle(true)]);
         await expectTailscaleAddress(page, address);
       });
     });
@@ -186,8 +211,15 @@ test("refreshes Tailscale availability in place after Tailscale starts", async (
       gate.holdNextServerMessage(status);
       await refreshTailscaleAvailability(page);
       await gate.waitForHeldServerMessage(status);
-      await expect(page.getByRole("button", { name: "Refreshing...", exact: true })).toBeVisible();
-      gate.releaseHeldServerMessage(status);
+      try {
+        const refreshing = page.getByRole("button", { name: "Refreshing...", exact: true });
+        await expect(refreshing).toBeVisible();
+        await page.clock.runFor(500);
+        await waitForBrowserPaint(page);
+        await expect(refreshing).toBeVisible();
+      } finally {
+        gate.releaseHeldServerMessage(status);
+      }
       await expectTailscaleUnavailable(page);
     });
 
