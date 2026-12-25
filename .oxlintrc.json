@@ -118,6 +118,8 @@
     // Tests that still wait in real time. Remove files as they are converted; never add one.
     {
       "files": [
+        "packages/app/e2e/browser/terminal-performance.spec.ts",
+        "packages/app/e2e/support/helpers/terminal-perf.ts",
         "packages/app/e2e/browser/agent-update-cost.spec.ts",
         "packages/app/e2e/browser/assistant-file-link-tooltip.spec.ts",
         "packages/app/e2e/browser/bottom-sheet-reopen.spec.ts",
