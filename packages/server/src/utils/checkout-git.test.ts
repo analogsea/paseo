@@ -79,7 +79,7 @@ async function readLargeCheckoutDiff(cwd: string) {
   try {
     const diff = getCheckoutDiff(cwd, { mode: "uncommitted", includeStructured: true });
     const complete = diff.then(() => true);
-    await vi.waitUntil(() => complete, { interval: 10 });
+    await vi.waitUntil(() => complete, { interval: 10, timeout: 20_000 });
     return await diff;
   } finally {
     vi.useRealTimers();

@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createGunzip } from "node:zlib";
-import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { runQuarantinedGitFetch } from "./git-quarantined-fetch.js";
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { isGitVersionAtLeast, readGitVersion } from "./git-version.js";
@@ -478,11 +478,20 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
 
       const marker = join(fx.root, "stall-ready");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const kill = vi.spyOn(process, "kill");
+      onTestFinished(() => {
+        kill.mockRestore();
+      });
       for (let attempt = 0; attempt < 3; attempt++) {
+        kill.mockClear();
         const fetch = runQuarantinedGitFetch(fetchOptions(fx, { timeout: 1_500 }));
         const failure = fetch.catch((error: unknown) => error);
-        await expect.poll(() => existsSync(marker), { timeout: 3000 }).toBe(true);
-        await vi.advanceTimersByTimeAsync(1_500);
+        await expect.poll(() => existsSync(marker), { interval: 0, timeout: 10_000 }).toBe(true);
+        const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+        await vi.advanceTimersByTimeAsync(1_500 - 1);
+        expect(sentKill()).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sentKill()).toBe(true);
         await vi.advanceTimersByTimeAsync(5_000);
         expect(await failure).toEqual(
           expect.objectContaining({ message: expect.stringContaining("timed out") }),
@@ -526,11 +535,19 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
       const before = await remoteTrackingRefs(fx);
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const kill = vi.spyOn(process, "kill");
+      onTestFinished(() => {
+        kill.mockRestore();
+      });
       const failure = runQuarantinedGitFetch(fetchOptions(fx, { timeout: 2_000 })).catch(
         (error: unknown) => error,
       );
       await remote.stalled;
-      await vi.advanceTimersByTimeAsync(2_000);
+      const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+      await vi.advanceTimersByTimeAsync(2_000 - 1);
+      expect(sentKill()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentKill()).toBe(true);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(await failure).toEqual(
         expect.objectContaining({ message: expect.stringContaining("timed out") }),
@@ -742,13 +759,17 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
       const remote = await serveStallingHttpRemote(fx.remote, 524_288);
       await fx.git(fx.clone, ["remote", "add", "slow", remote.url]);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const kill = vi.spyOn(process, "kill");
+      onTestFinished(() => {
+        kill.mockRestore();
+      });
       const stalled = runQuarantinedGitFetch(fetchOptions(fx, { remote: "slow", timeout: 4_000 }));
       const stalledSettled = stalled.then(
         () => "resolved",
         () => "rejected",
       );
       await expect
-        .poll(async () => (await stageDirs(fx.objects())).length, { timeout: 3_000 })
+        .poll(async () => (await stageDirs(fx.objects())).length, { interval: 0, timeout: 10_000 })
         .toBe(1);
       const [active] = await stageDirs(fx.objects());
 
@@ -756,7 +777,11 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
 
       expect(await stageDirs(fx.objects())).toContain(active);
       await remote.stalled;
-      await vi.advanceTimersByTimeAsync(4_000);
+      const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+      await vi.advanceTimersByTimeAsync(4_000 - 1);
+      expect(sentKill()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentKill()).toBe(true);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(await stalledSettled).toBe("rejected");
       expect(await stageDirs(fx.objects())).toEqual([]);

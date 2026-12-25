@@ -261,26 +261,37 @@ describe("worktree base refs", () => {
     const cached = git(repo, "rev-parse", "refs/remotes/origin/main");
     const sockets: Socket[] = [];
     const connected = Promise.withResolvers<void>();
+    const disconnected = Promise.withResolvers<void>();
     const server = createServer((socket) => {
       sockets.push(socket);
+      socket.once("close", disconnected.resolve);
       connected.resolve();
       socket.on("error", allowConnectionReset);
       socket.resume();
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Missing test port");
-    git(repo, "remote", "set-url", "origin", `ssh://127.0.0.1:${address.port}/repo`);
     try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test port");
+      git(repo, "remote", "set-url", "origin", `ssh://127.0.0.1:${address.port}/repo`);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const timer = vi.spyOn(globalThis, "setTimeout");
       const refresh = refreshRemoteBaseRef(repo, "refs/remotes/origin/main");
       await connected.promise;
-      await vi.advanceTimersByTimeAsync(15_000);
+      expect(timer).toHaveBeenCalledWith(expect.any(Function), 15_000);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(sockets[0]?.destroyed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await disconnected.promise;
       await vi.advanceTimersByTimeAsync(5_000);
       await refresh;
       expect(sockets).toHaveLength(1);
       expect(git(repo, "rev-parse", "refs/remotes/origin/main")).toBe(cached);
     } finally {
+      vi.restoreAllMocks();
       vi.useRealTimers();
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));

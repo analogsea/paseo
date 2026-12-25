@@ -67,10 +67,16 @@ function createLegacyWorktreeForTest(
 // A remote that accepts connections and never answers, like a VPN-only host while off the VPN.
 async function startSilentRemote() {
   const request = Promise.withResolvers<void>();
+  const disconnected = Promise.withResolvers<void>();
+  let closed = false;
   const connections = new Set<Socket>();
   const server = createServer((socket) => {
     connections.add(socket);
     socket.once("data", () => request.resolve());
+    socket.once("close", () => {
+      closed = true;
+      disconnected.resolve();
+    });
     socket.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "ECONNRESET") throw error;
     });
@@ -80,6 +86,8 @@ async function startSilentRemote() {
   return {
     url: `http://127.0.0.1:${port}/repo.git`,
     requested: request.promise,
+    disconnected: disconnected.promise,
+    isClosed: () => closed,
     close: () => {
       for (const socket of connections) socket.destroy();
       return new Promise<void>((resolve) => server.close(() => resolve()));
@@ -317,26 +325,32 @@ process.exitCode = 1;`,
       return controller.signal;
     });
     try {
-      const result = expect(
-        runWorktreeTeardownCommands({
-          worktreePath: repoDir,
-          repoRootPath: repoDir,
-          branchName: "main",
-          prepareCommand: async ({ env }) => {
-            started.resolve();
-            await hook.promise;
-            return { env };
-          },
-        }),
-      ).rejects.toMatchObject({
+      let settled = false;
+      const teardown = runWorktreeTeardownCommands({
+        worktreePath: repoDir,
+        repoRootPath: repoDir,
+        branchName: "main",
+        prepareCommand: async ({ env }) => {
+          started.resolve();
+          await hook.promise;
+          return { env };
+        },
+      });
+      const markSettled = () => {
+        settled = true;
+      };
+      void teardown.then(markSettled, markSettled);
+      await started.promise;
+      expect(timeout).toHaveBeenCalledWith(100);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await expect(teardown).rejects.toMatchObject({
         name: "WorktreeTeardownError",
         message: `Worktree teardown command failed: node -e "require('fs').writeFileSync('ran.txt', 'ran')"\nTimed out after 0.1s`,
         results: [],
       });
-      await started.promise;
-      expect(timeout).toHaveBeenCalledWith(100);
-      await vi.advanceTimersByTimeAsync(100);
-      await result;
       hook.resolve();
       await vi.advanceTimersByTimeAsync(300);
       const isTeardown = ([, args]: Parameters<typeof processCommands.spawnProcess>) =>
@@ -958,11 +972,11 @@ process.exitCode = 1;`,
       pushPastCachedRemoteRef("origin");
       const cachedTip = git(["rev-parse", "refs/remotes/origin/main"], repoDir);
       const silentRemote = await startSilentRemote();
-      git(["remote", "set-url", "origin", silentRemote.url], repoDir);
-
       try {
+        git(["remote", "set-url", "origin", silentRemote.url], repoDir);
         const refreshTimeoutMs = 1_000;
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const timer = vi.spyOn(globalThis, "setTimeout");
         const creating = createLegacyWorktreeForTest({
           cwd: repoDir,
           worktreeSlug: "from-silent-remote",
@@ -975,11 +989,16 @@ process.exitCode = 1;`,
           remoteBaseRefreshTimeoutMs: refreshTimeoutMs,
         });
         await silentRemote.requested;
-        await vi.advanceTimersByTimeAsync(refreshTimeoutMs);
+        expect(timer).toHaveBeenCalledWith(expect.any(Function), refreshTimeoutMs);
+        await vi.advanceTimersByTimeAsync(refreshTimeoutMs - 1);
+        expect(silentRemote.isClosed()).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await silentRemote.disconnected;
         await vi.advanceTimersByTimeAsync(5_000);
         const created = await creating;
         expect(git(["rev-parse", "HEAD"], created.worktreePath)).toBe(cachedTip);
       } finally {
+        vi.restoreAllMocks();
         vi.useRealTimers();
         await silentRemote.close();
       }

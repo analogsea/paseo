@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand } from "./run-git-command.js";
@@ -219,17 +219,25 @@ function helperIsRunning(pid: number): boolean {
 describe.skipIf(process.platform === "win32")("runGitCommand process tree", () => {
   it("stops a helper before rejecting on timeout", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const kill = vi.spyOn(process, "kill");
+    onTestFinished(() => {
+      kill.mockRestore();
+    });
     const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1000, timeout: 2000 });
     const result = helper.command.catch((error: unknown) => error);
-    await expect.poll(() => existsSync(helper.ready)).toBe(true);
+    await expect.poll(() => existsSync(helper.ready), { interval: 0 }).toBe(true);
     const pid = helperPid(helper);
     expect(helperIsRunning(pid)).toBe(true);
-    await vi.advanceTimersByTimeAsync(2000);
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(await result).toEqual(
-      expect.objectContaining({ message: expect.stringContaining("timed out") }),
-    );
     try {
+      const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+      await vi.advanceTimersByTimeAsync(2000 - 1);
+      expect(sentKill()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentKill()).toBe(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await result).toEqual(
+        expect.objectContaining({ message: expect.stringContaining("timed out") }),
+      );
       expect(helperIsRunning(pid)).toBe(false);
     } finally {
       if (helperIsRunning(pid)) process.kill(pid, "SIGKILL");
@@ -263,13 +271,21 @@ it.skipIf(process.platform === "win32")(
     vi.stubEnv("PATH", bin);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
-      const process = runGitCommand(
+      const kill = vi.spyOn(process, "kill");
+      onTestFinished(() => {
+        kill.mockRestore();
+      });
+      const command = runGitCommand(
         ["-c", `alias.stall=!: > '${ready}'; exec /bin/cat '${gate}'`, "stall"],
         { cwd: repo, timeout: 500 },
       );
-      const result = process.catch((error: unknown) => error);
-      await expect.poll(() => existsSync(ready)).toBe(true);
-      await vi.advanceTimersByTimeAsync(500);
+      const result = command.catch((error: unknown) => error);
+      await expect.poll(() => existsSync(ready), { interval: 0 }).toBe(true);
+      const sentKill = () => kill.mock.calls.some(([, signal]) => signal === "SIGKILL");
+      await vi.advanceTimersByTimeAsync(500 - 1);
+      expect(sentKill()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentKill()).toBe(true);
       await vi.advanceTimersByTimeAsync(5000);
       expect(await result).toEqual(
         expect.objectContaining({ message: expect.stringContaining("timed out") }),

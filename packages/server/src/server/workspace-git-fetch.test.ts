@@ -542,6 +542,10 @@ async function expectObjectStoreClean(clone: string): Promise<void> {
   );
 }
 
+function isForceKill([, signal]: Parameters<typeof process.kill>): boolean {
+  return signal === "SIGKILL";
+}
+
 describe("fetchWorkspaceGitRemote against a real remote", () => {
   test.skipIf(process.platform === "win32")(
     "a timed-out fetch reports the error and leaves the object store clean",
@@ -566,16 +570,22 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
           run(args, { ...options, timeout: options.timeout === 120_000 ? 1_500 : options.timeout });
 
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-        const fetching = fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, quickTimeout);
-        let result: Awaited<typeof fetching>;
+        const kill = vi.spyOn(process, "kill");
+        let result: Awaited<ReturnType<typeof fetchWorkspaceGitRemote>>;
         try {
+          const fetching = fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, quickTimeout);
           await expect
-            .poll(existsSync.bind(null, ready), { interval: 10, timeout: 3000 })
+            .poll(existsSync.bind(null, ready), { interval: 0, timeout: 10_000 })
             .toBe(true);
-          await vi.advanceTimersByTimeAsync(1500);
+          const sentKill = () => kill.mock.calls.some(isForceKill);
+          await vi.advanceTimersByTimeAsync(1500 - 1);
+          expect(sentKill()).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(sentKill()).toBe(true);
           await vi.advanceTimersByTimeAsync(5000);
           result = await fetching;
         } finally {
+          kill.mockRestore();
           vi.useRealTimers();
         }
 
