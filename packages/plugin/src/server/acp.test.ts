@@ -100,18 +100,29 @@ async function waitForEvent(
   return events.find(predicate)!;
 }
 
+/** Each expect.poll retry advances the fake clock by its interval, so wait without moving it. */
+async function waitForEventAtFixedTime(
+  events: ProviderEvent[],
+  predicate: (event: ProviderEvent) => boolean,
+): Promise<void> {
+  await expect.poll(() => events.some(predicate), { interval: 0 }).toBe(true);
+}
+
 /** Closing waits for the open, so a failed test must first release its clock and setImmediate hold. */
 async function closeDuringReplay(
   connection: { close(): Promise<void> },
-  events: ProviderEvent[],
   quietPeriodMs: number,
   continueReading: (() => void) | undefined,
 ): Promise<void> {
   vi.restoreAllMocks();
-  await waitForEvent(events, (event) => event.type === "session.opened", 10_000);
-  const closing = connection.close();
+  let closed = false;
+  const closing = connection.close().finally(() => {
+    closed = true;
+  });
   continueReading?.();
   await vi.advanceTimersByTimeAsync(quietPeriodMs);
+  // An open still loading drains on a zero-delay timer, which each retry fires.
+  await expect.poll(() => closed, { interval: 0 }).toBe(true);
   await closing;
 }
 
@@ -516,7 +527,7 @@ describe("runAcpProvider", () => {
         persistence: { version: 1, data: { sessionId } },
       });
       // Opening arms the quiet period, which the clock steps below depend on.
-      await waitForEvent(events, (event) => event.type === "session.opened");
+      await waitForEventAtFixedTime(events, (event) => event.type === "session.opened");
       await vi.advanceTimersByTimeAsync(1);
       const scheduleImmediate = setImmediate;
       const noop = () => {};
@@ -532,7 +543,7 @@ describe("runAcpProvider", () => {
       await vi.advanceTimersByTimeAsync(0);
       continueReading!();
       await vi.advanceTimersByTimeAsync(101);
-      await waitForEvent(events, (event) => event.type === "session.ready");
+      await waitForEventAtFixedTime(events, (event) => event.type === "session.ready");
       expect(
         events.filter((event) => event.type === "timeline.item").map((event) => event.item),
       ).toEqual([
@@ -540,7 +551,7 @@ describe("runAcpProvider", () => {
         expect.objectContaining({ text: "unread during the stall" }),
       ]);
     } finally {
-      await closeDuringReplay(connection, events, 100, continueReading);
+      await closeDuringReplay(connection, 100, continueReading);
     }
   });
 
@@ -782,12 +793,12 @@ describe("runAcpProvider", () => {
         history: "replay",
         persistence: { version: 1, data: { sessionId: "large-session" } },
       });
-      await waitForEvent(
+      await waitForEventAtFixedTime(
         events,
         (event) => event.type === "timeline.item" && event.item.type === "assistant_message",
       );
       // Opening arms the quiet period, which the clock steps below depend on.
-      await waitForEvent(events, (event) => event.type === "session.opened");
+      await waitForEventAtFixedTime(events, (event) => event.type === "session.opened");
       await vi.advanceTimersByTimeAsync(1);
       const scheduleImmediate = setImmediate;
       const noop = () => {};
@@ -808,12 +819,12 @@ describe("runAcpProvider", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(events.some((event) => event.type === "session.ready")).toBe(false);
       await writeFile(last, "");
-      await waitForEvent(
+      await waitForEventAtFixedTime(
         events,
         (event) => event.type === "timeline.item" && event.item.type === "tool_call",
       );
       await vi.advanceTimersByTimeAsync(201);
-      await waitForEvent(events, (event) => event.type === "session.ready");
+      await waitForEventAtFixedTime(events, (event) => event.type === "session.ready");
       const items = events
         .filter((event) => event.type === "timeline.item")
         .map((event) => event.item);
@@ -824,8 +835,11 @@ describe("runAcpProvider", () => {
     } finally {
       await writeFile(first, "");
       await writeFile(last, "");
-      await closeDuringReplay(connection, events, 200, continueReading);
-      await rm(dir, { recursive: true, force: true });
+      try {
+        await closeDuringReplay(connection, 200, continueReading);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     }
   });
 
