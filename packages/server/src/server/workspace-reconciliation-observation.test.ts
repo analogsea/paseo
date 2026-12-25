@@ -24,6 +24,7 @@ import {
   type ProjectUpdate,
   type ReconciliationClock,
   type ReconciliationTimer,
+  REPOSITORY_RETRY_DELAYS_MS,
   WorkspaceReconciliationService,
 } from "./workspace-reconciliation-service.js";
 
@@ -187,6 +188,7 @@ class ObservedPlacements {
   constructor(
     private readonly specs: ProjectSpec[],
     realGit = false,
+    rescanIntervalMs = RESCAN_INTERVAL_MS,
   ) {
     cleanupPaths.push(this.home);
     const logger = createTestLogger();
@@ -213,7 +215,7 @@ class ObservedPlacements {
       watchProjectRoot,
       clock: this.clock,
       debounceMs: DEBOUNCE_MS,
-      rescanIntervalMs: RESCAN_INTERVAL_MS,
+      rescanIntervalMs,
       onProjectUpdate: (update) => {
         this.projectEvents.push(update);
         this.lifecycleEvents.push(
@@ -264,6 +266,12 @@ class ObservedPlacements {
 
   git(root: string, ...args: string[]): void {
     execFileSync("git", args, { cwd: this.absolute(root), stdio: "pipe" });
+  }
+
+  /** The first step of `git init`: `.git` exists but is not a repository yet. */
+  beginGitInit(root: string): void {
+    mkdirSync(path.join(this.absolute(root), ".git"));
+    this.change(root, ".git");
   }
 
   rename(from: string, to: string): void {
@@ -521,6 +529,160 @@ describe("observed workspace placement", () => {
     await observed.advanceBy(DEBOUNCE_MS);
     expect(observed.gitReads).toBe(1);
     observed.dispose();
+  });
+
+  describe("when git init is still running at the first read", () => {
+    const [firstRetry = 0] = REPOSITORY_RETRY_DELAYS_MS;
+    const allRetries = REPOSITORY_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0);
+    // Longer than every retry, so only a retry can explain a second read.
+    const rescanIntervalMs = allRetries * 10;
+    const rescanTimerOnly = 1;
+
+    test("notices the repository once it is ready, then stops looking", async () => {
+      const observed = new ObservedPlacements(
+        [{ id: "repo", root: "repo", workspaces: [{ id: "ws", cwd: "repo" }] }],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.beginGitInit("repo");
+        await observed.advanceBy(DEBOUNCE_MS);
+        expect(await observed.project("repo")).toMatchObject({ kind: "non_git" });
+
+        observed.git("repo", "init", "-b", "main");
+        await observed.advanceBy(firstRetry);
+
+        expect(await observed.project("repo")).toMatchObject({ kind: "git" });
+        expect(await observed.placement("ws")).toMatchObject({ kind: "local_checkout" });
+        expect(observed.pendingTimers).toBe(rescanTimerOnly);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
+    test("notices a repository created inside another one", async () => {
+      const observed = new ObservedPlacements(
+        [
+          { id: "outer", root: "outer" },
+          { id: "inner", root: "outer/inner" },
+        ],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.git("outer", "init", "-b", "main");
+        observed.git("outer", "remote", "add", "origin", "https://example.com/acme/outer.git");
+        observed.change("outer", ".git");
+        await observed.advanceBy(DEBOUNCE_MS);
+        const insideOuter = await observed.project("inner");
+        expect(insideOuter).toMatchObject({ kind: "git" });
+
+        observed.beginGitInit("outer/inner");
+        await observed.advanceBy(DEBOUNCE_MS);
+        expect((await observed.project("inner"))?.projectKey).toBe(insideOuter?.projectKey);
+
+        observed.git("outer/inner", "init", "-b", "main");
+        await observed.advanceBy(firstRetry);
+
+        expect((await observed.project("inner"))?.projectKey).not.toBe(insideOuter?.projectKey);
+        expect(observed.pendingTimers).toBe(rescanTimerOnly);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
+    test("gives up on a .git that never becomes a repository until it changes again", async () => {
+      const observed = new ObservedPlacements(
+        [{ id: "repo", root: "repo" }],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.beginGitInit("repo");
+        await observed.advanceBy(DEBOUNCE_MS + allRetries);
+        const readsPerChange = 1 + REPOSITORY_RETRY_DELAYS_MS.length;
+        expect(observed.gitReads).toBe(readsPerChange);
+        expect(observed.pendingTimers).toBe(rescanTimerOnly);
+
+        observed.change("repo", ".git");
+        await observed.advanceBy(DEBOUNCE_MS + allRetries);
+        expect(observed.gitReads).toBe(readsPerChange * 2);
+        expect(observed.pendingTimers).toBe(rescanTimerOnly);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
+    test("starts the delays over when .git changes between retries", async () => {
+      const observed = new ObservedPlacements(
+        [{ id: "repo", root: "repo" }],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.beginGitInit("repo");
+        await observed.advanceBy(DEBOUNCE_MS + firstRetry);
+        const readsBefore = observed.gitReads;
+        expect(readsBefore).toBe(2);
+
+        observed.change("repo", ".git");
+        await observed.advanceBy(DEBOUNCE_MS + allRetries);
+
+        expect(observed.gitReads - readsBefore).toBe(1 + REPOSITORY_RETRY_DELAYS_MS.length);
+        expect(observed.pendingTimers).toBe(rescanTimerOnly);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
+    test("stops looking when the project is removed or the service is disposed", async () => {
+      const observed = new ObservedPlacements(
+        [
+          { id: "removed", root: "removed" },
+          { id: "kept", root: "kept" },
+        ],
+        true,
+        rescanIntervalMs,
+      );
+      try {
+        await observed.start();
+        observed.beginGitInit("removed");
+        observed.beginGitInit("kept");
+        await observed.advanceBy(DEBOUNCE_MS);
+        expect(observed.pendingTimers).toBe(rescanTimerOnly + 2);
+
+        await observed.remove("removed");
+        expect(observed.pendingTimers).toBe(rescanTimerOnly + 1);
+
+        observed.dispose();
+        expect(observed.pendingTimers).toBe(0);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
+
+    test("reads a repository opened through a link only once", async () => {
+      const observed = new ObservedPlacements([], true, rescanIntervalMs);
+      try {
+        await observed.start();
+        await observed.add({ id: "target", root: "target" });
+        observed.link("alias", "target");
+        await observed.add({ id: "alias", root: "alias" });
+        observed.git("target", "init", "-b", "main");
+
+        observed.change("alias", ".git");
+        await observed.advanceBy(DEBOUNCE_MS);
+
+        expect(await observed.project("alias")).toMatchObject({ kind: "git" });
+        expect(observed.pendingTimers).toBe(rescanTimerOnly);
+      } finally {
+        await observed.disposeGit();
+      }
+    });
   });
 
   test("reads only the workspaces of the project whose Git directory changed", async () => {
