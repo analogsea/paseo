@@ -174,6 +174,15 @@ try {
   assert.deepEqual(saved.daemon.tools.groups, { browser: true, schedules: false });
   await remoteConfig("unset", "tools.groups.schedules");
   assert.equal((await toolGroups()).schedules, true);
+  // An edit to the file that was never reloaded does not survive setting the same switch.
+  await remoteConfig("set", "tools.groups.browser", "false");
+  const configFile = join(home, "config.json");
+  const drifted = JSON.parse(await readFile(configFile, "utf8"));
+  drifted.daemon.tools.groups.browser = true;
+  await writeFile(configFile, JSON.stringify(drifted));
+  await remoteConfig("unset", "tools.groups.browser");
+  const kept = JSON.parse(await readFile(configFile, "utf8"));
+  assert.equal(kept.daemon.tools.groups.browser, false);
   await fails("Edit one of", ["daemon", "config", "set", "tools", "{}", "--host", endpoint]);
 
   // settings-03: a failed update reports the updater's output, then a good one changes the version.

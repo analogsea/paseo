@@ -584,7 +584,7 @@ paseo daemon config set tools.groups.browser true --host devbox:6767
 paseo daemon config set relay.keepAwake true --host macbook:6767
 ```
 
-这些路径不带 `--home` 所用的 `daemon.` 前缀。工具组有 `orchestration`、`schedules`、`changeRequests` 和 `browser`；`tools.enabled` 可一次开启或关闭全部工具。`unset` 会恢复开关的默认值。
+这些路径不带 `--home` 所用的 `daemon.` 前缀。工具组有 `orchestration`、`schedules`、`changeRequests` 和 `browser`；`tools.enabled` 是总开关：关闭后所有工具组都不可用，重新开启后各组保留自己的设置。`unset` 会恢复开关的默认值。
 
 根级别名 `start`、`status`、`restart`、`reload` 和 `pair` 与 `daemon` 下的命令相同。根级的 `run` 和 `stop` 仍然是 Agent 操作。
 

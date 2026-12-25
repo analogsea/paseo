@@ -765,7 +765,7 @@ paseo daemon config set tools.groups.browser true --host devbox:6767
 paseo daemon config set relay.keepAwake true --host macbook:6767
 ```
 
-These paths omit the `daemon.` prefix that `--home` uses. The tool groups are `orchestration`, `schedules`, `changeRequests`, and `browser`; `tools.enabled` turns them all on or off. `unset` restores a switch's default.
+These paths omit the `daemon.` prefix that `--home` uses. The tool groups are `orchestration`, `schedules`, `changeRequests`, and `browser`; `tools.enabled` is the main switch: turning it off hides every group, and turning it back on keeps each group's own setting. `unset` restores a switch's default.
 
 The root aliases `start`, `status`, `restart`, `reload`, and `pair` use the same commands as `daemon`. Root `run` and `stop` remain agent operations.
 

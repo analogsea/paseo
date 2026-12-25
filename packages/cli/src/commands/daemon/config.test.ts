@@ -18,7 +18,11 @@ const options = { daemonTarget: { kind: "endpoint" as const, host: "devbox:6767"
 
 describe("daemon config on a remote host", () => {
   beforeEach(() => {
-    Object.assign(features, { daemonConfigEdit: true, relayKeepAwake: true });
+    Object.assign(features, {
+      daemonConfigEdit: true,
+      daemonToolsConfig: true,
+      relayKeepAwake: true,
+    });
     patchDaemonConfig.mockReset();
     editDaemonConfig.mockReset();
   });
@@ -38,11 +42,23 @@ describe("daemon config on a remote host", () => {
     expect(patchDaemonConfig).not.toHaveBeenCalled();
   });
 
+  it("edits only the browser alias on a host that ignores tool groups", async () => {
+    features.daemonToolsConfig = false;
+    for (const path of ["tools.enabled", "tools.groups.browser"])
+      await expect(remoteConfigEdit(path, { value: false }, options)).rejects.toThrow(
+        "Update the host",
+      );
+    expect(patchDaemonConfig).not.toHaveBeenCalled();
+    patchDaemonConfig.mockResolvedValue({ config: { browserTools: { enabled: false } } });
+    await remoteConfigEdit("browserTools.enabled", { value: false }, options);
+    expect(patchDaemonConfig).toHaveBeenCalledWith({ browserTools: { enabled: false } });
+  });
+
   it.each([
     ["relay.keepAwake", { relay: { keepAwake: false } }],
     ["tools.enabled", { tools: { enabled: true } }],
     ["tools.groups.changeRequests", { tools: { groups: { changeRequests: true } } }],
-    ["browserTools.enabled", { tools: { groups: { browser: false } } }],
+    ["browserTools.enabled", { browserTools: { enabled: false } }],
   ])("restores the default when unsetting %s", async (path, patch) => {
     patchDaemonConfig.mockResolvedValue({ config: {} });
     await remoteConfigEdit(path, { unset: true }, options);

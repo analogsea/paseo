@@ -169,7 +169,14 @@ const HOST_SWITCHES = new Map<string, HostSwitch>([
   ["relay.keepAwake", { fallback: false, patch: (enabled) => ({ relay: { keepAwake: enabled } }) }],
   ["tools.enabled", { fallback: true, patch: (enabled) => ({ tools: { enabled } }) }],
   ...BUILTIN_TOOL_GROUPS.map((group) => [`tools.groups.${group}`, toolGroupSwitch(group)] as const),
-  ["browserTools.enabled", toolGroupSwitch("browser")],
+  // The alias older hosts understand; current hosts apply it to tools.groups.browser too.
+  [
+    "browserTools.enabled",
+    {
+      fallback: DEFAULT_DAEMON_TOOL_GROUPS.browser,
+      patch: (enabled) => ({ browserTools: { enabled } }),
+    },
+  ],
 ]);
 const HOST_SWITCH_ROOTS = new Set(["relay", "tools", "browserTools"]);
 
@@ -203,6 +210,9 @@ export async function remoteConfigEdit(
       throw new Error("Update the host to edit remote configuration");
     if (path === "relay.keepAwake" && features.relayKeepAwake !== true)
       throw new Error("This host cannot stay awake for the relay; only macOS hosts can");
+    // COMPAT(daemonToolsConfig): older hosts ignore a tools patch and still report success.
+    if (path.startsWith("tools.") && features.daemonToolsConfig !== true)
+      throw new Error("Update the host to edit its tool settings");
     const { config } = patch
       ? await client.patchDaemonConfig(patch)
       : await client.editDaemonConfig(path, edit);
