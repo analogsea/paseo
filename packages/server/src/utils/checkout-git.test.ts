@@ -74,6 +74,18 @@ interface LegacyCreateWorktreeTestOptions {
   paseoHome?: string;
 }
 
+async function readLargeCheckoutDiff(cwd: string) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const diff = getCheckoutDiff(cwd, { mode: "uncommitted", includeStructured: true });
+    const complete = diff.then(() => true);
+    await vi.waitUntil(() => complete, { interval: 10 });
+    return await diff;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 function createLegacyWorktreeForTest(
   options: CreateWorktreeOptions | LegacyCreateWorktreeTestOptions,
 ): Promise<WorktreeConfig> {
@@ -827,10 +839,7 @@ describe("checkout git utilities", () => {
       execFileSync("git", ["diff", "--name-status", "HEAD"], { cwd: repoDir }).toString(),
     ).toContain("C100\tsource.txt\tcopy.txt");
 
-    const diff = await getCheckoutDiff(repoDir, {
-      mode: "uncommitted",
-      includeStructured: true,
-    });
+    const diff = await readLargeCheckoutDiff(repoDir);
     expect(diff.structured).toEqual([
       expect.objectContaining({
         path: "copy.txt",
@@ -2378,7 +2387,7 @@ const x = 1;
     const large = Array.from({ length: 200_000 }, (_, i) => `line ${i}`).join("\n") + "\n";
     writeFileSync(join(repoDir, "file.txt"), large);
 
-    const diff = await getCheckoutDiff(repoDir, { mode: "uncommitted", includeStructured: true });
+    const diff = await readLargeCheckoutDiff(repoDir);
     expect(diff.structured?.some((f) => f.path === "file.txt" && f.status === "too_large")).toBe(
       true,
     );
@@ -2411,7 +2420,7 @@ const x = 1;
 
     writeFileSync(join(repoDir, "generated.js"), `const data = "${"x".repeat(1_100_000)}";\n`);
 
-    const diff = await getCheckoutDiff(repoDir, { mode: "uncommitted", includeStructured: true });
+    const diff = await readLargeCheckoutDiff(repoDir);
     const entry = diff.structured?.find((file) => file.path === "generated.js");
 
     expect(entry).toBeTruthy();

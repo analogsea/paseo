@@ -26,6 +26,19 @@ import {
   type TerminalWorkerRecord,
 } from "./terminal-worker-record.js";
 
+// Route the reaper's promise-based polling through the same fake clock as its
+// socket deadline. Abortable waits still use the native timer API.
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...actual,
+    setTimeout<T>(ms?: number, value?: T, options?: Parameters<typeof actual.setTimeout>[2]) {
+      if (options || !vi.isFakeTimers()) return actual.setTimeout(ms, value, options);
+      return new Promise<T | undefined>((resolve) => setTimeout(resolve, ms, value));
+    },
+  };
+});
+
 async function reapTerminalWorkers(...options: Parameters<typeof reap>): ReturnType<typeof reap> {
   if (vi.isFakeTimers()) return reap(...options);
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
