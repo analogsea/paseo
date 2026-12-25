@@ -25,10 +25,12 @@ if (process.stdin.isTTY) {
 }
 process.stdin.resume();
 process.stdin.on("data", (chunk) => {
-  captured = Buffer.concat([captured, chunk]);
+  const stop = chunk.indexOf(0x51); // Q, sent after the query has been processed.
+  captured = Buffer.concat([captured, stop < 0 ? chunk : chunk.subarray(0, stop)]);
+  if (stop >= 0) finish();
 });
 process.stdout.write("\\x1b]11;?\\x07");
-setTimeout(finish, 700);
+process.stdout.write("OSC11_READY\\n");
 `;
 
 const TERMINAL_PALETTE_PROBE_SCRIPT = `
@@ -305,8 +307,15 @@ test.describe("Terminal protocol queries", () => {
       const terminal = harness.terminalSurface(page);
       await terminal.pressSequentially("node osc11-capture.cjs\n", { delay: 0 });
 
+      await waitForTerminalContent(
+        page,
+        (text) => text.split("\n").includes("OSC11_READY"),
+        10_000,
+      );
+      // The query preceded the marker in the terminal stream. Send Q through the same input
+      // path as browser-generated replies so the probe captures everything ahead of it.
+      await terminal.press("Q");
       await waitForTerminalContent(page, (text) => text.includes("PASEO_OSC11_CAPTURE:"), 10_000);
-      await page.waitForTimeout(500);
 
       const text = await getTerminalBufferText(page);
       const captureLine =

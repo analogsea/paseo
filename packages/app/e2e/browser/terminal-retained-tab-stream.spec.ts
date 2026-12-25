@@ -52,6 +52,7 @@ test.describe("retained terminal tab streams", () => {
     const first = await harness.createTerminal({ name: "retained-first" });
     const second = await harness.createTerminal({ name: "retained-second" });
 
+    await page.clock.install();
     await harness.openTerminal(page, { terminalId: first.id });
     const secondTab = page.getByTestId(`workspace-tab-terminal_${second.id}`).first();
     await secondTab.click();
@@ -60,7 +61,7 @@ test.describe("retained terminal tab streams", () => {
     await watchForTerminalAttachOverlay(page);
     await page.getByTestId(`workspace-tab-terminal_${first.id}`).first().click();
     await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
-    await page.waitForTimeout(100);
+    await page.clock.runFor(100);
 
     expect(await terminalAttachOverlayWasSeen(page)).toBe(false);
   });
@@ -82,7 +83,7 @@ test.describe("retained terminal tab streams", () => {
         command: "/bin/sh",
         args: [
           "-lc",
-          `i=1; while [ $i -le ${count} ]; do printf '\\033[31mhistory-%04d界🙂 payload-abcdefghijklmnopqrstuvwxyz0123456789\\033[0m\\n' $i; i=$((i+1)); done; sleep 120`,
+          `i=1; while [ $i -le ${count} ]; do printf '\\033[31mhistory-%04d界🙂 payload-abcdefghijklmnopqrstuvwxyz0123456789\\033[0m\\n' $i; i=$((i+1)); done; read -r hold`,
         ],
       });
       const last = `history-${String(count).padStart(4, "0")}界🙂`;
@@ -114,7 +115,7 @@ test.describe("retained terminal tab streams", () => {
         command: process.execPath,
         args: [
           "-e",
-          `process.stdout.write(${JSON.stringify(input.presentation + "CURSOR-READY\r\n")});setInterval(()=>{},1000)`,
+          `process.stdout.write(${JSON.stringify(input.presentation + "CURSOR-READY\r\n")});process.stdin.resume()`,
         ],
       });
       await harness.openTerminal(page, { terminalId: terminal.id });

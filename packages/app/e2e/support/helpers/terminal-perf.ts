@@ -48,15 +48,12 @@ export async function waitForTerminalContent(
   predicate: (text: string) => boolean,
   timeout: number,
 ): Promise<void> {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    const text = await getTerminalBufferText(page);
-    if (predicate(text)) {
-      return;
-    }
-    await page.waitForTimeout(50);
-  }
-  throw new Error(`Terminal content did not match predicate within ${timeout}ms`);
+  await expect
+    .poll(async () => predicate(await getTerminalBufferText(page)), {
+      message: "Terminal content should match predicate",
+      timeout,
+    })
+    .toBe(true);
 }
 
 export async function navigateToTerminal(
@@ -107,11 +104,8 @@ export async function setupDeterministicPrompt(page: Page, sentinel?: string): P
   const tag = sentinel ?? `READY_${Date.now()}`;
   const terminal = page.locator('[data-testid="terminal-surface"]');
 
-  await terminal.pressSequentially(`echo ${tag}\n`, { delay: 0 });
-  await waitForTerminalContent(page, (text) => text.includes(tag), 10_000);
-
-  await terminal.pressSequentially("export PS1='$ '\n", { delay: 0 });
-  await page.waitForTimeout(300);
+  await terminal.pressSequentially(`export PS1='$ '; echo ${tag}\n`, { delay: 0 });
+  await waitForTerminalContent(page, (text) => text.split("\n").includes(tag), 10_000);
 }
 
 export interface LatencySample {

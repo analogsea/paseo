@@ -128,6 +128,7 @@ test.describe("terminal PTY size claim under lost window focus", () => {
   test("a terminal created while the window is blurred claims its size when focus returns", async ({
     page,
   }) => {
+    await page.clock.install();
     await page.setViewportSize({ width: 1280, height: 900 });
 
     await page.goto(buildHostWorkspaceRoute(getServerId(), harness.workspaceId));
@@ -156,7 +157,12 @@ test.describe("terminal PTY size claim under lost window focus", () => {
     const newTerminalId = exactlyOne(await findNewTerminalIds(), "new terminal");
 
     // Keep the app blurred through the complete mount-time refit ladder, which runs out to 2s.
-    await page.waitForTimeout(2_500);
+    await expect(page.getByTestId(`workspace-tab-terminal_${newTerminalId}`)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
+    await page.clock.runFor(2_500);
 
     await harness.client.subscribeTerminal(newTerminalId);
 
@@ -195,13 +201,14 @@ test.describe("terminal PTY size claim under lost window focus", () => {
   });
 
   test("terminal output remains subscribed after window focus returns", async ({ page }) => {
+    await page.clock.install();
     await withTerminalInApp(page, harness, { name: "focus-return-output" }, async (terminal) => {
       const marker = `OUTPUT_AFTER_FOCUS_${Date.now()}`;
 
       await setWindowFocused(page, false);
-      await page.waitForTimeout(50);
+      await page.clock.runFor(50);
       await setWindowFocused(page, true);
-      await page.waitForTimeout(50);
+      await page.clock.runFor(50);
 
       harness.client.sendTerminalInput(terminal.id, {
         type: "input",

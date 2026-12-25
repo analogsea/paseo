@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { createTempGitRepo } from "./workspace";
@@ -21,10 +21,6 @@ interface CreateTerminalInput {
   command?: string;
   args?: string[];
   defaultColors?: TerminalDefaultColors;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export class TerminalE2EHarness {
@@ -95,28 +91,28 @@ export class TerminalE2EHarness {
     timeoutMs?: number;
   }): Promise<void> {
     const timeoutMs = input.timeoutMs ?? 10_000;
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const result = await this.client.listTerminals(this.tempRepo.path, undefined, {
-        workspaceId: this.workspaceId,
+    await expect
+      .poll(
+        async () => {
+          const result = await this.client.listTerminals(this.tempRepo.path, undefined, {
+            workspaceId: this.workspaceId,
+          });
+          const activity = result.terminals.find(
+            (entry) => entry.id === input.terminalId,
+          )?.activity;
+          return {
+            state: activity?.state ?? null,
+            ...(input.attentionReason === undefined
+              ? {}
+              : { attentionReason: activity?.attentionReason ?? null }),
+          };
+        },
+        { message: `Terminal ${input.terminalId} activity`, timeout: timeoutMs },
+      )
+      .toEqual({
+        state: input.state,
+        ...(input.attentionReason === undefined ? {} : { attentionReason: input.attentionReason }),
       });
-      const terminal = result.terminals.find((entry) => entry.id === input.terminalId);
-      const activity = terminal?.activity ?? null;
-      const attentionMatches =
-        input.attentionReason === undefined ||
-        (activity?.attentionReason ?? null) === input.attentionReason;
-      if ((activity?.state ?? null) === input.state && attentionMatches) {
-        return;
-      }
-      await sleep(50);
-    }
-    const attentionSuffix =
-      input.attentionReason === undefined
-        ? ""
-        : ` with attention ${input.attentionReason ?? "none"}`;
-    throw new Error(
-      `Timed out waiting for terminal ${input.terminalId} activity state ${input.state ?? "unknown"}${attentionSuffix}`,
-    );
   }
 
   async killTerminal(terminalId: string): Promise<void> {
