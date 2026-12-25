@@ -16,22 +16,21 @@ import {
 import { createWebDeflateRawCodec } from "./web-frame-codec.js";
 import { encodeHostRouteFrame } from "./binary-frames/host-route.js";
 
-function createDelayedCodec(
-  base: FrameCodec,
-  encodeDelayMs: number,
-  decodeDelayMs: number,
-): FrameCodec {
-  return {
+function createGatedCodec(base: FrameCodec) {
+  const encoding = Promise.withResolvers<void>();
+  const decoding = Promise.withResolvers<void>();
+  const codec: FrameCodec = {
     id: base.id,
     async encode(input) {
-      if (encodeDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, encodeDelayMs));
+      await encoding.promise;
       return await base.encode(input);
     },
     async decode(input, maxOutputBytes) {
-      if (decodeDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, decodeDelayMs));
+      await decoding.promise;
       return await base.decode(input, maxOutputBytes);
     },
   };
+  return { codec, encoding, decoding };
 }
 
 function encodedTextFrame(text: string): Uint8Array {
@@ -333,7 +332,7 @@ describe("FrameTransport compression and framing", () => {
   });
 
   it("preserves strict FIFO ordering on both send and receive with async codecs", async () => {
-    const asyncCodec = createDelayedCodec(createNodeDeflateRawCodec(), 15, 15);
+    const { codec, encoding, decoding } = createGatedCodec(createNodeDeflateRawCodec());
     const delivered: (string | Uint8Array)[] = [];
     const receiver = new FrameTransport({
       frameBytes: 64 * 1024,
@@ -348,26 +347,31 @@ describe("FrameTransport compression and framing", () => {
       deliver: () => {},
     });
     sender.enabled = receiver.enabled = true;
-    sender.codec = receiver.codec = asyncCodec;
+    sender.codec = receiver.codec = codec;
 
     const large1 = "first-large-message ".repeat(100);
     const small2 = "second-small";
     const large3 = "third-large-message ".repeat(100);
     const small4 = "fourth-small";
 
-    await Promise.all([
+    const sent = Promise.all([
       sender.send(large1),
       sender.send(small2),
       sender.send(large3),
       sender.send(small4),
     ]);
+    expect(delivered).toEqual([]);
+    encoding.resolve();
+    await sent;
+    expect(delivered).toEqual([]);
+    decoding.resolve();
     await receiver.flushInbound();
 
     expect(delivered).toEqual([large1, small2, large3, small4]);
   });
 
   it("flushInbound waits for every received frame, and close drops frames still decoding", async () => {
-    const asyncCodec = createDelayedCodec(createNodeDeflateRawCodec(), 0, 15);
+    const { codec, decoding } = createGatedCodec(createNodeDeflateRawCodec());
     const delivered: (string | Uint8Array)[] = [];
     const receiver = new FrameTransport({
       frameBytes: 64 * 1024,
@@ -375,24 +379,32 @@ describe("FrameTransport compression and framing", () => {
       deliver: (frame) => delivered.push(frame),
     });
     receiver.enabled = true;
-    receiver.codec = asyncCodec;
+    receiver.codec = codec;
     const large = "received-before-flush ".repeat(100);
 
     receiver.receive(encodedTextFrame(large));
     receiver.receive("small-after-large");
-    await receiver.flushInbound();
-    expect(delivered).toEqual([large, "small-after-large"]);
+    const flush = receiver.flushInbound().then(() => {
+      expect(delivered).toEqual([large, "small-after-large"]);
+      return undefined;
+    });
+    expect(delivered).toEqual([]);
+    decoding.resolve();
+    await flush;
 
     // A disposed connection must not deliver stale frames after its owner moved on.
+    const pending = createGatedCodec(createNodeDeflateRawCodec());
+    receiver.codec = pending.codec;
     receiver.receive(encodedTextFrame(large));
     receiver.close();
+    pending.decoding.resolve();
     receiver.receive("after-close");
     await receiver.flushInbound();
     expect(delivered).toEqual([large, "small-after-large"]);
   });
 
   it("rejects the receive completion when deliver throws and keeps delivering later frames", async () => {
-    const asyncCodec = createDelayedCodec(createNodeDeflateRawCodec(), 0, 15);
+    const { codec, decoding } = createGatedCodec(createNodeDeflateRawCodec());
     const delivered: (string | Uint8Array)[] = [];
     const consumerError = new Error("consumer failed");
     const receiver = new FrameTransport({
@@ -404,13 +416,14 @@ describe("FrameTransport compression and framing", () => {
       },
     });
     receiver.enabled = true;
-    receiver.codec = asyncCodec;
+    receiver.codec = codec;
     const large = "queued-ahead ".repeat(100);
 
     const first = receiver.receive(encodedTextFrame(large));
     const failing = receiver.receive("throws");
     const after = receiver.receive("after-failure");
 
+    decoding.resolve();
     await expect(first).resolves.toBeUndefined();
     await expect(failing).rejects.toBe(consumerError);
     await expect(after).resolves.toBeUndefined();
@@ -699,7 +712,7 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
   });
 
   it("returns undefined on sync receive and a completion promise on async receive for caller backpressure", async () => {
-    const delayed = createDelayedCodec(createNodeDeflateRawCodec(), 0, 20);
+    const { codec, decoding } = createGatedCodec(createNodeDeflateRawCodec());
     const delivered: (string | Uint8Array)[] = [];
     const receiver = new FrameTransport({
       frameBytes: 64 * 1024,
@@ -707,7 +720,7 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
       deliver: (frame) => delivered.push(frame),
     });
     receiver.enabled = true;
-    receiver.codec = delayed;
+    receiver.codec = codec;
 
     // Uncompressed frame returns undefined synchronously (zero async overhead)
     expect(receiver.receive("sync-uncompressed")).toBeUndefined();
@@ -723,6 +736,7 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
     const completion = receiver.receive(wire);
     expect(completion).toBeInstanceOf(Promise);
     expect(delivered).toHaveLength(1);
+    decoding.resolve();
     await completion;
     expect(delivered).toHaveLength(2);
     expect(delivered[1]).toBe(new TextDecoder().decode(raw));
