@@ -461,11 +461,15 @@ test("publishing small distinct images stays within eight event-loop turns per i
   expect(activeTurns).toBeLessThanOrEqual(8 * count);
 });
 
-test("six concurrent 8 MiB images share the main-thread CPU budget", async () => {
-  const inputs = Array.from({ length: 6 }, (_, index) => ({
+function concurrentDecodeInputs() {
+  return Array.from({ length: 6 }, (_, index) => ({
     data: Buffer.alloc(8 * 1024 * 1024, index + 1).toString("base64"),
     mimeType: "image/png",
   }));
+}
+
+test("six concurrent 8 MiB images share the main-thread CPU budget", async () => {
+  const inputs = concurrentDecodeInputs();
   let cpuMs = 0;
   const cpuAtYields: number[] = [];
   const materialize = createProviderImageMaterializer({
@@ -483,6 +487,43 @@ test("six concurrent 8 MiB images share the main-thread CPU budget", async () =>
   const boundaries = [0, ...cpuAtYields, cpuMs];
   for (let index = 1; index < boundaries.length; index++) {
     expect((boundaries[index]! - boundaries[index - 1]!) / 2).toBeLessThanOrEqual(10);
+  }
+});
+
+test("concurrent image decoding stays below 50 ms of main-thread CPU per slice", async () => {
+  const inputs = concurrentDecodeInputs();
+  const threadCpuUsage: (previous?: NodeJS.CpuUsage) => NodeJS.CpuUsage = Reflect.get(
+    process,
+    "threadCpuUsage",
+  );
+  let sample: { handle: ReturnType<typeof setImmediate>; started: NodeJS.CpuUsage } | undefined;
+  let longestSliceUs = 0;
+  function finishSample() {
+    if (!sample) return;
+    const { user, system } = threadCpuUsage(sample.started);
+    longestSliceUs = Math.max(longestSliceUs, user + system);
+    clearImmediate(sample.handle);
+    sample = undefined;
+  }
+
+  const materialize = createProviderImageMaterializer({
+    now() {
+      // Only sample event-loop turns with decode work. The check phase includes
+      // the CPU consumed by all decoders before the loop regains control.
+      sample ??= { started: threadCpuUsage(), handle: setImmediate(finishSample) };
+      return performance.now();
+    },
+  });
+  let files: string[] = [];
+  try {
+    files = (await Promise.all(inputs.map(materialize))).map((image) => image.path);
+    // Finish a trailing sample synchronously if decoding completed within its turn.
+    finishSample();
+    expect(longestSliceUs).toBeGreaterThan(0);
+    expect(longestSliceUs).toBeLessThan(50_000);
+  } finally {
+    if (sample) clearImmediate(sample.handle);
+    for (const file of files) rmSync(file, { force: true });
   }
 });
 
