@@ -375,15 +375,32 @@ try {
         ),
       );
       const own = await cli(["heartbeat", "create", "Own", "--cron", "0 0 1 1 *"]);
-      const foreign = await cli(
-        ["heartbeat", "create", "Foreign", "--cron", "0 0 1 1 *"],
+      const foreign = await cli([
+        "heartbeat",
+        "create",
+        "Foreign",
+        "--cron",
+        "0 0 1 1 *",
+        "--agent",
         other.id,
-      );
+      ]);
       const listed = await cli(["heartbeat", "ls"]);
       assert.deepEqual(
         listed.map((entry: { id: string }) => entry.id),
         [own.id],
       );
+      const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
+      assert.deepEqual(ids(await cli(["heartbeat", "ls", "--agent", other.id])), [foreign.id]);
+      // --all needs no calling agent, and leaves new-agent schedules out.
+      assert.deepEqual(
+        ids(await cli(["heartbeat", "ls", "--all"], "")),
+        [own.id, foreign.id].sort(),
+      );
+      const untargeted = await ctx.paseo(["heartbeat", "ls", "--json"], {
+        env: { PASEO_AGENT_ID: "" },
+      });
+      assert.notEqual(untargeted.exitCode, 0);
+      assert.match(untargeted.stderr, /Pass --agent/);
       assert.equal((await cli(["heartbeat", "pause", own.id])).status, "paused");
       assert.equal((await cli(["heartbeat", "resume", own.id])).status, "active");
       assert.equal((await cli(["heartbeat", "pause", foreign.id])).status, "paused");

@@ -7215,6 +7215,50 @@ describe("create_heartbeat native tool", () => {
     );
   });
 
+  it.each([
+    { agentId: "other-agent", target: { type: "agent", agentId: "other-agent" } },
+    { agentId: "missing-agent", target: null },
+  ])("targets $agentId when given one", async ({ agentId, target }) => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockImplementation((id: string) =>
+      id === "missing-agent"
+        ? null
+        : createManagedAgent({
+            id,
+            provider: "codex",
+            cwd: REPO_CWD,
+            lifecycle: "idle",
+            currentModeId: "build",
+            availableModes: [],
+            config: { title: id },
+          }),
+    );
+    const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
+      createStoredSchedule(input),
+    );
+    const server = await createAgentToolCatalog({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: { createOrReplace } as unknown as ScheduleService,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+    const created = invokeToolWithParsedInput(registeredTool(server, "create_heartbeat"), {
+      prompt: "check status",
+      cron: "*/15 * * * *",
+      agentId,
+    });
+
+    if (target) {
+      await created;
+      expect(createOrReplace).toHaveBeenCalledWith(expect.objectContaining({ target }));
+    } else {
+      await expect(created).rejects.toThrow("Agent missing-agent not found");
+      expect(createOrReplace).not.toHaveBeenCalled();
+    }
+  });
+
   it("requires an agent-scoped session", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const createOrReplace = vi.fn();

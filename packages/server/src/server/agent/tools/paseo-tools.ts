@@ -3377,7 +3377,8 @@ function createToolCatalog(
     "create_heartbeat",
     {
       title: "Create heartbeat",
-      description: "Create a recurring heartbeat that sends you a prompt on a cron cadence.",
+      description:
+        "Create a recurring heartbeat that prompts an existing agent on a cron cadence. It prompts you unless you pass agentId.",
       inputSchema: z
         .object({
           prompt: z.string().trim().min(1, "prompt is required"),
@@ -3389,13 +3390,19 @@ function createToolCatalog(
             .optional()
             .describe("IANA time zone for the cron cadence. For example: America/New_York."),
           name: z.string().optional(),
+          agentId: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe("Agent to prompt. Defaults to you."),
           maxRuns: z.number().int().positive().optional(),
           expiresIn: scheduleDurationInputSchema.optional(),
         })
         .superRefine(addScheduleCadenceIssue),
       outputSchema: ScheduleSummarySchema.shape,
     },
-    async ({ prompt, cron, timezone, name, maxRuns, expiresIn }) => {
+    async ({ prompt, cron, timezone, name, agentId, maxRuns, expiresIn }) => {
       if (!scheduleService) {
         throw new Error("Schedule service is not configured");
       }
@@ -3403,6 +3410,7 @@ function createToolCatalog(
         throw new PaseoToolInputError("create_heartbeat requires an agent-scoped session");
       }
       resolveCallerAgent();
+      const target = agentId ? await requireQueueRecipient(agentId) : { id: callerAgentId };
 
       const expiresAt = scheduleExpiryFromDuration({ expiresIn });
       const schedule = await scheduleService.createOrReplace({
@@ -3411,7 +3419,7 @@ function createToolCatalog(
           cron,
           ...(timezone !== undefined ? { timezone } : {}),
         }),
-        target: { type: "agent", agentId: callerAgentId },
+        target: { type: "agent", agentId: target.id },
         ...(name?.trim() ? { name: name.trim() } : {}),
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
