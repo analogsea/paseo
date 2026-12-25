@@ -14,6 +14,7 @@ import {
 } from "./test-utils/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { PASEO_PLUGIN_API_VERSION } from "@getpaseo/protocol/plugin-requirements";
+import { STTManager } from "./agent/stt-manager.js";
 import { VoiceSession } from "./session/voice/voice-session.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { getFullAccessConfig, getAskModeConfig } from "./daemon-e2e/agent-configs.js";
@@ -2234,66 +2235,78 @@ test("exposes raw session events for reachable screens", async () => {
   rmSync(cwd, { recursive: true, force: true });
 }, 120000);
 
-speechTest(
-  "does not process non-voice audio through the voice agent path",
-  async () => {
-    await ctx.client.setVoiceMode(false);
+test("does not process non-voice audio through the voice agent path", async () => {
+  await ctx.client.setVoiceMode(false);
 
-    let sawTranscriptLog = false;
-    let sawAssistantChunk = false;
-    let sawAssistantLog = false;
+  let sawTranscriptLog = false;
+  let sawAssistantChunk = false;
+  let sawAssistantLog = false;
 
-    const handle = VoiceSession.prototype.handleAudioChunk;
-    const finished = Promise.withResolvers<void>();
-    const processing = vi
-      .spyOn(VoiceSession.prototype, "handleAudioChunk")
-      .mockImplementationOnce(async function (this: VoiceSession, message) {
+  const transcribe = vi
+    .spyOn(STTManager.prototype, "transcribe")
+    .mockImplementationOnce(async (audio, format) => ({
+      text: "Fixture transcript",
+      byteLength: audio.length,
+      format,
+    }));
+  const handle = VoiceSession.prototype.handleAudioChunk;
+  const finished = Promise.withResolvers<void>();
+  const processing = vi
+    .spyOn(VoiceSession.prototype, "handleAudioChunk")
+    .mockImplementationOnce(async function (this: VoiceSession, message) {
+      try {
         await handle.call(this, message);
+      } finally {
         finished.resolve();
-      });
-    const stopListening = (() => {
-      const unsubscribeChunk = ctx.client.on("assistant_chunk", (message) => {
-        if (message.type !== "assistant_chunk") {
-          return;
-        }
-        if (message.payload.chunk.length > 0) {
-          sawAssistantChunk = true;
-        }
-      });
+      }
+    });
+  const stopListening = (() => {
+    const unsubscribeChunk = ctx.client.on("assistant_chunk", (message) => {
+      if (message.type !== "assistant_chunk") {
+        return;
+      }
+      if (message.payload.chunk.length > 0) {
+        sawAssistantChunk = true;
+      }
+    });
 
-      const unsubscribeActivity = ctx.client.on("activity_log", (message) => {
-        if (message.type !== "activity_log") {
-          return;
-        }
-        if (message.payload.type === "transcript") {
-          sawTranscriptLog = true;
-        }
-        if (message.payload.type === "assistant") {
-          sawAssistantLog = true;
-        }
-      });
+    const unsubscribeActivity = ctx.client.on("activity_log", (message) => {
+      if (message.type !== "activity_log") {
+        return;
+      }
+      if (message.payload.type === "transcript") {
+        sawTranscriptLog = true;
+      }
+      if (message.payload.type === "assistant") {
+        sawAssistantLog = true;
+      }
+    });
 
-      return () => {
-        unsubscribeChunk();
-        unsubscribeActivity();
-      };
-    })();
+    return () => {
+      unsubscribeChunk();
+      unsubscribeActivity();
+    };
+  })();
 
-    try {
-      const wav = await readFixture("recording.wav");
-      await ctx.client.sendVoiceAudioChunk(wav.toString("base64"), "audio/wav", true);
-      await finished.promise;
-      await ctx.client.ping();
-      expect(sawTranscriptLog).toBe(true);
-      expect(sawAssistantChunk).toBe(false);
-      expect(sawAssistantLog).toBe(false);
-    } finally {
-      processing.mockRestore();
-      stopListening();
-    }
-  },
-  90000,
-);
+  try {
+    const wav = await readFixture("recording.wav");
+    await ctx.client.sendVoiceAudioChunk(wav.toString("base64"), "audio/wav", true);
+    await finished.promise;
+    await ctx.client.ping();
+    expect(transcribe).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      "audio/wav",
+      expect.objectContaining({ label: "buffered" }),
+    );
+    expect(sawTranscriptLog).toBe(true);
+    expect(sawAssistantChunk).toBe(false);
+    expect(sawAssistantLog).toBe(false);
+  } finally {
+    processing.mockRestore();
+    transcribe.mockRestore();
+    stopListening();
+  }
+}, 90000);
 
 speechTest(
   "voice mode buffers audio until isLast and emits transcription_result",
