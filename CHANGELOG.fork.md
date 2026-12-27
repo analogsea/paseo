@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.49.1](https://github.com/analogsea/paseo/compare/paseo-v0.49.0...paseo-v0.49.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **app:** match KaTeX styles to the Markdown renderer for boxed equations ([#813](https://github.com/analogsea/paseo/issues/813)) ([3de8556](https://github.com/analogsea/paseo/commit/3de8556edf395e1098f4d60ea40c01825fa0f3df))
+
 ## [0.49.0](https://github.com/analogsea/paseo/compare/paseo-v0.48.4...paseo-v0.49.0) (2026-12-25)
 
 
