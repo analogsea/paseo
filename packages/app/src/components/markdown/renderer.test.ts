@@ -1532,7 +1532,19 @@ describe("web KaTeX .woff2-only stylesheet sync", () => {
     }
     expect(katexStylesSource).not.toContain('.woff")');
     expect(katexStylesSource).not.toContain('.ttf")');
+    const rendererCssPath = require.resolve("katex/dist/katex.min.css", {
+      paths: [path.dirname(require.resolve("react-native-enriched-markdown"))],
+    });
+    const css = fs.readFileSync(katexCssPath, "utf8");
+    expect(
+      fs.readFileSync(rendererCssPath, "utf8") === css,
+      "app and Markdown renderer KaTeX versions differ",
+    ).toBe(true);
+    const rules = css.replace(/@font-face\{[^}]*\}/g, "").trim();
     expect(katexStylesSource).toContain(".katex{");
+    expect(katexStylesSource.includes(rules), "regenerate KATEX_BASE_CSS from katex.min.css").toBe(
+      true,
+    );
     expect(katexStylesSource).toContain(".enrm-text .katex-display{margin:0}");
   });
 });
