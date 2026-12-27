@@ -126,6 +126,31 @@ describe("web KaTeX math rendering", () => {
     }
   });
 
+  it("draws a border around each boxed result in display math", async () => {
+    const markdown = String.raw`$$\begin{aligned}\Delta p &= x\Delta w+\Delta b \\ &= \boxed{-2\eta e(x^2+1)}\end{aligned}$$
+
+$$\boxed{e_{\text{new}}=e\left[1-2\eta(x^2+1)\right]}$$`;
+    flushSync(() => {
+      root.render(wrapProviders(<MarkdownRenderer text={markdown} />));
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelectorAll(".katex-display .fbox")).toHaveLength(2);
+    });
+    await document.fonts.ready;
+    for (const display of container.querySelectorAll(".katex-display")) {
+      const frame = display.querySelector(".fbox")!;
+      const content = display.querySelector(".boxpad")!.getBoundingClientRect();
+      const border = frame.getBoundingClientRect();
+      expect(getComputedStyle(frame).borderLeftStyle).toBe("solid");
+      expect(content.width).toBeGreaterThan(0);
+      expect(border.left).toBeLessThanOrEqual(content.left);
+      expect(border.right).toBeGreaterThanOrEqual(content.right);
+      expect(border.top).toBeLessThan(content.top);
+      expect(border.bottom).toBeGreaterThan(content.bottom);
+    }
+  });
+
   it("lazily loads KaTeX and .woff2-only CSS for math, renders all 5 syntaxes, and renders synchronously on second mount", async () => {
     applyRootUiFont("'Custom UI Font', sans-serif");
 
