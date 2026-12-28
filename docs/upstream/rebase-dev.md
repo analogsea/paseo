@@ -18,7 +18,11 @@ After the replay the run may add up to three signed commits of its own: `chore(r
 
 `upstream-sync` defaults to the latest `getpaseo/paseo:main`. Its optional `ref` input resolves an upstream ref or SHA once, verifies that commit belongs to captured upstream main, then fast-forwards the mirror to that exact SHA. It refuses backwards or divergent movement; it cannot rewind a mirror that has already passed your target.
 
-For the reviewed target `c1d7d56b71960bca17ce86f8d358445b6135b809`, dispatch `upstream-sync` on `dev` with `ref` set to that SHA. Check `origin/upstream/main` equals it, then dispatch `rebase-dev` with `validate_only: true` as the pre-publication gate. After it passes, dispatch with `validate_only: false` to publish. Both runs capture current refs independently; compare their captured inputs, since the second run does not publish the first run's objects. Confirm the rebase run's captured upstream equals the reviewed target. A scheduled sync can advance the mirror between those operations; if it does, stop and prepare reviewed receipts, resolutions and a fixup for the new captured target before publication. Never rename an old patch to a newer SHA.
+Use the [rebase skill's prepare stage](../../.agents/skills/rebase-dev/SKILL.md#prepare)
+to pin the mirror in `analogsea/paseo`, pause scheduled sync and freeze the
+remote refs. Follow its validation and production gates before dispatch. Both
+rebase runs capture refs independently. Compare each run's captured inputs to
+the frozen tuple. Keep each fixup tied to its reviewed SHA.
 
 ## Compact fork history before replay
 

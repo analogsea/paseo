@@ -1,6 +1,6 @@
 ---
 name: rebase-dev
-description: Plan, compact fork history before preparation, prepare, rehearse, execute or verify an upstream rebase of iExalt/paseo dev. Use for fork upstream rebases and rebase-dev workflow operations. Production requires an explicit go, including one in a bounded grant.
+description: Plan, compact fork history before preparation, prepare, rehearse, execute or verify an upstream rebase of analogsea/paseo dev. Use for fork upstream rebases and rebase-dev workflow operations. Production requires an explicit go, including one in a bounded grant.
 ---
 
 # Rebase fork dev
@@ -11,9 +11,11 @@ One agent can run them all; a new worker can start at any stage from the evidenc
 record. Read [the engine contract](../../../docs/upstream/rebase-dev.md),
 `.github/scripts/rebase-dev.mjs` and both `rebase-dev.yml` and `upstream-sync.yml`
 workflows at the captured dev revision. Resolve paths from the repository root.
-Use a disposable dev instance for rehearsal and checks. Keep one evidence record
-outside the checkout with the frozen inputs, approvals, commands, results and next
-stage. Record each SHA in full.
+Use a disposable dev instance for rehearsal and checks. Start from a checkout of
+the fork at `https://github.com/analogsea/paseo.git`. Use the `iExalt` GitHub
+login for workflow operations. Keep one evidence record outside the checkout with
+the frozen inputs, approvals, commands, results and next stage. Record each SHA
+in full.
 
 A request to prepare or rehearse does not authorize production publication. Never
 push dev directly, move backup refs, publish a release, or merge a release PR as
@@ -110,28 +112,59 @@ rehearsal as separate gates.
 
 Enter with the approved target and rehearsal scope. If compaction is pending
 adoption, stop. If adopted, require its verified remote dev readback. If
-skipped, use the untouched dev history. Require no active sync/rebase run
-before changing workflow state. Complete the approved mirror pin and sync pause
-if the plan stage did not already do so:
+skipped, use the untouched dev history. Verify the effective fetch URL and the
+single effective push URL with `git remote get-url origin` and
+`git remote get-url --push --all origin`. Both URLs must point to GitHub
+`analogsea/paseo`.
 
-- Pause upstream-sync with `gh workflow disable upstream-sync.yml -R iExalt/paseo`
-  and read back `disabled_manually`. Disabling the workflow also disables manual
-  dispatch. To pin by its authorized `ref` input, dispatch once while enabled,
-  pause immediately and wait for that run to finish. Never cancel another run.
-- Read back `refs/heads/upstream/main` and require the exact chosen target.
-  If the mirror has passed it, stop for a separately authorized rewind or
-  target change. Record the original sync state, run ID and readbacks.
+Require no active sync or rebase run before changing workflow state. Complete
+the approved mirror pin and sync pause if the plan stage did not already do so.
 
-Freeze remote dev, mirror and rebase-resolutions with `git ls-remote origin`
-and record all three SHAs, including the old resolutions SHA for rollback.
-Require no active sync/rebase run. A later stage must reject changed inputs
-instead of silently refreshing them. Pausing sync freezes only the mirror.
+Read and record the original sync state and mirror SHA. If the plan stage
+already paused sync, use its record of the original state and pause ownership.
+
+```sh
+gh api repos/analogsea/paseo/actions/workflows/upstream-sync.yml --jq .state
+git ls-remote --refs origin refs/heads/upstream/main
+```
+
+If the mirror already matches the target, skip dispatch. If the mirror has passed
+it, stop for a separately authorized rewind or target change. If the mirror needs
+to advance and sync is already disabled, stop and confirm who owns the pause
+before changing it. For an authorized advance, dispatch the pinned sync once
+while the workflow is enabled.
+
+```sh
+gh workflow run upstream-sync.yml -R analogsea/paseo --ref dev -f ref="$UPSTREAM_SHA"
+```
+
+Pause active sync immediately after dispatch, or without dispatch when the
+mirror is already pinned. If sync is already `disabled_manually`, preserve the
+pause and skip the disable command. Require the state readback to be
+`disabled_manually`, and record whether this rebase owns the pause. If you
+dispatched a run, wait for it to finish successfully. Never cancel another run.
+
+```sh
+gh workflow disable upstream-sync.yml -R analogsea/paseo
+gh api repos/analogsea/paseo/actions/workflows/upstream-sync.yml --jq .state
+```
+
+Freeze the three inputs from the verified GitHub origin after sync is paused
+and both sync and rebase are idle. Read back exactly one SHA per ref and require
+the mirror SHA to equal the approved `UPSTREAM_SHA`. Record all three SHAs
+and the sync run ID, if dispatched. Keep the old resolutions SHA for rollback.
+
+```sh
+git ls-remote --refs origin refs/heads/dev refs/heads/upstream/main refs/heads/rebase-resolutions
+```
+
+Later stages must reject changed inputs. Review and replay any change before
+re-freezing it. Pausing sync freezes only the mirror.
 Other approved work can still advance dev. Dry runs need no writer hold.
-Review and replay a changed input before re-freezing it.
 
-Run preflight from a clean checkout whose effective origin fetch and single push URL
-point at GitHub iExalt/paseo, before switching rehearsal to a frozen local origin.
-In the instance's exact shell/tool environment, run:
+Run preflight from the clean GitHub-origin checkout, before switching rehearsal
+to a frozen local origin. In the instance's exact shell and tool environment,
+run:
 
 ```sh
 mise exec -- node .github/scripts/rebase-preflight.mjs "$UPSTREAM_SHA" "$DEV_SHA" "$RESOLUTIONS_SHA" --environment-only
@@ -206,7 +239,7 @@ TREE=$(git rev-parse "$HEAD_SHA^{tree}")
   node "$RUNNER" "$DEV_SHA" "$HEAD_SHA" "$TREE"
 ) >"$LOCAL_CHECK_LOG" 2>&1 || exit 1
 git push origin "$HEAD_SHA:refs/heads/rebase-candidate/$NAME"
-gh pr create -R iExalt/paseo --draft --base dev --head "rebase-candidate/$NAME" \
+gh pr create -R analogsea/paseo --draft --base dev --head "rebase-candidate/$NAME" \
   --label do-not-merge --title "chore(rebase): routine CI for candidate (do not merge)" --body "…"
 ```
 
@@ -254,7 +287,7 @@ Run validate-only once even when resolutions did not change, and after **every**
 resolutions change:
 
 ```sh
-gh workflow run rebase-dev.yml -R iExalt/paseo --ref dev -f validate_only=true
+gh workflow run rebase-dev.yml -R analogsea/paseo --ref dev -f validate_only=true
 ```
 
 Compare remote dev, mirror and resolutions with the frozen tuple immediately before
@@ -263,7 +296,7 @@ when the run is green. A mismatch is an input change, not a failed validate-only
 attempt: review and replay the delta, re-freeze, then redispatch. Missing capture
 evidence leaves the gate unverified. Before the stdout capture change is on dev,
 use the repository activity API for any SHA available only in the job summary:
-`gh api --paginate 'repos/iExalt/paseo/activity?ref=refs/heads/rebase-resolutions&per_page=100'`.
+`gh api --paginate 'repos/analogsea/paseo/activity?ref=refs/heads/rebase-resolutions&per_page=100'`.
 Read every page covering the full run interval. Require the last push before the
 run to end at the frozen SHA and no ref change through completion. Preserve the
 activity response and interval as the binding evidence; current refs alone do not
@@ -307,9 +340,13 @@ Entry: the user gave a production go naming this repository and target, decided
 production writer coordination separately, and dry run passed. Read back dev, mirror, resolutions, sync state and active runs. Require
 the same inputs as the accepted validate-only run. Any movement invalidates this
 gate. Rerun full preflight immediately before the dispatch and dispatch only on
-`readyForDispatch`. Record the user's go and exact dispatch command before running it.
+`readyForDispatch`. Record the user's go and the exact dispatch command before
+running it.
 
-Dispatch `rebase-dev.yml` on `dev` with `validate_only=false` only under that go.
+```sh
+gh workflow run rebase-dev.yml -R analogsea/paseo --ref dev -f validate_only=false
+```
+
 Record the run ID, attempt, captured refs, tested SHA and resulting backup ref. Publication refuses if upstream or resolutions moved or disappeared since capture; re-prepare changed inputs rather than retrying the atomic push.
 Use a bounded fail-fast watcher; a failure is not permission to rerun. Never
 repair publication by directly pushing dev or moving its backup. Close the
@@ -324,7 +361,7 @@ Pass the published SHA, backup ref, clean replay SHA and evidence path to verify
 Entry: execute passed, or immutable historical publication inputs are supplied.
 The verifier reads immutable SHAs and checks the backup remotely; historical
 verification does not require the current dev tip to equal an older publication.
-Run from a clone with origin pointing at iExalt/paseo:
+Run from a clone with origin pointing at analogsea/paseo:
 
 ```sh
 mise exec -- node .github/scripts/rebase-verify.mjs \
@@ -338,13 +375,20 @@ production key, and checks the corresponding GitHub verification records. Keep
 its JSON output. Any mismatch stops adoption; preserve refs and diagnostics and
 report the exact mismatch. Restoring dev is a separate authorized operation.
 
-For a live publication, also read back dev at the published SHA. After a successful
-verification, re-enable upstream-sync with `gh workflow enable upstream-sync.yml
--R iExalt/paseo` and read back `active`. A bounded dry run that never publishes
-also re-enables sync on completion or abort after saving its frozen inputs; later
-execution must repin and revalidate if the mirror moved. A failed production
-verification leaves sync paused until the recovery owner decides how to proceed.
-Record which rule applied. Never dispatch an unpinned sync as cleanup.
+For a live publication, also read back dev at the published SHA. After successful
+verification, re-enable upstream-sync only if this rebase paused an active
+workflow or received an explicit handoff authorizing it to resume a preexisting
+pause. Apply the same ownership rule on completion or abort of a bounded dry run
+after saving its frozen inputs. Leave another owner's pause in place. When
+authorized to resume, require the state readback to be `active`. Later execution
+must repin and revalidate if the mirror moved. A failed production verification
+leaves sync paused until the recovery owner decides how to proceed. Record which
+rule applied. Never dispatch an unpinned sync as cleanup.
+
+```sh
+gh workflow enable upstream-sync.yml -R analogsea/paseo
+gh api repos/analogsea/paseo/actions/workflows/upstream-sync.yml --jq .state
+```
 
 Carry the ledger forward after every publication through a reviewed PR that also
 refreshes its owning documentation. Map each row through the replay's
