@@ -120,7 +120,8 @@ single effective push URL with `git remote get-url origin` and
 Require no active sync or rebase run before changing workflow state. Complete
 the approved mirror pin and sync pause if the plan stage did not already do so.
 
-Read and record the original sync state and mirror SHA.
+Read and record the original sync state and mirror SHA. If the plan stage
+already paused sync, use its record of the original state and pause ownership.
 
 ```sh
 gh api repos/analogsea/paseo/actions/workflows/upstream-sync.yml --jq .state
@@ -137,8 +138,10 @@ while the workflow is enabled.
 gh workflow run upstream-sync.yml -R analogsea/paseo --ref dev -f ref="$UPSTREAM_SHA"
 ```
 
-Pause sync immediately after dispatch, or without dispatch when the mirror is
-already pinned. Require the state readback to be `disabled_manually`. If you
+Pause active sync immediately after dispatch, or without dispatch when the
+mirror is already pinned. If sync is already `disabled_manually`, preserve the
+pause and skip the disable command. Require the state readback to be
+`disabled_manually`, and record whether this rebase owns the pause. If you
 dispatched a run, wait for it to finish successfully. Never cancel another run.
 
 ```sh
@@ -372,13 +375,15 @@ production key, and checks the corresponding GitHub verification records. Keep
 its JSON output. Any mismatch stops adoption; preserve refs and diagnostics and
 report the exact mismatch. Restoring dev is a separate authorized operation.
 
-For a live publication, also read back dev at the published SHA. After a successful
-verification, re-enable upstream-sync and require the state readback to be
-`active`. A bounded dry run that never publishes also re-enables sync on
-completion or abort after saving its frozen inputs. Later execution must repin
-and revalidate if the mirror moved. A failed production verification leaves sync
-paused until the recovery owner decides how to proceed. Record which rule
-applied. Never dispatch an unpinned sync as cleanup.
+For a live publication, also read back dev at the published SHA. After successful
+verification, re-enable upstream-sync only if this rebase paused an active
+workflow or received an explicit handoff authorizing it to resume a preexisting
+pause. Apply the same ownership rule on completion or abort of a bounded dry run
+after saving its frozen inputs. Leave another owner's pause in place. When
+authorized to resume, require the state readback to be `active`. Later execution
+must repin and revalidate if the mirror moved. A failed production verification
+leaves sync paused until the recovery owner decides how to proceed. Record which
+rule applied. Never dispatch an unpinned sync as cleanup.
 
 ```sh
 gh workflow enable upstream-sync.yml -R analogsea/paseo
