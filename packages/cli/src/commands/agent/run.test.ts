@@ -994,7 +994,10 @@ describe("agent history commands", () => {
     expect(rewind).toHaveBeenCalledWith("source", "message", "conversation");
     await expect(
       runRewindCommand("source", { daemonTarget, to: "message", mode: "files" }),
-    ).rejects.toThrow("Provider does not support rewinding files");
+    ).rejects.toMatchObject({
+      code: "UNSUPPORTED_FEATURE",
+      message: "Provider does not support rewinding files",
+    });
     expect(rewind).toHaveBeenCalledWith("source", "message", "files");
     expect(rewind).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledTimes(2);

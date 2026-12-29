@@ -7154,11 +7154,14 @@ export class Session {
     source?: object,
   ): Promise<void> {
     try {
-      await ensureUnarchivedAgentLoaded(msg.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
+      // A live agent can rewind during a provider switch. The loader waits for that switch.
+      if (!this.agentManager.getAgent(msg.agentId)) {
+        await ensureUnarchivedAgentLoaded(msg.agentId, {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.sessionLogger,
+        });
+      }
       this.rewindInitiators.set(msg.agentId, source);
       try {
         await this.agentManager.rewind(msg.agentId, msg.messageId, msg.mode);
