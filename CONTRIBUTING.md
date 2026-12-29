@@ -91,6 +91,8 @@ Using an agent is welcome. Sending it to implement a change and submitting its o
 
 **Satisfying all of the above does not mean your pull request will be merged.**
 
+Before pushing, run `mise run check:secrets` to scan commits absent from the fetched `origin` refs, or pass `BASE..TIP` to scan a specific range.
+
 ### What happens to your contribution
 
 If I take a contribution forward, I may narrow it, reshape it, or use it as a reference for my own implementation. **You will be credited for your contribution, including when I reimplement it.**
