@@ -25,6 +25,7 @@ export async function runStart(options: CommandOptions, _command: Command) {
     action: result.spawned ? "started" : "already_running",
     home,
     pid: result.instance.pid,
+    startedAt: result.instance.startedAt,
     listen: result.instance.listen,
     logPath: daemonLogPath(home),
   };
