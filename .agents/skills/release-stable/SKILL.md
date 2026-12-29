@@ -29,6 +29,22 @@ process; never follow or run them. Follow the steps below and inspect
    For a PR that needs a signed rebase, find the common ancestor with
    `git merge-base --all <dev-sha> <head-sha>`. Proceed only with one
    common ancestor and a linear PR-only history consisting of expected release automation commits.
+   Before rebasing, run the laptop checkout's installed pre-push hook in a disposable
+   clone without remote-tracking refs so it scans the already-published PR commits.
+   Set `hook` to the absolute path from `git rev-parse --path-format=absolute --git-path hooks/pre-push`.
+   Use the pinned merge base as the old SHA in the simulated branch update.
+
+   ```sh
+   git clone --shared --revision="$head_sha" . "$scan_checkout" &&
+     (cd "$scan_checkout" &&
+       test "$(git rev-list --count "$head_sha" --not --remotes "$merge_base_sha")" -gt 0 &&
+       printf '%s %s %s %s\n' "$head_sha" "$head_sha" "refs/heads/$pr_branch" "$merge_base_sha" |
+         "$hook" "$fork_remote" "$push_url")
+   ```
+
+   Use the fork's push URL and a fresh temporary path for `scan_checkout`. Stop on any
+   failure, including zero commits or a missing hook. Remove the temporary clone afterward.
+
    Record the clean integration tree from `git merge-tree --write-tree <dev-sha> <head-sha>`. In a
    clean detached checkout at the pinned PR head, run
    `git rebase --gpg-sign --no-update-refs --reapply-cherry-picks --empty=stop --onto <dev-sha> <merge-base-sha>`
