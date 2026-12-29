@@ -103,28 +103,47 @@ export function planAppInstall({
   if (!owned) return { action: "skip", reason: `${INSTALLED_APP} is not managed by the updater` };
   if (activeMarker.outputPath !== activeOutputPath)
     return { action: "skip", reason: "the active release predates installed app copies" };
-  if (busy) return { action: "defer", reason: `Paseo is running from ${INSTALLED_APP}` };
+  if (busy) return { action: "defer" };
   return { action: "install" };
 }
 
 /**
- * Process ids whose executable lives inside the bundle (`ps -axww -o pid=,command=`). A terminal
+ * Processes whose executable lives inside the bundle (`ps -axww -o pid=,command=`). A terminal
  * worker is left out: it outlives installs by design, runs its code from its own copy, and only
  * holds the mapped helper executable, which the rename-aside swap leaves intact.
  */
 export function bundleProcesses(psOutput, bundle) {
   const prefix = `${bundle}/`;
-  const pids = [];
+  const blockers = [];
   for (const line of psOutput.split("\n")) {
     const match = /^\s*(\d+)\s+(.*)$/.exec(line);
     if (match?.[2].startsWith(prefix) && !match[2].includes(" --paseo-terminal-worker"))
-      pids.push(Number(match[1]));
+      blockers.push({ pid: Number(match[1]), command: match[2] });
   }
-  return pids;
+  return blockers;
 }
 
 const processesInBundle = (bundle) =>
   bundleProcesses(run("/bin/ps", ["-axww", "-o", "pid=,command="]).stdout, bundle);
+
+export function describeBundleProcesses(blockers, namesOutput) {
+  const paths = new Map();
+  for (const line of namesOutput.split("\n")) {
+    const match = /^\s*(\d+)\s+(.+)$/.exec(line);
+    if (match) paths.set(Number(match[1]), match[2]);
+  }
+  return blockers
+    .map(({ pid, command }) => {
+      const path = paths.get(pid);
+      // A process may have exited or changed executable since the blocker scan.
+      const name =
+        path && (command === path || command.startsWith(`${path} `))
+          ? basename(path)
+          : "executable unavailable";
+      return `PID ${pid} (${name})`;
+    })
+    .join(", ");
+}
 
 const ditto = (source, destination) => run("/usr/bin/ditto", [source, destination]);
 
@@ -395,12 +414,20 @@ export async function syncDesktopApp(activeOutputPath, { waitForQuitMs = 0, sign
   let decision = await plan(false);
   if (decision.action === "install") {
     const deadline = Date.now() + waitForQuitMs;
-    let busy = processesInBundle(INSTALLED_APP).length > 0;
-    while (busy && Date.now() < deadline) {
+    let blockers = processesInBundle(INSTALLED_APP);
+    while (blockers.length > 0 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 250));
-      busy = processesInBundle(INSTALLED_APP).length > 0;
+      blockers = processesInBundle(INSTALLED_APP);
     }
-    decision = await plan(busy);
+    decision = await plan(blockers.length > 0);
+    if (decision.action === "defer") {
+      // Keep command arguments in the selector only. Darwin's comm keeps spaces in the executable path.
+      const pids = blockers.map(({ pid }) => pid).join(",");
+      const names = spawnSync("/bin/ps", ["-ww", "-p", pids, "-o", "pid=,comm="], {
+        encoding: "utf8",
+      }).stdout;
+      decision.reason = `Paseo is running from ${INSTALLED_APP}: ${describeBundleProcesses(blockers, names ?? "")}`;
+    }
   }
   if (decision.action === "install") {
     await installAppCopy(active, INSTALLED_APP, { signedApp });

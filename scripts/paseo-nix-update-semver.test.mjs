@@ -46,6 +46,7 @@ import {
 import {
   INSTALLED_APP,
   bundleProcesses,
+  describeBundleProcesses,
   desktopLaunch,
   installAppCopy,
   inspectInstalledApp,
@@ -321,8 +322,27 @@ test("installed app plan replaces only updater-owned apps, and only while none r
         "  104 /nix/store/x/Applications/Paseo.app/Contents/MacOS/Paseo",
       ].join("\n"),
       INSTALLED_APP,
-    ),
+    ).map(({ pid }) => pid),
     [101, 102],
+  );
+});
+
+test("bundle blocker diagnostics show executable names without arguments", () => {
+  const bundle = "/Users/test/Application Support/Paseo.app";
+  const cli = `${bundle}/Contents/Resources/bin/paseo`;
+  const helper = `${bundle}/Contents/Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper `;
+  const marker = "private-argument-marker";
+  const blockers = bundleProcesses(
+    `  101 ${cli} wait "${marker}"\n  102 ${helper} --paseo-terminal-worker worker\n  103 ${helper} --type=gpu`,
+    bundle,
+  );
+  const names = `  101 ${cli}\n  102 ${helper}\n  103 ${helper}\n`;
+  const description = describeBundleProcesses(blockers, names);
+  assert.equal(description, "PID 101 (paseo), PID 103 (Paseo Helper )");
+  assert.ok(!description.includes(marker));
+  assert.equal(
+    describeBundleProcesses(blockers, `  101 ${bundle}/Contents/Resources/bin/pas\n`),
+    "PID 101 (executable unavailable), PID 103 (executable unavailable)",
   );
 });
 
