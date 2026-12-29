@@ -968,18 +968,18 @@ describe("agent history commands", () => {
       expect(options.cwd).toBe(overrides.workspace ? undefined : "/workspace");
     },
   );
-  it("checks the selected rewind mode and reports the mutation", async () => {
+  it("uses the daemon rewind result even when a stored snapshot reports no support", async () => {
     const client = new DaemonClient({
       url: "ws://daemon.test",
       clientId: "rewind-test",
       reconnect: { enabled: false },
     });
     const agent = createAgentSnapshot("source");
-    agent.capabilities.supportsRewindConversation = true;
     vi.spyOn(client, "fetchAgent").mockResolvedValue({ agent, project: null });
     const rewind = vi
       .spyOn(client, "rewindAgent")
-      .mockResolvedValue({ ok: true, agentId: "source", requestId: "test" });
+      .mockResolvedValueOnce({ ok: true, agentId: "source", requestId: "test" })
+      .mockRejectedValueOnce(new Error("Provider does not support rewinding files"));
     const close = vi.spyOn(client, "close").mockResolvedValue();
     vi.mocked(connectToDaemon).mockResolvedValue(client);
     await expect(
@@ -994,8 +994,12 @@ describe("agent history commands", () => {
     expect(rewind).toHaveBeenCalledWith("source", "message", "conversation");
     await expect(
       runRewindCommand("source", { daemonTarget, to: "message", mode: "files" }),
-    ).rejects.toMatchObject({ code: "UNSUPPORTED_FEATURE" });
-    expect(rewind).toHaveBeenCalledTimes(1);
+    ).rejects.toMatchObject({
+      code: "UNSUPPORTED_FEATURE",
+      message: "Provider does not support rewinding files",
+    });
+    expect(rewind).toHaveBeenCalledWith("source", "message", "files");
+    expect(rewind).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledTimes(2);
   });
 });
