@@ -139,15 +139,7 @@ export async function runRewindCommand(
   const client = await connectToDaemon({ target: options.daemonTarget });
   try {
     const agentId = await resolveAgentTarget(client, id);
-    const snapshot = await client.fetchAgent({ agentId });
-    const capabilities = snapshot?.agent.capabilities;
-    const supported = {
-      conversation: capabilities?.supportsRewindConversation,
-      files: capabilities?.supportsRewindFiles,
-      both: capabilities?.supportsRewindBoth,
-    };
-    if (supported[mode] !== true)
-      throw { code: "UNSUPPORTED_FEATURE", message: `This agent cannot rewind ${mode}.` };
+    const snapshot = revision && (await client.fetchAgent({ agentId }));
     const message =
       revision && snapshot && (await resolveRevisionMessage(client, revision, snapshot.agent));
     await client.rewindAgent(agentId, messageId, mode);

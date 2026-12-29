@@ -7154,8 +7154,17 @@ export class Session {
     source?: object,
   ): Promise<void> {
     try {
+      await ensureUnarchivedAgentLoaded(msg.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
       this.rewindInitiators.set(msg.agentId, source);
-      await this.agentManager.rewind(msg.agentId, msg.messageId, msg.mode);
+      try {
+        await this.agentManager.rewind(msg.agentId, msg.messageId, msg.mode);
+      } finally {
+        this.rewindInitiators.delete(msg.agentId);
+      }
       this.emitForSource(
         {
           type: "agent.rewind.response",
@@ -7181,8 +7190,6 @@ export class Session {
         },
         source,
       );
-    } finally {
-      this.rewindInitiators.delete(msg.agentId);
     }
   }
 

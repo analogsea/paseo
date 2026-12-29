@@ -13,7 +13,10 @@ import { DaemonClient } from "../test-utils/daemon-client.js";
 import type { AgentPermissionResponse, AgentPromptInput } from "../agent/agent-sdk-types.js";
 import type { PaseoToolCatalog } from "../agent/tools/types.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
-import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
+import {
+  MockLoadTestAgentClient,
+  MockLoadTestAgentSession,
+} from "../agent/providers/mock-load-test-agent.js";
 import { installTimeoutClock } from "../test-utils/timeout-clock.js";
 
 async function elapseNotificationWindow(client: DaemonClient, recipient: string): Promise<void> {
@@ -970,4 +973,127 @@ test("real CLI downloads protected provider bytes from an active chat across dae
   } finally {
     await active.close();
   }
+}, 60_000);
+
+test("CLI rewind resolves capabilities on the daemon after restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-cold-rewind-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const workDir = join(root, "work");
+  await mkdir(workDir);
+  const file = join(workDir, "keep.txt");
+  await writeFile(file, "keep me");
+  const agentClients = { ...createTestAgentClients(), mock: new MockLoadTestAgentClient() };
+  const start = async () => {
+    const daemon = await createTestPaseoDaemon({
+      isDev: true,
+      agentToolsEnabled: false,
+      resumeOnStartup: false,
+      paseoHomeRoot: root,
+      workDir,
+      cleanup: false,
+      agentClients,
+    });
+    onTestFinished(() => daemon.close());
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
+    const client = new DaemonClient({ url });
+    onTestFinished(() => client.close());
+    await client.connect();
+    return { daemon, client, url, cli: createFixtureCli(daemon) };
+  };
+  const first = await start();
+  const supported = await first.client.createAgent({
+    provider: "mock",
+    model: "e2e-fast-stream",
+    cwd: workDir,
+  });
+  const archived = await first.client.createAgent({ provider: "mock", cwd: workDir });
+  await first.client.archiveAgent(archived.id);
+  const unsupported = await first.client.createAgent({ provider: "codex", cwd: workDir });
+  const seed = async (agentId: string) => {
+    const messageId = randomUUID();
+    await first.client.sendMessage(agentId, "Emit protected provider image fixture", { messageId });
+    expect((await first.client.waitForFinish(agentId, 10_000, { messageId })).status).toBe("idle");
+    return messageId;
+  };
+  const [target, unsupportedTarget] = await Promise.all([seed(supported.id), seed(unsupported.id)]);
+  const history = { direction: "tail", limit: 0, projection: "canonical" } as const;
+  const unsupportedBefore = await first.client.fetchAgentTimeline(unsupported.id, history);
+  expect(unsupportedBefore.entries.length).toBeGreaterThan(0);
+  await first.client.close();
+  await first.daemon.close();
+
+  const restarted = await start();
+  const manager = restarted.daemon.daemon.agentManager;
+  expect(manager.getAgent(supported.id)).toBeNull();
+  expect(manager.getAgent(unsupported.id)).toBeNull();
+
+  const viewer = new DaemonClient({
+    url: restarted.url,
+    sessionPermissions: ["daemon.read", "workspace.read"],
+  });
+  onTestFinished(() => viewer.close());
+  await viewer.connect();
+  await expect(viewer.rewindAgent(supported.id, target, "conversation")).rejects.toThrow(
+    "Session is not authorized for agent.rewind.request",
+  );
+  expect(manager.getAgent(supported.id)).toBeNull();
+
+  await expect(restarted.client.rewindAgent(archived.id, target, "conversation")).rejects.toThrow(
+    `Agent is archived: ${archived.id}`,
+  );
+  expect(manager.getAgent(archived.id)).toBeNull();
+
+  vi.spyOn(agentClients.mock, "resumeSession").mockRejectedValueOnce(
+    new Error("Provider resume failed"),
+  );
+  await expect(restarted.client.rewindAgent(supported.id, target, "conversation")).rejects.toThrow(
+    "Provider resume failed",
+  );
+  expect(manager.getAgent(supported.id)).toBeNull();
+
+  const startTurn = vi.spyOn(MockLoadTestAgentSession.prototype, "startTurn");
+  onTestFinished(() => {
+    startTurn.mockRestore();
+  });
+  const revision = await restarted.cli(
+    "agent",
+    "rewind",
+    supported.id,
+    "--to",
+    target,
+    "--prompt",
+    "Revised prompt",
+    "--attach",
+    "file:keep.txt",
+  );
+  expect(revision.changed).toBe(true);
+  expect(
+    (
+      await restarted.client.waitForFinish(supported.id, 10_000, {
+        messageId: revision.clientMessageId,
+      })
+    ).status,
+  ).toBe("idle");
+  const prompt = startTurn.mock.lastCall?.[0];
+  if (!Array.isArray(prompt)) throw new Error("Expected a structured revision prompt");
+  const attachment = prompt.find((block) => block.type === "uploaded_file");
+  if (!attachment) throw new Error("Expected the revised message attachment");
+  expect(attachment.fileName).toBe("keep.txt");
+  expect(await readFile(attachment.path, "utf8")).toBe("keep me");
+  expect(manager.getAgent(supported.id)?.session?.capabilities.supportsRewindConversation).toBe(
+    true,
+  );
+  await expect(
+    restarted.client.rewindAgent(supported.id, revision.clientMessageId, "conversation"),
+  ).resolves.toMatchObject({ ok: true });
+
+  await expect(
+    restarted.cli("agent", "rewind", unsupported.id, "--to", unsupportedTarget, "--mode", "both"),
+  ).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("Provider does not support rewinding both"),
+  });
+  const unsupportedAfter = await restarted.client.fetchAgentTimeline(unsupported.id, history);
+  expect(unsupportedAfter.entries).toEqual(unsupportedBefore.entries);
+  expect(await readFile(file, "utf8")).toBe("keep me");
 }, 60_000);
