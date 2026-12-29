@@ -416,7 +416,7 @@ try {
       }
     }
   } catch (error) {
-    if (failure && windowsOwnerReplay) console.error("Windows owner fixture cleanup failed", error);
+    if (failure) console.error("Cursor SDK parity fixture cleanup failed", error);
     else failure = { error };
   }
 }
