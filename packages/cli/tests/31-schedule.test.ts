@@ -5,6 +5,18 @@ import { createPaseoClient } from "@getpaseo/client";
 import { rm } from "node:fs/promises";
 import { createE2ETestContext } from "./helpers/test-daemon.ts";
 
+function assertExpiryDuration(
+  schedule: { expiresAt: string },
+  requestAt: number,
+  durationMs: number,
+) {
+  const expiry = Date.parse(schedule.expiresAt);
+  assert.ok(
+    expiry >= requestAt + durationMs && expiry <= Date.now() + durationMs,
+    schedule.expiresAt,
+  );
+}
+
 console.log("=== Schedule Command Tests ===\n");
 
 const ctx = await createE2ETestContext({ timeout: 30000 });
@@ -334,6 +346,7 @@ try {
         assert.equal(result.exitCode, 0, result.stderr);
         return JSON.parse(result.stdout);
       }
+      const scheduleRequestAt = Date.now();
       const created = await cli([
         "schedule",
         "create",
@@ -341,8 +354,11 @@ try {
         "--cron",
         "0 0 1 1 *",
         "--no-archive-on-finish",
+        "--expires-in",
+        "1h13d",
       ]);
       assert.equal(created.schedule.target.config.archiveOnFinish, false);
+      assertExpiryDuration(created.schedule, scheduleRequestAt, (13 * 24 + 1) * 60 * 60 * 1000);
       const id = created.id;
       await cli([
         "schedule",
@@ -374,7 +390,17 @@ try {
           (entry: { id: string }) => entry.id === id,
         ),
       );
-      const own = await cli(["heartbeat", "create", "Own", "--cron", "0 0 1 1 *"]);
+      const heartbeatRequestAt = Date.now();
+      const own = await cli([
+        "heartbeat",
+        "create",
+        "Own",
+        "--cron",
+        "0 0 1 1 *",
+        "--expires-in",
+        "7d",
+      ]);
+      assertExpiryDuration(own.schedule, heartbeatRequestAt, 7 * 24 * 60 * 60 * 1000);
       const foreign = await cli([
         "heartbeat",
         "create",
@@ -403,6 +429,7 @@ try {
         [["heartbeat", "ls"], /Pass --agent/, ""],
         [create, /Pass --agent/, ""],
         [[...create, "--agent", " "], /--agent needs an agent ID/, caller.id],
+        [[...create, "--expires-in", ""], /Invalid duration format/, caller.id],
         [[...create, "--agent", gone.id], /is archived/, caller.id],
         [["heartbeat", "ls", "--all", "--agent", other.id], /not both/, caller.id],
       ] as const) {
