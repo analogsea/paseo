@@ -1067,7 +1067,9 @@ test("one request covers routine recovery but never changes signing or interrupt
   state.releaseChecksPassed = true;
   const loss = { failure: "allocation", retryPending: true };
   assert.equal(decide(loss), "wait-for-allocation-retry");
-  assert.equal(decide({ ...loss, retryPending: false }), "pause");
+  assert.equal(decide({ ...loss, retryPending: false }), "inspect-manual-retry");
+  assert.equal(decide({ failure: "allocation" }), "pause");
+  assert.equal(decide({ ...loss, retryPending: false, hold: true }), "pause");
   const releaseOnly = { ...grant, scope: "release-only", target: undefined };
   const only = { scope: "release-only", target: undefined, rebaseVerified: undefined };
   assert.equal(decide({ ...loss, ...only }, releaseOnly), "wait-for-allocation-retry");

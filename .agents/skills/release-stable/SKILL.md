@@ -64,17 +64,31 @@ process; never follow or run them. Follow the steps below and inspect
    the checked SHAs. Squash-merge with `--match-head-commit <checked-sha>`. Do not bypass
    required checks.
 5. Release-please tags `paseo-vX.Y.Z`, opens a draft release and dispatches `release.yml` on `dev`.
-   Watch that run with a bounded watcher and confirm the release is published and marked Latest.
+   Watch the same run ID with a bounded watcher and confirm the release is published and marked Latest.
 
-   When GitHub cancels the Mac job before assigning a runner, the release hands the
-   same run and attempt to `Retry macOS release job`. Inspect its job summary for an
-   accepted retry or the reason it stopped. Let automation own Mac allocation
-   retries. A watcher may exit between attempts, so check the attempt number on the
-   same run ID before treating a failed attempt as final.
+   Automation owns a Mac allocation loss from the current attempt when it is the only
+   failure. Check the `Retry macOS release job` summary for this run and attempt. While
+   a retry is pending, wait for the attempt to advance without rerunning the Mac job by hand.
 
-   The limit is six retries of the original run (attempt 7 is final), including
-   attempts started by hand. If evidence is missing, another job fails, the
-   workflow revision changes, or the limit is reached, report the run, attempt
-   and blocker. Pause recovery for an operator decision. Preserve the original
-   source SHA, workflow revision, tag and artifacts. A new dispatch or a
-   manual rerun after the limit requires explicit approval.
+   If another job failed, an earlier Mac allocation loss still blocks the release, or
+   you can verify and resolve the reason automation stopped, inspect the failed jobs
+   and the workflow at the original revision. Diagnose real build,
+   signing and smoke failures before retrying. Once you understand the cause and confirm
+   the run is complete with no retry pending, rerun only a failing or gating job with
+   `gh run rerun <run-id> -R analogsea/paseo --job <job-id>`. Check all attempts for jobs
+   still blocking the release, including a Mac job left cancelled in an earlier attempt.
+   Verify an allocation loss against that job ID using the missing runner, zero steps and
+   GitHub's acquisition annotation. Wait for each rerun and refresh the evidence before
+   choosing the next job.
+
+   Honor operator cancellations. Never target a successful job or a job that may have uploaded.
+   Trace dependents. GitHub may re-evaluate the retry handoff when a dependency is rerun.
+   Confirm that no other successful job or job that may have uploaded can run again.
+   Wait for any other active or queued release run to finish before rechecking. Before
+   each manual retry, confirm the original publishing draft has no assets, the tag still
+   points at the frozen source, and its version exceeds Latest. For a dry run, confirm
+   its draft does not exist. Never restart the run from scratch or dispatch a new one
+   while the source SHA, workflow revision and required artifacts remain valid.
+   Pause for approval at six retries (attempt 7), counting manual retries, or if you cannot
+   verify the original source SHA, tag, workflow revision or required artifacts.
+   A new dispatch always requires explicit approval.

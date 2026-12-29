@@ -164,8 +164,11 @@ export function nextAction({ grant: g, state: s }) {
   if (outsideGrant(g, s)) return "pause";
   const permitted = (action) => (g.actions.includes(action) ? action : "pause");
   if (s.failure === "executed") return s.reproduced === true ? permitted("repair-pr") : "reproduce";
-  if (s.failure === "allocation")
-    return s.retryPending === true ? "wait-for-allocation-retry" : "pause";
+  if (s.failure === "allocation") {
+    if (s.retryPending === true) return "wait-for-allocation-retry";
+    if (s.retryPending === false) return "inspect-manual-retry";
+    return "pause";
+  }
   if (s.failure !== "none") return "pause";
   if (g.scope === "combined" && s.rebaseVerified !== true) return permitted("continue-rebase");
   if (s.releasePrReady !== true) return "wait-for-pr";
