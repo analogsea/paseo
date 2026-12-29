@@ -1,9 +1,9 @@
-// Read-only advice for the release agent. A receipt cannot confer authority.
+// Release recovery policy shared by the workflow and release skill.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const sha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
-const positive = (value) => Number.isSafeInteger(value) && value > 0;
+export const sha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+export const positive = (value) => Number.isSafeInteger(value) && value > 0;
 const allocation = "The job was not acquired by Runner of type hosted even after multiple attempts";
 
 function outsideGrant(g, s) {
@@ -27,83 +27,145 @@ function outsideGrant(g, s) {
     !Array.isArray(g.actions)
   );
 }
-function wrongRun(binding, run) {
+export const releasePath = ".github/workflows/release.yml";
+export const macJob = "Build, sign and smoke-test macOS";
+export const handoffJob = "Request macOS allocation retry";
+export const maxRetries = 6;
+const publicationJobs = [
+  "Publish release",
+  "Upload dry-run draft",
+  "needs.resolve.outputs.publish == 'true' && 'Publish release' || 'Upload dry-run draft'",
+];
+const prerequisites = [
+  "Resolve release identity",
+  "Build and sign Linux Nix closure (arm64)",
+  "Build and sign Linux Nix closure (x64)",
+  "Install and launch Linux closure on a fresh runner (arm64)",
+  "Install and launch Linux closure on a fresh runner (x64)",
+  "Build and smoke-test Windows x64 installer",
+  "Build unsigned Android APK",
+  "Sign Android APK",
+  "Make APK deltas from recent releases",
+];
+
+export function isReleaseRun(run) {
   return (
-    !binding ||
-    !run ||
-    !positive(binding.runId) ||
-    run.id !== binding.runId ||
-    run.event !== "workflow_dispatch" ||
-    run.head_branch !== "dev" ||
-    run.path !== ".github/workflows/release.yml" ||
-    run.status !== "completed" ||
-    !["cancelled", "failure"].includes(run.conclusion) ||
-    !sha(binding.head) ||
-    run.head_sha !== binding.head ||
-    !sha(binding.source)
+    positive(run?.id) &&
+    positive(run.run_attempt) &&
+    run.repository?.full_name === "analogsea/paseo" &&
+    run.head_repository?.full_name === run.repository.full_name &&
+    run.event === "workflow_dispatch" &&
+    run.head_branch === "dev" &&
+    run.path === releasePath &&
+    sha(run.head_sha)
   );
-}
-function notAllocation(s) {
-  const { run, job, annotations, binding } = s;
-  return (
-    !job ||
-    !positive(run.run_attempt) ||
-    job.run_attempt !== run.run_attempt ||
-    job.run_id !== run.id ||
-    job.head_sha !== binding.head ||
-    !positive(job.id) ||
-    job.status !== "completed" ||
-    !["cancelled", "failure"].includes(job.conclusion) ||
-    job.runner_id !== 0 ||
-    !Array.isArray(job.steps) ||
-    job.steps.length !== 0 ||
-    !Array.isArray(annotations) ||
-    !annotations.some((a) => a.message === allocation)
-  );
-}
-function sameSource(g, s) {
-  const { run, binding } = s;
-  const dry = binding?.mode === "dry-run";
-  return dry
-    ? g.actions.includes("dry-run") &&
-        s.publicationAbsent === true &&
-        binding.head === binding.source &&
-        s.tag === "paseo-dryrun-" + run?.id
-    : binding?.mode === "publish" &&
-        s.draft === true &&
-        s.releaseChecksPassed === true &&
-        s.tag === "paseo-v" + g.version &&
-        s.tagSha === binding.source;
 }
 
-function canReplace(g, s) {
-  const { run, job, binding, retriesUsed } = s;
-  return !(
-    wrongRun(binding, run) ||
-    notAllocation(s) ||
-    !sameSource(g, s) ||
-    s.requiredJob !== true ||
-    s.dependenciesVerified !== true ||
-    !Array.isArray(s.dependentConclusions) ||
-    !s.dependentConclusions.every((value) => value === "skipped") ||
-    s.annotationJobId !== job.id ||
-    s.inputsVerified !== true ||
-    !positive(g.maxReplacements) ||
-    !Number.isSafeInteger(retriesUsed) ||
-    retriesUsed < 0 ||
-    retriesUsed >= g.maxReplacements ||
-    (g.scope === "combined" && s.rebaseVerified !== true)
+function unassigned(job) {
+  return (
+    job.runner_id === 0 &&
+    job.runner_name === "" &&
+    Array.isArray(job.steps) &&
+    job.steps.length === 0
   );
+}
+
+// GitHub gives each job execution a new ID. Combine the effective jobs from
+// all attempts, keeping every publication execution for the replay check.
+function releaseJobHistory(run, jobs) {
+  const allowedJobs = new Set([...prerequisites, macJob, handoffJob, ...publicationJobs]);
+  const current = new Map();
+  const seen = new Set();
+  for (const job of jobs) {
+    const { name, run_attempt: attempt } = job;
+    const key = `${attempt}:${name}`;
+    if (
+      !allowedJobs.has(name) ||
+      !positive(job.id) ||
+      job.run_id !== run.id ||
+      job.head_sha !== run.head_sha ||
+      !positive(attempt) ||
+      attempt > run.run_attempt ||
+      job.status !== "completed" ||
+      typeof job.conclusion !== "string" ||
+      seen.has(key)
+    ) {
+      return { reason: "The release job history could not be verified." };
+    }
+    seen.add(key);
+    if (
+      publicationJobs.includes(name) &&
+      (job.conclusion !== "skipped" || !Array.isArray(job.steps) || job.steps.length !== 0)
+    ) {
+      return { reason: "A publication job was already eligible to execute." };
+    }
+    if ((current.get(name)?.run_attempt ?? 0) < attempt) current.set(name, job);
+  }
+  return { current };
+}
+
+export async function allocationRetry({ run, jobs, readAnnotations }) {
+  if (
+    !isReleaseRun(run) ||
+    run.status !== "completed" ||
+    !Array.isArray(jobs) ||
+    jobs.includes(null)
+  )
+    return { reason: "The bound release attempt could not be verified." };
+  if (run.conclusion !== "failure")
+    return { reason: "The release attempt did not fail. Cancelled runs are excluded." };
+  if (run.run_attempt > maxRetries) return { reason: "The six-retry limit has been reached." };
+
+  const { current, reason } = releaseJobHistory(run, jobs);
+  if (!current) return { reason };
+
+  const mac = current.get(macJob);
+  if (mac?.run_attempt !== run.run_attempt || mac.conclusion !== "cancelled")
+    return { reason: "The Mac job was not cancelled in this attempt." };
+  if (!unassigned(mac)) {
+    return {
+      reason: "The Mac job had a runner or steps, or its allocation evidence was unavailable.",
+    };
+  }
+  // A previous execution could already have uploaded the Mac artifact.
+  if (
+    jobs.some(
+      (job) =>
+        job.name === macJob && job !== mac && (job.conclusion !== "cancelled" || !unassigned(job)),
+    )
+  ) {
+    return { reason: "An earlier Mac job may have executed or uploaded an artifact." };
+  }
+  try {
+    const annotations = await readAnnotations(mac.id);
+    if (
+      !Array.isArray(annotations) ||
+      !annotations.some(
+        (item) => item?.annotation_level === "failure" && item.message === allocation,
+      )
+    ) {
+      return { reason: "The Mac job is missing the hosted-runner acquisition annotation." };
+    }
+  } catch {
+    return { reason: "The Mac job annotations could not be read from GitHub." };
+  }
+
+  if (!publicationJobs.some((name) => current.get(name)?.run_attempt === run.run_attempt))
+    return { reason: "The skipped publication job could not be verified in this attempt." };
+
+  const blocked = prerequisites.filter((name) => current.get(name)?.conclusion !== "success");
+  if (blocked.length)
+    return { reason: "Missing or unsuccessful release jobs: " + blocked.join(", ") + "." };
+
+  return { jobId: mac.id };
 }
 
 export function nextAction({ grant: g, state: s }) {
   if (outsideGrant(g, s)) return "pause";
   const permitted = (action) => (g.actions.includes(action) ? action : "pause");
   if (s.failure === "executed") return s.reproduced === true ? permitted("repair-pr") : "reproduce";
-  if (s.failure === "allocation") {
-    if (!canReplace(g, s)) return "pause";
-    return permitted("replace-job");
-  }
+  if (s.failure === "allocation")
+    return s.retryPending === true ? "wait-for-allocation-retry" : "pause";
   if (s.failure !== "none") return "pause";
   if (g.scope === "combined" && s.rebaseVerified !== true) return permitted("continue-rebase");
   if (s.releasePrReady !== true) return "wait-for-pr";

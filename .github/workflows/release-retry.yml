@@ -1,0 +1,46 @@
+name: Retry macOS release job
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        type: string
+      attempt:
+        required: true
+        type: string
+      source:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-macos-retry-${{ inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.repository == 'analogsea/paseo' && github.ref == 'refs/heads/dev' && github.actor == 'github-actions[bot]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify and retry the Mac job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN_ID: ${{ inputs.run_id }}
+          RELEASE_ATTEMPT: ${{ inputs.attempt }}
+          RELEASE_SOURCE: ${{ inputs.source }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: node .github/scripts/retry-release-macos.mjs

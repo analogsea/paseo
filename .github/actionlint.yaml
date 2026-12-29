@@ -4,3 +4,10 @@ self-hosted-runner:
   labels:
     - ubuntu-26.04
     - ubuntu-26.04-arm
+
+paths:
+  .github/workflows/release.yml:
+    # GitHub supports queue: max. actionlint 1.7.12 does not parse queue.
+    # scripts/ci-workflow.test.mjs checks the release concurrency block.
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'

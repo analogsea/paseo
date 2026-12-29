@@ -19,6 +19,13 @@ import { fileURLToPath } from "node:url";
 import { load } from "js-yaml";
 import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
 
+import {
+  allocationRetry,
+  handoffJob,
+  macJob,
+  maxRetries,
+} from "../.github/scripts/release-recovery.mjs";
+
 const repoRoot = new URL("../", import.meta.url);
 
 test("only fork-owned workflows are installed", () => {
@@ -30,6 +37,7 @@ test("only fork-owned workflows are installed", () => {
     "ci.yml",
     "rebase-dev.yml",
     "release-please.yml",
+    "release-retry.yml",
     "release.yml",
     "upstream-sync.yml",
   ]);
@@ -57,6 +65,7 @@ test("release keeps each secret in its job and publishes only release tags", () 
     "android-sign": ["PASEO_FORK_SIGNING_CERT_PEM", "PASEO_FORK_SIGNING_KEY_PKCS8_PEM"],
     "android-delta": [],
     publish: ["ANALOGSEA_RELEASE_APP_PRIVATE_KEY", "PASEO_RELEASE_MANIFEST_PRIVATE_KEY"],
+    "retry-macos": [],
   });
   // Publish waits for the optional APK deltas but requires every other job to succeed.
   const { needs, if: publishIf } = workflow.jobs.publish;
@@ -65,8 +74,10 @@ test("release keeps each secret in its job and publishes only release tags", () 
     assert.match(publishIf, new RegExp(`needs\\.${job}\\.result == 'success'`), job);
   assert.doesNotMatch(publishIf, /android-delta/);
   assert.deepEqual(workflow.permissions, {});
-  for (const [name, job] of Object.entries(workflow.jobs))
-    assert.equal(job.permissions.contents, name === "publish" ? "write" : "read", name);
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (name === "retry-macos") assert.deepEqual(job.permissions, { actions: "write" });
+    else assert.equal(job.permissions.contents, name === "publish" ? "write" : "read", name);
+  }
   // Dispatch only, so the caches it saves land on dev, where the next release
   // can read them; a tag run's caches are invisible to every other tag.
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
@@ -99,6 +110,202 @@ test("release keeps each secret in its job and publishes only release tags", () 
     workflow.jobs.resolve.steps.at(-1).run,
     /if \[\[ -n "\$TAG" \]\]; then\s+publish=true\s+if \[\[ "\$TAG" != "paseo-v\$version" \]\][\s\S]*else\s+publish=false\s+tag="paseo-dryrun-\$GITHUB_RUN_ID"/,
   );
+});
+
+test("Mac reruns can only fan out to publication and the retry handoff", () => {
+  const { jobs, concurrency } = load(
+    readFileSync(new URL(".github/workflows/release.yml", repoRoot), "utf8"),
+  );
+  assert.deepEqual(concurrency, {
+    group: "paseo-release",
+    "cancel-in-progress": false,
+    queue: "max",
+  });
+  const directlyNeeds = (id) => Object.keys(jobs).filter((job) => jobs[job].needs?.includes(id));
+  assert.deepEqual(jobs["macos-build"].needs, ["resolve"]);
+  assert.deepEqual(directlyNeeds("macos-build"), ["publish", "retry-macos"]);
+  assert.deepEqual(directlyNeeds("publish"), ["retry-macos"]);
+  assert.deepEqual(directlyNeeds("retry-macos"), []);
+  const steps = jobs.publish.steps;
+  const guard = steps.find(
+    (step) => step.name === "Check the frozen release before retry publication",
+  );
+  assert.ok(guard);
+  assert.equal(
+    guard.if,
+    "github.run_attempt != '1' && github.triggering_actor == 'github-actions[bot]'",
+  );
+  assert.ok(
+    steps.indexOf(guard) <
+      steps.findIndex((step) => step.run?.includes("release-publish.sh draft")),
+  );
+
+  const dispatch = jobs["retry-macos"];
+  assert.deepEqual(dispatch.needs, ["resolve", "macos-build", "publish"]);
+  assert.equal(dispatch.name, handoffJob);
+  assert.equal(dispatch["continue-on-error"], true);
+  assert.match(
+    dispatch.if,
+    /always\(\) && !cancelled\(\).*macos-build.result == 'cancelled'.*publish.result == 'skipped'/,
+  );
+  assert.match(dispatch.steps[0].run, /gh workflow run release-retry.yml/);
+  assert.doesNotMatch(dispatch.steps[0].run, /\$\{\{/);
+
+  const retry = load(
+    readFileSync(new URL(".github/workflows/release-retry.yml", repoRoot), "utf8"),
+  );
+  assert.deepEqual(Object.keys(retry.on), ["workflow_dispatch"]);
+  assert.equal(retry.concurrency.group, "release-macos-retry-${{ inputs.run_id }}");
+  assert.equal(retry.concurrency["cancel-in-progress"], false);
+  assert.deepEqual(retry.permissions, {});
+  const job = retry.jobs.retry;
+  assert.match(job.if, /github.ref == 'refs\/heads\/dev'.*github.actor == 'github-actions\[bot\]'/);
+  assert.deepEqual(job.permissions, { actions: "write", checks: "read", contents: "read" });
+  assert.equal(job.steps[0].with.ref, "${{ github.sha }}");
+  assert.equal(job.steps[0].with["persist-credentials"], false);
+  assert.doesNotMatch(job.steps[1].run, /\$\{\{/);
+  assert.doesNotMatch(JSON.stringify(retry), /secrets\./);
+});
+
+function retryFixture(attempt = 1) {
+  const run = {
+    id: 42,
+    repository: { full_name: "analogsea/paseo" },
+    head_repository: { full_name: "analogsea/paseo" },
+    head_sha: "a".repeat(40),
+    head_branch: "dev",
+    event: "workflow_dispatch",
+    path: ".github/workflows/release.yml",
+    run_attempt: attempt,
+    status: "completed",
+    conclusion: "failure",
+  };
+  const names = [
+    "Resolve release identity",
+    "Build and sign Linux Nix closure (arm64)",
+    "Build and sign Linux Nix closure (x64)",
+    "Install and launch Linux closure on a fresh runner (arm64)",
+    "Install and launch Linux closure on a fresh runner (x64)",
+    "Build and smoke-test Windows x64 installer",
+    "Build unsigned Android APK",
+    "Sign Android APK",
+    "Make APK deltas from recent releases",
+    macJob,
+    "needs.resolve.outputs.publish == 'true' && 'Publish release' || 'Upload dry-run draft'",
+  ];
+  const jobs = names.map((name, index) => ({
+    name,
+    id: index + 1,
+    run_id: run.id,
+    head_sha: run.head_sha,
+    run_attempt: attempt,
+    status: "completed",
+    conclusion: "success",
+  }));
+  const mac = jobs.at(-2);
+  const publish = jobs.at(-1);
+  Object.assign(mac, { conclusion: "cancelled", runner_id: 0, runner_name: "", steps: [] });
+  Object.assign(publish, { conclusion: "skipped", steps: [] });
+  const annotations = [
+    {
+      annotation_level: "failure",
+      message: "The job was not acquired by Runner of type hosted even after multiple attempts",
+    },
+  ];
+  return { run, jobs, mac, publish, readAnnotations: () => annotations };
+}
+
+test("retries only the fresh, unacquired Mac job, through attempt six", async () => {
+  const state = retryFixture(maxRetries);
+  const { mac, publish } = state;
+  for (const job of state.jobs) {
+    if (job !== mac && job !== publish) job.run_attempt--;
+  }
+  const ids = [];
+  const readAnnotations = (id) => {
+    ids.push(id);
+    return state.readAnnotations();
+  };
+  assert.deepEqual(await allocationRetry({ ...state, readAnnotations }), { jobId: mac.id });
+  assert.deepEqual(ids, [mac.id]);
+  const limit = retryFixture(maxRetries + 1);
+  assert.match((await allocationRetry(limit)).reason, /limit/);
+});
+
+test("fails closed on manual cancellation, an executed Mac job or unreadable evidence", async () => {
+  const manual = retryFixture();
+  manual.run.conclusion = "cancelled";
+  assert.match((await allocationRetry(manual)).reason, /Cancelled runs/);
+  const state = retryFixture();
+  for (const patch of [
+    { runner_name: "allocated" },
+    { runner_id: 1 },
+    { steps: [{}] },
+    { steps: undefined },
+  ]) {
+    const executed = retryFixture();
+    Object.assign(executed.mac, patch);
+    assert.match((await allocationRetry(executed)).reason, /allocation evidence/);
+  }
+  const failed = retryFixture();
+  failed.mac.conclusion = "failure";
+  assert.match((await allocationRetry(failed)).reason, /not cancelled/);
+  assert.match((await allocationRetry({ ...state, readAnnotations: () => [] })).reason, /missing/);
+  assert.match(
+    (
+      await allocationRetry({
+        ...state,
+        readAnnotations: () => [
+          { annotation_level: "failure", message: "The operation was canceled." },
+        ],
+      })
+    ).reason,
+    /missing/,
+  );
+  assert.match(
+    (
+      await allocationRetry({
+        ...state,
+        readAnnotations: () => {
+          throw new Error("GitHub unavailable");
+        },
+      })
+    ).reason,
+    /could not be read/,
+  );
+});
+
+test("preserves real failures and vetoes earlier publication attempts", async () => {
+  for (const platform of ["Windows", "Android"]) {
+    const state = retryFixture(2);
+    const failed = state.jobs.find((job) => job.name.includes(platform));
+    failed.run_attempt = 1;
+    failed.conclusion = "failure";
+    assert.match((await allocationRetry(state)).reason, new RegExp(platform));
+  }
+  for (const conclusion of ["success", "failure", "cancelled"]) {
+    const state = retryFixture(2);
+    state.jobs.push({
+      ...state.mac,
+      id: 110,
+      run_attempt: 1,
+      conclusion,
+      runner_id: 10,
+      steps: [{}],
+    });
+    assert.match((await allocationRetry(state)).reason, /earlier Mac/);
+  }
+  for (const conclusion of ["success", "failure", "cancelled"]) {
+    const state = retryFixture(2);
+    state.jobs.push({
+      ...state.publish,
+      name: "Publish release",
+      id: 111,
+      run_attempt: 1,
+      conclusion,
+    });
+    assert.match((await allocationRetry(state)).reason, /already eligible/);
+  }
 });
 
 const gradleResourceWatchPath = fileURLToPath(
@@ -829,8 +1036,7 @@ test("one request covers routine recovery but never changes signing or interrupt
     scope: "combined",
     target: "a".repeat(40),
     version: "0.45.0",
-    actions: ["continue-rebase", "repair-pr", "replace-job", "install-desktop"],
-    maxReplacements: 2,
+    actions: ["continue-rebase", "repair-pr", "install-desktop"],
   };
   const state = {
     repository: grant.repository,
@@ -859,101 +1065,15 @@ test("one request covers routine recovery but never changes signing or interrupt
   state.releasePrReady = true;
   assert.equal(decide(), "wait-for-checks");
   state.releaseChecksPassed = true;
-  const head = "b".repeat(40),
-    source = "c".repeat(40);
-  const run = {
-    id: 22,
-    run_attempt: 1,
-    event: "workflow_dispatch",
-    head_branch: "dev",
-    path: ".github/workflows/release.yml",
-    head_sha: head,
-    status: "completed",
-    conclusion: "failure",
-  };
-  const job = {
-    id: 33,
-    run_id: 22,
-    run_attempt: 1,
-    head_sha: head,
-    status: "completed",
-    conclusion: "cancelled",
-    runner_id: 0,
-    steps: [],
-  };
-  const loss = {
-    failure: "allocation",
-    annotationJobId: 33,
-    inputsVerified: true,
-    requiredJob: true,
-    dependenciesVerified: true,
-    dependentConclusions: ["skipped"],
-    binding: { mode: "publish", runId: 22, head, source },
-    run,
-    job,
-    annotations: [
-      { message: "The job was not acquired by Runner of type hosted even after multiple attempts" },
-    ],
-    tag: "paseo-v0.45.0",
-    tagSha: source,
-    draft: true,
-    retriesUsed: 1,
-  };
-  assert.equal(decide(loss), "replace-job");
-  const dry = {
-    ...loss,
-    binding: { ...loss.binding, mode: "dry-run", source: head },
-    tag: "paseo-dryrun-22",
-    draft: false,
-    tagSha: undefined,
-    publicationAbsent: true,
-    releaseChecksPassed: false,
-  };
-  assert.equal(decide(dry), "pause");
-  assert.equal(decide(dry, { ...grant, actions: [...grant.actions, "dry-run"] }), "replace-job");
+  const loss = { failure: "allocation", retryPending: true };
+  assert.equal(decide(loss), "wait-for-allocation-retry");
+  assert.equal(decide({ ...loss, retryPending: false }), "pause");
   const releaseOnly = { ...grant, scope: "release-only", target: undefined };
   const only = { scope: "release-only", target: undefined, rebaseVerified: undefined };
-  assert.equal(decide({ ...loss, ...only }, releaseOnly), "replace-job");
+  assert.equal(decide({ ...loss, ...only }, releaseOnly), "wait-for-allocation-retry");
   assert.equal(decide({ ...loss, ...only }), "pause");
-  assert.equal(decide({ ...loss, rebaseVerified: false }), "pause");
-  assert.equal(
-    decide(
-      { ...dry, publicationAbsent: false },
-      { ...grant, actions: [...grant.actions, "dry-run"] },
-    ),
-    "pause",
-  );
-  assert.equal(
-    decide({ ...dry, ...only }, { ...releaseOnly, actions: [...grant.actions, "dry-run"] }),
-    "replace-job",
-  );
-  assert.equal(decide(loss, { ...grant, actions: [] }), "pause");
-  for (const bad of [
-    { annotationJobId: 44 },
-    { inputsVerified: false },
-    { requiredJob: false },
-    { dependenciesVerified: false },
-    { dependentConclusions: ["success"] },
-    { annotations: [] },
-    { retriesUsed: 2 },
-    { withinBudget: false },
-    { tagSha: head },
-    { draft: false },
-    { run: { ...run, id: 88 } },
-    { riskChanged: true },
-    { scopeChanged: true },
-  ]) {
+  for (const bad of [{ withinBudget: false }, { riskChanged: true }, { scopeChanged: true }]) {
     assert.equal(decide({ ...loss, ...bad }), "pause");
-  }
-  for (const bad of [
-    { steps: [{ conclusion: "failure" }] },
-    { conclusion: "success" },
-    { conclusion: "skipped" },
-    { runner_id: 7 },
-    { run_attempt: 2 },
-    { run_id: 77 },
-  ]) {
-    assert.equal(decide({ ...loss, job: { ...job, ...bad } }), "pause");
   }
   assert.equal(decide(), "wait-for-release-proof");
   state.publishedLatest = true;
