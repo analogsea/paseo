@@ -48,8 +48,7 @@ current observations. The example pauses until the inputs are verified.
     "scope": "combined",
     "target": "",
     "version": "",
-    "actions": [],
-    "maxReplacements": 0
+    "actions": []
   },
   "state": {
     "repository": "analogsea/paseo",
@@ -68,9 +67,8 @@ current observations. The example pauses until the inputs are verified.
 
 Use the frozen upstream SHA for a combined target. For a release alone, set both
 scopes to `release-only`, omit target, set `version` to the user-named version or
-the pending release-please PR version once observed, include `install-desktop`
-and `replace-job` in `actions`, and set `maxReplacements` to `5` unless the user
-sets another limit. Map any additional explicit permissions to `continue-rebase`,
+the pending release-please PR version once observed, and include `install-desktop`
+in `actions`. Map any additional explicit permissions to `continue-rebase`,
 `repair-pr` and `dry-run`.
 A result recommends the next step within those permissions. It cannot approve a
 dispatch or merge. Record `failure` as `executed` and set `reproduced` only after
@@ -115,35 +113,16 @@ with a 60-minute bound, and wait for the watcher's exit instead of polling:
 gh run watch <run-id> -R analogsea/paseo --exit-status --interval 60
 ```
 
-On failure, inspect the failed job and follow the recovery rules above. For a
-suspected allocation loss, use `failure: "allocation"`. Freeze `binding` at dispatch
-with `runId`, workflow `head`, release `source` SHA and `mode` (publish or dry-run).
-Read the current Actions REST run and job into `run` and `job`, and the check-run
-annotations into `annotations` with `annotationJobId`. Verify the repository,
-latest attempt, immutable inputs and version. For publication verify the draft
-and tag target. For a dry run verify the empty dispatch tag, matching source
-and workflow head, and absence of publication (`publicationAbsent`). Use the
-computed `paseo-dryrun-<run-id>` tag. Its draft may not exist yet. Record `draft`,
-`tag`, `tagSha`, `inputsVerified` and cumulative `retriesUsed`. Require a matching
-allocation annotation and zero executed steps. Cancellation alone proves nothing.
+On failure, follow the retry policy in [release-stable](../release-stable/SKILL.md).
+For a suspected Mac allocation loss, set `failure: "allocation"` and check the
+`Retry macOS release job` workflow summary against the release run ID and attempt.
+Set `retryPending: true` while the handoff is running or a retry has been accepted.
+A run watcher can exit between attempts. Resume watching the same run ID when its
+attempt advances. Keep the original workflow revision, source SHA and tag in
+the release receipt, and verify them before treating a later attempt as proof.
+Pause if automation refuses the retry or exhausts its limit. Use the executed
+failure path for a real build, signing, smoke or publication failure.
 
-GitHub also reruns dependent jobs. Trace all downstream jobs in the frozen
-workflow and read all attempts, including jobs from earlier attempts that
-already succeeded. Record `requiredJob`, `dependenciesVerified` and the complete
-`dependentConclusions` array. Permit only a required job with no downstream jobs
-or only skipped dependents. Never replay a successful upload or replace an
-optional job whose output was bypassed.
-
-Only for `replace-job`, reserve one attempt in the record, recheck the live binding
-and run `gh run rerun "$RUN_ID" -R analogsea/paseo --job "$JOB_ID"` automatically.
-Watch the new attempt and require actual execution and success for every required
-proof.
-
-To reduce retry latency on any permitted retry, rerun only the failing or gating
-job(s) with `--job` and preserve every already-successful job. Never restart a
-release run from scratch with a bare `gh run rerun "$RUN_ID"` or a fresh
-`workflow_dispatch` while the bound source SHA, workflow revision, and required
-artifacts remain valid.
 A dry run cannot satisfy publication. Keep release proof pending until the real
 smoke jobs pass and the intended version is published. On success,
 require both checks to pass:

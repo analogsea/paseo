@@ -32,6 +32,8 @@ permissions: {}
 concurrency:
   group: paseo-release
   cancel-in-progress: false
+  # Joining the queue for a retry must preserve other pending releases.
+  queue: max
 
 jobs:
   resolve:
@@ -898,6 +900,27 @@ jobs:
           node .github/scripts/release-manifest.mjs build "$ASSETS"
           node .github/scripts/release-manifest.mjs notes "$VERSION" > "$RUNNER_TEMP/release-notes.md"
           ls -l "$ASSETS"
+      # A retry may have queued behind a newer release. Check while holding the
+      # release lock and before touching any draft or release asset.
+      - name: Check the frozen release before retry publication
+        if: github.run_attempt != '1' && github.triggering_actor == 'github-actions[bot]'
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          matching="$(gh api --paginate "$api/releases?per_page=100" | jq -sc --arg tag "$TAG" 'add | map(select(.tag_name == $tag))')"
+          if [[ "$PUBLISH" == true ]]; then
+            id="$(jq -er 'if length == 1 and .[0].draft then .[0].id else error("Expected the original release draft") end' <<< "$matching")"
+            [[ "$(gh api "$api/commits/$TAG" --jq .sha)" == "$SOURCE_SHA" ]] \
+              || { echo "::error::The release tag no longer points to the resolved source."; exit 1; }
+            latest="$(gh api "$api/releases/latest" --jq .tag_name)"
+            # shellcheck disable=SC2016 # JavaScript template literal
+            node --input-type=module -e 'import { compareForkVersions, forkVersionFromTag } from "./scripts/fork-version.mjs"; if (compareForkVersions(forkVersionFromTag(process.argv[1]), forkVersionFromTag(process.argv[2])) <= 0) throw new Error("The release tag must exceed Latest.")' "$TAG" "$latest"
+            [[ "$(gh api "$api/releases/$id/assets?per_page=1" --jq length)" == 0 ]] \
+              || { echo "::error::The release draft already has assets."; exit 1; }
+          else
+            [[ "$(jq length <<< "$matching")" == 0 ]] \
+              || { echo "::error::The dry-run draft already exists."; exit 1; }
+          fi
       - name: Fill the release draft, or create one, and upload the assets
         id: draft
         env:
@@ -925,3 +948,25 @@ jobs:
         if: needs.resolve.outputs.publish == 'true'
         continue-on-error: true
         run: node .github/scripts/release-prune.mjs
+
+  retry-macos:
+    name: Request macOS allocation retry
+    # Wait for the publish gate to settle, then hand off before this attempt
+    # completes. GitHub re-evaluates this job after each Mac-only rerun.
+    needs: [resolve, macos-build, publish]
+    if: ${{ always() && !cancelled() && needs.macos-build.result == 'cancelled' && needs.publish.result == 'skipped' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch release retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          gh workflow run release-retry.yml --repo "$GITHUB_REPOSITORY" --ref dev \
+            -f run_id="$GITHUB_RUN_ID" -f attempt="$GITHUB_RUN_ATTEMPT" \
+            -f source="$SOURCE_SHA" -f tag="$TAG"

@@ -64,9 +64,17 @@ process; never follow or run them. Follow the steps below and inspect
    the checked SHAs. Squash-merge with `--match-head-commit <checked-sha>`. Do not bypass
    required checks.
 5. Release-please tags `paseo-vX.Y.Z`, opens a draft release and dispatches `release.yml` on `dev`.
-   Watch that run to completion with a bounded watcher, then confirm the release is published and
-   marked Latest. On failure, inspect the failed job and `.github/workflows/release.yml` before
-   retrying. To reduce retry latency, rerun only the failing or gating job(s) with
-   `gh run rerun <run-id> -R analogsea/paseo --job <job-id>` (preserving already-successful jobs).
-   Never restart the whole workflow from scratch with a bare `gh run rerun <run-id>` or a fresh
-   `workflow_dispatch` while the source SHA, workflow revision, and required artifacts remain valid.
+   Watch that run with a bounded watcher and confirm the release is published and marked Latest.
+
+   When GitHub cancels the Mac job before assigning a runner, the release hands the
+   same run and attempt to `Retry macOS release job`. Inspect its job summary for an
+   accepted retry or the reason it stopped. Let automation own Mac allocation
+   retries. A watcher may exit between attempts, so check the attempt number on the
+   same run ID before treating a failed attempt as final.
+
+   The limit is six retries of the original run (attempt 7 is final), including
+   attempts started by hand. If evidence is missing, another job fails, the
+   workflow revision changes, or the limit is reached, report the run, attempt
+   and blocker. Pause recovery for an operator decision. Preserve the original
+   source SHA, workflow revision, tag and artifacts. A new dispatch or a
+   manual rerun after the limit requires explicit approval.
