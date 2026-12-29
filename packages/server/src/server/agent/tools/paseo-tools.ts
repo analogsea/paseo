@@ -3268,7 +3268,9 @@ function createToolCatalog(
               "Archive each run's workspace and agent when the run ends. Defaults to true; pass false to keep them active.",
             ),
           maxRuns: z.number().int().positive().optional(),
-          expiresIn: scheduleDurationInputSchema.optional(),
+          expiresIn: scheduleDurationInputSchema
+            .optional()
+            .describe("Relative expiry duration (for example: 1h, 2d)."),
         })
         .superRefine(addScheduleCadenceIssue),
       outputSchema: ScheduleSummarySchema.shape,
@@ -3397,7 +3399,9 @@ function createToolCatalog(
             .optional()
             .describe("Agent to prompt. Defaults to you."),
           maxRuns: z.number().int().positive().optional(),
-          expiresIn: scheduleDurationInputSchema.optional(),
+          expiresIn: scheduleDurationInputSchema
+            .optional()
+            .describe("Relative expiry duration (for example: 1h, 2d)."),
         })
         .superRefine(addScheduleCadenceIssue),
       outputSchema: ScheduleSummarySchema.shape,

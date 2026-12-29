@@ -76,7 +76,7 @@ async function runCreateHeartbeat(
   if (!cron) {
     throw new Error("--cron is required");
   }
-  if (options.expiresIn) parseDuration(options.expiresIn);
+  if (options.expiresIn !== undefined) parseDuration(options.expiresIn);
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
     const agent = await resolveTargetAgent(client, options.agent);
@@ -96,7 +96,7 @@ async function runCreateHeartbeat(
       ...(options.replace ? { replaceExisting: true } : {}),
       ...(options.name?.trim() ? { name: options.name.trim() } : {}),
       ...(maxRuns ? { maxRuns } : {}),
-      ...(options.expiresIn ? { expiresIn: options.expiresIn } : {}),
+      expiresIn: options.expiresIn,
     });
     if (payload.error || !payload.schedule) {
       throw new Error(payload.error ?? "Heartbeat creation failed");
