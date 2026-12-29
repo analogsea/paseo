@@ -54,7 +54,7 @@ describe("worktree base refs", () => {
   });
 
   it("accepts tags and commit IDs after branch resolution", async () => {
-    git(repo, "tag", "-a", "v1", "-m", "version one");
+    git(repo, "-c", "tag.gpgsign=false", "tag", "-a", "v1", "-m", "version one");
     const commit = git(repo, "rev-parse", "HEAD");
     expect(await resolveBaseRefInput(repo, "v1")).toBe("refs/tags/v1");
     expect(await resolveBaseRefInput(repo, "refs/tags/v1")).toBe("refs/tags/v1");
