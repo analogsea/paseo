@@ -3,7 +3,7 @@
 resource IDs and turn counts, deep links and debug switches.
 
 The adb command comes from AGENT_ADB (default "adb"; adb itself honours ANDROID_SERIAL), for
-example AGENT_ADB="/home/dev/cuttlefish/cf-tablet adb". See docs/agent-testing.md#android-helper.
+example AGENT_ADB="dev-instance --context in-cluster adb NAME". See docs/agent-testing.md#android-helper.
 
 Exit codes: 0 ok, 1 usage or adb error, 2 refused (focus or package), 3 not found or unknown,
 4 the screen could not be dumped, 5 timed out.

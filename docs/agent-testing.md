@@ -35,7 +35,7 @@ requires `com.google.android.c2dm.permission.SEND`); `result=0` does not prove d
 Confirm dispatch or policy denial with `adb shell dumpsys activity broadcasts` and verify the
 expected effect, such as the posted notification row in `adb shell dumpsys notification`.
 Retain stderr and the exit code for each adb step. Scope pending-intent dumps to the package
-(`adb shell dumpsys activity intents <package>`); an unscoped dump can reset the `kubectl exec` stream.
+(`adb shell dumpsys activity intents <package>`).
 For tap-routing proof, tap the actual posted row in the notification shade and retain its
 PendingIntent evidence; a synthetic `am start` can take a different path. Follow the
 [notification verification matrix](upstream/notifications.md#startup-and-verification).
@@ -66,9 +66,10 @@ production-style APK.
 
 ### Android helper
 
-`scripts/android/agent-adb.py` (Python 3, standard library only) wraps the steps below, on a phone
-or on the tablet. It reads the adb command from `AGENT_ADB`, default `adb`; on the tablet run it
-inside the pod with `AGENT_ADB="/home/dev/cuttlefish/cf-tablet adb"`.
+`scripts/android/agent-adb.py` (Python 3, standard library only) reads its ADB command from
+`AGENT_ADB` (default `adb` for phones). Set up a disposable Android instance using
+`~/.config/agent-docs/dev-instance/android.md`. In the task container, export the helper command
+with `export AGENT_ADB="dev-instance --context in-cluster adb NAME"`.
 
 ```sh
 A="python3 scripts/android/agent-adb.py"   # --package <package> for another variant
@@ -102,13 +103,11 @@ does not decompress the image data.
 - `type` sends ASCII only: `input text` drops other characters on most Android builds.
 - `turns` prints `unknown` (exit 3) when the agent has no line left in the log buffer, rather
   than 0. `wait-turn` follows the agent's latest line, as described in
-  [Waiting for the app](#waiting-for-the-app). The helper never clears logcat; on the shared
-  tablet that would erase other sessions' evidence. Read your own window with
+  [Waiting for the app](#waiting-for-the-app). Read your own logcat window with
   `adb logcat -d -T '<MM-DD hh:mm:ss.000>'` instead.
 - A dump that fails with "could not get idle state" exits 4 with the
   [motion recipe](#motion-and-screen-dumps).
-- Lock files live on the machine running the helper: run it inside the pod for the tablet's
-  locks.
+- Lock files live on the machine running the helper.
 
 ### Reading state
 
@@ -133,10 +132,8 @@ the Show/Hide state before toggling.
   `settings-host-picker`, then `settings-add-host`. With no hosts, `settings-add-host` is already
   a row. Select `add-host-method-direct`. The add-host flow has no deep link.
 - The fork updater's row in About is `fork-android-update-row`, with `fork-android-update-status`
-  and `fork-android-update-action`, in fork builds only. The tablet guest has network, so a fork
-  build there checks and downloads real releases; boot it with `CF_NET=0` for the offline error
-  state. A failed background check leaves the row idle.
-- To check a phone-width layout on the tablet, run `adb shell wm size 1080x2400` and
+  and `fork-android-update-action`, in fork builds only. A failed background check leaves the row idle.
+- To check a phone-width layout on a wider test device, run `adb shell wm size 1080x2400` and
   `adb shell wm density 420`; undo with `wm size reset` and `wm density reset` before releasing the
   device.
 
@@ -153,15 +150,13 @@ It waits for about a second without accessibility events, so a running agent blo
   `settings delete global <name>` restores one that was `null`.
 - The open chat of a running agent still fails at scale 0. Its turn footer's elapsed time
   (`turn-working-elapsed`) changes every second. In a build with
-  [debug switches](#debug-switches), such as the tablet harness, launch with
+  [debug switches](#debug-switches), launch with
   `--es paseo.clock frozen` as well as the scale recipe. Otherwise dump from another screen, wait
   for the turn to end (`paseo wait`), or take a screenshot.
 
 On the phone-width tablet, dumps succeed at default scales with the app idle, during a cold start,
 and with an agent running while no status ring is on screen. A visible running ring (sidebar open,
 or any wide layout) needs the scale recipe above. The phone was not measured.
-
-The shared Cuttlefish tablet's harness guide is `/home/dev/cuttlefish/HARNESS.md` in the dev pod.
 
 ## Agent log lines
 
@@ -215,7 +210,7 @@ Host readiness is the `connection status … status=online` line.
 ## Debug switches
 
 Builds made with `EXPO_PUBLIC_PASEO_AGENT_SWITCHES=1 npm run build:apk:arm64` read switches at run
-time; the tablet harness APK is one. Other builds carry the code but never read a switch, and the
+time. Other builds carry the code but never read a switch, and the
 native module that hands them over ships inert in every Android build.
 
 - **Android:** `adb shell am start -n <package>/.MainActivity --es paseo.<key> <value>`, at launch
@@ -232,14 +227,13 @@ second, and clearing `clock` at the label's next render, such as a new turn or a
 
 Switches set at launch apply before the app connects, so `--es paseo.notifications skip` on a cold
 start keeps the permission prompt away. Once the app has asked for the permission, Android only
-shows the prompt again after `adb shell pm clear <package>`. That wipes the app's hosts and
-settings: on the shared tablet, hold the lock, re-add `127.0.0.1:6790` and note it in HARNESS.md.
+shows the prompt again after `adb shell pm clear <package>`. This clears the app's hosts and settings.
 
-| Key             | Values                                  | Effect                                                                                                                                           |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `trace`         | `terminal-input`, `terminal-input:full` | Native terminal input trace as `[paseo-terminal-trace]` lines; `:full` logs typed text, passwords included, so don't use it on the shared tablet |
-| `clock`         | `frozen`                                | The running turn's elapsed time stops ticking, so a running chat can be dumped (with the scale recipe)                                           |
-| `notifications` | `skip`                                  | The notification permission prompt is never shown; logs `push prompt status=skipped`                                                             |
+| Key             | Values                                  | Effect                                                                                                                                     |
+| --------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `trace`         | `terminal-input`, `terminal-input:full` | Native terminal input trace as `[paseo-terminal-trace]` lines; `:full` logs typed text, passwords included, so use it only with test input |
+| `clock`         | `frozen`                                | The running turn's elapsed time stops ticking, so a running chat can be dumped (with the scale recipe)                                     |
+| `notifications` | `skip`                                  | The notification permission prompt is never shown; logs `push prompt status=skipped`                                                       |
 
 ## Desktop and web
 
