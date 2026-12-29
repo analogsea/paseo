@@ -127,7 +127,15 @@ def check_package(package, allow_user_app):
 
 def adb(*args, check=True):
     command = shlex.split(os.environ.get("AGENT_ADB", "adb")) + list(args)
-    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # ADB wrappers can read stdin, which may carry an enclosing shell script.
+    result = subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     if check and result.returncode != 0:
         raise Failure(f"{' '.join(command)} failed: {(result.stderr or result.stdout).strip()}")
     return result.stdout
@@ -281,6 +289,7 @@ def capture_png(output_path, receipt_path, timeout):
     try:
         process = subprocess.Popen(
             command,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             bufsize=0,

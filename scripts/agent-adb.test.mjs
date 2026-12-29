@@ -11,7 +11,7 @@ const androidDir = path.join(import.meta.dirname, "android");
 const helper = path.join(androidDir, "agent-adb.py");
 const fixture = (name) => readFileSync(path.join(androidDir, "fixtures", name), "utf8");
 
-// Runs only the helper's parsing and guards; none of these commands call adb.
+// Device commands use a stub supplied through AGENT_ADB.
 function agentAdb(args, input = "", env = {}) {
   const { AGENT_ADB_ALLOW_PACKAGES: _inherited, ...base } = process.env;
   const result = spawnSync("python3", [helper, ...args], {
@@ -154,6 +154,8 @@ function captureRunner(dir) {
     inner,
     `#!/usr/bin/env python3
 import base64, os, sys, time
+if sys.stdin.buffer.read():
+    sys.exit("adb received unexpected stdin")
 mode = os.environ["STUB_MODE"]
 data = base64.b64decode(os.environ["STUB_PNG"])
 if mode == "text":
@@ -203,14 +205,14 @@ sys.exit(result.returncode)
   chmodSync(runner, 0o700);
   return { runner, inner };
 }
-function withCapture(t, mode, { timeout = "1" } = {}) {
+function withCapture(t, mode, { timeout = "1", input = "" } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "agent-adb-capture-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { runner, inner } = captureRunner(dir);
   const output = path.join(dir, "screen.png");
   const receipt = path.join(dir, "receipt.json");
   const args = ["capture", "--output", output, "--receipt", receipt, "--timeout", timeout];
-  const result = agentAdb(args, "", {
+  const result = agentAdb(args, input, {
     AGENT_ADB: `${runner} --prefix 'two words'`,
     STUB_ARGV_RECORD: path.join(dir, "argv.json"),
     STUB_MODE: mode,
@@ -228,11 +230,11 @@ function withCapture(t, mode, { timeout = "1" } = {}) {
   };
 }
 
-test("capture preserves binary PNG bytes, validates dimensions, and keeps argv boundaries", (t) => {
-  const result = withCapture(t, "success");
+test("capture isolates stdin and preserves binary PNG bytes and argv boundaries", (t) => {
+  const result = withCapture(t, "success", { input: "outer shell input\n" });
+  assert.equal(result.code, 0, result.err);
   const bytes = readFileSync(result.output);
   const receipt = JSON.parse(readFileSync(result.receipt, "utf8"));
-  assert.equal(result.code, 0);
   assert.deepEqual(bytes, onePixelPng());
   assert.deepEqual(JSON.parse(readFileSync(result.argvRecord, "utf8")), [
     "--prefix",
@@ -316,11 +318,11 @@ test("capture caps streamed stdout and records the full observed length", (t) =>
   assert.equal(bytes.length, 32 * 1024 * 1024);
 });
 
-test("text adb remains a separate decoded-output path", () => {
+test("text adb isolates stdin and preserves decoded output", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agent-adb-text-"));
   try {
     const { runner, inner } = captureRunner(dir);
-    const result = agentAdb(["focus"], "", {
+    const result = agentAdb(["focus"], "outer shell input\n", {
       AGENT_ADB: `${runner} --prefix 'two words'`,
       STUB_ARGV_RECORD: path.join(dir, "argv.json"),
       STUB_MODE: "text",
@@ -328,7 +330,7 @@ test("text adb remains a separate decoded-output path", () => {
       STUB_INNER_RESULT: path.join(dir, "inner-status.txt"),
       STUB_PNG: onePixelPng().toString("base64"),
     });
-    assert.equal(result.code, 0);
+    assert.equal(result.code, 0, result.err);
     assert.equal(result.out, "sh.paseo/sh.paseo.MainActivity");
     assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "argv.json"), "utf8")), [
       "--prefix",
