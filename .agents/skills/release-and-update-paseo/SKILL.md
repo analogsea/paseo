@@ -13,10 +13,10 @@ Load `release-stable` and `update-nix-paseo` at the steps that call them.
 When the user invokes this skill by name or asks to release and update Paseo,
 that request approves merging the current pending release-please PR from
 `analogsea/paseo`'s `dev` branch, publishing whatever version it prepares,
-installing it on this Mac, and retrying confirmed transient GitHub/runner
-allocation losses on that release run (keeping successful jobs intact; default
-bound `maxReplacements: 5` unless the user sets another limit). If the user
-names a version, the approval applies only to that version.
+installing it on this Mac, and targeted recovery on the same release run following
+[release-stable step 5](../release-stable/SKILL.md). Use its total retry limit and
+honor any narrower limit. If the user names a version, the approval applies only
+to that version.
 
 Record the operator's authorization in the existing private evidence record.
 For a combined rebase-and-release request, seek one grant up front naming
@@ -116,12 +116,14 @@ gh run watch <run-id> -R analogsea/paseo --exit-status --interval 60
 On failure, follow the retry policy in [release-stable](../release-stable/SKILL.md).
 For a suspected Mac allocation loss, set `failure: "allocation"` and check the
 `Retry macOS release job` workflow summary against the release run ID and attempt.
-Set `retryPending: true` while the handoff is running or a retry has been accepted.
+Set `retryPending: true` while the handoff or its retry is pending. Set it to
+`false` only after verifying that automation has stopped and no retry is pending.
+`inspect-manual-retry` means to inspect the remaining failed or gating jobs and
+apply the safeguards in `release-stable` step 5 before acting. Use the executed
+failure path for a real build, signing, smoke or publication failure.
 A run watcher can exit between attempts. Resume watching the same run ID when its
 attempt advances. Keep the original workflow revision, source SHA and tag in
 the release receipt, and verify them before treating a later attempt as proof.
-Pause if automation refuses the retry or exhausts its limit. Use the executed
-failure path for a real build, signing, smoke or publication failure.
 
 A dry run cannot satisfy publication. Keep release proof pending until the real
 smoke jobs pass and the intended version is published. On success,
