@@ -2,7 +2,8 @@
 
 import assert from "node:assert";
 import { createPaseoClient } from "@getpaseo/client";
-import { rm } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createE2ETestContext } from "./helpers/test-daemon.ts";
 
 function assertExpiryDuration(
@@ -451,6 +452,83 @@ try {
         assert.notEqual(result.exitCode, 0);
         assert.match(result.stderr, /Heartbeat not found/);
       }
+      for (const args of [
+        ["update", foreign.id, "--name", "Rejected"],
+        ["pause", foreign.id],
+        ["resume", foreign.id],
+        ["delete", foreign.id],
+        ["run-once", foreign.id],
+      ]) {
+        const result = await ctx.paseo(["schedule", ...args], { env: { PASEO_AGENT_ID: "" } });
+        assert.notEqual(result.exitCode, 0, args.join(" "));
+        assert.match(result.stderr, /is a heartbeat.*paseo heartbeat/);
+      }
+
+      await cli(["heartbeat", "pause", own.id]);
+      await cli(["heartbeat", "pause", foreign.id]);
+      // A paused heartbeat can expire without a scheduler tick changing its status.
+      const heartbeatPath = join(ctx.paseoHome, "schedules", `${foreign.id}.json`);
+      const expiredAt = "2000-01-01T00:00:00.000Z";
+      const pastRun = {
+        id: "previous-run",
+        scheduledFor: expiredAt,
+        startedAt: expiredAt,
+        endedAt: expiredAt,
+        status: "succeeded",
+        agentId: other.id,
+        output: "Earlier result",
+        error: null,
+      };
+      const heartbeat = JSON.parse(await readFile(heartbeatPath, "utf8"));
+      const fixturePath = `${heartbeatPath}.tmp`;
+      await writeFile(
+        fixturePath,
+        JSON.stringify({ ...heartbeat, expiresAt: expiredAt, runs: [pastRun] }),
+      );
+      await rename(fixturePath, heartbeatPath);
+
+      const readOptions = { env: { PASEO_AGENT_ID: "" } };
+      for (const [status, visible, all, hiddenCount] of [
+        [[], [id], [id, own.id, foreign.id], 2],
+        [["--status", "all"], [id], [id, own.id, foreign.id], 2],
+        [["--status", "active"], [id], [id, own.id], 1],
+        [["--status", "ended"], [], [foreign.id], 1],
+      ] as const) {
+        const [filtered, combined, human] = await Promise.all([
+          ctx.paseo(["schedule", "ls", ...status, "--json"], readOptions),
+          ctx.paseo(["schedule", "ls", "--all", ...status, "--json"], readOptions),
+          ctx.paseo(["schedule", "ls", ...status, "--format", "cli"], readOptions),
+        ]);
+        assert.equal(filtered.exitCode, 0, filtered.stderr);
+        assert.deepEqual(ids(JSON.parse(filtered.stdout)), [...visible].sort());
+        assert.equal(filtered.stderr, "");
+        assert.equal(combined.exitCode, 0, combined.stderr);
+        assert.deepEqual(ids(JSON.parse(combined.stdout)), [...all].sort());
+        assert.equal(combined.stderr, "");
+        assert.equal(human.exitCode, 0, human.stderr);
+        assert.match(
+          human.stderr,
+          new RegExp(
+            `Schedules targeting existing agents: ${hiddenCount} hidden\\. Use --all to include them\\.`,
+          ),
+        );
+        assert.doesNotMatch(human.stdout, /hidden/);
+      }
+
+      const [details, history, quiet] = await Promise.all([
+        cli(["schedule", "inspect", foreign.id], ""),
+        cli(["schedule", "logs", foreign.id], ""),
+        ctx.paseo(["schedule", "ls", "--quiet"], readOptions),
+      ]);
+      assert.deepEqual(details.target, { type: "agent", agentId: other.id });
+      assert.equal(details.prompt, "Foreign");
+      assert.deepEqual(
+        history.map((entry: { run: typeof pastRun }) => entry.run),
+        [pastRun],
+      );
+      assert.equal(quiet.exitCode, 0, quiet.stderr);
+      assert.equal(quiet.stderr, "");
+
       await cli(["heartbeat", "delete", own.id]);
       await cli(["heartbeat", "delete", foreign.id], "");
       await cli(["schedule", "delete", id]);

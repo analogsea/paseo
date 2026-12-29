@@ -404,7 +404,7 @@ paseo wait <id> --timeout 60   # 60 second timeout
 
 ```bash
 paseo schedule create --every 30m --cwd ~/dev/my-app "Continue the refactor and leave a note."
-paseo schedule ls
+paseo schedule ls --all
 paseo schedule pause <id>
 ```
 

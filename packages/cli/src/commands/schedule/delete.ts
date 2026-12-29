@@ -51,7 +51,11 @@ export async function runDeleteCommand(
 export async function deleteNewAgentSchedule(client: ScheduleDaemonClient, id: string) {
   const inspected = await client.scheduleInspect({ id });
   if (!inspected.error && inspected.schedule?.target.type !== "new-agent") {
-    throw new Error(`Schedule not found: ${id}`);
+    throw new Error(
+      inspected.schedule
+        ? `Schedule ${id} is a heartbeat. Use paseo heartbeat.`
+        : `Schedule not found: ${id}`,
+    );
   }
   const payload = await client.scheduleDelete({ id });
   if (payload.error) {

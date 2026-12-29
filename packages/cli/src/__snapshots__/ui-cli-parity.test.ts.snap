@@ -253,7 +253,7 @@ paseo schedule create <prompt> --archive-on-finish --cron <expr> --cwd <path> --
 paseo schedule delete <id>
 paseo schedule inspect <id>
 paseo schedule logs <id>
-paseo schedule ls --status <status>
+paseo schedule ls --all --status <status>
 paseo schedule pause <id>
 paseo schedule resume <id>
 paseo schedule run-once <id>

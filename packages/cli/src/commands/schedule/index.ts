@@ -51,7 +51,8 @@ export function createScheduleCommand(): Command {
   addJsonAndDaemonHostOptions(
     schedule
       .command("ls")
-      .description("List schedules")
+      .description("List new-agent schedules")
+      .option("--all", "Include schedules targeting existing agents")
       .addOption(
         new Option(
           "--status <status>",
@@ -61,14 +62,17 @@ export function createScheduleCommand(): Command {
   ).action(withOutput(runLsCommand));
 
   addJsonAndDaemonHostOptions(
-    schedule.command("inspect").description("Inspect a schedule").argument("<id>", "Schedule ID"),
+    schedule
+      .command("inspect")
+      .description("Inspect a schedule or heartbeat")
+      .argument("<id>", "Schedule or heartbeat ID"),
   ).action(withOutput(runInspectCommand));
 
   addJsonAndDaemonHostOptions(
     schedule
       .command("logs")
-      .description("Show recent schedule run logs")
-      .argument("<id>", "Schedule ID"),
+      .description("Show recent schedule or heartbeat run logs")
+      .argument("<id>", "Schedule or heartbeat ID"),
   ).action(withOutput(runLogsCommand));
 
   addJsonAndDaemonHostOptions(
