@@ -231,6 +231,13 @@ test("routine builds once, keeps cheap units and narrowly filters paid integrati
   assert.ok(nixContracts.includes("scripts/paseo-nix-update.test.mjs"));
 });
 
+test("routine formatting accepts a change containing only an ignored generated file", () => {
+  const selection = selectChecks(["packages/website/src/routeTree.gen.ts"], filters);
+  const format = planCommands(selection).find((step) => step.name === "format");
+  assert.ok(format);
+  execFileSync(format.command, format.args, { cwd: root });
+});
+
 test("new Node test files require an explicit routine or package classification", () => {
   const actual = readdirSync(join(root, "scripts"), { recursive: true })
     .filter((name) => name.endsWith(".test.mjs") && !name.includes("node_modules"))
