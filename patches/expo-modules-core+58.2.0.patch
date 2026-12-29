@@ -1,5 +1,5 @@
 diff --git a/node_modules/expo-modules-core/android/build.gradle b/node_modules/expo-modules-core/android/build.gradle
-index 0718a1e..0f4108d 100644
+index 0718a1e..60dbbf6 100644
 --- a/node_modules/expo-modules-core/android/build.gradle
 +++ b/node_modules/expo-modules-core/android/build.gradle
 @@ -97,7 +97,7 @@ if (workletsProject != null) {
@@ -20,6 +20,16 @@ index 0718a1e..0f4108d 100644
  
    implementation("io.github.expo.kolibri:kolibri-android")
    api("io.github.expo:expo-modules-v2-react:${expoModulesV2Version}")
+@@ -332,6 +332,9 @@
+   testImplementation 'junit:junit:4.13.2'
+   testImplementation 'io.mockk:mockk:1.14.9'
+   testImplementation "com.google.truth:truth:1.4.5"
++  constraints {
++    testRuntimeOnly "org.conscrypt:conscrypt-openjdk-uber:2.8.0" // Linux ARM64 JNI for Robolectric.
++  }
+   testImplementation "org.robolectric:robolectric:4.16.1"
+   testImplementation "org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2"
+   testImplementation "org.json:json:20250517"
 diff --git a/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/activityresult/AppContextActivityResultRegistry.kt b/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/activityresult/AppContextActivityResultRegistry.kt
 index 4955e93..2636df6 100644
 --- a/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/activityresult/AppContextActivityResultRegistry.kt
