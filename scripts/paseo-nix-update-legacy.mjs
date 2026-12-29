@@ -2,7 +2,7 @@
 
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { createReadStream, createWriteStream } from "node:fs";
+import { constants, createReadStream, createWriteStream } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -114,6 +114,51 @@ export function verifyReleaseManifestBytes(
   return manifest;
 }
 
+async function isCurrentLock(lockPath, owner) {
+  const current = await lstat(lockPath, { bigint: true }).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  return current?.dev === owner.dev && current.ino === owner.ino;
+}
+
+async function recoverDeadOperationLock(lockPath) {
+  let stale;
+  try {
+    stale = await open(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const owner = await stale.stat({ bigint: true });
+    if (!owner.isFile() || owner.size > 11n) return false;
+    const text = await stale.readFile("utf8");
+    const pid = Number(text);
+    // A complete write includes the newline. A reused PID conservatively counts as live.
+    if (!Number.isInteger(pid) || pid < 1 || pid > 0x7fffffff || text !== `${pid}\n`) return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error.code !== "ESRCH") return false;
+    }
+
+    // flock stays on the inherited open file description until Node closes it.
+    // Recheck the inode under flock so a contender holding an old fd cannot unlink its replacement.
+    const claim = spawnSync(
+      "perl",
+      [
+        "-MFcntl=:flock",
+        "-e",
+        'open(my $lock, "<&=3") or exit 1; exit(!flock($lock, LOCK_EX | LOCK_NB))',
+      ],
+      { stdio: ["ignore", "ignore", "ignore", stale.fd] },
+    );
+    if (claim.status !== 0 || !(await isCurrentLock(lockPath, owner))) return false;
+    await rm(lockPath);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await stale?.close();
+  }
+}
+
 export async function withOperationLock(
   lockPath,
   operation,
@@ -125,6 +170,10 @@ export async function withOperationLock(
       lock = await open(lockPath, "wx", 0o600);
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
+      if (await recoverDeadOperationLock(lockPath)) {
+        attempt--;
+        continue;
+      }
       if (attempt >= retries)
         fail(
           `Another Paseo updater command is running, or a stale lock remains at ${lockPath}. Confirm no updater is running before removing a stale lock.`,
@@ -137,9 +186,11 @@ export async function withOperationLock(
     return await operation();
   } finally {
     try {
-      await lock.close();
+      if (await isCurrentLock(lockPath, await lock.stat({ bigint: true }))) {
+        await rm(lockPath, { force: true });
+      }
     } finally {
-      await rm(lockPath, { force: true });
+      await lock.close();
     }
   }
 }

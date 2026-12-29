@@ -7,6 +7,7 @@
   nodejs_26,
   python3,
   makeWrapper,
+  perl,
   zstd,
   nix,
   autoPatchelfHook,
@@ -284,7 +285,7 @@ buildNpmPackage {
       # zstd applies the update deltas (scripts/paseo-nix-update-delta.mjs). Node's
       # zlib zstd takes a dictionary only as an in-memory buffer, and the base is a 0.5 GB NAR.
       makeWrapper ${nodejs_26}/bin/node "$out/bin/paseo-nix-update" \
-        --prefix PATH : ${lib.makeBinPath ([zstd] ++ lib.optionals stdenv.hostPlatform.isLinux [nix])} \
+        --prefix PATH : ${lib.makeBinPath ([zstd perl] ++ lib.optionals stdenv.hostPlatform.isLinux [nix])} \
         --set PASEO_NIX_OUTPUT_PATH "$out" \
         --add-flags "$updater_root/scripts/paseo-nix-update.mjs"
 
