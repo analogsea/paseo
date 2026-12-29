@@ -11,4 +11,12 @@ pre-commit:
       glob: "*.{js,jsx,mjs,ts,tsx}"
       run: npm run lint -- {staged_files}
     - name: typecheck
-      run: npm run typecheck
+      # Lefthook's glob omits deletions and sees only the destination of a rename.
+      run: |
+        # Git can pass pathspec-mode flags from the commit command into the hook.
+        unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+        if git diff --cached --quiet --no-renames -- ':(exclude,glob)**/*.md'; then
+          echo "No staged changes outside Markdown. Skipping typecheck."
+        else
+          npm run typecheck
+        fi

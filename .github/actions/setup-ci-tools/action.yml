@@ -40,4 +40,4 @@ runs:
     - name: Install pinned workflow linter
       if: inputs.actionlint == 'true'
       shell: bash
-      run: mise install actionlint@1.7.12
+      run: mise install "$(cat .github/actionlint-version.txt)"

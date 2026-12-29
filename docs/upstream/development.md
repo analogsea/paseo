@@ -735,8 +735,10 @@ Diagnoses version mismatches and native module issues.
 
 ## Typecheck
 
-Always run typecheck after changes:
+For code and configuration changes, run:
 
 ```bash
 npm run typecheck
 ```
+
+For Markdown-only changes, see the [formatter commands](../../CLAUDE.md#quick-start).

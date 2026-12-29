@@ -5,6 +5,10 @@ import { matchesGlob, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
+const actionlint = readFileSync(
+  new URL("../actionlint-version.txt", import.meta.url),
+  "utf8",
+).trim();
 export const coreTests = [
   "scripts/release-manifest.test.mjs",
   "scripts/fork-release-config.test.mjs",
@@ -153,7 +157,7 @@ export function planCommands(selection, cwd = root) {
   }
   add("workflow expressions", "mise", [
     "exec",
-    "actionlint@1.7.12",
+    actionlint,
     "--",
     "actionlint",
     "-shellcheck=",
@@ -328,6 +332,22 @@ export function planMatrix(selection) {
   return { lane: lanes.filter((lane) => planLane(selection, lane).length > 0) };
 }
 
+export function missingRoutineTools(commands, run = spawnSync) {
+  if (!commands.some((step) => step.lane === "quality")) return [];
+
+  const missing = [];
+  const options = { cwd: root, encoding: "utf8" };
+  const linter = run("mise", ["which", "--tool", actionlint, "actionlint"], options);
+  const executable = linter.stdout?.trim();
+  if (linter.status !== 0 || !executable || run(executable, ["-version"], options).status !== 0) {
+    missing.push(`actionlint: mise install ${actionlint}`);
+  }
+  if (run("zstd", ["--version"], options).status !== 0) {
+    missing.push("zstd: sudo apt-get install zstd (Debian/Ubuntu) or brew install zstd (macOS)");
+  }
+  return missing;
+}
+
 export function executeCommands(
   commands,
   run = (command, args) =>
@@ -386,6 +406,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (process.env.GITHUB_STEP_SUMMARY)
         appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n\n`);
     };
-    process.exitCode = executeCommands(commands, undefined, report);
+    const missing = process.env.GITHUB_ACTIONS === "true" ? [] : missingRoutineTools(commands);
+    if (missing.length) {
+      console.error(
+        `Missing local routine CI tools:\n${missing.map((tool) => `  - ${tool}`).join("\n")}`,
+      );
+      process.exitCode = 1;
+    } else {
+      process.exitCode = executeCommands(commands, undefined, report);
+    }
   }
 }

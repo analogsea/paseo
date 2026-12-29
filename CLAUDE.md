@@ -32,10 +32,16 @@ npm run dev:app                      # Start Expo against the dev daemon
 npm run dev:desktop                  # Start Electron desktop dev
 npm run cli -- ls -a -g              # List all agents
 npm run cli -- daemon status         # Check daemon status
-npm run typecheck                    # Always run after changes; runs build:server first in a fresh checkout
-npm run lint                         # Always run after changes
+npm run typecheck                    # For code and configuration changes; builds missing workspace dependencies
+npm run lint                         # For code and configuration changes
 npm run format                       # Auto-format with oxfmt
-npm run format:check                 # Check formatting without writing
+npm run format:check:files -- <files> # The only check needed for Markdown-only changes
+```
+
+For Markdown-only changes in a fresh checkout, run the pinned formatter from the repo root without installing the workspace:
+
+```bash
+npm exec --yes --package="oxfmt@$(node -p 'require("./package.json").devDependencies.oxfmt')" -- oxfmt --check -- path/to/file.md
 ```
 
 Repo dev commands use checkout-local state by default. In this checkout, `PASEO_HOME` resolves to `.dev/paseo-home`, and `npm run cli -- ...` targets that same dev home automatically. The packaged desktop app and production-style daemon keep using `~/.paseo` on port `6767`.
@@ -58,7 +64,7 @@ upstream's npm, EAS and store process; never follow or run them in the fork.
 - Run the [focused tests your change affects](docs/upstream/testing.md#running-tests-locally). Run a whole workspace suite locally only when explicitly asked. Leave full Playwright runs to CI and check which lanes ran on the PR. Redirect broad output to a file. Reuse another agent's green result only for the same revision and inputs.
 - Use [controlled clocks and explicit readiness signals](docs/testing.md) in tests.
 - Add tests to existing suites and reuse their npm scripts and CI jobs instead of creating feature-specific ones. Don't add auth checks or skips to tests; providers handle their own auth ([testing.md](docs/upstream/testing.md#agent-authentication-in-tests)).
-- **Always run typecheck and lint after every change, and `npm run format` before committing, through npm scripts only.** Pass file paths for targeted checks (`npm run lint -- <files>`, `npm run format:files -- <files>`); never run `npx eslint`, `npx oxfmt`, `npx oxlint` or package-local binaries. Do not fix formatting by hand.
+- **For Markdown-only changes, check formatting on the changed files.** For all other changes, run typecheck and lint after changes and format before committing. Use the npm scripts, or the pinned standalone formatter command above for Markdown-only changes. Pass file paths for targeted lint and formatting (`npm run lint -- <files>`, `npm run format:files -- <files>`). Do not fix formatting by hand.
 - **Keep remote-only checks remote.** When a task assigns verification to another host, verify the same source revision there first, then use `LEFTHOOK=0 git commit` locally. The pre-commit hook otherwise reruns typecheck and can trigger builds on the Mac. Record the remote checks and confirm the staged source matches what passed before skipping the duplicate hook.
 - **Build workspace packages before diagnosing cross-package type errors.** Packages consume each other's generated `dist` declarations, and typecheck builds them only when they are missing, not when they are stale. Rebuild the owning stack as [docs/upstream/development.md](docs/upstream/development.md) describes; do not patch inferred callback parameters or add duplicate local types to silence stale declarations.
 - **The protocol stays backward-compatible. Features don't have to.** Before touching `packages/protocol`, adding an RPC, or changing wire schemas, capability negotiation, or behavior across client and daemon versions, read [docs/upstream/protocol-compatibility.md](docs/upstream/protocol-compatibility.md). For a new RPC, also read [docs/upstream/rpc-namespacing.md](docs/upstream/rpc-namespacing.md).

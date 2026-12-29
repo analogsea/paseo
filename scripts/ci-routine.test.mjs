@@ -18,6 +18,7 @@ import {
   coreTests,
   executeCommands,
   helperTests,
+  missingRoutineTools,
   packageTests,
   planCommands,
   planLane,
@@ -32,6 +33,44 @@ import {
 
 const filters = JSON.parse(readFileSync(join(root, ".github/ci-paths.json"), "utf8"));
 const workflow = load(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
+
+test("local routine preflight reports all missing tools for quality only", () => {
+  const selection = selectChecks(null, filters);
+  const quality = planLane(selection, "quality");
+  const actionlint = quality.find((step) => step.name === "workflow expressions").args[1];
+  for (const [hasLinter, hasZstd] of [
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ]) {
+    const run = (command, args) => {
+      if (command === "mise") {
+        assert.deepEqual(args, ["which", "--tool", actionlint, "actionlint"]);
+        return hasLinter ? { status: 0, stdout: "/pinned/actionlint\n" } : { status: 1 };
+      }
+      if (command === "/pinned/actionlint") return { status: 0 };
+      assert.equal(command, "zstd");
+      return { status: hasZstd ? 0 : null };
+    };
+    const missing = missingRoutineTools(quality, run);
+    assert.equal(
+      missing.some((tool) => tool.includes(`mise install ${actionlint}`)),
+      !hasLinter,
+    );
+    assert.equal(
+      missing.some((tool) => tool.includes("install zstd")),
+      !hasZstd,
+    );
+    assert.equal(missing.length, Number(!hasLinter) + Number(!hasZstd));
+  }
+  assert.deepEqual(
+    missingRoutineTools(planLane(selection, "server-1"), () =>
+      assert.fail("unexpected tool probe"),
+    ),
+    [],
+  );
+});
 
 test("routing includes dependent contracts and fails toward full checks for unknown/config paths", () => {
   const all = selectChecks(null, filters).domains;
@@ -318,6 +357,7 @@ test("matrix planning works in a checkout without installed dependencies", () =>
       ".github/scripts/ci-routine.mjs",
       ".github/ci-paths.json",
       ".github/e2e-excluded.json",
+      ".github/actionlint-version.txt",
     ]) {
       writeFileSync(join(fixture, file), readFileSync(join(root, file)));
     }
