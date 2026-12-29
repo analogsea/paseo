@@ -151,7 +151,9 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
     });
 
     it.each(["tag", "commit"])("creates and compares a worktree from a %s base", async (kind) => {
-      execFileSync("git", ["tag", "-a", "v1", "-m", "version one"], { cwd: repoDir });
+      execFileSync("git", ["-c", "tag.gpgsign=false", "tag", "-a", "v1", "-m", "version one"], {
+        cwd: repoDir,
+      });
       const commit = execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: repoDir,
         encoding: "utf8",
