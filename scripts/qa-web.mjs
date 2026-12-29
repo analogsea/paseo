@@ -217,28 +217,44 @@ async function start(args) {
     log(`port taken; retrying on ${port}`);
     launch = await startDaemon(home, port, providerIds);
   }
-  const status = await paseo(home, ["daemon", "status"]);
-  const readyMs = Date.now() - startedAt;
+  try {
+    const status = await paseo(home, ["daemon", "status"]);
+    const readyMs = Date.now() - startedAt;
 
-  let seed;
-  if (args.seed) {
-    log("seeding agents");
-    const seedStartedAt = Date.now();
-    seed = { ...(await seedHeavy(home)), ms: Date.now() - seedStartedAt };
+    let seed;
+    if (args.seed) {
+      log("seeding agents");
+      const seedStartedAt = Date.now();
+      seed = { ...(await seedHeavy(home)), ms: Date.now() - seedStartedAt };
+    }
+
+    const output = {
+      url: `http://127.0.0.1:${port}/`,
+      serverId: status.serverId,
+      home,
+      pid: launch.pid,
+      workerPid: status.workerPid,
+      readyMs,
+      providers: (status.providers ?? []).map((provider) => provider.provider),
+      ...(seed ? { seed } : {}),
+      stop: `npm run qa:web -- --stop ${home}`,
+    };
+    process.stdout.write(`${JSON.stringify(output)}\n`);
+  } catch (error) {
+    if (launch.action === "started") {
+      try {
+        const { isSameDaemonInstance, readDaemonInstance, stopDaemonInstance } =
+          await import("@getpaseo/server/daemon-control");
+        const instance = await readDaemonInstance(home);
+        if (instance && isSameDaemonInstance(instance, launch)) {
+          await stopDaemonInstance(home, { instance, force: process.platform === "win32" });
+        }
+      } catch (stopError) {
+        log(`failed to stop the daemon after setup failed: ${stopError.message}`);
+      }
+    }
+    throw error;
   }
-
-  const output = {
-    url: `http://127.0.0.1:${port}/`,
-    serverId: status.serverId,
-    home,
-    pid: launch.pid,
-    workerPid: status.workerPid,
-    readyMs,
-    providers: (status.providers ?? []).map((provider) => provider.provider),
-    ...(seed ? { seed } : {}),
-    stop: `npm run qa:web -- --stop ${home}`,
-  };
-  process.stdout.write(`${JSON.stringify(output)}\n`);
 }
 
 async function stop(args) {
