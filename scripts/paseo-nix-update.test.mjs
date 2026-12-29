@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { once } from "node:events";
 import {
   access,
   chmod,
@@ -10,6 +11,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -465,6 +467,120 @@ describe("Paseo Nix updater verification", () => {
     });
     assert.equal(waits, 1);
   });
+
+  it("refuses empty, malformed, unreadable, and uncheckable updater locks", async (t) => {
+    const directory = await temporaryDirectory();
+    const lockPath = join(directory, "operation.lock");
+    const attempt = () => withOperationLock(lockPath, () => assert.fail("entered the operation"));
+    for (const content of ["", "garbage", "4294967297\n", "123"]) {
+      await writeFile(lockPath, content);
+      await assert.rejects(attempt(), /Another Paseo updater command/);
+      assert.equal(await readFile(lockPath, "utf8"), content);
+    }
+    await rm(lockPath);
+    await mkdir(lockPath);
+    await assert.rejects(attempt(), /Another Paseo updater command/);
+    assert.ok((await lstat(lockPath)).isDirectory());
+
+    const uncheckedPath = join(directory, "unchecked.lock");
+    await writeFile(uncheckedPath, `${process.pid}\n`);
+    t.mock.method(process, "kill", () => {
+      throw Object.assign(new Error("cannot check PID"), { code: "EPERM" });
+    });
+    await assert.rejects(
+      withOperationLock(uncheckedPath, () => assert.fail("entered the operation")),
+      /Another Paseo updater command/,
+    );
+    assert.equal(await readFile(uncheckedPath, "utf8"), `${process.pid}\n`);
+  });
+
+  it("keeps a replacement lock when an operation exits", async () => {
+    const directory = await temporaryDirectory();
+    const lockPath = join(directory, "operation.lock");
+    await withOperationLock(lockPath, async () => {
+      await rename(lockPath, join(directory, "original.lock"));
+      await writeFile(lockPath, "replacement");
+    });
+    assert.equal(await readFile(lockPath, "utf8"), "replacement");
+  });
+
+  it(
+    "recovers a killed updater and admits one contender per stale lock",
+    { timeout: 30_000 },
+    async (t) => {
+      const directory = await temporaryDirectory();
+      const lockPath = join(directory, "operation.lock");
+      const moduleUrl = new URL("./paseo-nix-update-legacy.mjs", import.meta.url).href;
+      const program = `
+      import { once } from "node:events";
+      import { withOperationLock } from ${JSON.stringify(moduleUrl)};
+      process.on("message", async (lockPath) => {
+        if (!lockPath) return; // The holder also receives a release message.
+        try {
+          await withOperationLock(lockPath, async () => {
+            const release = once(process, "message");
+            process.send("entered");
+            await release;
+          });
+          process.send("finished");
+        } catch (error) {
+          process.send(error.message);
+        }
+      });
+    `;
+      function start() {
+        const child = spawn(process.execPath, ["--input-type=module", "--eval", program], {
+          stdio: ["ignore", "ignore", "inherit", "ipc"],
+        });
+        const exited = once(child, "exit");
+        t.after(async () => {
+          child.kill("SIGKILL");
+          await exited;
+        });
+        return {
+          child,
+          exited,
+          ask(message) {
+            const reply = once(child, "message").then(([value]) => value);
+            child.send(message);
+            return Promise.race([
+              reply,
+              exited.then(([code, signal]) =>
+                assert.fail(`Lock fixture exited: ${code ?? signal}`),
+              ),
+            ]);
+          },
+        };
+      }
+
+      const owner = start();
+      assert.equal(await owner.ask(lockPath), "entered");
+      owner.child.kill("SIGKILL");
+      assert.deepEqual(await owner.exited, [null, "SIGKILL"]);
+      const stale = `${owner.child.pid}\n`;
+      assert.equal(await readFile(lockPath, "utf8"), stale);
+      await withOperationLock(lockPath, async () => {
+        assert.equal(await readFile(lockPath, "utf8"), `${process.pid}\n`);
+      });
+
+      const contenders = Array.from({ length: 12 }, () => start());
+      for (let round = 0; round < 20; round++) {
+        await writeFile(lockPath, stale, { flag: "wx" });
+        const replies = await Promise.all(contenders.map((contender) => contender.ask(lockPath)));
+        // Every entrant holds its lock until all other contenders have responded.
+        assert.equal(replies.filter((reply) => reply === "entered").length, 1, replies.join("\n"));
+        replies
+          .filter((reply) => reply !== "entered")
+          .forEach((reply) => {
+            assert.match(reply, /^Another Paseo updater command/);
+          });
+        const winner = contenders[replies.indexOf("entered")];
+        assert.equal(await readFile(lockPath, "utf8"), `${winner.child.pid}\n`);
+        assert.equal(await winner.ask(false), "finished");
+        await assert.rejects(access(lockPath), { code: "ENOENT" });
+      }
+    },
+  );
 
   it("accepts the closure manifest shape emitted by the CI producer", () => {
     const { manifest } = signedManifest();
