@@ -109,11 +109,13 @@ paseo heartbeat delete <id>
 paseo heartbeat create --replace --name heartbeat --cron "*/10 * * * *" --max-runs 12 "Check this task and report actionable changes"
 ```
 
-heartbeat 更新只接受节奏和时区；定时任务命令不管理 heartbeat 记录。
+heartbeat 更新只接受节奏和时区。
 
 heartbeat 需要原始的 `--cron` 表达式。下文的 `--every` 预设只适用于新建 Agent 的定时任务。
 
 ## 管理 {#manage}
+
+使用 `schedule ls --all` 可同时列出 heartbeat。无论是否使用 `--all`，`--status active` 包括暂停但尚未过期的任务，`--status ended` 包括已完成或已过期的任务，`--status all` 包括两者。两类 ID 都可用于 `schedule inspect` 和 `schedule logs`。使用 `paseo heartbeat` 修改或触发 heartbeat。
 
 ```bash
 paseo schedule ls

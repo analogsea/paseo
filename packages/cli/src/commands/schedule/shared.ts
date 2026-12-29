@@ -58,8 +58,11 @@ export async function requireNewAgentSchedule(
   id: string,
 ): Promise<void> {
   const payload = await client.scheduleInspect({ id });
-  if (payload.error || !payload.schedule || payload.schedule.target.type !== "new-agent") {
+  if (payload.error || !payload.schedule) {
     throw new Error(payload.error ?? `Schedule not found: ${id}`);
+  }
+  if (payload.schedule.target.type !== "new-agent") {
+    throw new Error(`Schedule ${id} is a heartbeat. Use paseo heartbeat.`);
   }
 }
 

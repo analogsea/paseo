@@ -568,7 +568,7 @@ Run an agent on a cron schedule. The CLI also accepts simple cadence presets and
 
 ```bash
 paseo schedule create --every 30m --cwd ~/dev/my-app "Continue the refactor and leave a note."
-paseo schedule ls
+paseo schedule ls --all
 paseo schedule pause <id>
 ```
 

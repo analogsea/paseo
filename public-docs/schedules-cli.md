@@ -117,6 +117,8 @@ Heartbeats require a raw `--cron` expression. The `--every` presets below are av
 
 ## Manage
 
+Use `schedule ls --all` to include heartbeats. With or without `--all`, `--status active` includes paused schedules that have yet to expire, `--status ended` includes completed or expired schedules, and `--status all` includes both. Use `schedule inspect` and `schedule logs` with either kind of ID. Use `paseo heartbeat` to change or trigger a heartbeat.
+
 ```bash
 paseo schedule ls
 paseo schedule inspect <id>
