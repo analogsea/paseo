@@ -15,8 +15,15 @@ _.path = [
 
 [tasks.npm]
 description = "Run the pinned npm for repository builds without replacing the Node-bundled npm"
-tools = { "npm:npm" = "12.2.3" }
-run = "npm"
+run = '''
+#!/bin/sh
+set -eu
+npm_tool="npm:$(node -p 'require("./package.json").packageManager')"
+mise where "$npm_tool" >/dev/null 2>&1 || mise install "$npm_tool"
+npm_bin="$(mise which --tool "$npm_tool" npm)"
+export PATH="$(dirname "$npm_bin"):$PATH"
+exec "$npm_bin" "$@"
+'''
 
 [tasks."build:macos:npm"]
 description = "Build an unsigned macOS app without launching or publishing it"
