@@ -1,7 +1,7 @@
 import { BinaryReader, WireType } from "@bufbuild/protobuf/wire";
 import type { LocalAgentRunDocument, LocalAgentStore } from "@cursor/sdk";
 
-// Cursor SDK 1.6.1 exposes checkpoint blobs but omits the summary from both
+// Cursor SDK 1.7.0 exposes checkpoint blobs but omits the summary from both
 // SDKSummaryMessage and onDelta. Read only the two length-delimited fields
 // we need. Never deserialize archived conversation messages.
 function bytesFields(data: Uint8Array, field: number): Uint8Array[] {

@@ -1084,6 +1084,7 @@ function resolveDraftModeId(
 }
 
 function buildStagedProviderSwitchDraft(input: {
+  edits?: StagedProviderSwitch["providerOptions"];
   nextProvider: string;
   modelId: string;
   snapshotEntries: ReturnType<typeof useProvidersSnapshot>["entries"];
@@ -1104,7 +1105,11 @@ function buildStagedProviderSwitchDraft(input: {
       preferred?.thinkingByModel,
     ),
     modeId: resolveDraftModeId(preferred?.mode, nextEntry),
-    providerOptions: optionsForDraftModel({ ...preferred?.options }, targetModel),
+    providerOptions: optionsForDraftModel(
+      { ...preferred?.options, ...input.edits },
+      targetModel,
+      input.edits,
+    ),
   };
 }
 
@@ -1375,7 +1380,7 @@ export const AgentControls = memo(function AgentControls({
   const handleSelectModel = useCallback(
     (modelId: string) => {
       if (activeStagedSwitch) {
-        const nextModel = models?.find((candidate) => candidate.id === modelId);
+        const nextModel = findModelByReference(models, modelId);
         const preferredThinking =
           preferences.providerPreferences?.[activeStagedSwitch.provider]?.thinkingByModel?.[
             modelId
@@ -1388,7 +1393,11 @@ export const AgentControls = memo(function AgentControls({
         useStagedProviderSwitchStore.getState().patch(serverId, agentId, (current) => ({
           ...current,
           model: modelId,
-          providerOptions: optionsForDraftModel(current.providerOptions, nextModel),
+          providerOptions: optionsForDraftModel(
+            { ...current.providerOptions, ...stagedDraftOptions.cursorEdits },
+            nextModel,
+            stagedDraftOptions.cursorEdits,
+          ),
           thinkingOptionId: nextThinking,
         }));
         return;
@@ -1400,6 +1409,7 @@ export const AgentControls = memo(function AgentControls({
       agentId,
       applyLiveModel,
       models,
+      stagedDraftOptions.cursorEdits,
       preferences.providerPreferences,
       serverId,
     ],
@@ -1421,6 +1431,10 @@ export const AgentControls = memo(function AgentControls({
         serverId,
         agentId,
         buildStagedProviderSwitchDraft({
+          edits:
+            nextProvider === activeStagedSwitch?.provider
+              ? stagedDraftOptions.cursorEdits
+              : undefined,
           nextProvider,
           modelId,
           snapshotEntries,
@@ -1429,11 +1443,13 @@ export const AgentControls = memo(function AgentControls({
       );
     },
     [
+      activeStagedSwitch,
       agent?.model,
       agent?.runtimeModelId,
       agentId,
       agentProvider,
       applyLiveModel,
+      stagedDraftOptions.cursorEdits,
       preferences.providerPreferences,
       serverId,
       snapshotEntries,

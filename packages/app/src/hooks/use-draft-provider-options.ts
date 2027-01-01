@@ -150,6 +150,12 @@ export function useDraftProviderOptions(input: {
   return {
     optionControls,
     options: ownOptions,
+    cursorEdits:
+      state.provider === provider
+        ? Object.fromEntries(
+            Object.entries(state.edits).filter(([key]) => key.startsWith("cursor_model_")),
+          )
+        : undefined,
     shownOptions,
     setOption,
     retainLegacyUltracode,
