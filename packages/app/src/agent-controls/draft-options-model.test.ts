@@ -219,3 +219,95 @@ it("hides stale Daybreak choices without clearing a draft preference", () => {
   }
   expect(ownDraftOptions(model.getState())).toMatchObject({ cyber_access_program: "daybreakBlue" });
 });
+
+it("drops incompatible Cursor values even while the previous model's controls are visible", () => {
+  const provider = "cursor-sdk";
+  const draft = openDraftOptions({ provider });
+  const context = "cursor_model_context";
+  const effort = "cursor_model_reasoning_effort";
+  const model = {
+    provider,
+    id: "grok-5-beta",
+    label: "Grok",
+    metadata: {
+      parameters: [
+        { id: "context", values: [{ value: "256k" }, { value: "576k" }] },
+        { id: "reasoning_effort", values: [{ value: "high" }, { value: "max" }] },
+      ],
+    },
+  };
+  const controls: AgentOptionControl[] = [
+    { type: "select", key: context, label: "Context", choices: [{ value: "1m", label: "1M" }] },
+    { type: "select", key: effort, label: "Effort", choices: [{ value: "high", label: "High" }] },
+  ];
+  draft.applyResolved(answer(provider, "previous", {}, controls));
+  draft.setRemembered({ [context]: "1m", [effort]: "high" });
+  const form = { provider, cwd: "/repo", modelId: model.id };
+  expect(ownDraftOptions(draft.getState(), model)).toEqual({ [effort]: "high" });
+  expect(draftControlsRequest(draft.getState(), form, model)?.providerOptions).toEqual({
+    [effort]: "high",
+  });
+  draft.setOption(context, "1m");
+  draft.setOption(effort, "xhigh");
+  expect(ownDraftOptions(draft.getState(), model)).toBeUndefined();
+  draft.applyResolved(
+    answer(provider, "grok", { [context]: "576k" }, [
+      {
+        key: context,
+        label: "Context",
+        type: "select",
+        choices: [{ value: "576k", label: "576K" }],
+      },
+      controls[1]!,
+    ]),
+  );
+  expect(ownDraftOptions(draft.getState(), model)).toBeUndefined();
+  draft.setOption(context, "576k");
+  expect(ownDraftOptions(draft.getState(), model)).toEqual({ [context]: "576k" });
+  expect(
+    ownDraftOptions(draft.getState(), {
+      ...model,
+      id: "other",
+      metadata: { parameters: [{ id: "reasoning_effort", values: [{ value: "xhigh" }] }] },
+    }),
+  ).toEqual({ [effort]: "xhigh" });
+});
+
+it("keeps the newest Cursor edit when two valid choices have no shared variant", () => {
+  const provider = "cursor-sdk";
+  const draft = openDraftOptions({ provider });
+  const context = "cursor_model_context";
+  const effort = "cursor_model_reasoning_effort";
+  const model = {
+    provider,
+    id: "grok-5-beta",
+    label: "Grok",
+    metadata: {
+      parameters: [
+        { id: "context", values: [{ value: "256k" }, { value: "576k" }] },
+        { id: "reasoning_effort", values: [{ value: "medium" }, { value: "max" }] },
+      ],
+      variants: [
+        {
+          params: [
+            { id: "context", value: "256k" },
+            { id: "reasoning_effort", value: "medium" },
+          ],
+        },
+        {
+          params: [
+            { id: "context", value: "576k" },
+            { id: "reasoning_effort", value: "max" },
+          ],
+        },
+      ],
+    },
+  };
+  draft.setOption(context, "256k");
+  draft.setOption(effort, "max");
+  expect(ownDraftOptions(draft.getState(), model)).toEqual({ [effort]: "max" });
+  draft.setOption(context, "576k");
+  expect(ownDraftOptions(draft.getState(), model)).toEqual({ [context]: "576k", [effort]: "max" });
+  draft.setOption(context, "256k");
+  expect(ownDraftOptions(draft.getState(), model)).toEqual({ [context]: "256k" });
+});

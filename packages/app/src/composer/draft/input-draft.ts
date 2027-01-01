@@ -22,7 +22,10 @@ import {
   resolveEffectiveComposerThinkingOptionId,
   type ProviderSelectionState,
 } from "@/provider-selection/provider-selection";
-import { findThinkingOptionReplacement } from "@/provider-selection/resolve-agent-form";
+import {
+  findThinkingOptionReplacement,
+  resolveEffectiveModel,
+} from "@/provider-selection/resolve-agent-form";
 import { useDraftStore, type DraftInput } from "@/stores/draft-store";
 import { useShallow } from "zustand/shallow";
 import { useQueryClient } from "@tanstack/react-query";
@@ -352,6 +355,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     modeId: formState.selectedMode,
     modelId: effectiveModelId,
     thinkingOptionId: effectiveThinkingOptionId,
+    selectedModel: resolveEffectiveModel(formState.availableModels, effectiveModelId) ?? undefined,
     initialOptions: composerOptions?.initialProviderOptions,
   });
 
