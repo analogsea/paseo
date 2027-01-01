@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.49.2](https://github.com/analogsea/paseo/compare/paseo-v0.49.1...paseo-v0.49.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **agent:** allow rewinding stored chats ([2dcba06](https://github.com/analogsea/paseo/commit/2dcba0608358fb37f39c5f7056557eb1eaf0371b))
+* **android:** isolate agent-adb child stdin ([#816](https://github.com/analogsea/paseo/issues/816)) ([44cad1f](https://github.com/analogsea/paseo/commit/44cad1ffa7afc8986bd44372259d0b357e6e0899))
+* **android:** restore Expo recreation tests on Linux ARM64 ([#826](https://github.com/analogsea/paseo/issues/826)) ([693e0e8](https://github.com/analogsea/paseo/commit/693e0e82bafa346f8a48e5aaf6f72000988b5b32))
+* **build:** isolate automatic Git hook setup ([2ebcbec](https://github.com/analogsea/paseo/commit/2ebcbec30131dfc8f980f5d9d46dc3828705476e))
+* **build:** use the pinned npm in the Mise task ([2a4c67b](https://github.com/analogsea/paseo/commit/2a4c67b6146b390625ea5aa33e69b2e2b0cef5c1))
+* **ci:** allow scoped format checks with only ignored files ([#818](https://github.com/analogsea/paseo/issues/818)) ([ecd0193](https://github.com/analogsea/paseo/commit/ecd0193f7bd7378a37acb7b9cfe3d96ddad16332))
+* clean up the QA web daemon when setup fails ([908c9d6](https://github.com/analogsea/paseo/commit/908c9d66a17929097ba1c8f9243b1e956c0758aa))
+* **cli:** share schedule reads with heartbeats ([e3913d8](https://github.com/analogsea/paseo/commit/e3913d80a98d5a2010d0d06c4c3d4ac77b6ec869))
+* **cursor:** keep draft choices compatible with the selected model and upgrade SDK to 1.7.0 ([#835](https://github.com/analogsea/paseo/issues/835)) ([fcac47b](https://github.com/analogsea/paseo/commit/fcac47bc7f400f84b87cf5f2e0cf669971c6b42a))
+* **dev:** streamline contributor checks ([#819](https://github.com/analogsea/paseo/issues/819)) ([18846b7](https://github.com/analogsea/paseo/commit/18846b7c5e81837bfcafb91529e7ff3d56f7a614))
+* **schedule:** parse day durations consistently ([f1a569b](https://github.com/analogsea/paseo/commit/f1a569b8933733c24c9f17c39731a2141f5c2480))
+* **test:** preserve the first Cursor parity failure ([026f410](https://github.com/analogsea/paseo/commit/026f4100039acece66adf6c3ff466e5084aab37c))
+* **updater:** identify macOS install blockers ([18ee2a2](https://github.com/analogsea/paseo/commit/18ee2a29f3245fe0ede66d7b9066cc4a3c99202e))
+* **updater:** recover stale operation locks ([19c19ea](https://github.com/analogsea/paseo/commit/19c19ea8eca9fd31bfdc40852863e5f344c71ba6))
+
 ## [0.49.1](https://github.com/analogsea/paseo/compare/paseo-v0.49.0...paseo-v0.49.1) (2026-12-27)
 
 
