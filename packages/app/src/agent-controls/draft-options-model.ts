@@ -1,4 +1,5 @@
 import type {
+  AgentModelDefinition,
   AgentOptionControl,
   AgentSessionConfig,
   ProviderOptions,
@@ -107,11 +108,15 @@ export function openDraftOptions(input: {
     setRemembered: (remembered) => publish((current) => ({ ...current, remembered })),
     setOption: (key, value) => {
       if (input.currentProvider) observeProvider(input.currentProvider());
-      publish((current) =>
-        Object.is(current.edits[key], value)
-          ? current
-          : { ...current, edits: { ...current.edits, [key]: value } },
-      );
+      publish((current) => {
+        if (Object.is(current.edits[key], value) && Object.keys(current.edits).at(-1) === key)
+          return current;
+        // Reinsert to preserve the order of choices, including a repeated key.
+        const edits = { ...current.edits };
+        delete edits[key];
+        edits[key] = value;
+        return { ...current, edits };
+      });
     },
     retainResolvedOption: (key, requestKey) => {
       const resolved = state.resolved;
@@ -141,7 +146,10 @@ export function openDraftOptions(input: {
  * control for it returns. An edit of a key no answer has drawn is an option without a control
  * and always applies.
  */
-export function ownDraftOptions(state: DraftOptionsState): ProviderOptions | undefined {
+export function ownDraftOptions(
+  state: DraftOptionsState,
+  selectedModel?: AgentModelDefinition,
+): ProviderOptions | undefined {
   const controlKeys = new Set((state.resolved?.controls ?? []).map((control) => control.key));
   const remembered = Object.fromEntries(
     Object.entries(state.remembered).filter(
@@ -149,8 +157,48 @@ export function ownDraftOptions(state: DraftOptionsState): ProviderOptions | und
     ),
   );
   const edits = withoutLostControls(state.edits, state.drawn, controlKeys);
-  const own = withoutRemovals({ ...state.seed, ...remembered, ...edits });
+  const own = optionsForDraftModel(
+    withoutRemovals({ ...state.seed, ...remembered, ...edits }),
+    selectedModel,
+    edits,
+  );
   return Object.keys(own).length > 0 ? own : undefined;
+}
+
+// The last control response may still describe the previous model at send time.
+// Constrain the available variants by newest edit first, then by preferences.
+// Like the daemon, allow standalone choices missing from a partial variant list.
+export function optionsForDraftModel(
+  options: ProviderOptions,
+  model?: AgentModelDefinition | null,
+  edits: ProviderOptions = {},
+): ProviderOptions {
+  if (!model || !Object.keys(options).some((key) => key.startsWith("cursor_model_")))
+    return options;
+  const { parameters, variants } = model.metadata ?? {};
+  if (!Array.isArray(parameters) && model.provider !== "cursor-sdk") return options;
+  const own = { ...options };
+  const catalog = Array.isArray(parameters) ? parameters : [];
+  const all = Array.isArray(variants) ? variants : [];
+  let remaining = all;
+  const keys = new Set([...Object.keys(edits).toReversed(), ...Object.keys(own)]);
+  for (const key of keys) {
+    if (!key.startsWith("cursor_model_") || !(key in own)) continue;
+    const id = key.slice("cursor_model_".length);
+    const value = String(own[key]);
+    const choices = catalog.find((item) => item?.id === id)?.values;
+    if (!Array.isArray(choices) || !choices.some((choice) => choice?.value === value)) {
+      delete own[key];
+      continue;
+    }
+    const matches = (variant: { params?: unknown }) =>
+      Array.isArray(variant?.params) &&
+      variant.params.some((param) => param?.id === id && param?.value === value);
+    const compatible = remaining.filter(matches);
+    if (compatible.length) remaining = compatible;
+    else if (all.some(matches)) delete own[key];
+  }
+  return own;
 }
 
 function withoutRemovals(options: ProviderOptions): ProviderOptions {
@@ -180,9 +228,10 @@ export interface DraftControlsForm {
 export function draftControlsRequest(
   state: DraftOptionsState,
   form: DraftControlsForm,
+  selectedModel?: AgentModelDefinition,
 ): DraftControlsRequest | null {
   if (!form.provider || !form.cwd || form.provider !== state.provider) return null;
-  const providerOptions = ownDraftOptions(state);
+  const providerOptions = ownDraftOptions(state, selectedModel);
   return {
     provider: form.provider,
     cwd: form.cwd,
@@ -227,6 +276,9 @@ const NO_OPTIONS: ProviderOptions = {};
 export function shownDraftOptions(
   state: DraftOptionsState,
   current: { provider: string | null; requestKey: string },
+  selectedModel?: AgentModelDefinition,
 ): ProviderOptions {
-  return viewDraftOptions(state, current)?.options ?? ownDraftOptions(state) ?? NO_OPTIONS;
+  return (
+    viewDraftOptions(state, current)?.options ?? ownDraftOptions(state, selectedModel) ?? NO_OPTIONS
+  );
 }

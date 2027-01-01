@@ -44,7 +44,7 @@ import {
 } from "./cursor-sdk-turn-journal.js";
 
 const OPERATION_DEADLINE_MS = 1_500;
-// Cursor 1.6.1 gives injection 15s for its first acknowledgement. A queued
+// Cursor 1.7.0 gives injection 15s for its first acknowledgement. A queued
 // acknowledgement clears that timer, so the final receipt may arrive later.
 const STEER_ACK_MS = 15_000;
 

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type {
+  AgentModelDefinition,
+  AgentProvider,
+  ProviderOptions,
+} from "@getpaseo/protocol/agent-types";
 import {
   draftControlsRequest,
   openDraftOptions,
@@ -26,6 +30,7 @@ export function useDraftProviderOptions(input: {
   modeId: string | null | undefined;
   modelId: string | null | undefined;
   thinkingOptionId: string | null | undefined;
+  selectedModel?: AgentModelDefinition;
   initialOptions?: ProviderOptions;
 }) {
   const { t } = useTranslation();
@@ -37,6 +42,7 @@ export function useDraftProviderOptions(input: {
     modeId,
     modelId,
     thinkingOptionId,
+    selectedModel,
     initialOptions,
   } = input;
   const [model] = useState(() =>
@@ -52,17 +58,21 @@ export function useDraftProviderOptions(input: {
   useEffect(() => model.observeProvider(provider), [model, provider]);
   useEffect(() => model.setRemembered(persisted ?? {}), [model, persisted]);
 
-  const ownOptions = ownDraftOptions(state);
+  const ownOptions = ownDraftOptions(state, selectedModel);
   const draftConfig = useMemo(
     () =>
-      draftControlsRequest(state, {
-        provider,
-        cwd: normalizedCwd,
-        modeId,
-        modelId,
-        thinkingOptionId,
-      }),
-    [modeId, modelId, normalizedCwd, provider, state, thinkingOptionId],
+      draftControlsRequest(
+        state,
+        {
+          provider,
+          cwd: normalizedCwd,
+          modeId,
+          modelId,
+          thinkingOptionId,
+        },
+        selectedModel,
+      ),
+    [selectedModel, modeId, modelId, normalizedCwd, provider, state, thinkingOptionId],
   );
   const queryKey = useMemo(
     () => ["providerControls", serverId ?? null, draftConfig],
@@ -135,11 +145,17 @@ export function useDraftProviderOptions(input: {
   );
 
   // What the draft will create with, the plugin's own edits included, before the daemon answers.
-  const shownOptions = shownDraftOptions(state, { provider, requestKey });
+  const shownOptions = shownDraftOptions(state, { provider, requestKey }, selectedModel);
 
   return {
     optionControls,
     options: ownOptions,
+    cursorEdits:
+      state.provider === provider
+        ? Object.fromEntries(
+            Object.entries(state.edits).filter(([key]) => key.startsWith("cursor_model_")),
+          )
+        : undefined,
     shownOptions,
     setOption,
     retainLegacyUltracode,

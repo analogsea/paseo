@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import type { SDKModel } from "@cursor/sdk";
 import { describe, expect, it } from "vitest";
 import {
@@ -144,4 +145,19 @@ describe("Cursor SDK context window resolution", () => {
       resolveCursorContextWindowMaxTokens({ id: "unknown-model", displayName: "Unknown" }),
     ).toBeUndefined();
   });
+});
+
+it("loads the installed Cursor SDK with commit attribution disabled", () => {
+  // Use Node's real loader in a fresh process so no cached SDK or Vitest
+  // transform can skip the fail-closed runtime patch.
+  const loader = new URL("./cursor-sdk-loader.ts", import.meta.url);
+  execFileSync(process.execPath, [
+    "--import",
+    "tsx",
+    "--input-type=module",
+    "-e",
+    `import { loadCursorSdk } from ${JSON.stringify(loader.href)};
+     const sdk = await loadCursorSdk();
+     if (!sdk.Agent) throw new Error("Missing Cursor Agent");`,
+  ]);
 });

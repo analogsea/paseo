@@ -20,7 +20,8 @@ import {
   buildSelectorProvider,
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import { optionsForDraftModel } from "@/agent-controls/draft-options-model";
+import { findModelByReference, filterSelectableModels } from "@/provider-selection/model-catalog";
 import { useSessionStore } from "@/stores/session-store";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useDraftProviderOptions } from "@/hooks/use-draft-provider-options";
@@ -1083,6 +1084,7 @@ function resolveDraftModeId(
 }
 
 function buildStagedProviderSwitchDraft(input: {
+  edits?: StagedProviderSwitch["providerOptions"];
   nextProvider: string;
   modelId: string;
   snapshotEntries: ReturnType<typeof useProvidersSnapshot>["entries"];
@@ -1093,7 +1095,7 @@ function buildStagedProviderSwitchDraft(input: {
   const nextModels = filterSelectableModels(nextEntry?.models ?? null);
   const preferred = providerPreferences?.[nextProvider];
   const targetModelId = resolveDraftTargetModelId(modelId, preferred?.model, nextModels);
-  const targetModel = nextModels?.find((m) => m.id === targetModelId);
+  const targetModel = findModelByReference(nextModels, targetModelId ?? "") ?? undefined;
   return {
     provider: nextProvider,
     model: targetModelId,
@@ -1103,7 +1105,11 @@ function buildStagedProviderSwitchDraft(input: {
       preferred?.thinkingByModel,
     ),
     modeId: resolveDraftModeId(preferred?.mode, nextEntry),
-    providerOptions: preferred?.options ? { ...preferred.options } : {},
+    providerOptions: optionsForDraftModel(
+      { ...preferred?.options, ...input.edits },
+      targetModel,
+      input.edits,
+    ),
   };
 }
 
@@ -1125,6 +1131,7 @@ function resolveAgentModelSelectionWithStagedSwitch(input: {
 }
 
 function buildStagedDraftOptionsParams(input: {
+  selectedModel?: AgentModelDefinition;
   serverId: string;
   agentCwd: string | null | undefined;
   activeStagedSwitch: StagedProviderSwitch | null;
@@ -1142,6 +1149,7 @@ function buildStagedDraftOptionsParams(input: {
     modelId,
     thinkingOptionId,
     initialOptions: activeStagedSwitch?.providerOptions,
+    selectedModel: input.selectedModel,
   };
 }
 
@@ -1328,8 +1336,10 @@ export const AgentControls = memo(function AgentControls({
   const modeProviderDefinitions = getModeProviderDefinitions(modeControl);
 
   const getStagedProvider = useCallback(() => stagedProviderRef.current, []);
+  const stagedModel = findModelByReference(models, modelSelection.activeModelId ?? "");
   const stagedDraftOptions = useDraftProviderOptions(
     buildStagedDraftOptionsParams({
+      selectedModel: stagedModel ?? undefined,
       serverId,
       agentCwd: agent?.cwd,
       activeStagedSwitch,
@@ -1370,7 +1380,7 @@ export const AgentControls = memo(function AgentControls({
   const handleSelectModel = useCallback(
     (modelId: string) => {
       if (activeStagedSwitch) {
-        const nextModel = models?.find((candidate) => candidate.id === modelId);
+        const nextModel = findModelByReference(models, modelId);
         const preferredThinking =
           preferences.providerPreferences?.[activeStagedSwitch.provider]?.thinkingByModel?.[
             modelId
@@ -1383,6 +1393,11 @@ export const AgentControls = memo(function AgentControls({
         useStagedProviderSwitchStore.getState().patch(serverId, agentId, (current) => ({
           ...current,
           model: modelId,
+          providerOptions: optionsForDraftModel(
+            { ...current.providerOptions, ...stagedDraftOptions.cursorEdits },
+            nextModel,
+            stagedDraftOptions.cursorEdits,
+          ),
           thinkingOptionId: nextThinking,
         }));
         return;
@@ -1394,6 +1409,7 @@ export const AgentControls = memo(function AgentControls({
       agentId,
       applyLiveModel,
       models,
+      stagedDraftOptions.cursorEdits,
       preferences.providerPreferences,
       serverId,
     ],
@@ -1415,6 +1431,10 @@ export const AgentControls = memo(function AgentControls({
         serverId,
         agentId,
         buildStagedProviderSwitchDraft({
+          edits:
+            nextProvider === activeStagedSwitch?.provider
+              ? stagedDraftOptions.cursorEdits
+              : undefined,
           nextProvider,
           modelId,
           snapshotEntries,
@@ -1423,11 +1443,13 @@ export const AgentControls = memo(function AgentControls({
       );
     },
     [
+      activeStagedSwitch,
       agent?.model,
       agent?.runtimeModelId,
       agentId,
       agentProvider,
       applyLiveModel,
+      stagedDraftOptions.cursorEdits,
       preferences.providerPreferences,
       serverId,
       snapshotEntries,
@@ -1460,7 +1482,10 @@ export const AgentControls = memo(function AgentControls({
         model: resolved.modelId ?? null,
         modeId: validModeId,
         thinkingOptionId: resolved.thinkingOptionId ?? null,
-        providerOptions: resolved.options ? { ...resolved.options } : {},
+        providerOptions: optionsForDraftModel(
+          { ...resolved.options },
+          findModelByReference(nextEntry?.models ?? null, resolved.modelId ?? ""),
+        ),
       });
       stagedDraftOptions.applyProfile({
         provider: resolved.provider,
@@ -1575,7 +1600,11 @@ export const AgentControls = memo(function AgentControls({
         stagedDraftOptions.setOption(key, value);
         useStagedProviderSwitchStore.getState().patch(serverId, agentId, (current) => ({
           ...current,
-          providerOptions: { ...current.providerOptions, [key]: value },
+          providerOptions: optionsForDraftModel(
+            { ...current.providerOptions, [key]: value },
+            stagedModel,
+            { [key]: value },
+          ),
         }));
         return;
       }
@@ -1614,6 +1643,7 @@ export const AgentControls = memo(function AgentControls({
       client,
       serverId,
       stagedDraftOptions,
+      stagedModel,
       toast,
       updatePreferences,
     ],

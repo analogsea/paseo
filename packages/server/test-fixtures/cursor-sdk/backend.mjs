@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { selectP5Turn } from "./interactions.mjs";
 
-export const sdkVersion = "1.6.1";
+export const sdkVersion = "1.7.0";
 export const model = "paseo-loopback";
 export const apiKey = "cursor-fixture-key";
 export const assistantText = "PASEO_FIXTURE_DONE";
@@ -108,7 +108,7 @@ const emptyRoutes = new Set([
   "POST /aiserver.v1.AnalyticsService/TrackEvents",
 ]);
 
-// SDK 1.6.1 waits for a checkpoint naming the tool before running its executor.
+// SDK 1.7.0 waits for a checkpoint naming the tool before running its executor.
 function toolCheckpoint(toolCallId) {
   const message = JSON.stringify({
     role: "assistant",
