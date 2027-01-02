@@ -54,6 +54,8 @@ describe("kimi usage source", () => {
   let fetchApi: typeof fetch;
   let originalEnv: Record<string, string | undefined>;
   beforeEach(() => {
+    // Keep the older login expired and the newer login and default fixture live.
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-15T00:00:00Z"));
     homeDir = mkdtempSync(join(tmpdir(), "usage-home-"));
     originalEnv = { ...process.env };
     process.env["HOME"] = homeDir;
@@ -79,6 +81,7 @@ describe("kimi usage source", () => {
     fetchApi = mockFetch(new Map());
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     rmSync(homeDir, { recursive: true, force: true });
     for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
     for (const key in originalEnv) process.env[key] = originalEnv[key];
