@@ -2765,6 +2765,11 @@ export class AgentManager {
     return await this.timeline.describe({ agentId: id });
   }
 
+  peekLoadedTimelineHead(id: string): TimelineHead | null {
+    if (!this.getAgent(id)) return null;
+    return this.timeline.peekCommittedHead({ agentId: id });
+  }
+
   async findAcceptedSubmittedPrompt(agentId: string, clientMessageId: string) {
     await this.requireHistory(agentId);
     const row = await this.timeline.findSubmittedPrompt({ agentId }, clientMessageId);

@@ -1876,11 +1876,35 @@ export class Session {
     source?: object,
   ): Promise<void> {
     const agentIds = [...new Set(msg.agentIds)].sort();
-    // Attach before comparing: a row appended after the comparison reaches this owner live.
-    const owner = this.subscribeAgentTimelines(agentIds);
+    // The legacy source has one shared slot. Replace it in request order, even
+    // when replies finish out of order. Its events do not need an owned route.
+    const legacyOwner = this.delivery.isModern(source)
+      ? undefined
+      : this.subscribeAgentTimelines(agentIds);
+    if (legacyOwner) this.refreshObservationProducers();
     const freshness = msg.cursors
       ? await this.answerTimelineFreshness(agentIds, msg.cursors, source)
-      : {};
+      : undefined;
+    if (this.delivery.requestSignal.aborted) return;
+    if (freshness && msg.cursors) {
+      // A later agent's asynchronous check may have let an earlier head advance.
+      // Certify only heads that still match in the same turn as the ACK.
+      for (const [agentId, verdict] of Object.entries(freshness.timelines)) {
+        if (verdict !== "current") continue;
+        const cursor = msg.cursors[agentId]!;
+        const head = this.agentManager.peekLoadedTimelineHead(agentId);
+        if (
+          head?.seq === cursor.seq &&
+          this.wireEpoch(head.epoch, head.retirementCount, source) === cursor.epoch
+        )
+          continue;
+        freshness.timelines[agentId] = "behind";
+        delete freshness.agents[agentId];
+      }
+    }
+    // The ACK installs the client route. Catch-up covers earlier commits, and
+    // updates from the new owner follow the ACK on the same ordered source.
+    const owner = legacyOwner ?? this.subscribeAgentTimelines(agentIds);
     this.emitForSource(
       {
         type: "agent.timeline.set_subscription.response",
@@ -1893,6 +1917,7 @@ export class Session {
       },
       source,
     );
+    if (!legacyOwner) this.refreshObservationProducers();
   }
 
   private subscribeAgentTimelines(agentIds: string[]): OwnedSubscription {
@@ -1901,7 +1926,6 @@ export class Session {
       this.refreshObservationProducers();
     });
     this.timelineSubscriptions.set(owner.id, { owner, agentIds: new Set(agentIds) });
-    this.refreshObservationProducers();
     return owner;
   }
 
