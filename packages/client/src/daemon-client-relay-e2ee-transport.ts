@@ -186,7 +186,7 @@ export function createEncryptedTransport(
   };
 
   base.onOpen(() => {
-    void startHandshake();
+    if (!closed) void startHandshake();
   });
   base.onMessage((data, isBinary) => {
     relayTransport.onmessage?.(extractRelayMessage(data, isBinary));

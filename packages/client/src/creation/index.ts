@@ -224,9 +224,9 @@ export class CreationClient {
       );
     }
   }
-  close(): void {
+  close(error = new Error("Daemon client closed")): void {
     for (const operation of this.operations.values())
-      if (!operation.settled) this.fail(operation, new Error("Daemon client closed"));
+      if (!operation.settled) this.fail(operation, error);
     this.operations.clear();
   }
   private finish(operation: Operation, result: CreationResult): void {
