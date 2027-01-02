@@ -25,6 +25,8 @@ export const isWeb = Platform.OS === "web";
 /** iOS or Android — the JS runtime is React Native. */
 export const isNative = Platform.OS !== "web";
 
+export const isAndroid = Platform.OS === "android";
+
 /** Platforms with an alpha-mask compositor for decorative shimmer effects. */
 export const supportsMaskedEffects = ["web", "ios", "android"].includes(Platform.OS);
 
