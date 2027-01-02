@@ -8,7 +8,12 @@ import {
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type { UserComposerAttachment } from "@/attachments/types";
-import { submitAgentInput } from "./submit";
+import type { SendBehavior } from "./input/state";
+import {
+  submitAgentInput,
+  type AgentInputSubmitActionInput,
+  type ComposerSendRetry,
+} from "./submit";
 
 function createDeferredPromise<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -25,6 +30,179 @@ function createDeferredPromise<T>() {
 }
 
 describe("submitAgentInput", () => {
+  it.each([
+    "retry",
+    "edit back",
+    "new text",
+    "new attachment",
+    "another host",
+    "another chat",
+  ] as const)("keeps the restored send identity only for the same intent (%s)", async (change) => {
+    const slot: ComposerSendRetry = { current: null };
+    let revision = 0;
+    let message = "hello";
+    let attachments = ["original.png"];
+    const send = vi.fn<AgentInputSubmitActionInput<string>["submitMessage"]>();
+    send.mockImplementationOnce(async ({ attempt }) => {
+      // The delivery began after image preparation, but its receipt was lost.
+      if (!attempt) throw new Error("Expected a send attempt");
+      attempt.preparedImages = {};
+      throw new Error("No response");
+    });
+    send.mockResolvedValue(undefined);
+    const queue = vi
+      .fn<AgentInputSubmitActionInput<string>["queueMessage"]>()
+      .mockResolvedValue(undefined);
+    const setUserInput = (next: string) => {
+      message = next;
+      revision++;
+    };
+    const setAttachments = (next: string[]) => {
+      attachments = next;
+      revision++;
+    };
+    const submit = (scope: string, isAgentRunning = false) =>
+      submitAgentInput({
+        message,
+        attachments,
+        isAgentRunning,
+        canSubmit: true,
+        retry: { scope, slot, preference: "queue", defaultQueues: true },
+        queueMessage: queue,
+        submitMessage: send,
+        getDraftRevision: () => revision,
+        clearDraft: () => {
+          setUserInput("");
+          setAttachments([]);
+        },
+        setUserInput,
+        setAttachments,
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      });
+
+    expect(await submit("host:chat")).toBe("failed");
+    expect(message).toBe("hello");
+    expect(attachments).toEqual(["original.png"]);
+    expect(send).toHaveBeenCalledTimes(1);
+    const firstId = send.mock.calls[0]?.[0].attempt?.messageId;
+    expect(firstId).toBeTruthy();
+
+    if (change === "edit back") {
+      setUserInput("");
+      setUserInput("hello");
+    }
+    if (change === "new text") setUserInput("changed prompt");
+    // Workspace attachments can change independently of the input's draft revision.
+    if (change === "new attachment") attachments = ["changed.png"];
+    let scope = "host:chat";
+    if (change === "another host") scope = "other:chat";
+    if (change === "another chat") scope = "host:next";
+    expect(await submit(scope, change === "retry")).toBe("submitted");
+    expect(queue).not.toHaveBeenCalled();
+    const nextId = send.mock.calls[1]?.[0].attempt?.messageId;
+    if (change === "retry") {
+      expect(nextId).toBe(firstId);
+    } else {
+      expect(nextId).toBeTruthy();
+      expect(nextId).not.toBe(firstId);
+    }
+    setUserInput("hello");
+    setAttachments(["original.png"]);
+    expect(await submit("host:chat")).toBe("submitted");
+    expect(send.mock.calls[2]?.[0].attempt?.messageId).not.toBe(firstId);
+  });
+
+  interface SendAction {
+    preference: SendBehavior;
+    running: boolean;
+    forceSend?: boolean;
+  }
+
+  const defaultQueue = { preference: "queue", running: true } satisfies SendAction;
+  const alternateQueue = { preference: "interrupt", running: true } satisfies SendAction;
+  it.each<{
+    name: string;
+    first: SendAction;
+    next: SendAction;
+    retry: boolean;
+    expected: "queued" | "submitted";
+  }>([
+    {
+      name: "choosing Queue under a different preference",
+      first: defaultQueue,
+      next: alternateQueue,
+      retry: true,
+      expected: "queued",
+    },
+    {
+      name: "changing the preference to Steer",
+      first: defaultQueue,
+      next: { preference: "steer", running: true, forceSend: true },
+      retry: false,
+      expected: "submitted",
+    },
+    {
+      name: "choosing alternate Steer",
+      first: defaultQueue,
+      next: { ...defaultQueue, forceSend: true },
+      retry: false,
+      expected: "submitted",
+    },
+    {
+      name: "using the default after a queued turn goes idle",
+      first: alternateQueue,
+      next: { ...alternateQueue, running: false },
+      retry: true,
+      expected: "queued",
+    },
+  ])(
+    "keeps send identity only when retrying its route ($name)",
+    async ({ first, next, retry, expected }) => {
+      const slot: ComposerSendRetry = { current: null };
+      let revision = 0;
+      const deliver = vi.fn<AgentInputSubmitActionInput<string>["submitMessage"]>();
+      deliver.mockImplementationOnce(async ({ attempt }) => {
+        if (!attempt) throw new Error("Expected a send attempt");
+        attempt.preparedImages = {};
+        throw new Error("No response");
+      });
+      deliver.mockResolvedValue(undefined);
+      const submit = (action: SendAction) =>
+        submitAgentInput({
+          message: "hello",
+          attachments: [],
+          isAgentRunning: action.running,
+          forceSend: action.forceSend,
+          canSubmit: true,
+          retry: {
+            scope: "host:chat",
+            slot,
+            preference: action.preference,
+            defaultQueues: action.preference === "queue",
+          },
+          submitMessage: deliver,
+          queueMessage: deliver,
+          getDraftRevision: () => revision,
+          clearDraft: () => {},
+          setUserInput: () => {
+            revision++;
+          },
+          setAttachments: () => {},
+          setSendError: () => {},
+          setIsProcessing: () => {},
+        });
+
+      expect(await submit(first)).toBe("failed");
+      expect(await submit(next)).toBe(expected);
+      expect(deliver).toHaveBeenCalledTimes(2);
+      const [initial, repeat] = deliver.mock.calls.map(([input]) => input.attempt?.messageId);
+      expect(initial).toBeTruthy();
+      expect(repeat).toBeTruthy();
+      expect(repeat === initial).toBe(retry);
+    },
+  );
+
   it("clears the composer before an in-flight submit resolves", async () => {
     const deferred = createDeferredPromise<void>();
     const queueMessage = vi.fn();
@@ -80,6 +258,7 @@ describe("submitAgentInput", () => {
       let revision = 0;
       let text = "first message";
       let attachments = ["first.txt"];
+      const slot: ComposerSendRetry = { current: null };
       const setUserInput = (next: string) => {
         text = next;
         revision++;
@@ -89,13 +268,19 @@ describe("submitAgentInput", () => {
         revision++;
       };
       const deferred = createDeferredPromise<void>();
+      const deliver: AgentInputSubmitActionInput<string>["submitMessage"] = ({ attempt }) => {
+        if (!attempt) throw new Error("Expected a send attempt");
+        attempt.preparedImages = {};
+        return deferred.promise;
+      };
       const result = submitAgentInput({
         message: text,
         attachments,
         isAgentRunning: delivery === "queue",
         canSubmit: true,
-        queueMessage: () => deferred.promise,
-        submitMessage: () => deferred.promise,
+        retry: { scope: "host:chat", slot, preference: "queue", defaultQueues: true },
+        queueMessage: deliver,
+        submitMessage: deliver,
         clearDraft: () => {
           setUserInput("");
           setAttachments([]);
@@ -113,6 +298,7 @@ describe("submitAgentInput", () => {
       expect(await result).toBe(outcome);
       expect(text).toBe("follow-up");
       expect(attachments).toEqual(["second.txt"]);
+      expect(slot.current).toBeNull();
     },
   );
 

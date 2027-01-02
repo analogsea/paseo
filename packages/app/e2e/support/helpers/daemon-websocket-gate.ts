@@ -744,6 +744,10 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
       }
     },
+    getHeldServerMessage(type: string): ClientRequest | null {
+      const held = heldServerMessages.find((message) => message.key === serverMessageKey(type));
+      return readSessionMessage(held?.text ?? null);
+    },
     releaseHeldServerMessage(type?: string): void {
       const key = type ? serverMessageKey(type) : null;
       releaseFirstHeldMessage(

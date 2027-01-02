@@ -724,6 +724,35 @@ describe("dispatchComposerAgentMessage", () => {
     ).rejects.toBe(transportError);
   });
 
+  it("reuses the exact uploaded image reference on an explicit retry through a replacement client", async () => {
+    const lostReceipt = new Error("Connection lost after delivery may have occurred");
+    const initial = createFakeSendClient({ rejection: lostReceipt });
+    const replacement = createFakeSendClient();
+    const uploadImages = vi.fn(passthroughUploadImages);
+    const submission: MessageSubmissionWriter = {
+      begin: vi.fn(),
+      accept: vi.fn(),
+      reject: vi.fn(() => "accepted" as const),
+    };
+    const input = {
+      agentId: "agent",
+      text: "send the image",
+      attachments: [{ kind: "image" as const, metadata: imageWithId("retry-image") }],
+      attempt: { messageId: "original-send-id" },
+      uploadImages,
+      submission,
+    };
+    await expect(dispatchComposerAgentMessage({ ...input, client: initial })).rejects.toBe(
+      lostReceipt,
+    );
+    expect(initial.calls[0]?.options.attachments).toHaveLength(1);
+
+    await dispatchComposerAgentMessage({ ...input, client: replacement });
+    expect(replacement.calls).toEqual(initial.calls);
+    expect(uploadImages).toHaveBeenCalledTimes(1);
+    expect(submission.begin).toHaveBeenCalledTimes(1);
+  });
+
   it("sends text + uploaded images + structured attachments without inlining base64 and appends user_message to the tail when head is empty", async () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();

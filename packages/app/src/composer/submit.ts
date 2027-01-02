@@ -1,7 +1,31 @@
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { i18n } from "@/i18n/i18next";
+import { generateMessageId } from "@/types/stream";
+import type { ComposerSendAttempt } from "./actions";
+import { resolveImmediateTurnBehavior, type SendBehavior } from "./input/state";
 
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
+
+interface ComposerSendRoute {
+  behavior: SendBehavior;
+  preference: SendBehavior;
+  isDefault: boolean;
+}
+
+export interface ComposerSendRetry {
+  current: {
+    key: string;
+    restoredRevision: number | null;
+    attempt: ComposerSendAttempt;
+    route: ComposerSendRoute;
+  } | null;
+}
+
+interface DeliveryInput<TAttachment> {
+  message: string;
+  attachments: TAttachment[];
+  attempt?: ComposerSendAttempt;
+}
 
 function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] {
   const ids: string[] = [];
@@ -46,9 +70,15 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   forceSend?: boolean;
   isAgentRunning: boolean;
   canSubmit: boolean;
+  retry?: {
+    slot: ComposerSendRetry;
+    scope: string | null;
+    preference: SendBehavior;
+    defaultQueues: boolean;
+  };
   /** Resolves once the host has the message in its queue. */
-  queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
-  submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  queueMessage: (input: DeliveryInput<TAttachment>) => Promise<void>;
+  submitMessage: (input: DeliveryInput<TAttachment>) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
@@ -57,6 +87,65 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
   failedToSendMessage?: string;
+}
+
+function retriesOriginalRoute(
+  original: ComposerSendRoute,
+  next: ComposerSendRoute,
+  isAgentRunning: boolean,
+): boolean {
+  // Changing the selected behavior creates a new intent. A default action can
+  // change automatically as turns settle, begin, or wait for approval.
+  return (
+    original.behavior === next.behavior ||
+    (original.preference === next.preference &&
+      next.isDefault &&
+      (original.isDefault || !isAgentRunning))
+  );
+}
+
+function beginSendAttempt<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  message: string,
+  shouldClearOnSubmit: boolean,
+): { queued: boolean; attempt?: ComposerSendAttempt; finish?: (restored: boolean) => void } {
+  const queued = input.isAgentRunning && !input.forceSend;
+  if (!input.retry) return { queued };
+
+  const { slot, scope, preference, defaultQueues } = input.retry;
+  const previous = slot.current;
+  slot.current = null;
+  if (!shouldClearOnSubmit || scope === null) return { queued };
+
+  const key = JSON.stringify([scope, message, input.attachments]);
+  const route: ComposerSendRoute = {
+    behavior: queued ? "queue" : resolveImmediateTurnBehavior(preference),
+    preference,
+    isDefault: queued === (input.isAgentRunning && defaultQueues),
+  };
+  const sameIntent =
+    previous?.key === key &&
+    previous.restoredRevision === input.getDraftRevision() &&
+    retriesOriginalRoute(previous.route, route, input.isAgentRunning);
+  const record: NonNullable<ComposerSendRetry["current"]> = {
+    key,
+    restoredRevision: null,
+    attempt: sameIntent ? previous.attempt : { messageId: generateMessageId() },
+    route: sameIntent ? { ...route, behavior: previous.route.behavior } : route,
+  };
+  slot.current = record;
+  return {
+    queued: record.route.behavior === "queue",
+    attempt: record.attempt,
+    finish: (restored) => {
+      if (slot.current !== record) return;
+      if (restored && record.attempt.preparedImages) {
+        record.restoredRevision = input.getDraftRevision();
+      } else {
+        slot.current = null;
+      }
+    },
+  };
 }
 
 export async function submitAgentInput<TAttachment>(
@@ -79,7 +168,8 @@ export async function submitAgentInput<TAttachment>(
     return "noop";
   }
 
-  const shouldQueue = input.isAgentRunning && !input.forceSend;
+  const delivery = beginSendAttempt(input, trimmedMessage, shouldClearOnSubmit);
+  let restored = false;
 
   // Retain local attachment files before clearing the draft so scheduled GC cannot
   // delete them while delivery is in flight (especially queued sends that add no
@@ -99,18 +189,23 @@ export async function submitAgentInput<TAttachment>(
     input.setIsProcessing(true);
 
     try {
-      const deliver = shouldQueue ? input.queueMessage : input.submitMessage;
-      await deliver({ message: trimmedMessage, attachments });
+      const deliver = delivery.queued ? input.queueMessage : input.submitMessage;
+      await deliver({
+        message: trimmedMessage,
+        attachments,
+        ...(delivery.attempt && { attempt: delivery.attempt }),
+      });
       if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
         input.clearDraft("sent");
       }
       input.setIsProcessing(false);
-      return shouldQueue ? "queued" : "submitted";
+      return delivery.queued ? "queued" : "submitted";
     } catch (error) {
       input.onSubmitError?.(error);
       if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
         input.setUserInput(trimmedMessage);
         input.setAttachments(attachments);
+        restored = true;
       }
       input.setSendError(
         error instanceof Error
@@ -121,8 +216,7 @@ export async function submitAgentInput<TAttachment>(
       return "failed";
     }
   } finally {
-    for (const release of releaseAttachments) {
-      release();
-    }
+    releaseAttachments.forEach((release) => release());
+    delivery.finish?.(restored);
   }
 }
