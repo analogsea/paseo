@@ -311,6 +311,8 @@ export interface AgentStreamViewProps {
   toast?: ToastApi | null;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
   readOnly?: boolean;
+  /** The ordinary owner has not confirmed action targets beyond this cursor. */
+  visibleRecovery?: { afterSeq: number; ordinaryTail: StreamItem[] };
   historyPagination?: {
     hasOlder: boolean;
     isLoadingOlder: boolean;
@@ -473,6 +475,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       toast,
       onOpenWorkspaceFile,
       readOnly: providedReadOnly = false,
+      visibleRecovery,
       historyPagination,
     },
     ref,
@@ -667,7 +670,25 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const effectiveStreamItems = useRetainedValue(streamItems, isActive);
     const effectiveStreamHead = useRetainedValue(streamHead, isActive);
     const effectivePreviewPresentation = useRetainedValue(previewPresentation, isActive);
-    const presentationTransform = useMemo(
+    const {
+      afterSeq: provisionalAfterSeq,
+      tail: canonicalTail,
+      head: canonicalHead,
+    } = useMemo(
+      () => ({
+        afterSeq: visibleRecovery?.afterSeq,
+        tail: visibleRecovery?.ordinaryTail ?? effectiveStreamItems,
+        head: visibleRecovery ? sessionStreamHead : effectiveStreamHead,
+      }),
+      [visibleRecovery, sessionStreamHead, effectiveStreamItems, effectiveStreamHead],
+    );
+    const isProvisional = useCallback(
+      (item: StreamItem | undefined) =>
+        provisionalAfterSeq !== undefined &&
+        (item?.timelineCursor?.seq ?? Number.POSITIVE_INFINITY) > provisionalAfterSeq,
+      [provisionalAfterSeq],
+    );
+    const previewTransform = useMemo(
       () =>
         preserveNotificationPreviewTransform(
           transformTimelineItem,
@@ -675,6 +696,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         ),
       [transformTimelineItem, effectivePreviewPresentation.previewId],
     );
+    const presentationTransform = useMemo(() => {
+      if (!previewTransform || provisionalAfterSeq === undefined) return previewTransform;
+      const provisionalIds = new Set(
+        [...effectivePreviewPresentation.tail, ...effectivePreviewPresentation.head]
+          .filter(isProvisional)
+          .map((item) => item.id),
+      );
+      return (input: Parameters<typeof previewTransform>[0]) =>
+        provisionalIds.has(input.sourceId) ? undefined : previewTransform(input);
+    }, [previewTransform, effectivePreviewPresentation, provisionalAfterSeq, isProvisional]);
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
     const turnCollapse = useTurnCollapseControl({
@@ -782,8 +813,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       agentId,
       serverId: resolvedServerId,
       timelineEpoch,
-      tail: effectiveStreamItems,
-      head: effectiveStreamHead,
+      tail: canonicalTail,
+      head: canonicalHead,
       enabled: outlineRail.enabled,
       viewportRef,
       onJumpError: handleTimelineHistoryLoadError,
@@ -870,7 +901,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
-        const canRewindPrompt = isPromptInActiveSegment(item.timelineCursor, activeSegmentStartSeq);
+        const canRewindPrompt =
+          !isProvisional(item) &&
+          isPromptInActiveSegment(item.timelineCursor, activeSegmentStartSeq);
         return (
           <UserMessage
             itemId={item.id}
@@ -886,7 +919,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             messageAttachments={item.messageAttachments}
             timestamp={item.timestamp.getTime()}
             capabilities={canRewindPrompt ? context.capabilities : undefined}
-            client={client}
+            client={isProvisional(item) ? null : client}
             isFirstInGroup={layoutItem.isFirstInUserGroup}
             isLastInGroup={layoutItem.isLastInUserGroup}
             isPending={
@@ -902,15 +935,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId,
         client,
         pendingClientMessageIds,
+        isProvisional,
         resolvedServerId,
       ],
     );
 
     const renderAssistantMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
+        const provisional = isProvisional(item);
         return (
           <AssistantFileLinkResolverProvider
-            client={client}
+            client={provisional ? null : client}
             serverId={resolvedServerId}
             workspaceId={context.workspaceId}
             workspaceRoot={workspaceRoot}
@@ -931,7 +966,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   timestamp={item.timestamp.getTime()}
                   workspaceRoot={workspaceRoot}
                   serverId={resolvedServerId}
-                  client={client}
+                  client={provisional ? null : client}
+                  provisional={provisional}
                   spacing={layoutItem.assistantSpacing}
                   phase={layoutItem.phase}
                   findItemId={item.id}
@@ -946,6 +982,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         client,
         context.workspaceId,
         handleInlinePathPress,
+        isProvisional,
         resolvedServerId,
         toast,
         workspaceRoot,
@@ -1170,18 +1207,21 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderStreamItem = useCallback<RenderStreamItem>(
       (item, layoutItem) => {
         const content = renderStreamItemContent(item, layoutItem);
+        const host = layoutItem.completedFooter;
+        const provisional = host !== null && isProvisional(host.items[host.startIndex]);
         return renderStreamItemWithTurnFooter({
           content,
           layoutItem,
           turnIndent: getTurnIndent(layoutItem),
           strategy: streamRenderStrategy,
           supportsTimelineCursor: supportsAgentForkContextCursor,
-          onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
+          onForkAssistantTurn: readOnly || provisional ? undefined : handleForkAssistantTurn,
         });
       },
       [
         getTurnIndent,
         handleForkAssistantTurn,
+        isProvisional,
         readOnly,
         renderStreamItemContent,
         streamRenderStrategy,
@@ -1213,6 +1253,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         workspaceRoot,
       ],
     );
+    const provisionalBottomFooter = useMemo(
+      () =>
+        bottomTurnFooterHost !== null &&
+        isProvisional(bottomTurnFooterHost.items[bottomTurnFooterHost.startIndex]),
+      [bottomTurnFooterHost, isProvisional],
+    );
     const turnFooterNode = useMemo(
       () =>
         isTurnActive || bottomTurnFooterHost ? (
@@ -1222,13 +1268,19 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             host={bottomTurnFooterHost}
             strategy={streamRenderStrategy}
             supportsTimelineCursor={supportsAgentForkContextCursor}
-            onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
-            onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
+            onForkAssistantTurn={
+              readOnly || provisionalBottomFooter ? undefined : handleForkAssistantTurn
+            }
+            onForkInFlightTurn={
+              readOnly || provisionalAfterSeq !== undefined ? undefined : handleForkInFlightTurn
+            }
           />
         ) : null,
       [
         handleForkAssistantTurn,
         handleForkInFlightTurn,
+        provisionalAfterSeq,
+        provisionalBottomFooter,
         readOnly,
         isTurnActive,
         baseRenderModel.turnTiming.runningStartedAt,
@@ -1287,6 +1339,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         rowId === null
           ? undefined
           : (layoutHistoryItemById.get(rowId) ?? layoutLiveHeadItemById.get(rowId));
+      if (row && isProvisional(row.item)) return;
       const seq = row?.item.timelineCursor?.seq ?? null;
       if (!readingSeqDedupe.shouldForward(seq)) return;
       chatOutline.reportReadingPosition(seq);
@@ -1396,8 +1449,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [baseRenderModel.history, baseRenderModel.segments.liveHead],
     );
     const findItems = useMemo(
-      () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
-      [effectiveStreamItems, effectiveStreamHead],
+      () => [...canonicalTail, ...(canonicalHead ?? [])],
+      [canonicalTail, canonicalHead],
     );
     return (
       <ChatFind
@@ -1607,6 +1660,7 @@ function agentStreamViewPropsEqual(
   if (left.toast !== right.toast) reasons.push("toast");
   if (left.onOpenWorkspaceFile !== right.onOpenWorkspaceFile) reasons.push("onOpenWorkspaceFile");
   if (left.readOnly !== right.readOnly) reasons.push("readOnly");
+  if (left.visibleRecovery !== right.visibleRecovery) reasons.push("visibleRecovery");
   if (!historyPaginationPropsEqual(left.historyPagination, right.historyPagination)) {
     reasons.push("historyPagination");
   }

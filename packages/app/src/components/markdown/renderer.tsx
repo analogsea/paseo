@@ -31,7 +31,7 @@ import {
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
 } from "./streaming";
-import { MarkdownStreamingContext } from "./streaming-context";
+import { MarkdownLinksDisabledContext, MarkdownStreamingContext } from "./streaming-context";
 import {
   retainEphemeralMarkdownOccurrence,
   useMarkdownSource,
@@ -409,34 +409,36 @@ const MarkdownPart = memo(function MarkdownPart({
   );
   return (
     <MarkdownStreamingContext.Provider value={streaming}>
-      <LinkMenu describeLink={describeLink}>
-        <MarkdownBlockStack imageSources={imageSources}>
-          {segments.map((segment) =>
-            segment.kind === "mermaid" ? (
-              <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
-            ) : (
-              <MarkdownText
-                key={`${segment.kind}:${segment.id}`}
-                markdown={segment.source}
-                uniProps={pickMarkdownStyle({ compact, muted, dialog, isCompactLayout })}
-                flavor="github"
-                selectable={selectable}
-                md4cFlags={markdownFlags(softBreaks === "join", Boolean(highlight))}
-                linkRecognition={linkRecognition}
-                enableTaskListItemToggle={false}
-                enableLinkPreview={false}
-                enableBlockContextMenu={false}
-                enableCodeBlockWrapToggle={false}
-                // JS reveal owns pacing; native fade animation is a separate experiment.
-                streamingAnimation={false}
-                onLinkPress={pressLink}
-                onImagePress={pressImage}
-                webRenderers={isWeb ? WEB_RENDERERS : undefined}
-              />
-            ),
-          )}
-        </MarkdownBlockStack>
-      </LinkMenu>
+      <MarkdownLinksDisabledContext.Provider value={disableLinks}>
+        <LinkMenu describeLink={describeLink}>
+          <MarkdownBlockStack imageSources={imageSources}>
+            {segments.map((segment) =>
+              segment.kind === "mermaid" ? (
+                <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
+              ) : (
+                <MarkdownText
+                  key={`${segment.kind}:${segment.id}`}
+                  markdown={segment.source}
+                  uniProps={pickMarkdownStyle({ compact, muted, dialog, isCompactLayout })}
+                  flavor="github"
+                  selectable={selectable}
+                  md4cFlags={markdownFlags(softBreaks === "join", Boolean(highlight))}
+                  linkRecognition={linkRecognition}
+                  enableTaskListItemToggle={false}
+                  enableLinkPreview={false}
+                  enableBlockContextMenu={false}
+                  enableCodeBlockWrapToggle={false}
+                  // JS reveal owns pacing; native fade animation is a separate experiment.
+                  streamingAnimation={false}
+                  onLinkPress={pressLink}
+                  onImagePress={pressImage}
+                  webRenderers={isWeb ? WEB_RENDERERS : undefined}
+                />
+              ),
+            )}
+          </MarkdownBlockStack>
+        </LinkMenu>
+      </MarkdownLinksDisabledContext.Provider>
       {localLightbox}
     </MarkdownStreamingContext.Provider>
   );

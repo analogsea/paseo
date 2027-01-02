@@ -531,7 +531,7 @@ export type ViewedTimelineOwnerPorts = Omit<
  */
 export type TimelineResponseOutcome = "applied" | "stale" | "discarded";
 
-export interface ViewedTimelineOwner extends ViewedTimelineSync {
+export interface ViewedTimelineOwner extends ViewedTimelineMembership {
   captureTimelineRequest(
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],

@@ -81,6 +81,10 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel-load-state";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
+import {
+  readVisibleRecoveryDisplay,
+  type VisibleRecoveryProjection,
+} from "@/timeline/foreground-visible-recovery";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { useAgentFactsLine } from "@/panels/agent-facts-line";
@@ -91,6 +95,7 @@ import { buildDraftPanelDescriptor } from "@/panels/draft-panel-descriptor";
 import { HostRefusalAlert } from "@/hosts/host-refusal-alert";
 import {
   type HostRuntimeConnectionStatus,
+  useForegroundVisibleRecovery,
   useHostRuntimeClient,
   useHostRuntimeConnectionStatus,
   useHostRuntimeHelloRejection,
@@ -1182,6 +1187,31 @@ function ChatAgentContent({
   );
 }
 
+function resolveVisibleRecoveryStatus(
+  hasProjection: boolean,
+  sync: AgentScreenReadySyncState | null,
+): AgentScreenReadySyncState | null {
+  return hasProjection && sync?.status === "catching_up"
+    ? { status: "catching_up", ui: "status" }
+    : sync;
+}
+
+function useChatRecoveryPresentation(
+  serverId: string,
+  agentId: string,
+  surface: ConversationSurface,
+  draft: DraftConversation | null,
+  isPaneFocused: boolean,
+) {
+  const paneActive = useRetainedPanelActive();
+  return useForegroundVisibleRecovery(
+    serverId,
+    paneActive && isPaneFocused && !draft && surface.kind === "pane" && surface.host === "main"
+      ? agentId
+      : undefined,
+  );
+}
+
 const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   serverId,
   workspaceId,
@@ -1251,6 +1281,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     agentId,
   });
   useCountClosedTurns(serverId, agentId);
+  const projection = useChatRecoveryPresentation(serverId, agentId, surface, draft, isPaneFocused);
+  const recoveryStatus = resolveVisibleRecoveryStatus(Boolean(projection), timelineSync);
   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
   const showsTrack = surfaceShowsTrack(surface, hasActiveComposer);
   const focusRestoredComposer = useStableEvent(() => {
@@ -1384,6 +1416,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           agentId={agentId}
           agent={effectiveAgent}
           draft={draft}
+          projection={projection}
           routeBottomAnchorRequest={routeBottomAnchorRequest}
           hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
           isInitialHistoryLoading={isInitialHistoryLoading}
@@ -1426,7 +1459,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         showInitialHistoryOverlay={isInitialHistoryHidden}
       />
 
-      <TimelineSyncStatus sync={timelineSync} toast={toast} onDismiss={dismiss} />
+      <TimelineSyncStatus sync={recoveryStatus} toast={toast} onDismiss={dismiss} />
       {timelineSync ? (
         <TimelineReadinessMarker serverId={serverId} agentId={agentId} sync={timelineSync} />
       ) : null}
@@ -1624,6 +1657,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   agentId,
   agent,
   draft,
+  projection,
   routeBottomAnchorRequest,
   hasAppliedAuthoritativeHistory,
   isInitialHistoryLoading,
@@ -1638,6 +1672,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   agentId?: string;
   agent: AgentScreenAgent | null;
   draft: DraftConversation | null;
+  projection?: VisibleRecoveryProjection;
   routeBottomAnchorRequest: RouteBottomAnchorRequest;
   hasAppliedAuthoritativeHistory: boolean;
   isInitialHistoryLoading: boolean;
@@ -1676,7 +1711,23 @@ const AgentStreamSection = memo(function AgentStreamSection({
         : { isActive: false, isCancelling: false, startedAt: null, turnId: null },
     shallow,
   );
+  const projectedHead = useRetainedSessionSelector(retainedKey, (state) =>
+    projection && agentId ? state.sessions[serverId]?.agentStreamHead.get(agentId) : undefined,
+  );
   const streamItems = streamItemsRaw ?? EMPTY_STREAM_ITEMS;
+  const preview = useMemo(() => {
+    if (!projection) return undefined;
+    const display = readVisibleRecoveryDisplay(
+      projection,
+      streamItems,
+      projectedHead ?? EMPTY_STREAM_ITEMS,
+    );
+    if (!display) return undefined;
+    return {
+      ...display,
+      boundary: { afterSeq: projection.baseEndSeq, ordinaryTail: streamItems },
+    };
+  }, [projection, streamItems, projectedHead]);
   const pendingPermissionList = useStoreWithEqualityFn(
     useSessionStore,
     (state) => {
@@ -1734,7 +1785,9 @@ const AgentStreamSection = memo(function AgentStreamSection({
       agentId={agent.id}
       serverId={serverId}
       context={agent}
-      streamItems={streamItems}
+      streamItems={preview?.tail ?? streamItems}
+      streamHead={preview?.head}
+      visibleRecovery={preview?.boundary}
       pendingPermissions={pendingPermissions}
       routeBottomAnchorRequest={routeBottomAnchorRequest}
       isAuthoritativeHistoryReady={hasAppliedAuthoritativeHistory}

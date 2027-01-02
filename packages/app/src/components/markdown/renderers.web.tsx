@@ -34,7 +34,7 @@ import { useOpenLinkMenu } from "./link-menu";
 import { MermaidFence } from "./fence/mermaid";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
-import { MarkdownStreamingContext } from "./streaming-context";
+import { MarkdownLinksDisabledContext, MarkdownStreamingContext } from "./streaming-context";
 import { WebBlockquote } from "./quote-block.web";
 
 const ThemedCodeBlock = withUnistyles(HighlightedCodeBlock);
@@ -54,7 +54,7 @@ function WebCodeBlock({ code, language }: CodeBlockRendererProps) {
 // The library styles links inline, so a stylesheet :hover rule cannot underline them.
 const LINK_HOVER_STYLE = { textDecoration: "underline" } as const;
 
-function PendingWebLink({
+function InertWebLink({
   anchorProps,
   children,
 }: Pick<LinkRendererProps, "anchorProps" | "children">) {
@@ -72,9 +72,10 @@ const InsideLink = createContext(false);
 function WebLink(props: LinkRendererProps) {
   const insideLink = useContext(InsideLink);
   const streaming = useContext(MarkdownStreamingContext);
+  const disabled = useContext(MarkdownLinksDisabledContext);
   if (insideLink) return props.children;
-  if (streaming && props.link.url === PENDING_MARKDOWN_LINK) {
-    return <PendingWebLink anchorProps={props.anchorProps}>{props.children}</PendingWebLink>;
+  if (disabled || (streaming && props.link.url === PENDING_MARKDOWN_LINK)) {
+    return <InertWebLink anchorProps={props.anchorProps}>{props.children}</InertWebLink>;
   }
   return <InteractiveWebLink {...props} />;
 }
