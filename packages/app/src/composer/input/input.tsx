@@ -620,8 +620,9 @@ function useAutoFocusOnWebEffect(
   autoFocus: boolean,
   autoFocusKey: string | undefined,
 ): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isWeb || !autoFocus) return;
+    // Transfer focus in the pane's selection commit so the next key can reach the editor.
     return focusWithRetries({
       focus: () => textInputRef.current?.focus(),
       isFocused: () => {
@@ -629,10 +630,8 @@ function useAutoFocusOnWebEffect(
         const active = typeof document !== "undefined" ? document.activeElement : null;
         return Boolean(element) && active === element;
       },
-      deferInitialAttempt: true,
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoFocus, autoFocusKey]);
+  }, [autoFocus, autoFocusKey, textInputRef]);
 }
 
 function MessageInputAutoFocus({
@@ -2533,11 +2532,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                 collapsable={false}
                 onLayout={handleComposerLayout}
               >
-                <MessageInputAutoFocus
-                  enabled={autoFocus}
-                  autoFocusKey={autoFocusKey}
-                  textInputRef={textInputRef}
-                />
                 <ComposerInputPresentation
                   fullscreen={isFullscreen}
                   controlSizing={controlSizing}
@@ -2558,6 +2552,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                   )}
                   onEnter={enterFullscreen}
                   overlay={voiceOverlay}
+                />
+                <MessageInputAutoFocus
+                  enabled={autoFocus}
+                  autoFocusKey={autoFocusKey}
+                  textInputRef={textInputRef}
                 />
               </View>
             </TooltipTrigger>
