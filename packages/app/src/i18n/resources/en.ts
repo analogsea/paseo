@@ -223,6 +223,8 @@ export const en = {
     },
     cancel: {
       cancelingAgent: "Canceling agent",
+      declined: "Stop declined. The intended turn may have changed.",
+      unconfirmed: "Could not confirm the Stop outcome.",
       stopAgent: "Stop agent",
       interrupt: "Interrupt",
     },

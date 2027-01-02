@@ -1822,13 +1822,17 @@ function ComposerContentImpl({
     onSubmitMessageRef.current = onSubmitMessage;
   }, [onSubmitMessage]);
 
-  const hasActiveTurn = useSessionStore(
-    (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isActive,
+  const {
+    isActive: isAgentRunning,
+    isCancelling: isCancellingAgent,
+    turnId: stopTurnId,
+    queuedFollowUpAfterTurnId,
+  } = useSessionStore(
+    useShallow((state) => selectAgentTurnPresentation(state.sessions[serverId], agentId)),
   );
-  const isCancellingAgent = useSessionStore(
-    (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
-  );
-  const isAgentRunning = hasActiveTurn;
+  const supportsTurnScopedStop = useHostFeature(serverId, "turnScopedStop");
+  const canStopDisplayedTurn =
+    isConnected && (!supportsTurnScopedStop || Boolean(stopTurnId || queuedFollowUpAfterTurnId));
   // Queueing behind a permission prompt would strand the message: the turn is
   // parked until the request is answered.
   const hasPendingPermission = useSessionStore((state) => {
@@ -2184,27 +2188,43 @@ function ComposerContentImpl({
   );
 
   const handleCancelAgent = useCallback(() => {
-    const targetAgentId = agentIdRef.current;
+    if (!canStopDisplayedTurn) return;
     const cancellation = cancelComposerAgent({
       client,
-      agentId: targetAgentId,
+      agentId,
+      turnId: stopTurnId,
+      queuedFollowUpAfterTurnId,
+      requireScoped: supportsTurnScopedStop,
       isAgentRunning,
       isConnected,
     });
     if (!cancellation) return;
-    const requestId = getHostRuntimeStore().beginAgentCancellation(serverId, targetAgentId);
+    const requestId = getHostRuntimeStore().beginAgentCancellation(serverId, agentId);
     void cancellation
-      .catch((error) => {
-        const message = resolveErrorMessage(error);
-        if (message && message.trim().length > 0) {
-          toastErrorRef.current(message);
-        }
+      .then((cancelled) => {
+        if (cancelled === false) toastErrorRef.current(t("composer.cancel.declined"));
+        if (cancelled === undefined) toastErrorRef.current(t("composer.cancel.unconfirmed"));
+        return undefined;
+      })
+      .catch(() => {
+        toastErrorRef.current(t("composer.cancel.unconfirmed"));
       })
       .finally(() => {
-        getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
+        getHostRuntimeStore().settleAgentCancellation(serverId, agentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isConnected, serverId]);
+  }, [
+    agentId,
+    canStopDisplayedTurn,
+    client,
+    isAgentRunning,
+    isConnected,
+    queuedFollowUpAfterTurnId,
+    serverId,
+    stopTurnId,
+    supportsTurnScopedStop,
+    t,
+  ]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
@@ -2269,8 +2289,9 @@ function ComposerContentImpl({
   );
 
   const cancelButtonStyle = useCallback(
-    (state: PressableStateCallbackType) => buildCancelButtonStyle(state.pressed, isConnected),
-    [isConnected],
+    (state: PressableStateCallbackType) =>
+      buildCancelButtonStyle(state.pressed, canStopDisplayedTurn),
+    [canStopDisplayedTurn],
   );
 
   const isVoiceSwitching = voice?.isVoiceSwitching ?? false;
@@ -2287,7 +2308,7 @@ function ComposerContentImpl({
         discGlyphSize={discGlyphSize}
         cancelButtonStyle={cancelButtonStyle}
         handleCancelAgent={handleCancelAgent}
-        isConnected={isConnected}
+        isConnected={canStopDisplayedTurn}
         isCancellingAgent={isCancellingAgent}
         agentInterruptKeys={agentInterruptKeys}
         t={t}
@@ -2297,9 +2318,9 @@ function ComposerContentImpl({
       agentInterruptKeys,
       discGlyphSize,
       cancelButtonStyle,
+      canStopDisplayedTurn,
       handleCancelAgent,
       isCancellingAgent,
-      isConnected,
       t,
     ],
   );
@@ -2615,7 +2636,8 @@ function ComposerContentImpl({
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
-  const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
+  const submitLoadingPressHandler =
+    isAgentRunning && canStopDisplayedTurn ? handleCancelAgent : undefined;
   const displayError = externalError || sendError || failedStartupSettings?.errorMessage;
   const sendErrorNode = useMemo(
     () =>
@@ -2757,7 +2779,7 @@ function ComposerContentImpl({
       <ComposerKeyboardRegistration
         messageInputRef={messageInputRef}
         isAgentRunning={isAgentRunning}
-        isConnected={isConnected}
+        isConnected={canStopDisplayedTurn}
         handleCancelAgent={handleCancelAgent}
         focusMessageInputForKeyboardAction={focusMessageInputForKeyboardAction}
       />

@@ -18,6 +18,7 @@ import {
 } from "./codex/skill-mentions.js";
 import {
   AgentTurnStartCanceledError,
+  InterruptTargetChangedError,
   getAgentStreamEventTurnId,
   type AgentCreateConfigUnattendedInput,
   type AgentPermissionAction,
@@ -4093,8 +4094,12 @@ export class CodexAppServerAgentSession implements AgentSession {
     string,
     { processIds: Set<string>; terminatedProcessIds: Set<string>; interruptAccepted: boolean }
   >();
-  private activeInterrupt: Promise<void> | null = null;
-  private activeForceInterrupt: Promise<void> | null = null;
+  private activeInterrupt: {
+    turnId: string | null;
+    guarded: boolean;
+    promise: Promise<void>;
+  } | null = null;
+  private activeForceInterrupt: { turnId: string | null; promise: Promise<void> } | null = null;
   private resolveForegroundSettlement: (() => void) | null = null;
   private connectAbort: AbortController | null = null;
   private interruptedTurnCleanup: Promise<void> | null = null;
@@ -6235,28 +6240,54 @@ export class CodexAppServerAgentSession implements AgentSession {
     return cut ?? { kind: "unreported" };
   }
 
-  async interrupt(): Promise<void> {
-    this.activeInterrupt ??= this.interruptForegroundTurn().finally(() => {
-      this.activeInterrupt = null;
-    });
-    return this.activeInterrupt;
+  async interrupt(expectedTurnId?: string): Promise<void> {
+    const turnId = this.activeForegroundTurnId ?? this.currentTurnId;
+    if (
+      expectedTurnId !== undefined &&
+      (turnId !== expectedTurnId ||
+        (this.activeInterrupt && this.activeInterrupt.turnId !== turnId))
+    ) {
+      throw new InterruptTargetChangedError();
+    }
+    this.activeInterrupt ??= {
+      turnId,
+      guarded: expectedTurnId !== undefined,
+      promise: this.interruptForegroundTurn(expectedTurnId).finally(() => {
+        this.activeInterrupt = null;
+      }),
+    };
+    return this.activeInterrupt.promise;
   }
 
-  async forceInterrupt(): Promise<void> {
-    this.activeForceInterrupt ??= this.forceInterruptForegroundTurn().finally(() => {
-      this.activeForceInterrupt = null;
-    });
-    return this.activeForceInterrupt;
+  async forceInterrupt(expectedTurnId?: string): Promise<void> {
+    const turnId = this.activeForegroundTurnId ?? this.currentTurnId;
+    if (
+      expectedTurnId !== undefined &&
+      (turnId !== expectedTurnId ||
+        (this.activeForceInterrupt && this.activeForceInterrupt.turnId !== turnId))
+    ) {
+      throw new InterruptTargetChangedError();
+    }
+    this.activeForceInterrupt ??= {
+      turnId,
+      promise: this.forceInterruptForegroundTurn().finally(() => {
+        this.activeForceInterrupt = null;
+      }),
+    };
+    return this.activeForceInterrupt.promise;
   }
 
-  private async interruptForegroundTurn(): Promise<void> {
+  private async interruptForegroundTurn(expectedTurnId?: string): Promise<void> {
     const pendingStart = this.pendingForegroundStart;
-    if (pendingStart) {
+    if (pendingStart && expectedTurnId === undefined) {
       pendingStart.cancelRequested = true;
       await pendingStart.promise;
     }
     const foregroundTurnId = this.activeForegroundTurnId;
     const nativeTurnId = this.currentTurnId;
+    if (expectedTurnId !== undefined && (foregroundTurnId ?? nativeTurnId) !== expectedTurnId) {
+      throw new InterruptTargetChangedError();
+    }
     if (!foregroundTurnId && !nativeTurnId) return;
 
     const client = this.client;
@@ -6277,15 +6308,52 @@ export class CodexAppServerAgentSession implements AgentSession {
         ? this.activeForegroundTurnId === foregroundTurnId
         : this.currentTurnId === nativeTurnId);
     try {
-      await Promise.race([
-        settled,
-        this.requestForegroundInterrupt({ client, threadId, stillOwnsTurn, settled }),
-      ]);
+      if (expectedTurnId === undefined) {
+        await Promise.race([
+          settled,
+          this.requestForegroundInterrupt({ client, threadId, stillOwnsTurn, settled }),
+        ]);
+      } else {
+        await this.interruptPinnedNativeTurn({ client, threadId, nativeTurnId, stillOwnsTurn });
+        await settled;
+      }
     } finally {
       if (this.resolveForegroundSettlement === resolveSettlement) {
         this.resolveForegroundSettlement = null;
       }
       resolveSettlement();
+    }
+  }
+
+  private async interruptPinnedNativeTurn({
+    client,
+    threadId,
+    nativeTurnId,
+    stillOwnsTurn,
+  }: {
+    client: CodexAppServerClient;
+    threadId: string;
+    nativeTurnId: string | null;
+    stillOwnsTurn: () => boolean;
+  }): Promise<void> {
+    const turnId =
+      nativeTurnId ??
+      this.acceptedTurnId ??
+      (await this.pendingForegroundTurnIdentification?.promise);
+    if (
+      !turnId ||
+      !stillOwnsTurn() ||
+      (this.currentTurnId !== null && this.currentTurnId !== turnId)
+    ) {
+      throw new InterruptTargetChangedError();
+    }
+    try {
+      await this.sendTurnInterruptRequest({ client, threadId, turnId });
+    } catch (error) {
+      if (parseCodexTurnIdMismatchError(error) || isCodexAlreadyIdleInterrupt(error)) {
+        throw new InterruptTargetChangedError();
+      }
+      throw error;
     }
   }
 
@@ -7093,7 +7161,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       event.type === "commands_changed" ||
       (event.type === "usage_updated" && event.sessionOnly)
         ? null
-        : (getAgentStreamEventTurnId(event) ?? this.activeForegroundTurnId);
+        : (getAgentStreamEventTurnId(event) ?? this.activeForegroundTurnId ?? this.currentTurnId);
     if (
       event.type === "timeline" &&
       event.item.type === "tool_call" &&
@@ -7949,7 +8017,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.threadCost.beginTurn();
     this.latestUsage = undefined;
     this.currentTurnId = parsed.turnId;
-    if (this.resolveForegroundSettlement !== null) {
+    // The legacy startup interrupt may precede native turn identification.
+    // A guarded interrupt records acceptance against the exact native ID only.
+    if (this.resolveForegroundSettlement !== null && this.activeInterrupt?.guarded !== true) {
       this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
     }
     const pendingIdentification = this.pendingForegroundTurnIdentification;
@@ -8019,7 +8089,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private finishInterruptedTurn(): void {
-    const turnId = this.activeForegroundTurnId ?? undefined;
+    const turnId = this.activeForegroundTurnId ?? this.currentTurnId ?? undefined;
     const resolveSettlement = this.resolveForegroundSettlement;
     this.settleStreamRetry({ status: "canceled" });
     this.dismissInterruptedAsyncQuestions();

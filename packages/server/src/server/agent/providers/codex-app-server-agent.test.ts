@@ -11582,6 +11582,121 @@ describe("Codex interrupt recovery", () => {
     }
   });
 
+  test("a fresh guarded Stop reaches an observed autonomous Codex turn", async () => {
+    const appServer = createFakeCodexAppServer({ "turn/interrupt": () => ({}) });
+    const provider = createFakeCodexManagerClient(() => appServer.child);
+    const manager = new AgentManager({ clients: { codex: provider }, logger: createTestLogger() });
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: process.cwd(), modeId: "auto", model: "gpt-5.4" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    onTestFinished(() => manager.closeAgent(agent.id));
+    const first = manager.runAgent(agent.id, "first turn");
+    await appServer.waitForTurnStart();
+    appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+    await manager.waitForAgentRunStart(agent.id);
+    appServer.completeTurn();
+    await first;
+
+    appServer.startsTurn({ threadId: "thread-1", turnId: "autonomous-B" });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.activeTurnId).toBeTruthy());
+    const displayedTurnId = manager.getAgent(agent.id)?.activeTurnId;
+    if (!displayedTurnId) throw new Error("An autonomous turn must have a displayed ID");
+    const stopping = manager.cancelAgentRun(agent.id, displayedTurnId);
+    const firstOutcome = await Promise.race([
+      appServer.waitForRequest("turn/interrupt").then((request) => ({ request })),
+      stopping.then((status) => ({ status })),
+    ]);
+    expect(firstOutcome).toMatchObject({
+      request: { threadId: "thread-1", turnId: "autonomous-B" },
+    });
+    expect(appServer.requests()).toContainEqual(
+      expect.objectContaining({
+        method: "turn/interrupt",
+        params: { threadId: "thread-1", turnId: "autonomous-B" },
+      }),
+    );
+    expect(displayedTurnId).toBe("autonomous-B");
+    appServer.completeTurn({ status: "interrupted" });
+    await expect(stopping).resolves.toEqual({ status: "settled" });
+    expect(manager.getAgent(agent.id)?.activeTurnId).toBeNull();
+    appServer.assertNoErrors();
+  });
+
+  test("guarded Stop never interrupts the different turn returned by a native mismatch", async () => {
+    const attempts: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "turn/interrupt": (params) => {
+        const { turnId } = params as { turnId: string };
+        attempts.push(turnId);
+        return {
+          __jsonRpcError: {
+            code: -32600,
+            message: `expected active turn id ${turnId} but found native-B`,
+          },
+        };
+      },
+    });
+    const harness = setup(appServer);
+    onTestFinished(harness.close);
+    await harness.startIdentifiedTurn("native-A");
+
+    const foregroundTurnId = castInternals<{ activeForegroundTurnId: string }>(
+      harness.session,
+    ).activeForegroundTurnId;
+    expect(foregroundTurnId).toBeTruthy();
+    const interrupt = harness.session.interrupt as (turnId: string) => Promise<unknown>;
+    const result = await interrupt
+      .call(harness.session, foregroundTurnId)
+      .catch((error: unknown) => error);
+    expect(attempts).toEqual(["native-A"]);
+    expect(result).toMatchObject({ name: "InterruptTargetChangedError" });
+    expect(harness.exitSignals).toEqual([]);
+    expect(harness.canceled()).toHaveLength(0);
+    harness.first.assertNoErrors();
+  });
+
+  test("a held guarded Stop receipt never cleans up the successor Codex turn's terminal", async () => {
+    const receipt = Promise.withResolvers<object>();
+    const appServer = createFakeCodexAppServer({
+      "turn/interrupt": () => receipt.promise,
+      "thread/backgroundTerminals/terminate": () => ({ terminated: true }),
+    });
+    const harness = setup(appServer);
+    onTestFinished(harness.close);
+    await harness.startIdentifiedTurn("native-A");
+    const { activeForegroundTurnId } = castInternals<{ activeForegroundTurnId: string }>(
+      harness.session,
+    );
+    expect(activeForegroundTurnId).toBeTruthy();
+    const stopping = harness.session.interrupt(activeForegroundTurnId);
+    try {
+      await appServer.waitForRequest("turn/interrupt");
+      const completed = waitForNextEvent(harness.session, "turn_completed");
+      appServer.completeTurn({ status: "completed" });
+      await completed;
+      const started = waitForNextEvent(harness.session, "turn_started");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+      await started;
+      const command = waitForNextTimelineItem(harness.session);
+      appServer.startsTerminalCommand({
+        threadId: "thread-1",
+        turnId: "native-B",
+        itemId: "successor-shell",
+        processId: "17",
+        command: "fixture-shell",
+      });
+      await command;
+
+      receipt.resolve({});
+      await stopping;
+      expect(countMethodRequests(appServer, "thread/backgroundTerminals/terminate")).toBe(0);
+    } finally {
+      receipt.resolve({});
+    }
+  });
+
   test("retries turn/interrupt once on active turn id mismatch without killing", async () => {
     let attempts = 0;
     const appServer = createFakeCodexAppServer({
@@ -11757,6 +11872,31 @@ describe("Codex interrupt recovery", () => {
     expect(harness.exitSignals).toEqual(["SIGTERM"]);
     expect(harness.canceled()).toHaveLength(1);
     expect(harness.canceled()[0]).toMatchObject({ turnId: expect.any(String) });
+  });
+
+  test("preserves guarded force on the same Codex turn and declines a different target", async () => {
+    const harness = setup();
+    onTestFinished(harness.close);
+    await harness.startIdentifiedTurn("native-A");
+    const { activeForegroundTurnId } = castInternals<{ activeForegroundTurnId: string }>(
+      harness.session,
+    );
+    expect(activeForegroundTurnId).toBeTruthy();
+
+    const firstStop = harness.session.interrupt(activeForegroundTurnId);
+    // The scoped request may lose its receipt when the explicit force retires the process.
+    void firstStop.catch(() => undefined);
+    await harness.first.waitForRequest("turn/interrupt");
+    await expect(harness.session.forceInterrupt("different-turn")).rejects.toMatchObject({
+      name: "InterruptTargetChangedError",
+    });
+    expect(harness.exitSignals).toEqual([]);
+    await expect(harness.session.forceInterrupt(activeForegroundTurnId)).resolves.toBeUndefined();
+    await Promise.allSettled([firstStop]);
+    expect(harness.exitSignals).toEqual(["SIGTERM"]);
+    expect(harness.canceled()).toEqual([
+      expect.objectContaining({ turnId: activeForegroundTurnId }),
+    ]);
   });
 
   test("rejects and keeps the foreground slot when exit is unconfirmed on second Stop", async () => {

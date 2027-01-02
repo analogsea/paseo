@@ -47,6 +47,7 @@ import {
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ConversationRewindCut,
+  InterruptTargetChangedError,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
@@ -1594,8 +1595,19 @@ export class PiRpcAgentSession implements AgentSession {
     };
   }
 
-  async interrupt(): Promise<void> {
+  private resolveInterruptTurnId(expectedTurnId?: string) {
     const turnId = this.currentTurnIdForEvent();
+    if (
+      expectedTurnId !== undefined &&
+      (turnId !== expectedTurnId || (!this.activeTurnId && !this.activeTurnStarted))
+    ) {
+      throw new InterruptTargetChangedError();
+    }
+    return turnId;
+  }
+
+  async interrupt(expectedTurnId?: string): Promise<void> {
+    const turnId = this.resolveInterruptTurnId(expectedTurnId);
     const interruption: typeof this.interruptingTurn =
       this.activeTurnId || this.activeTurnStarted ? { turnId, error: null } : null;
     this.interruptingTurn = interruption;
@@ -1614,6 +1626,7 @@ export class PiRpcAgentSession implements AgentSession {
           throw error;
         }
       }
+      if (expectedTurnId !== undefined && !canRetire()) throw new InterruptTargetChangedError();
       await this.runtimeSession.abort(canRetire);
     } catch (error) {
       const terminalError = this.interruptingTurn === interruption ? interruption?.error : null;

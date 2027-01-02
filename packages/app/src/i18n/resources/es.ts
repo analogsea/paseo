@@ -181,6 +181,8 @@ export const es: TranslationResources = {
     },
     cancel: {
       cancelingAgent: "Agente de cancelación",
+      declined: "Se rechazó la detención. Es posible que el turno haya cambiado.",
+      unconfirmed: "No se pudo confirmar el resultado de la detención.",
       stopAgent: "detener agente",
       interrupt: "Interrumpir",
     },

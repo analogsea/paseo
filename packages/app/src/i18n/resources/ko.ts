@@ -180,6 +180,8 @@ export const ko: TranslationResources = {
     },
     cancel: {
       cancelingAgent: "에이전트 취소 중",
+      declined: "중지가 거부되었습니다. 대상 턴이 바뀌었을 수 있습니다.",
+      unconfirmed: "중지 결과를 확인할 수 없습니다.",
       stopAgent: "에이전트 중지",
       interrupt: "중단",
     },

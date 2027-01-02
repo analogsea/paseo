@@ -5,7 +5,12 @@ export interface ActiveTurnIdentity {
 
 export type TurnLiveness =
   | { phase: "idle"; cancellationRequestId: number | null; closedTurnId?: string }
-  | { phase: "pending_next"; cancellationRequestId: number | null; closedTurnId?: string }
+  | {
+      phase: "pending_next";
+      cancellationRequestId: number | null;
+      closedTurnId?: string;
+      queuedFollowUpAfterTurnId?: string;
+    }
   | {
       phase: "open";
       turnId: string | null;
@@ -14,9 +19,19 @@ export type TurnLiveness =
     };
 
 export type TurnLivenessTransition =
-  | { type: "snapshot"; activeTurn: ActiveTurnIdentity | null; nextTurnPending?: boolean }
+  | {
+      type: "snapshot";
+      activeTurn: ActiveTurnIdentity | null;
+      nextTurnPending?: boolean;
+      queuedFollowUpAfterTurnId?: string;
+    }
   | { type: "stream_open"; turn: ActiveTurnIdentity; fromPrompt?: boolean }
-  | { type: "stream_close"; turnId: string | null; nextTurnPending?: boolean }
+  | {
+      type: "stream_close";
+      turnId: string | null;
+      nextTurnPending?: boolean;
+      queuedFollowUpAfterTurnId?: string;
+    }
   | { type: "cancellation_started"; requestId: number }
   | { type: "cancellation_settled"; requestId: number }
   | { type: "destructive_close" };
@@ -60,6 +75,7 @@ export interface TurnPresentation {
   isCancelling: boolean;
   startedAt: Date | null;
   turnId: string | null;
+  queuedFollowUpAfterTurnId?: string;
 }
 
 /**
@@ -90,6 +106,9 @@ export function resolveTurnPresentation(
       isCancelling: liveness.cancellationRequestId !== null,
       startedAt: null,
       turnId: null,
+      ...(liveness.queuedFollowUpAfterTurnId
+        ? { queuedFollowUpAfterTurnId: liveness.queuedFollowUpAfterTurnId }
+        : {}),
     };
   }
   return {
@@ -122,6 +141,7 @@ function closeTurn(
   current: TurnLiveness,
   turnId: string | null,
   nextTurnPending?: boolean,
+  queuedFollowUpAfterTurnId?: string,
 ): TurnLiveness {
   // COMPAT(agentTurnIdentity): added in v0.2.6, remove after 2027-01-31 once daemon floor >= v0.2.6.
   const targetsDifferentIdentifiedTurn =
@@ -135,9 +155,12 @@ function closeTurn(
   // the stream already ended.
   const closedTurnId = turnId ?? (current.phase === "open" ? current.turnId : current.closedTurnId);
   if (nextTurnPending) {
-    return closedTurnId
-      ? { phase: "pending_next", cancellationRequestId: null, closedTurnId }
-      : { phase: "pending_next", cancellationRequestId: null };
+    return {
+      phase: "pending_next",
+      cancellationRequestId: null,
+      ...(closedTurnId ? { closedTurnId } : {}),
+      ...(queuedFollowUpAfterTurnId ? { queuedFollowUpAfterTurnId } : {}),
+    };
   }
   return closedTurnId
     ? { phase: "idle", cancellationRequestId: null, closedTurnId }
@@ -174,14 +197,19 @@ function reduceSnapshotTurnLiveness(
 ): TurnLiveness {
   if (!transition.activeTurn) {
     if (transition.nextTurnPending) {
-      if (current.phase === "pending_next") return current;
-      return current.phase === "idle" && current.closedTurnId !== undefined
-        ? {
-            phase: "pending_next",
-            cancellationRequestId: current.cancellationRequestId,
-            closedTurnId: current.closedTurnId,
-          }
-        : { phase: "pending_next", cancellationRequestId: current.cancellationRequestId };
+      const { queuedFollowUpAfterTurnId } = transition;
+      if (
+        current.phase === "pending_next" &&
+        current.queuedFollowUpAfterTurnId === queuedFollowUpAfterTurnId
+      )
+        return current;
+      const closedTurnId = current.phase !== "open" ? current.closedTurnId : undefined;
+      return {
+        phase: "pending_next",
+        cancellationRequestId: current.cancellationRequestId,
+        ...(closedTurnId ? { closedTurnId } : {}),
+        ...(queuedFollowUpAfterTurnId ? { queuedFollowUpAfterTurnId } : {}),
+      };
     }
     if (current.phase === "idle") {
       return current.cancellationRequestId === null
@@ -213,7 +241,12 @@ export function reduceTurnLiveness(
   }
 
   if (transition.type === "stream_close") {
-    return closeTurn(current, transition.turnId, transition.nextTurnPending);
+    return closeTurn(
+      current,
+      transition.turnId,
+      transition.nextTurnPending,
+      transition.queuedFollowUpAfterTurnId,
+    );
   }
 
   if (transition.type === "snapshot") {

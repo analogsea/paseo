@@ -179,6 +179,7 @@ import {
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
   type ToolCallDetail,
+  InterruptTargetChangedError,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
@@ -2870,7 +2871,7 @@ class ClaudeAgentSession implements AgentSession {
   private turnState: TurnState = "idle";
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
-  private cancelCurrentTurn: (() => void) | null = null;
+  private cancelCurrentTurn: ((ownsTarget?: () => boolean) => Promise<void> | void) | null = null;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
@@ -3095,25 +3096,30 @@ class ClaudeAgentSession implements AgentSession {
     if (sdkUserMessageId) this.unstartedMessages.set(sdkUserMessageId, "prompt");
 
     let cancelIssued = false;
-    const requestCancel = () => {
-      if (cancelIssued) {
-        return;
-      }
+    const finishCancellation = () => {
       cancelIssued = true;
-      if (this.cancelCurrentTurn === requestCancel) {
-        this.cancelCurrentTurn = null;
-      }
-      // Whether Claude has this message in hand. A late idle from the previous turn can clear
-      // mainTurnInFlight after Claude started it, so the message's own lifecycle counts too.
-      const claudeStartedTurn =
-        this.mainTurnInFlight ||
-        (sdkUserMessageId !== null && !this.unstartedMessages.has(sdkUserMessageId));
+      if (this.cancelCurrentTurn === requestCancel) this.cancelCurrentTurn = null;
       this.rejectAllPendingPermissions(new Error("Permission request canceled"));
       this.finishForegroundTurn({
         type: "turn_canceled",
         provider: "claude",
         reason: "Interrupted",
       });
+    };
+    const requestCancel = (ownsTarget?: () => boolean) => {
+      if (cancelIssued) return;
+      // A late idle from the previous turn can clear mainTurnInFlight after Claude
+      // started this message, so the message's own lifecycle counts too.
+      const claudeStartedTurn =
+        this.mainTurnInFlight ||
+        (sdkUserMessageId !== null && !this.unstartedMessages.has(sdkUserMessageId));
+      if (ownsTarget) {
+        return this.interruptActiveTurn(claudeStartedTurn, ownsTarget).then(() => {
+          if (ownsTarget()) finishCancellation();
+          return undefined;
+        });
+      }
+      finishCancellation();
       void this.interruptActiveTurn(claudeStartedTurn).catch((error) => {
         this.logger.warn({ err: error }, "Failed to interrupt during cancel");
       });
@@ -3250,7 +3256,8 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  async interrupt(): Promise<void> {
+  async interrupt(expectedTurnId?: string): Promise<void> {
+    if (expectedTurnId !== undefined) return this.interruptTurn(expectedTurnId);
     if (this.cancelCurrentTurn) {
       this.cancelCurrentTurn();
       return;
@@ -3263,6 +3270,23 @@ class ClaudeAgentSession implements AgentSession {
       this.completeAutonomousTurn();
     }
     await interrupt;
+  }
+
+  private async interruptTurn(expectedTurnId: string): Promise<void> {
+    const query = this.query;
+    const ownsTarget = () =>
+      this.query === query &&
+      (this.activeForegroundTurnId ?? this.autonomousTurn?.id) === expectedTurnId;
+    if (!ownsTarget()) throw new InterruptTargetChangedError();
+    if (this.cancelCurrentTurn) {
+      await this.cancelCurrentTurn(ownsTarget);
+      return;
+    }
+    await this.interruptActiveTurn(this.mainTurnInFlight, ownsTarget);
+    if (ownsTarget() && this.autonomousTurn) {
+      this.flushPendingToolCalls();
+      this.completeAutonomousTurn();
+    }
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -5662,7 +5686,10 @@ class ClaudeAgentSession implements AgentSession {
    * would reach only background helpers (and kill them on a CLI that ignores
    * perTaskStopAffordance), and no result would follow to consume pendingInterruptAbort.
    */
-  private async interruptActiveTurn(claudeStartedTurn = this.mainTurnInFlight): Promise<void> {
+  private async interruptActiveTurn(
+    claudeStartedTurn = this.mainTurnInFlight,
+    ownsTarget?: () => boolean,
+  ): Promise<void> {
     const queryToInterrupt = this.query;
     if (!queryToInterrupt || typeof queryToInterrupt.interrupt !== "function") {
       this.logger.trace(
@@ -5676,36 +5703,29 @@ class ClaudeAgentSession implements AgentSession {
       );
       return;
     }
-    if (claudeStartedTurn) {
-      this.pendingInterruptAbort = true;
-      await this.withdrawUnstartedMessages(queryToInterrupt);
-    } else {
-      // Claude can dequeue a message for its next turn before announcing it started; withdrawing
-      // it is then a no-op, and only an interrupt stops it. Withdraw once: a prompt sent while
-      // this withdrawal was in flight belongs to the next turn.
-      const withdrawal = await this.withdrawUnstartedMessages(queryToInterrupt);
-      if (withdrawal.withdrewAll) {
-        // Claude took none of the queued prompts, so the turn this process was sent a prompt
-        // for never started. Clear turnSeen only if at least one prompt was actually withdrawn
-        // and no newer turn/prompt started on this process while withdrawing.
-        if (
-          withdrawal.withdrewCount > 0 &&
-          this.query === queryToInterrupt &&
-          !this.mainTurnInFlight &&
-          this.unstartedMessages.size === 0
-        ) {
-          this.runtimeSafety.notePromptWithdrawn();
-        }
-        return;
+    if (claudeStartedTurn && !ownsTarget) this.pendingInterruptAbort = true;
+    // A prompt sent while withdrawal is in flight belongs to a different turn.
+    const withdrawal = await this.withdrawUnstartedMessages(queryToInterrupt);
+    if (ownsTarget && !ownsTarget()) throw new InterruptTargetChangedError();
+    if (!claudeStartedTurn && withdrawal.withdrewAll) {
+      if (
+        withdrawal.withdrewCount > 0 &&
+        this.query === queryToInterrupt &&
+        !this.mainTurnInFlight &&
+        this.unstartedMessages.size === 0
+      ) {
+        this.runtimeSafety.notePromptWithdrawn();
       }
-      this.pendingInterruptAbort = true;
+      return;
     }
+    this.pendingInterruptAbort = true;
     try {
       await this.awaitWithTimeout(
         queryToInterrupt.interrupt(),
         "interruptActiveTurn query.interrupt()",
       );
     } catch (error) {
+      if (ownsTarget) throw error;
       this.logger.warn({ err: error }, "Failed to interrupt active turn");
     }
   }

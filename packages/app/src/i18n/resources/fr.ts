@@ -182,6 +182,8 @@ export const fr: TranslationResources = {
     },
     cancel: {
       cancelingAgent: "Annulation de l’agent…",
+      declined: "Arrêt refusé. Le tour visé a peut-être changé.",
+      unconfirmed: "Impossible de confirmer le résultat de l’arrêt.",
       stopAgent: "Arrêter l’agent",
       interrupt: "Interrompre",
     },

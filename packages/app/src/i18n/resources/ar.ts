@@ -180,6 +180,8 @@ export const ar: TranslationResources = {
     },
     cancel: {
       cancelingAgent: "وكيل الإلغاء",
+      declined: "تم رفض الإيقاف. ربما تغيّرت دورة التنفيذ المقصودة.",
+      unconfirmed: "تعذّر تأكيد نتيجة الإيقاف.",
       stopAgent: "توقف الوكيل",
       interrupt: "مقاطعة",
     },

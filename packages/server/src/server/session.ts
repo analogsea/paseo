@@ -4350,7 +4350,7 @@ export class Session {
       case "refresh_agent_request":
         return this.handleRefreshAgentRequest(msg);
       case "cancel_agent_request":
-        return this.handleCancelAgentRequest(msg.agentId, msg.requestId);
+        return this.handleCancelAgentRequest(msg);
       case "agent_permission_response":
         return this.handleAgentPermissionResponse(msg.agentId, msg.requestId, msg.response);
       case "clear_agent_attention":
@@ -7124,8 +7124,16 @@ export class Session {
     return { snapshot, reconciled };
   }
 
-  private async handleCancelAgentRequest(agentId: string, requestId?: string): Promise<void> {
+  private async handleCancelAgentRequest(
+    msg: Extract<SessionInboundMessage, { type: "cancel_agent_request" }>,
+  ): Promise<void> {
+    const { agentId, requestId, expectedTurnId, queuedFollowUp } = msg;
     this.sessionLogger.info({ agentId }, `Cancel request received for agent ${agentId}`);
+    const source = this.delivery.currentSource;
+    const reply = (message: SessionOutboundMessage) => {
+      if (expectedTurnId === undefined && !queuedFollowUp) this.emit(message);
+      else this.emitForSource(message, source);
+    };
 
     try {
       const record = this.agentManager.getAgent(agentId)
@@ -7143,11 +7151,13 @@ export class Session {
         : await cancelAgentRunCommand(
             { agentManager: this.agentManager, logger: this.sessionLogger },
             agentId,
+            expectedTurnId,
+            queuedFollowUp,
           );
       if (requestId) {
         const agent = this.agentManager.getAgent(agentId);
         const payload = agent ? await this.buildAgentPayload(agent) : null;
-        this.emit({
+        reply({
           type: "cancel_agent_response",
           payload: {
             requestId,
@@ -7166,7 +7176,7 @@ export class Session {
         );
         const agent = this.agentManager.getAgent(agentId);
         const payload = agent ? await this.buildAgentPayload(agent) : null;
-        this.emit({
+        reply({
           type: "cancel_agent_response",
           payload: {
             requestId,

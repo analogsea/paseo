@@ -2120,6 +2120,9 @@ export function deriveAgentStreamTurnLiveness(
         type: "stream_close",
         turnId: event.turnId ?? null,
         ...(event.nextTurnPending ? { nextTurnPending: true } : {}),
+        ...(event.queuedFollowUpAfterTurnId
+          ? { queuedFollowUpAfterTurnId: event.queuedFollowUpAfterTurnId }
+          : {}),
       });
     } else if (event.type === "turn_failed") {
       transitions.push({ type: "stream_close", turnId: event.turnId ?? null });

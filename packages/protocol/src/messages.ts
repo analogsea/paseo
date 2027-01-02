@@ -854,6 +854,7 @@ export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
     usage: AgentUsageSchema.optional(),
     metrics: z.array(AgentMetricSchema).optional(),
     nextTurnPending: z.boolean().optional(),
+    queuedFollowUpAfterTurnId: z.string().optional(),
   }),
   z.object({
     type: z.literal("turn_failed"),
@@ -869,6 +870,7 @@ export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
     turnId: z.string().optional(),
     reason: z.string(),
     nextTurnPending: z.boolean().optional(),
+    queuedFollowUpAfterTurnId: z.string().optional(),
   }),
   z.object({
     type: z.literal("timeline"),
@@ -985,6 +987,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   waitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
+  queuedFollowUpAfterTurnId: z.string().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(AgentModeSchema),
@@ -2510,6 +2513,8 @@ export const RefreshAgentRequestMessageSchema = z.object({
 export const CancelAgentRequestMessageSchema = z.object({
   type: z.literal("cancel_agent_request"),
   agentId: z.string(),
+  expectedTurnId: z.string().min(1).optional(),
+  queuedFollowUp: z.literal(true).optional(),
   requestId: z.string().optional(),
 });
 
@@ -5248,6 +5253,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(canonicalSubmittedPrompts): added in v0.2.6, remove gate after 2027-01-30.
         canonicalSubmittedPrompts: z.boolean().optional(),
         permissionResponseAttempts: z.boolean().optional(),
+        turnScopedStop: z.boolean().optional(),
         agentMessageProvenance: z.boolean().optional(),
         agentMessageBatching: z.boolean().optional(),
         // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove gate after 2027-05-22.

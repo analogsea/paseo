@@ -28,7 +28,8 @@ import {
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
-import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
+import { AgentTurnStartCanceledError, InterruptTargetChangedError } from "./agent-sdk-types.js";
+import { createTestAgentMessages } from "../test-utils/agent-messages.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import {
   CodexAppServerAgentClient,
@@ -1843,35 +1844,81 @@ test("stopping the turn discards a steer deferred behind it", async () => {
   }
 });
 
-test("Stop releases a pending Cursor steering admission before waiting on the foreground mutation", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "cursor-steer-stop-"));
-  const entered = deferred<void>();
-  const session = new SteeringTestSession({ provider: "cursor-sdk", cwd });
-  session.steerActiveTurn = async (_prompt, { stopSignal }) => {
-    entered.resolve();
-    if (!stopSignal) throw new Error("missing signal");
-    return new Promise((_, reject) =>
-      stopSignal.addEventListener("abort", () => reject(new Error("stop requested")), {
-        once: true,
-      }),
-    );
-  };
-  const client = new TestAgentClient("cursor-sdk");
+test.each([false, true])(
+  "Stop releases a pending Cursor steering admission before waiting on the foreground mutation (scoped: %s)",
+  async (scoped) => {
+    const cwd = mkdtempSync(join(tmpdir(), "cursor-steer-stop-"));
+    const entered = deferred<void>();
+    let observedStopSignal: AbortSignal | undefined;
+    const session = new SteeringTestSession({ provider: "cursor-sdk", cwd });
+    session.steerActiveTurn = async (_prompt, { stopSignal }) => {
+      entered.resolve();
+      if (!stopSignal) throw new Error("missing signal");
+      observedStopSignal = stopSignal;
+      return new Promise((_, reject) =>
+        stopSignal.addEventListener("abort", () => reject(new Error("stop requested")), {
+          once: true,
+        }),
+      );
+    };
+    const client = new TestAgentClient("cursor-sdk");
+    client.createSession = async () => session;
+    const manager = new AgentManager({ clients: { "cursor-sdk": client }, logger });
+    const agent = await manager.createAgent({ provider: "cursor-sdk", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      await startAgentRun(manager, agent.id, "first", logger);
+      await manager.waitForAgentRunStart(agent.id);
+      const pending = expect(
+        manager.steerOrDeferBehindActiveTurn(agent.id, "second", { allowReplace: false }),
+      ).rejects.toThrow("stop requested");
+      await entered.promise;
+      const stopping = manager.cancelAgentRun(agent.id, scoped ? "active-turn-1" : undefined);
+      const wokeSteerBeforeWaiting = observedStopSignal?.aborted;
+      if (!wokeSteerBeforeWaiting) await manager.cancelAgentRun(agent.id);
+      await stopping;
+      await pending;
+      expect(wokeSteerBeforeWaiting).toBe(true);
+      expect(session.interruptCount).toBe(1);
+    } finally {
+      await manager.closeAgent(agent.id);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test("scoped Stop declines when the displayed and tracked autonomous turns disagree", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "stop-autonomous-race-"));
+  const session = new SteeringTestSession({ provider: "codex", cwd });
+  const client = new TestAgentClient("codex");
   client.createSession = async () => session;
-  const manager = new AgentManager({ clients: { "cursor-sdk": client }, logger });
-  const agent = await manager.createAgent({ provider: "cursor-sdk", cwd }, undefined, {
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
     workspaceId: undefined,
   });
   try {
-    await startAgentRun(manager, agent.id, "first", logger);
-    await manager.waitForAgentRunStart(agent.id);
-    const pending = expect(
-      manager.steerOrDeferBehindActiveTurn(agent.id, "second", { allowReplace: false }),
-    ).rejects.toThrow("stop requested");
-    await entered.promise;
-    await manager.cancelAgentRun(agent.id);
-    await pending;
-    expect(session.interruptCount).toBe(1);
+    const presented = deferred<void>();
+    const unsubscribe = manager.subscribe((event) => {
+      if (
+        event.type === "agent_state" &&
+        event.agent.id === agent.id &&
+        toAgentPayload(event.agent).activeTurn?.turnId === "newer-autonomous"
+      ) {
+        presented.resolve();
+      }
+    });
+    session.pushEvent({ type: "turn_started", provider: "codex", turnId: "older-autonomous" });
+    session.pushEvent({ type: "turn_started", provider: "codex", turnId: "newer-autonomous" });
+    await presented.promise;
+    unsubscribe();
+    await expect(manager.cancelAgentRun(agent.id, "older-autonomous")).resolves.toEqual({
+      status: "not_running",
+    });
+    await expect(manager.cancelAgentRun(agent.id, "newer-autonomous")).resolves.toEqual({
+      status: "not_running",
+    });
+    expect(session.interruptCount).toBe(0);
   } finally {
     await manager.closeAgent(agent.id);
     rmSync(cwd, { recursive: true, force: true });
@@ -18972,149 +19019,165 @@ test("cancelAgentRun still force-cancels after 2s when an acknowledged non-ACP i
   }
 });
 
-test("fast double-tap cancelAgentRun within 2s joins the first Stop without calling forceInterrupt", async () => {
-  vi.useFakeTimers();
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-fast-double-stop-"));
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const interruptCalls: Array<"interrupt" | "forceInterrupt"> = [];
-  const firstEntered = deferred<void>();
+test.each([false, true])(
+  "fast double-tap cancelAgentRun within 2s joins the first Stop without calling forceInterrupt (scoped: %s)",
+  async (scoped) => {
+    vi.useFakeTimers();
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-fast-double-stop-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const interruptCalls: Array<"interrupt" | "forceInterrupt"> = [];
+    const firstEntered = deferred<void>();
 
-  class HealthySlowStopSession extends TestAgentSession {
-    override async startTurn(): Promise<{ turnId: string }> {
-      const turnId = "healthy-slow-stop-turn";
-      this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-      return { turnId };
+    class HealthySlowStopSession extends TestAgentSession {
+      override async startTurn(): Promise<{ turnId: string }> {
+        const turnId = "healthy-slow-stop-turn";
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        return { turnId };
+      }
+
+      override async interrupt(): Promise<void> {
+        interruptCalls.push("interrupt");
+        firstEntered.resolve();
+        await new Promise<void>((resolve) => {
+          setTimeout(() => {
+            this.pushEvent({
+              type: "turn_canceled",
+              provider: this.provider,
+              turnId: "healthy-slow-stop-turn",
+              reason: "interrupted",
+            });
+            resolve();
+          }, 1_000);
+        });
+      }
+
+      override async forceInterrupt(): Promise<void> {
+        interruptCalls.push("forceInterrupt");
+      }
     }
 
-    override async interrupt(): Promise<void> {
-      interruptCalls.push("interrupt");
-      firstEntered.resolve();
-      await new Promise<void>((resolve) => {
-        setTimeout(() => {
-          this.pushEvent({
-            type: "turn_canceled",
-            provider: this.provider,
-            turnId: "healthy-slow-stop-turn",
-            reason: "interrupted",
-          });
-          resolve();
-        }, 1_000);
-      });
+    class HealthySlowStopClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new HealthySlowStopSession(config);
+      }
     }
 
-    override async forceInterrupt(): Promise<void> {
-      interruptCalls.push("forceInterrupt");
-    }
-  }
-
-  class HealthySlowStopClient extends TestAgentClient {
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      return new HealthySlowStopSession(config);
-    }
-  }
-
-  const manager = new AgentManager({
-    clients: { codex: new HealthySlowStopClient() },
-    registry: storage,
-    logger,
-    rescueTimeouts: { interruptSessionMs: 5_000 },
-  });
-
-  try {
-    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-      workspaceId: undefined,
+    const manager = new AgentManager({
+      clients: { codex: new HealthySlowStopClient() },
+      registry: storage,
+      logger,
+      rescueTimeouts: { interruptSessionMs: 5_000 },
     });
-    const draining = drainAsyncGenerator(manager.streamAgent(created.id, "slow healthy abort"));
-    await manager.waitForAgentRunStart(created.id);
 
-    const firstStop = manager.cancelAgentRun(created.id);
-    await firstEntered.promise;
-    await vi.advanceTimersByTimeAsync(100);
-    const secondStop = manager.cancelAgentRun(created.id);
-
-    expect(interruptCalls).toEqual(["interrupt"]);
-    await vi.advanceTimersByTimeAsync(900);
-    await expect(firstStop).resolves.toEqual({ status: "settled" });
-    await expect(secondStop).resolves.toEqual({ status: "settled" });
-    await draining;
-    expect(interruptCalls).toEqual(["interrupt"]);
-    expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
-  } finally {
-    vi.useRealTimers();
-    await manager.flush();
-    await storage.flush();
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
-
-test("second cancelAgentRun escalates to session.forceInterrupt() while first Stop is waiting", async () => {
-  vi.useFakeTimers();
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-second-stop-"));
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const interruptCalls: Array<"interrupt" | "forceInterrupt"> = [];
-  const firstEntered = deferred<void>();
-
-  class ForceStopSession extends TestAgentSession {
-    override async startTurn(): Promise<{ turnId: string }> {
-      const turnId = "hung-stop-turn";
-      this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-      return { turnId };
-    }
-
-    override async interrupt(): Promise<void> {
-      interruptCalls.push("interrupt");
-      firstEntered.resolve();
-      await new Promise(() => {});
-    }
-
-    override async forceInterrupt(): Promise<void> {
-      interruptCalls.push("forceInterrupt");
-      this.pushEvent({
-        type: "turn_canceled",
-        provider: this.provider,
-        turnId: "hung-stop-turn",
-        reason: "interrupted",
+    try {
+      const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
       });
+      const draining = drainAsyncGenerator(manager.streamAgent(created.id, "slow healthy abort"));
+      await manager.waitForAgentRunStart(created.id);
+
+      const firstStop = manager.cancelAgentRun(
+        created.id,
+        scoped ? "healthy-slow-stop-turn" : undefined,
+      );
+      await firstEntered.promise;
+      await vi.advanceTimersByTimeAsync(100);
+      const secondStop = manager.cancelAgentRun(
+        created.id,
+        scoped ? "healthy-slow-stop-turn" : undefined,
+      );
+
+      expect(interruptCalls).toEqual(["interrupt"]);
+      await vi.advanceTimersByTimeAsync(900);
+      await expect(firstStop).resolves.toEqual({ status: "settled" });
+      await expect(secondStop).resolves.toEqual({ status: "settled" });
+      await draining;
+      expect(interruptCalls).toEqual(["interrupt"]);
+      expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
+    } finally {
+      vi.useRealTimers();
+      await manager.flush();
+      await storage.flush();
+      rmSync(workdir, { recursive: true, force: true });
     }
-  }
+  },
+);
 
-  class ForceStopClient extends TestAgentClient {
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      return new ForceStopSession(config);
+test.each([false, true])(
+  "second cancelAgentRun escalates to session.forceInterrupt() while first Stop is waiting (scoped: %s)",
+  async (scoped) => {
+    vi.useFakeTimers();
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-second-stop-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const interruptCalls: Array<["interrupt" | "forceInterrupt", string | undefined]> = [];
+    const firstEntered = deferred<void>();
+
+    class ForceStopSession extends TestAgentSession {
+      override async startTurn(): Promise<{ turnId: string }> {
+        const turnId = "hung-stop-turn";
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        return { turnId };
+      }
+
+      override async interrupt(expectedTurnId?: string): Promise<void> {
+        interruptCalls.push(["interrupt", expectedTurnId]);
+        firstEntered.resolve();
+        await new Promise(() => {});
+      }
+
+      override async forceInterrupt(expectedTurnId?: string): Promise<void> {
+        interruptCalls.push(["forceInterrupt", expectedTurnId]);
+        this.pushEvent({
+          type: "turn_canceled",
+          provider: this.provider,
+          turnId: "hung-stop-turn",
+          reason: "interrupted",
+        });
+      }
     }
-  }
 
-  const manager = new AgentManager({
-    clients: { codex: new ForceStopClient() },
-    registry: storage,
-    logger,
-    rescueTimeouts: { interruptSessionMs: 5_000 },
-  });
+    class ForceStopClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new ForceStopSession(config);
+      }
+    }
 
-  try {
-    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-      workspaceId: undefined,
+    const manager = new AgentManager({
+      clients: { codex: new ForceStopClient() },
+      registry: storage,
+      logger,
+      rescueTimeouts: { interruptSessionMs: 5_000 },
     });
-    const draining = drainAsyncGenerator(manager.streamAgent(created.id, "hang"));
-    await manager.waitForAgentRunStart(created.id);
 
-    const firstStop = manager.cancelAgentRun(created.id);
-    await firstEntered.promise;
-    await vi.advanceTimersByTimeAsync(2_000);
-    const secondStop = manager.cancelAgentRun(created.id);
+    try {
+      const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      const draining = drainAsyncGenerator(manager.streamAgent(created.id, "hang"));
+      await manager.waitForAgentRunStart(created.id);
 
-    await expect(firstStop).resolves.toEqual({ status: "settled" });
-    await expect(secondStop).resolves.toEqual({ status: "settled" });
-    await draining;
-    expect(interruptCalls).toEqual(["interrupt", "forceInterrupt"]);
-    expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
-  } finally {
-    vi.useRealTimers();
-    await manager.flush();
-    await storage.flush();
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
+      const expectedTurnId = scoped ? "hung-stop-turn" : undefined;
+      const firstStop = manager.cancelAgentRun(created.id, expectedTurnId);
+      await firstEntered.promise;
+      await vi.advanceTimersByTimeAsync(2_000);
+      const secondStop = manager.cancelAgentRun(created.id, expectedTurnId);
+
+      await expect(firstStop).resolves.toEqual({ status: "settled" });
+      await expect(secondStop).resolves.toEqual({ status: "settled" });
+      await draining;
+      expect(interruptCalls).toEqual([
+        ["interrupt", expectedTurnId],
+        ["forceInterrupt", expectedTurnId],
+      ]);
+      expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
+    } finally {
+      vi.useRealTimers();
+      await manager.flush();
+      await storage.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("late cancelAgentRun after a timed-out Stop escalates to session.forceInterrupt()", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-late-stop-"));
@@ -20246,65 +20309,137 @@ test("finalizeForegroundTurn claims the next turn via pendingTurnClaim with trut
   }
 });
 
-test("cancelAgentRun during a queued follow-up turn claim stops cleanly without inventing an autonomous run", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-stop-"));
-  const testLogger = createTestLogger();
-  let interruptCalls = 0;
+test.each([false, true])(
+  "cancelAgentRun during a queued follow-up turn claim stops cleanly without inventing an autonomous run (scoped: %s)",
+  async (scoped) => {
+    const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-stop-"));
+    const testLogger = createTestLogger();
+    let interruptCalls = 0;
+    const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+    session.interrupt = async () => {
+      interruptCalls += 1;
+    };
+    const client = new (class extends TestAgentClient {
+      override async createSession(): Promise<AgentSession> {
+        return session;
+      }
+    })();
+    const storage = new AgentStorage(join(workdir, "agents"), testLogger);
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger: testLogger,
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+
+    let readyFollowUp = true;
+    let stoppedAgentId: string | null = null;
+    manager.onStop((id) => {
+      stoppedAgentId = id;
+      readyFollowUp = false;
+    });
+    manager.setQueuedFollowUpHook({
+      hasReadyFollowUp: () => readyFollowUp,
+      onForegroundTurnFinalized: () => {},
+    });
+
+    try {
+      const stream = manager.streamAgent(agent.id, "Turn 1", { clientMessageId: "t1" });
+      const started = await stream.next();
+      expect(started.value?.type).toBe("turn_started");
+
+      session.pushEvent({
+        type: "turn_completed",
+        provider: "codex",
+        turnId: started.value?.type === "turn_started" ? started.value.turnId : undefined,
+      });
+      for await (const _ of stream) {
+        // drain
+      }
+
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+      expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBe(true);
+
+      const finishedTurnId =
+        started.value?.type === "turn_started" ? started.value.turnId : undefined;
+      expect(finishedTurnId).toBeTruthy();
+      expect(toAgentPayload(manager.getAgent(agent.id)!).queuedFollowUpAfterTurnId).toBe(
+        finishedTurnId,
+      );
+
+      await expect(manager.cancelAgentRun(agent.id, "different-turn", true)).resolves.toEqual({
+        status: "not_running",
+      });
+      await expect(manager.cancelAgentRun(agent.id, finishedTurnId)).resolves.toEqual({
+        status: "not_running",
+      });
+      expect(stoppedAgentId).toBeNull();
+      const cancelResult = scoped
+        ? await manager.cancelAgentRun(agent.id, finishedTurnId, true)
+        : await manager.cancelAgentRun(agent.id);
+      expect(cancelResult).toEqual({ status: "settled" });
+      expect(stoppedAgentId).toBe(agent.id);
+      expect(interruptCalls).toBe(0);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+      expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBeUndefined();
+      expect(toAgentPayload(manager.getAgent(agent.id)!).queuedFollowUpAfterTurnId).toBeUndefined();
+      await expect(manager.cancelAgentRun(agent.id, finishedTurnId, true)).resolves.toEqual({
+        status: "not_running",
+      });
+    } finally {
+      await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a native guarded Stop decline leaves the real queued follow-up ready", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-declined-stop-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
   const session = new TestAgentSession({ provider: "codex", cwd: workdir });
-  session.interrupt = async () => {
-    interruptCalls += 1;
-  };
   const client = new (class extends TestAgentClient {
     override async createSession(): Promise<AgentSession> {
       return session;
     }
-  })();
-  const storage = new AgentStorage(join(workdir, "agents"), testLogger);
-  const manager = new AgentManager({
-    clients: { codex: client },
-    registry: storage,
-    logger: testLogger,
+  })("codex");
+  session.interrupt = async () => {
+    throw new InterruptTargetChangedError();
+  };
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const delivery = createTestAgentMessages({
+    agentManager: manager,
+    agentStorage: storage,
+    logger,
+    schedule: () => () => {},
   });
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
-
-  let readyFollowUp = true;
-  let stoppedAgentId: string | null = null;
-  manager.onStop((id) => {
-    stoppedAgentId = id;
-    readyFollowUp = false;
-  });
-  manager.setQueuedFollowUpHook({
-    hasReadyFollowUp: () => readyFollowUp,
-    onForegroundTurnFinalized: () => {},
-  });
-
   try {
-    const stream = manager.streamAgent(agent.id, "Turn 1", { clientMessageId: "t1" });
-    const started = await stream.next();
-    expect(started.value?.type).toBe("turn_started");
-
-    session.pushEvent({
-      type: "turn_completed",
-      provider: "codex",
-      turnId: started.value?.type === "turn_started" ? started.value.turnId : undefined,
+    const run = manager.streamAgent(agent.id, "first");
+    const started = await run.next();
+    const turnId = started.value?.type === "turn_started" ? started.value.turnId : undefined;
+    expect(turnId).toBeTruthy();
+    await delivery.enqueue({
+      recipientId: agent.id,
+      messageId: "queued-after-first",
+      text: "follow-up",
+      activeTurnBehavior: "queue",
     });
-    for await (const _ of stream) {
-      // drain
-    }
+    expect(delivery.hasReadyFollowUp(agent.id)).toBe(true);
 
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
-    expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBe(true);
-
-    const cancelResult = await manager.cancelAgentRun(agent.id);
-    expect(cancelResult).toEqual({ status: "settled" });
-    expect(stoppedAgentId).toBe(agent.id);
-    expect(interruptCalls).toBe(0);
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
-    expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBeUndefined();
+    await expect(manager.cancelAgentRun(agent.id, turnId)).resolves.toEqual({
+      status: "not_running",
+    });
+    expect(delivery.hasReadyFollowUp(agent.id)).toBe(true);
+    expect(manager.getAgent(agent.id)?.activeTurnId).toBe(turnId);
+    await run.return(undefined);
   } finally {
+    await delivery.close();
     await manager.closeAgent(agent.id);
+    await storage.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

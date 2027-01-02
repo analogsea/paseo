@@ -180,6 +180,8 @@ export const zhCN: TranslationResources = {
     },
     cancel: {
       cancelingAgent: "正在取消 Agent",
+      declined: "停止请求被拒绝。目标轮次可能已更改。",
+      unconfirmed: "无法确认停止结果。",
       stopAgent: "停止 Agent",
       interrupt: "中断",
     },
