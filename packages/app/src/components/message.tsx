@@ -1109,6 +1109,7 @@ export const LiveElapsed = memo(function LiveElapsed({
 
 interface AssistantMessageProps {
   renderFullContent?: boolean;
+  provisional?: boolean;
   occurrenceKey: string;
   message: string;
   providerImages?: ProviderImageReference[];
@@ -1426,6 +1427,7 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
 
 export const AssistantMessage = memo(function AssistantMessage({
   renderFullContent = false,
+  provisional = false,
   occurrenceKey,
   message,
   providerImages,
@@ -1494,18 +1496,19 @@ export const AssistantMessage = memo(function AssistantMessage({
   }, [findCurrent, findItemId, findMatches]);
 
   const measureMessage = useStableEvent((event: import("react-native").LayoutChangeEvent) => {
-    if (!scopedImages)
+    if (!provisional && !scopedImages)
       setAssistantMessageHeight({ markdown: revealedMessage, ...event.nativeEvent.layout });
   });
   const markdown = (
     <MarkdownRenderer
       text={revealedMessage}
       agentCommands
+      disableLinks={provisional}
       streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
       client={client}
       workspaceRoot={workspaceRoot}
       serverId={serverId}
-      occurrenceKey={occurrenceKey}
+      occurrenceKey={provisional ? undefined : occurrenceKey}
       itemTimestampMs={phase === "complete" ? timestamp : undefined}
       find={find}
     />

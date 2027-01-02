@@ -46,6 +46,7 @@ const noopToast: ToastApi = {
 
 const STREAM_FRAME_STYLE = { width: 760, height: 520 };
 const SCROLLABLE_FRAME_STYLE = { width: 760, height: 420 };
+const PROVISIONAL_STREAM = { afterSeq: 2, ordinaryTail: [] };
 
 function mountStream(node: ReactNode): HTMLDivElement {
   container = document.createElement("div");
@@ -221,6 +222,47 @@ describe("AgentStreamView flat live turn", () => {
       ),
     );
   }
+
+  it("keeps provisional text visible without exposing Fork, Rewind or browser links", async () => {
+    const linkUrl = "https://example.test/recovery";
+    const prompt: StreamItem = {
+      ...userPrompt("provisional-prompt", "Check the visible answer"),
+      messageId: "provider-prompt",
+      timelineCursor: { epoch: "epoch", seq: 3, anchorSeq: 3 },
+    };
+    const answer: StreamItem = {
+      ...assistantReply("provisional-answer", `Verified answer with a [reference](${linkUrl}).`),
+      timelineCursor: { epoch: "epoch", seq: 4, anchorSeq: 4 },
+    };
+    const props = baseProps("agent-provisional", [prompt, answer], [], false);
+    props.context = {
+      ...props.context,
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+        supportsRewindConversation: true,
+      },
+    };
+    const fork = '[aria-label="Fork chat from here"]';
+    const rewind = '[data-testid="rewind-menu-trigger"]';
+    const link = `a[href="${linkUrl}"]`;
+    mountStream(<AgentStreamView {...props} visibleRecovery={PROVISIONAL_STREAM} />);
+
+    await expect.poll(() => container.textContent).toContain("Verified answer with a reference.");
+    expect(container.querySelector(fork)).toBeNull();
+    expect(container.querySelector(rewind)).toBeNull();
+    expect(container.querySelector(link)).toBeNull();
+
+    renderLive(props);
+    await expect.poll(() => container.querySelector(link)).not.toBeNull();
+    expect(container.textContent?.match(/Verified answer/g)).toHaveLength(1);
+    expect(container.querySelector(fork)).not.toBeNull();
+    expect(container.querySelector(rewind)).not.toBeNull();
+  });
 
   it("keeps every row of a steered running turn at the same x and y as work and the steer arrive", async () => {
     const agentId = "agent-flat-steer";

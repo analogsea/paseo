@@ -9,6 +9,7 @@ import {
   createContext,
   createElement,
   useContext,
+  useEffect,
   useMemo,
   useSyncExternalStore,
   type ReactNode,
@@ -57,7 +58,16 @@ import { resolveAppClientIdentity } from "@/devices/client-info";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
-import { isWeb } from "@/constants/platform";
+import { getIsElectron, isWeb } from "@/constants/platform";
+import { isLoopbackEndpoint } from "@/hosts/connection-display";
+import { getActiveMessageSubmissions } from "@/composer/submission/model";
+import {
+  ForegroundVisibleRecovery,
+  VISIBLE_RECOVERY_ENABLED,
+  type VisibleRecoveryProjection,
+  type VisibleRecoveryTarget,
+  readVisibleRecoveryDisplay,
+} from "@/timeline/foreground-visible-recovery";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import { isPasswordRefusal } from "@/hosts/host-refusal";
 import { getOrCreateClientId } from "@/utils/client-id";
@@ -78,8 +88,10 @@ import {
   useSessionStore,
   toDaemonServerInfo,
   type Agent,
+  type DaemonServerInfo,
   type WorkspaceDescriptor,
   type ProjectDescriptor,
+  type SessionState,
 } from "@/stores/session-store";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
@@ -119,6 +131,8 @@ import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
 import { createAppFrameCodecs } from "./frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
+import type { StreamItem } from "@/types/stream";
+import type { WebSocketLike } from "@getpaseo/client/internal/daemon-client-transport-types";
 import { agentLog, describeError } from "@/utils/agent-log";
 import { recordNotificationOpenStage } from "@/notification-open/trace";
 import {
@@ -1990,6 +2004,65 @@ export function readInitialDaemonConnectionHint(input?: {
   return result.success ? result.data : null;
 }
 
+function supportsVisibleRecovery(
+  info: DaemonServerInfo | ReturnType<DaemonClient["getLastServerInfoMessage"]> | undefined,
+  serverId: string,
+): boolean {
+  return Boolean(
+    info?.serverId === serverId &&
+    info.desktopManaged === false &&
+    info.passwordConfigured === false &&
+    info.localCredentialAuth === false &&
+    info.features?.visibleTimelineRecovery === true &&
+    info.permissions?.includes("workspace.read"),
+  );
+}
+
+function isVisibleRecoveryPageFor(url: string): boolean {
+  const endpoint = new URL(url);
+  const protocol = endpoint.protocol === "wss:" ? "https:" : "http:";
+  // Bootstrap can normalize 127.0.0.1 to localhost. Accept either loopback spelling on the port.
+  return (
+    isLoopbackEndpoint(window.location.host) &&
+    window.location.protocol === protocol &&
+    window.location.port === endpoint.port
+  );
+}
+
+function retainsVisibleRecoveryFence(
+  session: SessionState,
+  agentId: string,
+  base: VisibleRecoveryTarget["base"],
+  tail: StreamItem[],
+  rewind: ReturnType<SessionState["agentTimelineLatestRewind"]["get"]>,
+  projection: VisibleRecoveryProjection | undefined,
+): boolean {
+  const range = session.agentTimelineCursor.get(agentId);
+  const currentTail = session.agentStreamTail.get(agentId);
+  const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
+  if (
+    range?.epoch !== base.epoch ||
+    !session.agentAuthoritativeHistoryApplied.get(agentId) ||
+    session.agentTimelineLatestRewind.get(agentId) !== rewind ||
+    session.agentTimelineHasNewer.get(agentId) ||
+    !agent ||
+    agent.archivedAt ||
+    !currentTail
+  )
+    return false;
+  if (!projection) return range === base && currentTail === tail;
+  return (
+    range.endSeq < projection.endSeq &&
+    Boolean(
+      readVisibleRecoveryDisplay(
+        projection,
+        currentTail,
+        session.agentStreamHead.get(agentId) ?? [],
+      ),
+    )
+  );
+}
+
 function readConfiguredLocalDaemonOverride(): string | null {
   const value = process.env.EXPO_PUBLIC_LOCAL_DAEMON?.trim();
   return value && value.length > 0 ? value : null;
@@ -2061,6 +2134,12 @@ interface AgentDirectoryRefreshInput {
 
 export class HostRuntimeStore {
   private controllers = new Map<string, HostRuntimeController>();
+  readonly foregroundVisibleRecovery = VISIBLE_RECOVERY_ENABLED
+    ? new ForegroundVisibleRecovery()
+    : null;
+  private visibleRecoverySocket: WebSocketLike | undefined;
+  private visibleRecoveryClientId: string | undefined;
+  private visibleRecoveryPanes = new Set<{ serverId: string; agentId: string }>();
   private hostObservations = new Map<
     string,
     { client: DaemonClient; observation: OwnedSubscription<HostDirectory>; unsubscribe: () => void }
@@ -3238,11 +3317,190 @@ export class HostRuntimeStore {
     // Keep normal reconnect backoff running while hidden, for as long as the OS
     // lets us execute. Foregrounding bypasses that backoff without closing healthy sockets.
     if (!visible) {
+      this.foregroundVisibleRecovery?.setVisible(false, () => undefined);
       void this.replicaCache.flush();
       return;
     }
 
+    const recovery = this.foregroundVisibleRecovery;
+    const foregroundAt = recovery ? performance.now() : undefined;
     this.ensureConnectedAll({ verify: true });
+    if (recovery && isWeb && !getIsElectron()) {
+      recovery.setVisible(true, () => this.selectVisibleRecoveryTarget(), foregroundAt);
+    }
+  }
+
+  registerVisibleRecoveryPane(serverId: string, agentId: string): () => void {
+    const pane = { serverId, agentId };
+    this.visibleRecoveryPanes.add(pane);
+    this.foregroundVisibleRecovery?.cancelForPaneChange();
+    return () => {
+      this.visibleRecoveryPanes.delete(pane);
+      this.foregroundVisibleRecovery?.cancelForPaneChange();
+    };
+  }
+
+  private resolveVisibleRecoveryRoute(serverId: string) {
+    const snapshot = this.getSnapshot(serverId);
+    const host = this.hosts.find((candidate) => candidate.serverId === serverId);
+    const route = host && findConnectionById(host, snapshot?.activeConnectionId ?? null);
+    const primary = snapshot?.client;
+    const info = primary?.getLastServerInfoMessage();
+    if (
+      !snapshot ||
+      !primary ||
+      !host ||
+      host.password ||
+      primary.getConnectionState().status !== "connected" ||
+      route?.type !== "directTcp" ||
+      !isLoopbackEndpoint(route.endpoint) ||
+      info?.sourceId !== "owner" ||
+      !supportsVisibleRecovery(info, serverId)
+    )
+      return undefined;
+    const url = buildDaemonWebSocketUrl(route.endpoint, { useTls: route.useTls ?? false });
+    if (!isVisibleRecoveryPageFor(url)) return undefined;
+    return { snapshot, primary, connection: route, url, sourceId: info.sourceId };
+  }
+
+  private selectVisibleRecoveryTarget(): VisibleRecoveryTarget | undefined {
+    if (this.visibleRecoveryPanes.size !== 1) return undefined;
+    const pane = this.visibleRecoveryPanes.values().next().value!;
+    const readFocused = () =>
+      Object.entries(useSessionStore.getState().sessions).filter(
+        ([, session]) =>
+          session.focusedAgentId && session.viewedTimelineSync?.isVisible(session.focusedAgentId),
+      );
+    const focused = readFocused();
+    if (focused.length !== 1) return undefined;
+    const [serverId, session] = focused[0]!;
+    const agentId = session.focusedAgentId!;
+    if (pane.serverId !== serverId || pane.agentId !== agentId) return undefined;
+    const owner = session.viewedTimelineSync!;
+    const route = this.resolveVisibleRecoveryRoute(serverId);
+    if (!route) return undefined;
+    const { snapshot, primary, connection, url, sourceId } = route;
+    const foregroundUrl = window.location.href;
+
+    owner.flushStreamAgent(agentId);
+    const readSession = () => useSessionStore.getState().sessions[serverId];
+    const initial = readSession();
+    if (!initial || initial.viewedTimelineSync !== owner) return undefined;
+    const base = initial.agentTimelineCursor.get(agentId);
+    const tail = initial.agentStreamTail.get(agentId);
+    const rewind = initial.agentTimelineLatestRewind.get(agentId);
+    const canPreview = (state: typeof initial) => {
+      const agent = state.agents.get(agentId) ?? state.agentDetails.get(agentId);
+      return (
+        agent &&
+        agent.turn.phase === "idle" &&
+        !agent.archivedAt &&
+        !state.initializingAgents.get(agentId) &&
+        !state.agentStreamHead.get(agentId)?.length &&
+        getActiveMessageSubmissions(state.messageSubmissions.get(agentId)).length === 0
+      );
+    };
+    if (
+      !base ||
+      !tail ||
+      initial.agentTimelineHasNewer.get(agentId) ||
+      !initial.agentAuthoritativeHistoryApplied.get(agentId) ||
+      !canPreview(initial)
+    ) {
+      return undefined;
+    }
+    return {
+      serverId,
+      agentId,
+      sourceId,
+      base,
+      tail,
+      isCurrent: (projection) => {
+        const current = readSession();
+        const hostState = this.getSnapshot(serverId);
+        const host = this.hosts.find((candidate) => candidate.serverId === serverId);
+        const currentInfo = primary.getLastServerInfoMessage();
+        if (
+          !current ||
+          !this.visibleRecoveryPanes.has(pane) ||
+          current.focusedAgentId !== agentId ||
+          current.viewedTimelineSync !== owner ||
+          !owner.isVisible(agentId) ||
+          window.location.href !== foregroundUrl ||
+          readFocused().length !== 1 ||
+          hostState?.client !== primary ||
+          hostState.activeConnectionId !== snapshot.activeConnectionId ||
+          !host ||
+          host.password ||
+          !equal(findConnectionById(host, hostState.activeConnectionId), connection) ||
+          hostState.helloRejection ||
+          primary.helloRejection ||
+          // During the ordinary reconnect the SDK clears its hello. Retain only an already
+          // authorized projection, subject to the stored authority and the next hello.
+          (currentInfo
+            ? currentInfo.sourceId !== sourceId || !supportsVisibleRecovery(currentInfo, serverId)
+            : !projection || !supportsVisibleRecovery(current.serverInfo, serverId))
+        )
+          return false;
+        return retainsVisibleRecoveryFence(current, agentId, base, tail, rewind, projection);
+      },
+      ordinaryOwed: () => {
+        const status = owner.getAgentTimelineStatus(agentId);
+        return status === "checking" || status === "pending" || status === "reattaching";
+      },
+      canDial: () => owner.getAgentTimelineStatus(agentId) === "checking",
+      canRead: () => {
+        const current = readSession();
+        return Boolean(
+          current &&
+          current.agentStreamTail.get(agentId) === tail &&
+          canPreview(current) &&
+          primary.getConnectionState().status === "connected" &&
+          this.getSnapshot(serverId)?.connectionEpoch === snapshot.connectionEpoch,
+        );
+      },
+      flushOrdinaryStream: () => owner.flushStreamAgent(agentId),
+      subscribe: (listener) => {
+        const stops = [
+          useSessionStore.subscribe(listener),
+          owner.subscribe(listener),
+          this.subscribe(serverId, listener),
+          primary.subscribeRawMessages((message) => {
+            if (message.type === "status" && message.payload.status === "server_info") listener();
+          }),
+        ];
+        return () => stops.forEach((stop) => stop());
+      },
+      open: (timeoutMs) => {
+        // A WebSocket close handshake can outlive SDK cancellation. Hold the dial slot until it closes.
+        if (this.visibleRecoverySocket) return undefined;
+        const factory = createAppWebSocketFactory();
+        return new DaemonClient({
+          url,
+          clientId: (this.visibleRecoveryClientId ??= crypto.randomUUID()),
+          clientType: "browser",
+          sessionPermissions: ["workspace.read"],
+          reconnect: { enabled: false },
+          connectTimeoutMs: timeoutMs,
+          livenessHeartbeat: false,
+          frameCodecs: createAppFrameCodecs(),
+          webSocketFactory: (socketUrl, options) => {
+            const socket = factory(socketUrl, options);
+            const release = () => {
+              socket.removeEventListener?.("close", release);
+              if (this.visibleRecoverySocket === socket) this.visibleRecoverySocket = undefined;
+            };
+            if (!socket.addEventListener) {
+              socket.close();
+              throw new Error("Visible recovery requires browser WebSocket close events");
+            }
+            this.visibleRecoverySocket = socket;
+            socket.addEventListener("close", release);
+            return socket;
+          },
+        });
+      },
+    };
   }
 
   runProbeCycleNow(serverId?: string, options?: { clearRefusals?: boolean }): Promise<void> {
@@ -3510,6 +3768,27 @@ export function HostRuntimeStoreProvider({
 
 function useHostRuntimeStore(): HostRuntimeStore {
   return useContext(HostRuntimeStoreContext) ?? getHostRuntimeStore();
+}
+
+const subscribeNoVisibleRecovery = () => () => {};
+const readNoVisibleRecovery = () => undefined;
+
+export function useForegroundVisibleRecovery(serverId: string, agentId: string | undefined) {
+  const store = useHostRuntimeStore();
+  const { foregroundVisibleRecovery } = store;
+  useEffect(() => {
+    if (foregroundVisibleRecovery && agentId) {
+      return store.registerVisibleRecoveryPane(serverId, agentId);
+    }
+  }, [store, foregroundVisibleRecovery, serverId, agentId]);
+  const projection = useSyncExternalStore(
+    foregroundVisibleRecovery?.subscribe ?? subscribeNoVisibleRecovery,
+    foregroundVisibleRecovery?.getSnapshot ?? readNoVisibleRecovery,
+    readNoVisibleRecovery,
+  );
+  return projection?.serverId === serverId && projection.agentId === agentId
+    ? projection
+    : undefined;
 }
 
 export function useHostRuntimeSnapshot(serverId: string): HostRuntimeSnapshot | null {
