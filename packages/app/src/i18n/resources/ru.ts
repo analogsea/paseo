@@ -181,6 +181,8 @@ export const ru: TranslationResources = {
     },
     cancel: {
       cancelingAgent: "Отменить агента",
+      declined: "Остановка отклонена. Возможно, целевой ход изменился.",
+      unconfirmed: "Не удалось подтвердить результат остановки.",
       stopAgent: "Остановить агента",
       interrupt: "Прервать",
     },

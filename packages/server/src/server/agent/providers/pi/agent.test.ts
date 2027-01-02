@@ -2019,6 +2019,37 @@ describe("PiRpcAgentSession", () => {
     ).not.toContain("turn_failed");
   });
 
+  test("guarded Stop does not abort a successor while Pi clear_queue is held", async () => {
+    const { pi, session, events } = await createSession();
+    onTestFinished(() => session.close());
+    const fake = pi.latestSession();
+    const clearQueue = Promise.withResolvers<void>();
+    fake.clearQueueCompletion = clearQueue.promise;
+    const { turnId } = await session.startTurn("finish naturally while Stop waits");
+    fake.emit({ type: "agent_start" });
+    fake.emit({ type: "turn_start" });
+
+    const stopping = session.interrupt(turnId).catch((error: unknown) => error);
+    try {
+      expect(fake.controlRequests).toEqual(["clear_queue"]);
+      fake.finishTurn({ role: "assistant", stopReason: "stop", content: [] });
+      expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+      fake.emit({ type: "agent_start" });
+      fake.emit({ type: "turn_start" });
+      expect(events.turnLifecycleEvents().at(-1)).toEqual({
+        type: "turn_started",
+        turnId: AUTONOMOUS_TURN_ID,
+      });
+      clearQueue.resolve();
+
+      const result = await stopping;
+      expect(fake.controlRequests).toEqual(["clear_queue"]);
+      expect(result).toMatchObject({ name: "InterruptTargetChangedError" });
+    } finally {
+      clearQueue.resolve();
+    }
+  });
+
   test("clears queued Pi messages before interrupting", async () => {
     const { pi, session } = await createSession();
     const fakeSession = pi.latestSession();

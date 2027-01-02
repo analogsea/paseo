@@ -3344,6 +3344,49 @@ describe("OpenCode adapter startTurn error handling", () => {
     }
   });
 
+  test("guarded Stop does not retry OpenCode v1 abort after an autonomous successor starts", async () => {
+    const sessionId = "ses_guarded_late_abort";
+    const { parent: session, openCode } = await createParentSession(sessionId);
+    const settleFirstAbort = createTestDeferred<void>();
+    openCode.sessionPromptAsyncEvents = [];
+    openCode.sessionAbortImplementation = async () => {
+      if (openCode.calls.sessionAbort.length === 1) {
+        await settleFirstAbort.promise;
+        throw new Error("original abort outcome unknown");
+      }
+      return { data: true };
+    };
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    try {
+      const { turnId } = await session.startTurn("first");
+      const stopping = session.interrupt(turnId).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(openCode.calls.sessionAbort).toHaveLength(1));
+      openCode.emitEvent({ type: "session.idle", properties: { sessionID: sessionId } });
+      openCode.emitEvent({
+        type: "session.status",
+        properties: { sessionID: sessionId, status: { type: "busy" } },
+      });
+      for (const event of userMessageEvents({
+        sessionId,
+        messageId: "msg_successor",
+        text: "Autonomous successor",
+      })) {
+        openCode.emitEvent(event);
+      }
+      await vi.waitFor(() => expect(turnIdAt(events, 1)).toBeTruthy());
+      settleFirstAbort.resolve();
+      const outcome = await stopping;
+
+      expect(openCode.calls.sessionAbort).toHaveLength(1);
+      expect(outcome).toMatchObject({ message: "original abort outcome unknown" });
+    } finally {
+      settleFirstAbort.resolve();
+      await session.close();
+    }
+  });
+
   test("keeps a replacement behind an abort left in flight by an earlier stop", async () => {
     const { parent: session, openCode } = await createParentSession("ses_carried_abort");
     const settleFirstAbort = createTestDeferred<void>();

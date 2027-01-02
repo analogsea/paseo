@@ -31,16 +31,30 @@ function normalizeTurn(
     return { phase: "open", ...activeTurn, cancellationRequestId: null };
   }
   if (snapshot.nextTurnPending) {
-    return { phase: "pending_next", cancellationRequestId: null };
+    return {
+      phase: "pending_next",
+      cancellationRequestId: null,
+      ...(snapshot.queuedFollowUpAfterTurnId
+        ? { queuedFollowUpAfterTurnId: snapshot.queuedFollowUpAfterTurnId }
+        : {}),
+    };
   }
   return TURN_LIVENESS_IDLE;
 }
 
 function projectActiveTurn(
   agent: Agent,
-): Pick<AgentSnapshotPayload, "activeTurn" | "nextTurnPending"> {
+): Pick<AgentSnapshotPayload, "activeTurn" | "nextTurnPending" | "queuedFollowUpAfterTurnId"> {
   if (agent.turn.phase === "idle") return { activeTurn: null };
-  if (agent.turn.phase === "pending_next") return { activeTurn: null, nextTurnPending: true };
+  if (agent.turn.phase === "pending_next") {
+    return {
+      activeTurn: null,
+      nextTurnPending: true,
+      ...(agent.turn.queuedFollowUpAfterTurnId
+        ? { queuedFollowUpAfterTurnId: agent.turn.queuedFollowUpAfterTurnId }
+        : {}),
+    };
+  }
   if (agent.turn.turnId === null) return {};
   return {
     activeTurn: {

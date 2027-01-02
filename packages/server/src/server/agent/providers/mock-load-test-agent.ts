@@ -33,7 +33,7 @@ import type {
   ToolCallTimelineItem,
   ConversationRewindCut,
 } from "../agent-sdk-types.js";
-import { RewindNotAppliedError } from "../agent-sdk-types.js";
+import { InterruptTargetChangedError, RewindNotAppliedError } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 
@@ -1252,8 +1252,11 @@ export class MockLoadTestAgentSession implements AgentSession {
     };
   }
 
-  async interrupt(): Promise<void> {
+  async interrupt(expectedTurnId?: string): Promise<void> {
     const turn = this.activeTurn;
+    if (expectedTurnId !== undefined && turn?.turnId !== expectedTurnId) {
+      throw new InterruptTargetChangedError();
+    }
     if (!turn) {
       return;
     }

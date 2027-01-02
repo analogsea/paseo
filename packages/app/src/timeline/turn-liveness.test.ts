@@ -129,6 +129,30 @@ describe("turn activity", () => {
     });
   });
 
+  it("carries the queued follow-up target from either stream or snapshot and drops it on a new turn", () => {
+    const queued = {
+      nextTurnPending: true,
+      queuedFollowUpAfterTurnId: "turn-a",
+    };
+    const transitions = [
+      { type: "stream_close", turnId: "turn-a", ...queued },
+      { type: "snapshot", activeTurn: null, ...queued },
+    ] as const;
+    for (const transition of transitions) {
+      const pending = reduceTurnLiveness(TURN_LIVENESS_IDLE, transition);
+      expect(resolveTurnPresentation(pending, false)).toMatchObject({
+        isActive: true,
+        turnId: null,
+        queuedFollowUpAfterTurnId: "turn-a",
+      });
+      const next = reduceTurnLiveness(pending, {
+        type: "stream_open",
+        turn: { turnId: "turn-b", startedAt: null },
+      });
+      expect(resolveTurnPresentation(next, false)).not.toHaveProperty("queuedFollowUpAfterTurnId");
+    }
+  });
+
   it("stays active across pending_next continuity on nextTurnPending and settles idle when released", () => {
     const open = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
       type: "stream_open",

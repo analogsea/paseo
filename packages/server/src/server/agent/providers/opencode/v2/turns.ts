@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 
 import { randomUUID } from "node:crypto";
 
+import { InterruptTargetChangedError } from "../../../agent-sdk-types.js";
 import type {
   AgentPromptInput,
   AgentRunOptions,
@@ -176,6 +177,7 @@ interface Turn {
 export class SessionTurns {
   private turn: Turn | null = null;
   private stopping: Promise<void> | null = null;
+  private stoppingTurnId: string | undefined;
   private stopFailed = false;
   private revision = 0;
   private execution: ExecutionEvent | null = null;
@@ -556,13 +558,23 @@ export class SessionTurns {
       await waitForCompletionOrAbort(turn.completion, this.options.signal);
     }
   }
-  async interrupt() {
+  async interrupt(expectedTurnId?: string) {
+    const turn = this.turn;
+    if (
+      expectedTurnId !== undefined &&
+      (turn?.id !== expectedTurnId ||
+        (this.stopping && !this.stopFailed && this.stoppingTurnId !== expectedTurnId))
+    ) {
+      throw new InterruptTargetChangedError();
+    }
     if (!this.stopping || this.stopFailed) {
       this.stopFailed = false;
-      const turn = this.turn;
       const stop = (async () => {
         // A stop sent before the queued prompt is accepted would interrupt an idle session.
         await turn?.submitted;
+        if (expectedTurnId !== undefined && this.turn !== turn) {
+          throw new InterruptTargetChangedError();
+        }
         await this.options.client().session.interrupt({ sessionID: this.options.id });
         if (turn && this.turn === turn) {
           turn.interruptRequested = true;
@@ -571,11 +583,13 @@ export class SessionTurns {
         await this.settleInterruptedTurn(turn);
       })();
       this.stopping = stop;
+      this.stoppingTurnId = turn?.id;
       try {
         await stop;
         this.stopping = null;
       } catch (error) {
-        this.stopFailed = true;
+        if (error instanceof InterruptTargetChangedError) this.stopping = null;
+        else this.stopFailed = true;
         throw error;
       }
     } else await this.stopping;

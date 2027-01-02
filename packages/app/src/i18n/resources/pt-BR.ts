@@ -181,6 +181,8 @@ export const ptBR: TranslationResources = {
     },
     cancel: {
       cancelingAgent: "Cancelando agente",
+      declined: "A interrupção foi recusada. O turno selecionado pode ter mudado.",
+      unconfirmed: "Não foi possível confirmar o resultado da interrupção.",
       stopAgent: "Parar agente",
       interrupt: "Interromper",
     },

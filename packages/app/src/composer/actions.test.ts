@@ -321,18 +321,19 @@ const passthroughUploadImages = async (
   }));
 
 describe("cancelComposerAgent", () => {
-  function baseInput(): {
-    client: ComposerCancelClient & { canceledIds: string[] };
+  function baseInput(turnScopedStop = false): {
+    client: ComposerCancelClient & { requests: Parameters<ComposerCancelClient["cancelAgent"]>[] };
     agentId: string;
     isAgentRunning: boolean;
     isConnected: boolean;
   } {
-    const canceledIds: string[] = [];
+    const requests: Parameters<ComposerCancelClient["cancelAgent"]>[] = [];
     return {
       client: {
-        canceledIds,
-        cancelAgent: async (id) => {
-          canceledIds.push(id);
+        requests,
+        getLastServerInfoMessage: () => ({ features: { turnScopedStop } }),
+        cancelAgent: async (...args) => {
+          requests.push(args);
           return true;
         },
       },
@@ -346,15 +347,58 @@ describe("cancelComposerAgent", () => {
     const input = baseInput();
     const result = cancelComposerAgent(input);
     expect(result).not.toBeNull();
-    await expect(result).resolves.toBeUndefined();
-    expect(input.client.canceledIds).toEqual(["agent"]);
+    await expect(result).resolves.toBe(true);
+    expect(input.client.requests).toEqual([["agent"]]);
   });
 
   it("allows a second cancel request while the first is still running", async () => {
     const input = baseInput();
     await cancelComposerAgent(input);
     await cancelComposerAgent(input);
-    expect(input.client.canceledIds).toEqual(["agent", "agent"]);
+    expect(input.client.requests).toEqual([["agent"], ["agent"]]);
+  });
+
+  it("uses the displayed turn and preserves a refusal without retrying", async () => {
+    const input = baseInput(true);
+    input.client.cancelAgent = async (...args) => {
+      input.client.requests.push(args);
+      return false;
+    };
+
+    await expect(cancelComposerAgent({ ...input, turnId: "turn-a" })).resolves.toBe(false);
+    expect(input.client.requests).toEqual([["agent", { turnId: "turn-a" }]]);
+  });
+
+  it("sends a separately scoped Stop for a known queued follow-up", async () => {
+    const input = baseInput(true);
+
+    await expect(
+      cancelComposerAgent({ ...input, queuedFollowUpAfterTurnId: "turn-a" }),
+    ).resolves.toBe(true);
+    expect(input.client.requests).toEqual([["agent", { turnId: "turn-a", queuedFollowUp: true }]]);
+  });
+
+  it("declines on a capable host until the target turn is known", async () => {
+    const input = baseInput(true);
+
+    await expect(cancelComposerAgent(input)).resolves.toBe(false);
+    expect(input.client.requests).toEqual([]);
+  });
+
+  it("does not downgrade a Stop captured from the capable composer", async () => {
+    const input = baseInput();
+    await expect(
+      cancelComposerAgent({ ...input, turnId: "turn-a", requireScoped: true }),
+    ).resolves.toBe(false);
+    expect(input.client.requests).toEqual([]);
+  });
+
+  it("does not make a legacy write while connection capability is unknown", () => {
+    const input = baseInput();
+    input.client.getLastServerInfoMessage = () => null;
+
+    expect(cancelComposerAgent(input)).toBeNull();
+    expect(input.client.requests).toEqual([]);
   });
 
   it("returns a rejected cancel request to the composer", async () => {
@@ -371,14 +415,14 @@ describe("cancelComposerAgent", () => {
     const input = baseInput();
     const result = cancelComposerAgent({ ...input, isAgentRunning: false });
     expect(result).toBeNull();
-    expect(input.client.canceledIds).toEqual([]);
+    expect(input.client.requests).toEqual([]);
   });
 
   it("does nothing when disconnected or the client is null", () => {
     const input = baseInput();
     expect(cancelComposerAgent({ ...input, isConnected: false })).toBeNull();
     expect(cancelComposerAgent({ ...input, client: null })).toBeNull();
-    expect(input.client.canceledIds).toEqual([]);
+    expect(input.client.requests).toEqual([]);
   });
 });
 

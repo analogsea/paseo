@@ -506,6 +506,7 @@ export type AgentStreamEvent =
       metrics?: AgentMetric[];
       /** True when a claimed replacement or ready queued follow-up is starting next. */
       nextTurnPending?: boolean;
+      queuedFollowUpAfterTurnId?: string;
     }
   | {
       type: "usage_updated";
@@ -554,6 +555,7 @@ export type AgentStreamEvent =
       reason: string;
       turnId?: string;
       nextTurnPending?: boolean;
+      queuedFollowUpAfterTurnId?: string;
     }
   | {
       type: "timeline";
@@ -658,6 +660,14 @@ export class AgentTurnStartCanceledError extends Error {
   constructor() {
     super("Turn was canceled before starting");
     this.name = "AgentTurnStartCanceledError";
+  }
+}
+
+/** The requested turn no longer owns the provider's interrupt target. */
+export class InterruptTargetChangedError extends Error {
+  constructor() {
+    super("The intended turn is no longer the provider's interrupt target");
+    this.name = "InterruptTargetChangedError";
   }
 }
 
@@ -960,11 +970,12 @@ export interface AgentSession {
   /**
    * Resolve once every foreground turn that predates this call can no longer run or become active.
    * Calling while already idle is a successful no-op. Reject only when foreground ownership is
-   * still uncertain.
+   * still uncertain. When a target is supplied, use it at native dispatch or
+   * reject with InterruptTargetChangedError if local ownership has changed.
    */
-  interrupt(): Promise<void>;
+  interrupt(expectedTurnId?: string): Promise<void>;
   /** Forcibly terminate an unresponsive runtime when a graceful interrupt does not settle. */
-  forceInterrupt?(): Promise<void>;
+  forceInterrupt?(expectedTurnId?: string): Promise<void>;
   /** Stop one currently owned background item and wait for provider confirmation. */
   stopBackgroundWork?(id: string): Promise<void>;
   /** True only when releasing this runtime loses no background work or pending replies.

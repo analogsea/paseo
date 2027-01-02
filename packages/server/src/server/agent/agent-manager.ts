@@ -75,6 +75,7 @@ import { resolvePaseoCliExecutablePath } from "../../terminal/paseo-cli-path.js"
 
 import {
   AgentTurnStartCanceledError,
+  InterruptTargetChangedError,
   getAgentStreamEventTurnId,
   type AgentCapabilityFlags,
   type AgentClient,
@@ -178,6 +179,7 @@ import {
   type ForegroundPromptStart,
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
+  type TrackedAgentRun,
 } from "./agent-run-state.js";
 import {
   CompletionSubjectCollector,
@@ -245,14 +247,20 @@ type TimeoutResult = "completed" | "timed_out";
 /** How settling an open rewind ended: nothing open, retired, abandoned unchanged, or still open. */
 type RewindSettlement = "none" | "retired" | "abandoned" | "open";
 
+type ProviderInterruptOutcome = "acknowledged" | "unknown" | "target_changed";
+
 interface ActiveStopCancellation {
+  turnId: string | null;
+  guarded: boolean;
+  interruptIssued: boolean;
+  announced: boolean;
   canForce: boolean;
   startedAt: number;
   forceRequested: boolean;
   forcePromise: Promise<void> | null;
   forceStarted: Promise<void>;
   notifyForceStarted: () => void;
-  startForce: (() => Promise<void> | null) | null;
+  startForce: ((expectedTurnId?: string) => Promise<void> | null) | null;
   resultPromise: Promise<AgentRunCancellationResult>;
 }
 
@@ -935,6 +943,7 @@ interface ManagedAgentBase {
   policyAnsweredPermissions: Set<string>;
   /** Claims the next turn across a replacement or ready queued follow-up without falsifying raw lifecycle. */
   pendingTurnClaim: "replacement" | "queued_follow_up" | null;
+  queuedFollowUpAfterTurnId?: string;
   persistence: AgentPersistenceHandle | null;
   lastUserMessageAt: Date | null;
   activeTurnId: string | null;
@@ -1143,6 +1152,7 @@ interface SubscriptionRecord {
 }
 
 interface SteerEventBarrier {
+  turnId: string;
   stop: AbortController;
   events: AgentStreamEvent[];
 }
@@ -1546,7 +1556,10 @@ export class AgentManager {
     { token: string; promise: Promise<void>; resolve: () => void; onRelease?: () => void }
   >();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
-  private readonly pendingCancellations = new Map<string, Promise<unknown>>();
+  private readonly pendingCancellations = new Map<
+    string,
+    { promise: Promise<unknown>; turnId?: string }
+  >();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
   private readonly timedOutStopRuns = new WeakSet<object>();
   private readonly pendingSubmittedPrompts = new Map<
@@ -6066,7 +6079,7 @@ export class AgentManager {
     const pendingCancellation = this.pendingCancellations.get(agentId);
     if (pendingCancellation) {
       await this.waitWithTimeout({
-        operation: pendingCancellation.then(
+        operation: pendingCancellation.promise.then(
           () => undefined,
           () => undefined,
         ),
@@ -6454,6 +6467,7 @@ export class AgentManager {
       !hasReplacementClaim &&
       !terminalError &&
       Boolean(this.queuedFollowUpHook?.hasReadyFollowUp(agent.id));
+    mutableAgent.queuedFollowUpAfterTurnId = hasQueuedFollowUpClaim ? turnId : undefined;
     if (hasReplacementClaim) {
       mutableAgent.pendingTurnClaim = "replacement";
     } else if (hasQueuedFollowUpClaim) {
@@ -6751,8 +6765,15 @@ export class AgentManager {
       this.agentStreamCoalescer.flushFor(agent.id);
       await this.timeline.settled({ agentId: agent.id });
       this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
-      const barrier: SteerEventBarrier = { events: [], stop: new AbortController() };
-      if (this.pendingCancellations.has(agent.id)) barrier.stop.abort();
+      const barrier: SteerEventBarrier = {
+        turnId: expectedTurnId,
+        events: [],
+        stop: new AbortController(),
+      };
+      const pending = this.pendingCancellations.get(agent.id);
+      if (pending && (pending.turnId === undefined || pending.turnId === expectedTurnId)) {
+        barrier.stop.abort();
+      }
       this.steerEventBarriers.set(agent.id, barrier);
       try {
         return await operation(barrier.stop.signal);
@@ -7220,30 +7241,40 @@ export class AgentManager {
     }
   }
 
-  /** Stop the running turn. Nothing replaces it, so `onStop` listeners hear about it first. */
-  cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult> {
-    return this.cancelRun(agentId, "stop");
+  /** Stop a running turn or hold the specified pending follow-up claim. */
+  cancelAgentRun(
+    agentId: string,
+    expectedTurnId?: string,
+    queuedFollowUp = false,
+  ): Promise<AgentRunCancellationResult> {
+    if (queuedFollowUp) {
+      return this.runForegroundMutation(agentId, async () => {
+        await this.drainSessionEvents(agentId);
+        const agent = this.agents.get(agentId);
+        if (
+          expectedTurnId === undefined ||
+          agent?.pendingTurnClaim !== "queued_follow_up" ||
+          agent.queuedFollowUpAfterTurnId !== expectedTurnId ||
+          this.hasInFlightRun(agentId)
+        ) {
+          return { status: "not_running" };
+        }
+        return this.cancelPendingFollowUpClaim(agent, "stop");
+      });
+    }
+    return this.cancelRun(agentId, "stop", expectedTurnId);
   }
 
   private async cancelRun(
     agentId: string,
     cause: RunCancellationCause,
+    expectedTurnId?: string,
   ): Promise<AgentRunCancellationResult> {
+    const ownsExpectedTurn = () => this.ownsStopTarget(agentId, expectedTurnId);
+    if (!ownsExpectedTurn()) return { status: "not_running" };
     if (cause === "stop") {
-      const existingStop = this.activeStopCancellations.get(agentId);
-      if (existingStop?.canForce) {
-        const elapsedMs = Date.now() - existingStop.startedAt;
-        if (!existingStop.forceRequested && elapsedMs < FORCE_INTERRUPT_MIN_ELAPSED_MS) {
-          return existingStop.resultPromise;
-        }
-        existingStop.forceRequested = true;
-        const forcePromise = existingStop.startForce?.();
-        const [result] = await Promise.all([
-          existingStop.resultPromise,
-          forcePromise?.catch(() => undefined),
-        ]);
-        return result;
-      }
+      const existing = this.requestExistingStop(agentId, expectedTurnId);
+      if (existing) return existing;
     }
 
     let notifyForceStarted!: () => void;
@@ -7256,6 +7287,10 @@ export class AgentManager {
       cause === "stop"
         ? {
             canForce,
+            turnId: this.runs.getTurnId(agentId) ?? null,
+            guarded: expectedTurnId !== undefined,
+            interruptIssued: false,
+            announced: false,
             startedAt: Date.now(),
             forceRequested: false,
             forcePromise: null,
@@ -7266,28 +7301,76 @@ export class AgentManager {
           }
         : undefined;
 
-    this.steerEventBarriers.get(agentId)?.stop.abort();
-    const cancellation = this.runForegroundMutation(agentId, () => {
+    this.releaseSteerAdmissionForStop(agentId, expectedTurnId);
+    const cancellation = this.runForegroundMutation(agentId, async () => {
+      if (expectedTurnId !== undefined) {
+        await this.drainSessionEvents(agentId);
+        if (!ownsExpectedTurn()) return { status: "not_running" } as const;
+      }
       const target = this.requireSessionAgent(agentId);
       if (target.pendingTurnClaim === "replacement") {
         target.pendingTurnClaim = null;
       }
-      return this.cancelAgentRunNow({ agentId, cause, stopEntry });
+      return this.cancelAgentRunNow({ agentId, cause, stopEntry, expectedTurnId });
     });
     if (stopEntry) {
       stopEntry.resultPromise = cancellation;
       this.activeStopCancellations.set(agentId, stopEntry);
     }
-    this.pendingCancellations.set(agentId, cancellation);
+    const pending = { promise: cancellation, turnId: expectedTurnId };
+    this.pendingCancellations.set(agentId, pending);
     try {
       return await cancellation;
     } finally {
       if (stopEntry && this.activeStopCancellations.get(agentId) === stopEntry) {
         this.activeStopCancellations.delete(agentId);
       }
-      if (this.pendingCancellations.get(agentId) === cancellation) {
+      if (this.pendingCancellations.get(agentId) === pending) {
         this.pendingCancellations.delete(agentId);
       }
+    }
+  }
+
+  private requestExistingStop(
+    agentId: string,
+    expectedTurnId?: string,
+  ): Promise<AgentRunCancellationResult> | null {
+    const stop = this.activeStopCancellations.get(agentId);
+    if (!stop || (expectedTurnId !== undefined && stop.turnId !== expectedTurnId)) return null;
+    if (!stop.canForce) {
+      return stop.guarded && expectedTurnId !== undefined ? stop.resultPromise : null;
+    }
+    const elapsedMs = Date.now() - stop.startedAt;
+    if (!stop.forceRequested && elapsedMs < FORCE_INTERRUPT_MIN_ELAPSED_MS) {
+      return stop.resultPromise;
+    }
+    stop.forceRequested = true;
+    const force = stop.startForce?.(expectedTurnId);
+    return Promise.all([stop.resultPromise, force?.catch(() => undefined)]).then(
+      ([result]) => result,
+    );
+  }
+
+  private ownsStopTarget(agentId: string, expectedTurnId?: string): boolean {
+    return (
+      expectedTurnId === undefined ||
+      (this.agents.get(agentId)?.activeTurnId === expectedTurnId &&
+        this.runs.getTurnId(agentId) === expectedTurnId)
+    );
+  }
+
+  private announceStop(agentId: string, stopEntry?: ActiveStopCancellation): void {
+    if (stopEntry?.announced) return;
+    if (stopEntry) stopEntry.announced = true;
+    for (const listener of this.stopListeners) listener(agentId);
+  }
+
+  private releaseSteerAdmissionForStop(agentId: string, expectedTurnId?: string): void {
+    // A steering admission can own the foreground lane until this signal. Wake
+    // only the matching admission, then recheck the target inside the lane.
+    const barrier = this.steerEventBarriers.get(agentId);
+    if (barrier && (expectedTurnId === undefined || barrier.turnId === expectedTurnId)) {
+      barrier.stop.abort();
     }
   }
 
@@ -7308,10 +7391,12 @@ export class AgentManager {
     agentId,
     cause,
     stopEntry,
+    expectedTurnId,
   }: {
     agentId: string;
     cause: RunCancellationCause;
     stopEntry?: ActiveStopCancellation;
+    expectedTurnId?: string;
   }): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     const run =
@@ -7325,38 +7410,89 @@ export class AgentManager {
         ? { status: "refused" }
         : { status: "not_running" };
     }
-    if (cause === "stop") {
-      for (const listener of this.stopListeners) listener(agentId);
-      if (stopEntry && typeof agent.session.forceInterrupt === "function") {
-        stopEntry.canForce = true;
-        if (this.timedOutStopRuns.has(run)) {
-          stopEntry.forceRequested = true;
-        }
-      }
+    if (stopEntry && typeof agent.session.forceInterrupt === "function") {
+      stopEntry.canForce = true;
+      if (this.timedOutStopRuns.has(run)) stopEntry.forceRequested = true;
     }
 
-    const interruptAcknowledged = await this.interruptSession({
-      session: agent.session,
+    const session = agent.session;
+    const stillOwnsTurn = () =>
+      this.agents.get(agentId)?.session === session &&
+      this.runs.getRun(agentId) === run &&
+      this.ownsStopTarget(agentId, expectedTurnId);
+    if (!stillOwnsTurn()) return { status: "not_running" };
+    if (stopEntry) {
+      if (!stopEntry.guarded) this.announceStop(agentId, stopEntry);
+      stopEntry.interruptIssued = true;
+    }
+
+    const interruption = await this.interruptSession({
+      session,
       agentId,
       stopEntry,
+      expectedTurnId,
+      stillOwnsTurn,
     });
+    if (interruption === "target_changed") return { status: "not_running" };
+    if (interruption === "acknowledged" && stopEntry?.guarded && stillOwnsTurn()) {
+      this.announceStop(agentId, stopEntry);
+    }
+    return this.settleRunCancellation({
+      agent,
+      run,
+      cause,
+      expectedTurnId,
+      session,
+      interruption,
+      stillOwnsTurn,
+    });
+  }
+
+  private async settleRunCancellation({
+    agent,
+    run,
+    cause,
+    expectedTurnId,
+    session,
+    interruption,
+    stillOwnsTurn,
+  }: {
+    agent: ActiveManagedAgent;
+    run: TrackedAgentRun;
+    cause: RunCancellationCause;
+    expectedTurnId?: string;
+    session: AgentSession;
+    interruption: Exclude<ProviderInterruptOutcome, "target_changed">;
+    stillOwnsTurn: () => boolean;
+  }): Promise<AgentRunCancellationResult> {
+    const agentId = agent.id;
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
       timeoutMs: Math.min(INTERRUPT_SETTLEMENT_TIMEOUT_MS, this.rescueTimeouts.interruptSessionMs),
     });
 
-    if (!interruptAcknowledged) {
+    if (interruption === "unknown") {
       if (settlement === "timed_out" && cause === "stop") {
         this.timedOutStopRuns.add(run);
       }
-      return { status: settlement === "completed" ? "settled" : "refused" };
+      return {
+        status: expectedTurnId === undefined && settlement === "completed" ? "settled" : "refused",
+      };
     }
 
     if (settlement === "timed_out") {
+      if (expectedTurnId !== undefined && !stillOwnsTurn()) return { status: "refused" };
       await this.forceSettleTimedOutRun(agent, run);
     }
 
-    if (agent.pendingPermissions.size > 0) {
+    const activeTurnId = this.agents.get(agentId)?.activeTurnId;
+    if (
+      agent.pendingPermissions.size > 0 &&
+      (expectedTurnId === undefined ||
+        (this.agents.get(agentId)?.session === session &&
+          !agent.pendingTurnClaim &&
+          (activeTurnId == null || activeTurnId === expectedTurnId)))
+    ) {
       this.resolvePendingPermissionsForAgent(agent, agent.provider, undefined, "Interrupted");
       this.touchUpdatedAt(agent);
       this.emitState(agent);
@@ -7421,36 +7557,30 @@ export class AgentManager {
     session,
     agentId,
     stopEntry,
+    expectedTurnId,
+    stillOwnsTurn,
   }: {
     session: AgentSession;
     agentId: string;
     stopEntry?: ActiveStopCancellation;
-  }): Promise<boolean> {
-    const startForce = () => {
-      if (!stopEntry || typeof session.forceInterrupt !== "function") return null;
-      stopEntry.forcePromise ??= this.forceInterruptSession(session, agentId);
+    expectedTurnId?: string;
+    stillOwnsTurn: () => boolean;
+  }): Promise<ProviderInterruptOutcome> {
+    const startForce = (requestedTurnId = expectedTurnId) => {
+      if (!stopEntry || typeof session.forceInterrupt !== "function" || !stillOwnsTurn()) {
+        return null;
+      }
+      stopEntry.forcePromise ??= this.forceInterruptSession(session, agentId, requestedTurnId);
       stopEntry.notifyForceStarted();
       return stopEntry.forcePromise;
     };
-    if (stopEntry) {
-      stopEntry.startForce = startForce;
-      if (stopEntry.forceRequested) {
-        const forcePromise = startForce();
-        if (forcePromise) {
-          try {
-            await forcePromise;
-            return true;
-          } catch {
-            return false;
-          } finally {
-            stopEntry.startForce = null;
-          }
-        }
-      }
-    }
-
+    if (stopEntry) stopEntry.startForce = startForce;
     try {
-      const interruptPromise = session.interrupt();
+      if (stopEntry?.forceRequested) {
+        const forcePromise = startForce();
+        if (forcePromise) return await this.observeForceInterrupt(forcePromise);
+      }
+      const interruptPromise = session.interrupt(expectedTurnId);
       const result = await this.waitWithTimeout({
         operation: stopEntry
           ? Promise.race([interruptPromise, stopEntry.forceStarted])
@@ -7466,12 +7596,7 @@ export class AgentManager {
 
       if (stopEntry?.forcePromise) {
         void interruptPromise.catch(() => undefined);
-        try {
-          await stopEntry.forcePromise;
-          return true;
-        } catch {
-          return false;
-        }
+        return await this.observeForceInterrupt(stopEntry.forcePromise);
       }
 
       if (result === "timed_out") {
@@ -7479,20 +7604,14 @@ export class AgentManager {
           { agentId, timeoutMs: this.rescueTimeouts.interruptSessionMs },
           "Timed out interrupting session during cancel",
         );
-        return false;
+        return "unknown";
       }
-      return true;
+      return "acknowledged";
     } catch (error) {
-      if (stopEntry?.forcePromise) {
-        try {
-          await stopEntry.forcePromise;
-          return true;
-        } catch {
-          return false;
-        }
-      }
+      if (stopEntry?.forcePromise) return await this.observeForceInterrupt(stopEntry.forcePromise);
+      if (error instanceof InterruptTargetChangedError) return "target_changed";
       this.logger.error({ err: error, agentId }, "Failed to interrupt session");
-      return false;
+      return "unknown";
     } finally {
       if (stopEntry) {
         stopEntry.startForce = null;
@@ -7500,14 +7619,27 @@ export class AgentManager {
     }
   }
 
-  private async forceInterruptSession(session: AgentSession, agentId: string): Promise<void> {
+  private async observeForceInterrupt(force: Promise<void>): Promise<ProviderInterruptOutcome> {
+    try {
+      await force;
+      return "acknowledged";
+    } catch (error) {
+      return error instanceof InterruptTargetChangedError ? "target_changed" : "unknown";
+    }
+  }
+
+  private async forceInterruptSession(
+    session: AgentSession,
+    agentId: string,
+    expectedTurnId?: string,
+  ): Promise<void> {
     if (!session.forceInterrupt) return;
     const timeoutMs = Math.max(
       this.rescueTimeouts.interruptSessionMs,
       FORCE_INTERRUPT_RESCUE_TIMEOUT_MS,
     );
     const result = await this.waitWithTimeout({
-      operation: session.forceInterrupt(),
+      operation: session.forceInterrupt(expectedTurnId),
       timeoutMs,
       onLateError: (error) => {
         this.logger.warn(
@@ -9198,7 +9330,13 @@ export class AgentManager {
       agent.pendingTurnClaim !== null &&
       (event.type === "turn_completed" || event.type === "turn_canceled")
     ) {
-      return { ...event, nextTurnPending: true };
+      return {
+        ...event,
+        nextTurnPending: true,
+        ...(agent.pendingTurnClaim === "queued_follow_up" && agent.queuedFollowUpAfterTurnId
+          ? { queuedFollowUpAfterTurnId: agent.queuedFollowUpAfterTurnId }
+          : {}),
+      };
     }
     return event;
   }
@@ -9645,6 +9783,16 @@ export class AgentManager {
       "agent.manager.turn.canceled",
     );
     if (terminalDisposition === "stale") return;
+    // A scoped request only holds the queue on evidence that its own turn stopped.
+    const stop = this.activeStopCancellations.get(agent.id);
+    if (
+      !options?.fromHistory &&
+      stop?.guarded &&
+      stop.interruptIssued &&
+      stop.turnId === eventTurnId
+    ) {
+      this.announceStop(agent.id, stop);
+    }
     if (
       !isForegroundEvent &&
       !agent.activeForegroundTurnId &&

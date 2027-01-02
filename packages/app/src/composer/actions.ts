@@ -97,7 +97,11 @@ export interface ComposerSendClient {
 }
 
 export interface ComposerCancelClient {
-  cancelAgent: (agentId: string) => Promise<unknown> | void;
+  cancelAgent: (
+    agentId: string,
+    target?: { turnId: string; queuedFollowUp?: true },
+  ) => Promise<boolean | undefined>;
+  getLastServerInfoMessage: () => { features?: { turnScopedStop?: boolean } } | null;
 }
 
 export interface MessageSubmissionWriter {
@@ -193,18 +197,31 @@ export function removeComposerAttachmentAtIndex<T extends ComposerAttachment>(in
 export interface CancelComposerAgentInput {
   client: ComposerCancelClient | null;
   agentId: string;
+  turnId?: string | null;
+  queuedFollowUpAfterTurnId?: string;
+  requireScoped?: boolean;
   isAgentRunning: boolean;
   isConnected: boolean;
 }
 
-export function cancelComposerAgent(input: CancelComposerAgentInput): Promise<void> | null {
-  if (!input.isAgentRunning) return null;
-  if (!input.isConnected || !input.client) return null;
-  try {
-    return Promise.resolve(input.client.cancelAgent(input.agentId)).then(() => undefined);
-  } catch (error) {
-    return Promise.reject(error);
+export function cancelComposerAgent(
+  input: CancelComposerAgentInput,
+): Promise<boolean | undefined> | null {
+  if (!input.isAgentRunning || !input.isConnected || !input.client) return null;
+  const serverInfo = input.client.getLastServerInfoMessage();
+  if (!serverInfo) return null;
+  // COMPAT(turnScopedStop): added after v0.49.2, remove once the daemon floor advertises it.
+  if (!serverInfo.features?.turnScopedStop) {
+    return input.requireScoped ? Promise.resolve(false) : input.client.cancelAgent(input.agentId);
   }
+  if (input.turnId) return input.client.cancelAgent(input.agentId, { turnId: input.turnId });
+  if (input.queuedFollowUpAfterTurnId) {
+    return input.client.cancelAgent(input.agentId, {
+      turnId: input.queuedFollowUpAfterTurnId,
+      queuedFollowUp: true,
+    });
+  }
+  return Promise.resolve(false);
 }
 
 export interface ComposerSendAttempt {

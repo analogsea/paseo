@@ -181,6 +181,8 @@ export const ja: TranslationResources = {
     },
     cancel: {
       cancelingAgent: "エージェントをキャンセル中",
+      declined: "停止が拒否されました。対象のターンが変わった可能性があります。",
+      unconfirmed: "停止の結果を確認できませんでした。",
       stopAgent: "エージェントを停止",
       interrupt: "中断",
     },

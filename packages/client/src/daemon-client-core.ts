@@ -5627,11 +5627,19 @@ export class DaemonClientCore {
     return payload;
   }
 
-  async cancelAgent(agentId: string): Promise<boolean | undefined> {
+  async cancelAgent(
+    agentId: string,
+    target?: { turnId: string; queuedFollowUp?: true },
+  ): Promise<boolean | undefined> {
+    if (target && this.lastServerInfoMessage?.features?.turnScopedStop !== true) {
+      throw new Error("The host does not support turn-scoped Stop");
+    }
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "cancel_agent_request",
       agentId,
+      expectedTurnId: target?.turnId,
+      queuedFollowUp: target?.queuedFollowUp,
       requestId,
     });
     const payload = await this.sendRequest({
@@ -5642,7 +5650,7 @@ export class DaemonClientCore {
         if (msg.type !== "cancel_agent_response") {
           return null;
         }
-        if (msg.payload.requestId !== requestId) {
+        if (msg.payload.requestId !== requestId || msg.payload.agentId !== agentId) {
           return null;
         }
         return msg.payload;

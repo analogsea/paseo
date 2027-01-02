@@ -138,7 +138,10 @@ function projectUsageScopeKey(agent: ManagedAgent): string | undefined {
 
 function projectAgentStatusAndTurn(
   agent: ManagedAgent,
-): Pick<AgentSnapshotPayload, "status" | "activeTurn" | "nextTurnPending"> {
+): Pick<
+  AgentSnapshotPayload,
+  "status" | "activeTurn" | "nextTurnPending" | "queuedFollowUpAfterTurnId"
+> {
   const status = agent.lifecycle === "idle" && agent.pendingTurnClaim ? "running" : agent.lifecycle;
   const activeTurn = agent.activeTurnId
     ? {
@@ -150,6 +153,9 @@ function projectAgentStatusAndTurn(
     status,
     activeTurn,
     ...(agent.pendingTurnClaim ? { nextTurnPending: true } : {}),
+    ...(agent.pendingTurnClaim === "queued_follow_up" && agent.queuedFollowUpAfterTurnId
+      ? { queuedFollowUpAfterTurnId: agent.queuedFollowUpAfterTurnId }
+      : {}),
   };
 }
 

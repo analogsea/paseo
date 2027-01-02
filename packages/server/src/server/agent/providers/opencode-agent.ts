@@ -62,6 +62,7 @@ import {
   type ToolCallDetail,
   type ToolCallTimelineItem,
   type ConversationRewindCut,
+  InterruptTargetChangedError,
   RewindNotAppliedError,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
@@ -3796,10 +3797,15 @@ class OpenCodeAgentSession implements AgentSession {
     });
   }
 
-  async interrupt(): Promise<void> {
+  async interrupt(expectedTurnId?: string): Promise<void> {
     const turnId = this.activeForegroundTurnId;
+    const stoppingTurnId =
+      this.turnState.status === "stopping" ? this.turnState.stop.pendingCancellationTurnId : null;
+    if (expectedTurnId !== undefined && (turnId ?? stoppingTurnId) !== expectedTurnId) {
+      throw new InterruptTargetChangedError();
+    }
     this.abortController?.abort();
-    const abort = this.issueStop(turnId);
+    const abort = this.issueStop(turnId, expectedTurnId !== undefined);
     // COMPAT(opencodeSlowAbort): OpenCode 1.14.42+ blocks session.abort until
     // the running tool actually stops, which can be tens of seconds for
     // long-running tools. Cap the wait so the user-visible cancel lands
@@ -4920,19 +4926,19 @@ class OpenCodeAgentSession implements AgentSession {
     return this.turnState.status === "stopping" && this.turnState.stop === stop;
   }
 
-  private issueStop(turnId: string | null): Promise<void> {
+  private issueStop(turnId: string | null, guarded: boolean): Promise<void> {
     if (this.turnState.status === "stopping") {
       // Stop pressed again during a stop retries that same stop. There is one
       // runner per session, so a second boundary would race the first — and
       // after a failed abort, a fresh one is both the only proof that can still
       // acknowledge the canceled turn and the only way out of fail-closed.
-      return this.issueOwnedAbort(this.turnState.stop);
+      return this.issueOwnedAbort(this.turnState.stop, guarded);
     }
     const stop: OpenCodeStop = {
       pendingCancellationTurnId: turnId,
       terminal: createDeferred<void>(),
     };
-    const abort = this.issueOwnedAbort(stop);
+    const abort = this.issueOwnedAbort(stop, guarded);
     if (turnId) {
       this.synthesizeInterruptedToolCalls(turnId);
       // An idle session has no run to observe, so only abort settlement gates
@@ -4946,14 +4952,18 @@ class OpenCodeAgentSession implements AgentSession {
     return abort;
   }
 
-  private issueOwnedAbort(stop: OpenCodeStop): Promise<void> {
-    const abort = this.runOwnedAbort(stop.pendingCancellationTurnId);
+  private issueOwnedAbort(stop: OpenCodeStop, guarded: boolean): Promise<void> {
+    const abort = this.runOwnedAbort(stop, guarded);
     // Abort is session-scoped, so its settlement is too: an older request lands
     // on the runner whenever the server gets to it, however many stops have come
     // and gone since. Only the newest abort may hold the gate closed, since
     // recovering from a failed one is what pressing Stop again is for.
     const stillInFlight = this.abortSettlement.catch(() => undefined);
-    this.abortSettlement = Promise.all([stillInFlight, abort]).then(() => undefined);
+    const observedAbort = abort.catch((error: unknown) => {
+      if (!(error instanceof InterruptTargetChangedError)) throw error;
+      return undefined;
+    });
+    this.abortSettlement = Promise.all([stillInFlight, observedAbort]).then(() => undefined);
     void this.abortSettlement.catch(() => undefined);
     // Cancellation is acknowledged as soon as an owned abort succeeds, or when
     // the provider publishes the canceled run's terminal.
@@ -4981,16 +4991,20 @@ class OpenCodeAgentSession implements AgentSession {
    * every abort it needs: a detached retry would outlive its own boundary and
    * cancel whichever run happened to be current when it landed.
    */
-  private runOwnedAbort(turnId: string | null): Promise<void> {
+  private runOwnedAbort(stop: OpenCodeStop, guarded: boolean): Promise<void> {
+    const turnId = stop.pendingCancellationTurnId;
     // The turn hop also converts a synchronous SDK throw into a rejection.
-    return Promise.resolve()
-      .then(() => this.abortSession(turnId, "interrupt"))
-      .catch((error) => {
-        if (this.closed) {
-          throw error;
-        }
-        return this.abortSession(turnId, "stop_retry");
-      });
+    const abort = Promise.resolve().then(() => {
+      if (guarded && (!this.isStopping(stop) || stop.pendingCancellationTurnId !== turnId)) {
+        throw new InterruptTargetChangedError();
+      }
+      return this.abortSession(turnId, "interrupt");
+    });
+    if (guarded) return abort;
+    return abort.catch((error) => {
+      if (this.closed) throw error;
+      return this.abortSession(turnId, "stop_retry");
+    });
   }
 
   private finishStoppingTurn(stop: OpenCodeStop): void {

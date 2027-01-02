@@ -28,6 +28,7 @@ interface ClientRequest {
   messageId?: unknown;
   text?: unknown;
   activeTurnBehavior?: unknown;
+  expectedTurnId?: unknown;
 }
 
 interface ServerMessage {
@@ -301,7 +302,11 @@ function recordClientRequest(
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
 export async function installDaemonWebSocketGate(
   page: Page,
-  options: { port?: number; stripPermissionResponseAttempts?: boolean } = {},
+  options: {
+    port?: number;
+    stripPermissionResponseAttempts?: boolean;
+    stripTurnScopedStop?: boolean;
+  } = {},
 ) {
   let acceptingConnections = true;
   let reconnectWithFreshClient = false;
@@ -476,6 +481,7 @@ export async function installDaemonWebSocketGate(
         [
           ...(stripCanonicalSubmittedPromptsFeature ? ["canonicalSubmittedPrompts"] : []),
           ...(options.stripPermissionResponseAttempts ? ["permissionResponseAttempts"] : []),
+          ...(options.stripTurnScopedStop ? ["turnScopedStop"] : []),
         ],
         serverMessage?.type,
       ),

@@ -589,8 +589,8 @@ export class OpenCodeV2Session implements AgentSession {
   stopBackgroundWork(id: string) {
     return this.background.stopItem(id);
   }
-  interrupt() {
-    return this.turns.interrupt();
+  interrupt(expectedTurnId?: string) {
+    return this.turns.interrupt(expectedTurnId);
   }
   revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
     return this.revert({ messageId: input.messageId, files: true });

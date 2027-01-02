@@ -1271,6 +1271,50 @@ test("a prompt Claude had already started keeps the runtime held after the cance
   }
 });
 
+test("guarded Stop does not interrupt a successor while Claude steer withdrawal is held", async () => {
+  const { session, withdrawn, promptIterator } = await createWithdrawableSession();
+  const receipt = Promise.withResolvers<boolean>();
+  withdrawn.query.cancelAsyncMessage.mockImplementation(() => receipt.promise);
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  try {
+    const { turnId } = await session.startTurn("original turn");
+    const prompt = await promptIterator().next();
+    withdrawn.push({
+      type: "command_lifecycle",
+      command_uuid: prompt.value.uuid,
+      state: "started",
+    });
+    await vi.waitFor(() => {
+      expect(asInternals<SessionRuntimeInternals>(session).mainTurnInFlight).toBe(true);
+    });
+    const steer = await session.steerActiveTurn!("queued steer", { expectedTurnId: turnId });
+    expect(steer.status).toBe("accepted");
+    const steeredPrompt = await promptIterator().next();
+
+    const stopping = session.interrupt(turnId).catch((error: unknown) => error);
+    await vi.waitFor(() => {
+      expect(withdrawn.query.cancelAsyncMessage).toHaveBeenCalledWith(steeredPrompt.value.uuid);
+    });
+    withdrawn.push({ type: "result", subtype: "success", usage: {}, total_cost_usd: 0 });
+    await vi.waitFor(() => {
+      expect(asInternals<SessionRuntimeInternals>(session).mainTurnInFlight).toBe(false);
+    });
+    const { turnId: nextTurnId } = await session.startTurn("successor");
+    expect(nextTurnId).not.toBe(turnId);
+
+    receipt.resolve(true);
+    const result = await stopping;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(withdrawn.query.interrupt).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ name: "InterruptTargetChangedError" });
+    expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(0);
+  } finally {
+    receipt.resolve(true);
+    await session.close();
+  }
+});
+
 test("withdrawing a queued steer during a started turn before init keeps the runtime held", async () => {
   const { session, withdrawn, promptIterator } = await createWithdrawableSession();
   try {

@@ -13,7 +13,11 @@ export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycl
 export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
-  cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
+  cancelAgentRun(
+    agentId: string,
+    expectedTurnId?: string,
+    queuedFollowUp?: boolean,
+  ): Promise<AgentRunCancellationResult>;
   archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
@@ -60,6 +64,8 @@ interface RequestedAgentRunCancellation extends CancelAgentRunResult {
 async function requestAgentRunCancellation(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "logger">,
   agentId: string,
+  expectedTurnId?: string,
+  queuedFollowUp?: boolean,
 ): Promise<RequestedAgentRunCancellation> {
   const { agentManager, logger } = dependencies;
   const agent = agentManager.getAgent(agentId);
@@ -69,7 +75,7 @@ async function requestAgentRunCancellation(
   }
 
   const hasInFlightRun = agentManager.hasInFlightRun(agentId);
-  if (!hasInFlightRun) {
+  if (!hasInFlightRun && !queuedFollowUp) {
     logger.trace(
       { agentId, lifecycle: agent.lifecycle, hasInFlightRun },
       "cancelAgentRunCommand: skipping because agent is not running",
@@ -82,7 +88,10 @@ async function requestAgentRunCancellation(
     "cancelAgentRunCommand: interrupting",
   );
   const startedAt = Date.now();
-  const cancellation = await agentManager.cancelAgentRun(agentId);
+  const cancellation =
+    expectedTurnId === undefined && !queuedFollowUp
+      ? await agentManager.cancelAgentRun(agentId)
+      : await agentManager.cancelAgentRun(agentId, expectedTurnId, queuedFollowUp);
   logger.debug(
     { agentId, cancellation: cancellation.status, durationMs: Date.now() - startedAt },
     "cancelAgentRunCommand: cancelAgentRun completed",
@@ -98,8 +107,15 @@ async function requestAgentRunCancellation(
 export async function cancelAgentRunCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "logger">,
   agentId: string,
+  expectedTurnId?: string,
+  queuedFollowUp?: boolean,
 ): Promise<CancelAgentRunResult> {
-  const result = await requestAgentRunCancellation(dependencies, agentId);
+  const result = await requestAgentRunCancellation(
+    dependencies,
+    agentId,
+    expectedTurnId,
+    queuedFollowUp,
+  );
   if (result.cancellation.status === "refused") {
     dependencies.logger.warn(
       { agentId },

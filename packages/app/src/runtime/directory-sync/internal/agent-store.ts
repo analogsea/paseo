@@ -53,7 +53,12 @@ function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent 
   const turn = reduceTurnLiveness(previous.turn, {
     type: "snapshot",
     activeTurn,
-    ...(incoming.turn.phase === "pending_next" ? { nextTurnPending: true } : {}),
+    ...(incoming.turn.phase === "pending_next"
+      ? {
+          nextTurnPending: true,
+          queuedFollowUpAfterTurnId: incoming.turn.queuedFollowUpAfterTurnId,
+        }
+      : {}),
   });
   return turn === incoming.turn ? incoming : { ...incoming, turn };
 }

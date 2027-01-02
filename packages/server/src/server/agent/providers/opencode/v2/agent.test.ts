@@ -16,6 +16,7 @@ import { OpenCodeV2Session } from "./session.js";
 import { ScriptedOpenCodeService } from "../test-utils/v2-scripted-server.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import type { V2Api } from "./api.js";
+import type { SessionTurns } from "./turns.js";
 import { V2Runtime } from "./runtime.js";
 import { validateOpenCodeResponse } from "./http-response.js";
 
@@ -1300,6 +1301,52 @@ describe("OpenCode v2 session lifecycle", () => {
       await session.close();
     }
     expect(harness.releases).toBe(1);
+  });
+
+  test("declines guarded Stop if OpenCode adopts another turn while prompt admission is blocked", async () => {
+    const harness = new V2Harness();
+    harness.autoComplete = false;
+    let admitPrompt!: () => void;
+    const promptAdmission = new Promise<void>((resolve) => {
+      admitPrompt = resolve;
+    });
+    harness.prompt = async (input) => {
+      harness.prompts.push(input.text);
+      await promptAdmission;
+    };
+    const nativeInterrupt = vi.fn(harness.interrupt);
+    harness.interrupt = nativeInterrupt;
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    const { turns } = session as unknown as { turns: SessionTurns };
+    try {
+      const { turnId: intended } = await session.startTurn("blocked admission");
+      await expect.poll(() => harness.prompts).toEqual(["blocked admission"]);
+      const interrupt = session.interrupt as (expectedTurnId: string) => Promise<void>;
+      const stopping = interrupt.call(session, intended).catch((error: unknown) => error);
+
+      // Adopt an out-of-band execution while the original prompt receipt is held.
+      turns.fail(new Error("Original turn ended"));
+      harness.startExecution();
+      await expect.poll(() => turns.id).toEqual(expect.any(String));
+      const next = turns.id;
+      expect(next).not.toBe(intended);
+      admitPrompt();
+
+      const result = await stopping;
+      expect(nativeInterrupt).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ name: "InterruptTargetChangedError" });
+      expect(turns.id).toBe(next);
+
+      await session.interrupt(next);
+      expect(nativeInterrupt).toHaveBeenCalledTimes(1);
+    } finally {
+      admitPrompt();
+      await session.close();
+    }
   });
 
   test("waits for interruption settlement before submitting replacement work", async () => {
