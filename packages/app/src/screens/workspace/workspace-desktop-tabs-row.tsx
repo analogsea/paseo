@@ -706,24 +706,24 @@ function useMiddleClickClose(onClose: () => void) {
   return ref;
 }
 
-function TabHandleContent({
+function TabHandleContentBase({
   presentation,
   isHighlighted,
   showLabel,
   backdrop,
-  tabLabelSkeletonStyle,
-  tabLabelStyle,
   modifiedTestId,
 }: {
   presentation: WorkspaceTabPresentation;
   isHighlighted: boolean;
   showLabel: boolean;
   backdrop: SurfaceBackdrop;
-  tabLabelSkeletonStyle: React.ComponentProps<typeof View>["style"];
-  tabLabelStyle: React.ComponentProps<typeof Text>["style"];
   modifiedTestId: string;
 }) {
   const { t } = useTranslation();
+  const tabLabelStyle = useMemo(
+    () => [styles.tabLabel, isHighlighted && styles.tabLabelActive],
+    [isHighlighted],
+  );
   const tabHandleDataSet = useMemo(
     () => ({ statusBucket: presentation.statusBucket ?? "none" }),
     [presentation.statusBucket],
@@ -735,7 +735,7 @@ function TabHandleContent({
         <WorkspaceTabIcon presentation={presentation} active={isHighlighted} backdrop={backdrop} />
       </View>
       {showLabel && presentation.titleState === "loading" ? (
-        <View style={tabLabelSkeletonStyle} />
+        <View style={styles.tabLabelSkeleton} />
       ) : null}
       {showLabel && presentation.titleState !== "loading" ? (
         <Text style={tabLabelStyle} selectable={false} numberOfLines={1} ellipsizeMode="tail">
@@ -755,8 +755,57 @@ function TabHandleContent({
   );
 }
 
+// Native glyph colors are ordinary props read from the current theme on render.
+const TabHandleContent = isNative ? TabHandleContentBase : React.memo(TabHandleContentBase);
+
 function activeHintKeys(active: boolean, keys: ShortcutKey[][] | null) {
   return active ? keys : null;
+}
+
+function TabContextMenuEntries({
+  entries,
+  fileMenu,
+  openWith,
+}: {
+  entries: WorkspaceTabMenuEntry[];
+  fileMenu?: React.ReactNode;
+  openWith?: React.ReactNode;
+}) {
+  return entries.map((entry) => {
+    if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
+    if (entry.kind === "file-actions") return <Fragment key={entry.key}>{fileMenu}</Fragment>;
+    if (entry.kind === "file-panel-open-with")
+      return <Fragment key={entry.key}>{openWith}</Fragment>;
+    return <TabContextMenuItem key={entry.key} entry={entry} />;
+  });
+}
+
+// Only file tabs need these menu subscriptions.
+function FileTabContextMenuContent({
+  serverId,
+  workspaceId,
+  tab,
+  testID,
+  entries,
+}: {
+  serverId: string;
+  workspaceId: string;
+  tab: WorkspaceTabDescriptor;
+  testID: string;
+  entries: WorkspaceTabMenuEntry[];
+}) {
+  const openWith = useFilePanelOpenWithMenu({ serverId, workspaceId, tabId: tab.tabId }, testID);
+  const fileMenu = useFileTabMenu({ serverId, workspaceId, tab, testIDBase: testID });
+  return (
+    <ContextMenuContent
+      align="start"
+      minWidth={DROPDOWN_WIDTH}
+      pages={openWith.pages}
+      testID={testID}
+    >
+      <TabContextMenuEntries entries={entries} fileMenu={fileMenu} openWith={openWith.trigger} />
+    </ContextMenuContent>
+  );
 }
 
 function TabChip({
@@ -808,16 +857,6 @@ function TabChip({
   const { closeButtonTestId, contextMenuTestId, menuEntries } = resolvedTab;
   const { t } = useTranslation();
   const closeKeys = useShortcutKeys("workspace-tab-close-current");
-  const openWith = useFilePanelOpenWithMenu(
-    { serverId, workspaceId, tabId: tab.tabId },
-    contextMenuTestId,
-  );
-  const fileMenu = useFileTabMenu({
-    serverId,
-    workspaceId,
-    tab,
-    testIDBase: contextMenuTestId,
-  });
   const middleClickRef = useMiddleClickClose(
     useCallback(() => void onCloseTab(tab.tabId), [onCloseTab, tab.tabId]),
   );
@@ -919,11 +958,6 @@ function TabChip({
   const tabAccessibilityState = useMemo(() => ({ selected: isActive }), [isActive]);
   const testIdentity =
     tab.target.kind === "new_tab" ? tab.tabId : buildDeterministicWorkspaceTabId(tab.target);
-  const tabLabelSkeletonStyle = styles.tabLabelSkeleton;
-  const tabLabelStyle = useMemo(
-    () => [styles.tabLabel, isHighlighted && styles.tabLabelActive],
-    [isHighlighted],
-  );
 
   return (
     <View
@@ -960,8 +994,6 @@ function TabChip({
                 isHighlighted={isHighlighted}
                 showLabel={showLabel}
                 backdrop={chipBackdrop}
-                tabLabelSkeletonStyle={tabLabelSkeletonStyle}
-                tabLabelStyle={tabLabelStyle}
                 modifiedTestId={`workspace-tab-modified-${testIdentity}`}
               />
             </ContextMenuTrigger>
@@ -1037,23 +1069,19 @@ function TabChip({
           </View>
         ) : null}
 
-        <ContextMenuContent
-          align="start"
-          minWidth={DROPDOWN_WIDTH}
-          pages={openWith.pages}
-          testID={contextMenuTestId}
-        >
-          {tabMenuEntries.map((entry) => {
-            if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
-            if (entry.kind === "file-actions") {
-              return <Fragment key={entry.key}>{fileMenu}</Fragment>;
-            }
-            if (entry.kind === "file-panel-open-with") {
-              return <Fragment key={entry.key}>{openWith.trigger}</Fragment>;
-            }
-            return <TabContextMenuItem key={entry.key} entry={entry} />;
-          })}
-        </ContextMenuContent>
+        {tab.target.kind === "file" ? (
+          <FileTabContextMenuContent
+            serverId={serverId}
+            workspaceId={workspaceId}
+            tab={tab}
+            testID={contextMenuTestId}
+            entries={tabMenuEntries}
+          />
+        ) : (
+          <ContextMenuContent align="start" minWidth={DROPDOWN_WIDTH} testID={contextMenuTestId}>
+            <TabContextMenuEntries entries={tabMenuEntries} />
+          </ContextMenuContent>
+        )}
       </ContextMenu>
     </View>
   );
