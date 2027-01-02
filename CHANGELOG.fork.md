@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.50.0](https://github.com/analogsea/paseo/compare/paseo-v0.49.2...paseo-v0.50.0) (2027-01-02)
+
+
+### Features
+
+* **app:** add opt-in visible foreground recovery ([dc02723](https://github.com/analogsea/paseo/commit/dc027230aaa65e5b2c66390686733c27bce8d451))
+* **app:** opt in to Android visible foreground recovery ([#850](https://github.com/analogsea/paseo/issues/850)) ([b151431](https://github.com/analogsea/paseo/commit/b15143140528cb29ad7a6c9c34795275e09ece11))
+* **daemon:** fence writes during protected connection takeover ([53664b4](https://github.com/analogsea/paseo/commit/53664b4309dcfef14dbf97aae8f197266492bf5f))
+* **timeline:** add opt-in bounded timeline reads ([b026334](https://github.com/analogsea/paseo/commit/b0263348c32db3df12d2c6a5c1db276bc2948cd3))
+
+
+### Bug Fixes
+
+* **app:** correlate permission response attempts ([7400ab9](https://github.com/analogsea/paseo/commit/7400ab9bb8f4ef65984cdb8ee46d6d86933bd2e5))
+* **app:** focus desktop composer during tab switches ([#838](https://github.com/analogsea/paseo/issues/838)) ([28ebb4d](https://github.com/analogsea/paseo/commit/28ebb4d17c2692e774e3a2bae40dd4b1e09ccea4))
+* **app:** initialize the caret for restored desktop drafts ([#848](https://github.com/analogsea/paseo/issues/848)) ([9718e62](https://github.com/analogsea/paseo/commit/9718e628ae7eee93230d9cc51e67ad87692328c1))
+* **app:** keep Stop tied to the intended turn ([efce254](https://github.com/analogsea/paseo/commit/efce25472a10bfd598ad8876aae4dac2fd6331f5))
+* **app:** preserve send identity when retrying a draft ([2e3faa0](https://github.com/analogsea/paseo/commit/2e3faa09f68051921620362db62a9a0e8c4f149e))
+* **app:** switch wide tabs on the first keyboard-visible tap ([#841](https://github.com/analogsea/paseo/issues/841)) ([7c249f6](https://github.com/analogsea/paseo/commit/7c249f65d7b4ae46841e090d57ff3aa9bef6f5f6))
+* **client:** count reconnect failures once ([f9034da](https://github.com/analogsea/paseo/commit/f9034da558a4f4e0dbcae69c8dcf88189cba61e3))
+* **desktop:** start Nix Linux renderer offline ([#837](https://github.com/analogsea/paseo/issues/837)) ([7240a1c](https://github.com/analogsea/paseo/commit/7240a1cca939f3a8123f16c8f037dfadfb27f4cd))
+* **timeline:** fence subscription readiness at acknowledgement ([e6f7940](https://github.com/analogsea/paseo/commit/e6f79401fb251a4cc88ffc6e2fb6be3da97f9270))
+
 ## [0.49.2](https://github.com/analogsea/paseo/compare/paseo-v0.49.1...paseo-v0.49.2) (2027-01-01)
 
 
