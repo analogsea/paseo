@@ -1,7 +1,8 @@
 import { limitAgentTimelineItemContent } from "../../agent-timeline-content.js";
-import type {
-  AgentTimelineFetchOptions,
-  AgentTimelineFetchResult,
+import {
+  TimelineSuffixRefusal,
+  type AgentTimelineFetchOptions,
+  type AgentTimelineFetchResult,
 } from "../../agent-timeline-store-types.js";
 import type {
   ProjectedTimelinePageOptions,
@@ -49,6 +50,7 @@ export function fetchTimelinePage(input: {
     cursor !== undefined &&
     ((hasRows && cursor.seq < history.minSeq - 1) || cursor.seq > window.maxSeq);
   const reset = staleCursor || gap;
+  verifyBoundedSuffixSnapshot(options, history, reset);
   const page = input.selectPage({
     bounds: window,
     direction: reset ? "tail" : direction,
@@ -77,4 +79,24 @@ export function fetchTimelinePage(input: {
     retirementCount: history.retirementCount,
     activeSegmentStartSeq: history.activeSegmentStartSeq,
   };
+}
+
+// Backends supply history and select their page inside the same store snapshot. A bounded
+// request never falls through to an ordinary tail reset, which could hydrate old text.
+function verifyBoundedSuffixSnapshot(
+  options: AgentTimelineFetchOptions,
+  history: TimelinePageHistory,
+  reset: boolean,
+): void {
+  const bound = options.boundedSuffix;
+  if (!bound) return;
+  if (
+    reset ||
+    options.direction !== "after" ||
+    !options.cursor ||
+    history.nextSeq - 1 !== bound.headSeq ||
+    history.retirementCount !== bound.retirementCount
+  ) {
+    throw new TimelineSuffixRefusal("changed");
+  }
 }

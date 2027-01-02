@@ -32,7 +32,19 @@ export interface AgentTimelineCursor {
 
 export type AgentTimelineFetchDirection = "tail" | "before" | "after";
 
+export class TimelineSuffixRefusal extends Error {
+  constructor(readonly reason: "range" | "budget" | "changed") {
+    super(reason);
+  }
+}
+
 export interface AgentTimelineFetchOptions {
+  /** Require the same snapshot before selecting an after page, with a stored-byte precheck. */
+  boundedSuffix?: {
+    headSeq: number;
+    retirementCount: number;
+    maxBytes: number;
+  };
   wholeTurns?: boolean;
   direction?: AgentTimelineFetchDirection;
   cursor?: AgentTimelineCursor;

@@ -12,6 +12,7 @@ function connection(
     browserHost?: { hostKind: string; supportedCommands: string[] };
     acknowledgeTimelineReads?: boolean;
     timelineFreshnessCheck?: boolean;
+    visibleTimelineRecovery?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -23,6 +24,7 @@ function connection(
       agentIds?: string[];
       events?: string[];
       subscriptionId?: string;
+      visibleRecovery?: boolean;
     };
   }> = [];
   let receive = (_data: unknown) => {};
@@ -49,6 +51,7 @@ function connection(
                   selectiveAgentTimeline: !options.broadcasts,
                   explicitEventSubscriptions: !options.broadcasts,
                   timelineFreshnessCheck: options.timelineFreshnessCheck === true,
+                  ...(options.visibleTimelineRecovery ? { visibleTimelineRecovery: true } : {}),
                 },
               },
             },
@@ -136,6 +139,46 @@ function connection(
     receive: (message: unknown) => receive(JSON.stringify({ type: "session", message })),
   };
 }
+
+test("bounded visible recovery sends no request to an older daemon", async () => {
+  const h = connection();
+  try {
+    const ready = h.client.connect();
+    h.open();
+    await ready;
+    expect(
+      await h.client.fetchVisibleAgentRecovery("visible", { epoch: "epoch", seq: 1 }),
+    ).toBeUndefined();
+    expect(h.sent).toHaveLength(1);
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("only the explicit bounded SDK entry point adds the visible recovery flag", async () => {
+  const h = connection({ visibleTimelineRecovery: true });
+  try {
+    const ready = h.client.connect();
+    h.open();
+    await ready;
+    expect(h.sent).toHaveLength(1);
+    const cursor = { epoch: "epoch", seq: 1 };
+    await h.client.fetchAgentTimeline("agent", { direction: "after", cursor });
+    // An ordinary page is not compact proof even if a peer advertises the feature.
+    await expect(h.client.fetchVisibleAgentRecovery("agent", cursor)).resolves.toBeUndefined();
+    const requests = h.sent.flatMap(({ message }) => (message ? [message] : []));
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({ type: "fetch_agent_timeline_request", cursor });
+    expect(requests[0]).not.toHaveProperty("visibleRecovery");
+    expect(requests[1]).toMatchObject({
+      type: "fetch_agent_timeline_request",
+      cursor,
+      visibleRecovery: true,
+    });
+  } finally {
+    await h.client.close();
+  }
+});
 
 test("a plain client advertises every protocol capability and no host-owned capabilities", async () => {
   const h = connection();

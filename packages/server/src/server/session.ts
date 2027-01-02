@@ -1,3 +1,5 @@
+import { TimelineSuffixRefusal } from "./agent/agent-timeline-store-types.js";
+import type { TimelineHead } from "./agent/timeline/internal/backend.js";
 import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
 import { bindRemoteExecution, isRemoteWorkspacePath } from "./remote-workspace.js";
 import { readProtectedProviderImage } from "./agent/providers/provider-image-output.js";
@@ -987,6 +989,21 @@ const TEST_PUSH = {
   body: "Test notification from this host",
   data: { kind: PUSH_TEST_NOTIFICATION_KIND },
 };
+
+type VisibleRecoveryPayload = Extract<
+  SessionOutboundMessage,
+  { type: "fetch_agent_timeline_response" }
+>["payload"];
+type VisibleRecoveryRefusal = Extract<
+  NonNullable<VisibleRecoveryPayload["visibleRecovery"]>,
+  { kind: "fallback" }
+>["reason"];
+const VISIBLE_RECOVERY_MAX_SEQUENCES = 16;
+const VISIBLE_RECOVERY_MAX_BYTES = 8 * 1024;
+
+function isStableTimelineHead(head: TimelineHead | null): head is TimelineHead {
+  return head !== null && !head.rewind && !head.providerSwitch;
+}
 
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
@@ -3092,6 +3109,9 @@ export class Session {
       (message.command.command === "route" || message.command.command === "retry_proxy")
     ) {
       return this.canManageBrowserRouting();
+    }
+    if (message.type === "fetch_agent_timeline_request" && message.visibleRecovery === true) {
+      return this.allowsPermission("workspace.read");
     }
     return this.authorization.allowsInbound(message);
   }
@@ -11164,10 +11184,196 @@ export class Session {
     }
   }
 
+  /**
+   * One-shot read evidence for an idle visible conversation. It creates no observation
+   * and grants no session authority. A later ordinary attach must fence a new checkpoint.
+   */
+  private async handleVisibleTimelineRecovery(
+    msg: Extract<SessionInboundMessage, { type: "fetch_agent_timeline_request" }>,
+    source?: object,
+  ): Promise<void> {
+    // An uncorrelatable request is abandoned rather than echoing an unbounded identifier.
+    if (Buffer.byteLength(msg.requestId) > 128 || Buffer.byteLength(msg.agentId) > 128) return;
+    const base: VisibleRecoveryPayload = {
+      requestId: msg.requestId,
+      agentId: msg.agentId,
+      agent: null,
+      direction: "after",
+      projection: "projected",
+      epoch: "",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 0, maxSeq: 0, nextSeq: 0 },
+      startCursor: null,
+      endCursor: null,
+      hasOlder: false,
+      hasNewer: false,
+      entries: [],
+      error: null,
+    };
+    const send = (payload: VisibleRecoveryPayload) => {
+      if (this.delivery.requestSignal.aborted) return;
+      // A retained connection can lose read permission while SQLite work is pending.
+      if (!this.allowsPermission("workspace.read")) {
+        this.emitForSource(
+          {
+            type: "rpc_error",
+            payload: {
+              requestId: msg.requestId,
+              requestType: msg.type,
+              error: `Session is not authorized for ${msg.type}`,
+              code: "access_denied",
+            },
+          },
+          source,
+        );
+        return;
+      }
+      this.emitForSource({ type: "fetch_agent_timeline_response", payload }, source);
+    };
+    const fallback = (reason: VisibleRecoveryRefusal) =>
+      send({ ...base, visibleRecovery: { kind: "fallback", reason } });
+
+    const cursor = msg.cursor;
+    if (!cursor || msg.direction !== "after") return fallback("cursor");
+    if (msg.projection === "canonical" || msg.wholeTurns || msg.mergeWindow)
+      return fallback("range");
+    const agent = this.getIdleVisibleRecoveryAgent(msg.agentId);
+    if (!agent) return fallback("state");
+    const head = await this.agentManager.getLoadedTimelineHead(msg.agentId);
+    if (!isStableTimelineHead(head)) return fallback("state");
+    const epoch = this.wireEpoch(head.epoch, head.retirementCount, source);
+    if (epoch !== cursor.epoch || head.seq < cursor.seq) return fallback("cursor");
+    const count = head.seq - cursor.seq;
+    if (count > VISIBLE_RECOVERY_MAX_SEQUENCES || head.activeSegmentStartSeq > cursor.seq)
+      return fallback("range");
+
+    const suffix =
+      count > 0
+        ? await this.readVisibleRecoverySuffix(agent, head, cursor, source)
+        : {
+            entries: [],
+            window: { minSeq: cursor.seq, maxSeq: head.seq, nextSeq: head.seq + 1 },
+            hasOlder: false,
+          };
+    if (typeof suffix === "string") return fallback(suffix);
+    const response: VisibleRecoveryPayload = {
+      ...base,
+      ...suffix,
+      epoch,
+      startCursor: count > 0 ? { epoch, seq: cursor.seq + 1 } : null,
+      endCursor: { epoch, seq: head.seq },
+      visibleRecovery: { kind: count === 0 ? "current" : "delta", status: "idle" },
+    };
+    const envelope = {
+      type: "session",
+      message: { type: "fetch_agent_timeline_response", payload: response },
+    };
+    if (Buffer.byteLength(JSON.stringify(envelope)) > VISIBLE_RECOVERY_MAX_BYTES)
+      return fallback("budget");
+    // No asynchronous work may happen between the committed-head fence and the reply.
+    if (!this.matchesVisibleRecoveryHead(agent, head)) return fallback("changed");
+    send(response);
+  }
+
+  private getIdleVisibleRecoveryAgent(agentId: string): ManagedAgent | null {
+    const agent = this.agentManager.getAgent(agentId);
+    return agent &&
+      !agent.internal &&
+      agent.lifecycle === "idle" &&
+      !agent.activeTurnId &&
+      !agent.pendingTurnClaim &&
+      !this.agentManager.hasInFlightRun(agentId)
+      ? agent
+      : null;
+  }
+
+  private matchesVisibleRecoveryHead(agent: ManagedAgent, head: TimelineHead): boolean {
+    const current = this.agentManager.peekLoadedTimelineHead(agent.id);
+    const live = this.getIdleVisibleRecoveryAgent(agent.id);
+    return (
+      live !== null &&
+      live.session === agent.session &&
+      isStableTimelineHead(current) &&
+      current.epoch === head.epoch &&
+      current.seq === head.seq &&
+      current.retirementCount === head.retirementCount
+    );
+  }
+
+  private async readVisibleRecoverySuffix(
+    agent: ManagedAgent,
+    head: TimelineHead,
+    cursor: AgentTimelineCursor,
+    source?: object,
+  ): Promise<
+    Pick<VisibleRecoveryPayload, "entries" | "window" | "hasOlder"> | VisibleRecoveryRefusal
+  > {
+    let page;
+    try {
+      page = await this.agentManager.fetchTimeline(agent.id, {
+        direction: "after",
+        cursor: this.readWireCursor(cursor, source),
+        limit: VISIBLE_RECOVERY_MAX_SEQUENCES,
+        boundedSuffix: {
+          headSeq: head.seq,
+          retirementCount: head.retirementCount,
+          maxBytes: VISIBLE_RECOVERY_MAX_BYTES,
+        },
+      });
+    } catch (error) {
+      if (error instanceof TimelineSuffixRefusal) return error.reason;
+      this.sessionLogger.debug({ err: error, agentId: agent.id }, "Visible recovery read failed");
+      return "changed";
+    }
+    if (page.reset || page.staleCursor || page.gap || page.hasNewer || page.retirements.length)
+      return "range";
+    if (page.epoch !== head.epoch || page.endSeq !== head.seq) return "changed";
+
+    // An old projection anchor can rewrite a locally cached row. The ordinary
+    // synchronization path owns replacement, rewind and missing source ranges.
+    let next = cursor.seq + 1;
+    for (const row of page.rows) {
+      if (row.seqStart !== next || !this.supportsTimelineItem(row.item, source)) return "range";
+      for (const range of row.sourceSeqRanges) {
+        if (range.startSeq !== next) return "range";
+        next = range.endSeq + 1;
+      }
+      if (next !== row.seqEnd + 1) return "range";
+    }
+    if (next !== head.seq + 1) return "range";
+
+    const supportsReasoningMerge = source
+      ? this.supportsForSource(CLIENT_CAPS.reasoningMergeEnum, source)
+      : this.supports(CLIENT_CAPS.reasoningMergeEnum);
+    return {
+      entries: page.rows.map((row) => ({
+        provider: row.provider ?? agent.provider,
+        item: row.item,
+        timestamp: row.timestamp,
+        turnId: row.turnId,
+        seqStart: row.seqStart,
+        seqEnd: row.seqEnd,
+        sourceSeqRanges: row.sourceSeqRanges,
+        turnMetrics: row.turnMetrics,
+        collapsed: supportsReasoningMerge
+          ? row.collapsed
+          : row.collapsed.filter((kind) => kind !== "reasoning_merge"),
+      })),
+      window: page.window,
+      hasOlder: page.hasOlder,
+    };
+  }
+
   private async handleFetchAgentTimelineRequest(
     msg: Extract<SessionInboundMessage, { type: "fetch_agent_timeline_request" }>,
     source?: object,
   ): Promise<void> {
+    if (msg.visibleRecovery === true) {
+      await this.handleVisibleTimelineRecovery(msg, source);
+      return;
+    }
     const direction: AgentTimelineFetchDirection = msg.direction ?? (msg.cursor ? "after" : "tail");
     const projection = "projected" as const;
     const cursor = msg.cursor ? this.readWireCursor(msg.cursor, source) : undefined;
