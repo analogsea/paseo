@@ -9,6 +9,7 @@ export interface PersistenceScheduler {
 
 export interface DraftPersistStorage<T> extends PersistStorage<T> {
   flush: () => Promise<void>;
+  checkpoint: (name: string, value: Parameters<PersistStorage<T>["setItem"]>[1]) => Promise<void>;
 }
 
 let nextSystemTimerId = 0;
@@ -54,6 +55,30 @@ export function createDraftPersistStorage<T>(
   let pending: { name: string; value: Parameters<typeof storage.setItem>[1] } | null = null;
   let timer: unknown = null;
   let lastWriteAt = -Infinity;
+  let writes: Promise<void> | null = null;
+
+  const write = (operation: () => unknown): Promise<void> => {
+    if (!writes) {
+      const result = operation();
+      // Preserve the synchronous adapter behavior used by local callers.
+      if (!result || typeof (result as PromiseLike<unknown>).then !== "function") {
+        return Promise.resolve();
+      }
+      return trackWrite(Promise.resolve(result));
+    }
+    return trackWrite(writes.then(operation));
+  };
+
+  const trackWrite = (result: Promise<unknown>) => {
+    const completion = result.then(() => undefined);
+    const settled = completion
+      .catch(() => {})
+      .finally(() => {
+        if (writes === settled) writes = null;
+      });
+    writes = settled;
+    return completion;
+  };
 
   const cancelTimer = () => {
     if (timer !== null) {
@@ -63,14 +88,15 @@ export function createDraftPersistStorage<T>(
   };
   const flush = async (): Promise<void> => {
     cancelTimer();
-    const write = pending;
+    const next = pending;
     pending = null;
-    if (!write) {
+    if (!next) {
+      await writes;
       return;
     }
     lastWriteAt = scheduler.now();
     try {
-      await storage.setItem(write.name, write.value);
+      await write(() => storage.setItem(next.name, next.value));
     } catch (error) {
       console.warn("[DraftStore] Failed to persist draft checkpoint", error);
     }
@@ -92,8 +118,14 @@ export function createDraftPersistStorage<T>(
       cancelTimer();
       pending = null;
       lastWriteAt = scheduler.now();
-      return storage.removeItem(name);
+      return write(() => storage.removeItem(name));
     },
     flush,
+    checkpoint: async (name, value) => {
+      cancelTimer();
+      pending = null;
+      lastWriteAt = scheduler.now();
+      await write(() => storage.setItem(name, value));
+    },
   };
 }

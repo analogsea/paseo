@@ -5,6 +5,7 @@ import {
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import equal from "fast-deep-equal";
 import type { AttachmentMetadata, WorkspaceFileComposerAttachment } from "@/attachments/types";
 import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
 import {
@@ -64,7 +65,7 @@ interface DraftStoreActions {
   }) => void;
   stageDraftText: (input: { draftKey: string; text: string }) => void;
   flushDraftText: (draftKey: string) => void;
-  editDraftText: (input: { draftKey: string; text: string }) => void;
+  editDraftText: (input: { draftKey: string; text: string; changed?: boolean }) => void;
   /**
    * Sets the text on behalf of something other than the input, which then shows it. Use
    * `editDraftText` for the input's own edits.
@@ -106,10 +107,13 @@ export function hasUnsavedDraft(state: DraftStoreState, draftKey: string): boole
   return record?.lifecycle === "active" && hasDraftContent(record.input);
 }
 
-const stagedDraftText = new Map<string, AfterPaintPublication<string>>();
+const stagedDraftText = new Map<
+  string,
+  { publication: AfterPaintPublication<string>; changed: boolean }
+>();
 
 function cancelStagedDraftText(draftKey: string): void {
-  stagedDraftText.get(draftKey)?.cancel();
+  stagedDraftText.get(draftKey)?.publication.cancel();
   stagedDraftText.delete(draftKey);
 }
 
@@ -375,24 +379,38 @@ export const useDraftStore = create<DraftStore>()(
       },
 
       stageDraftText: ({ draftKey, text }) => {
-        let publication = stagedDraftText.get(draftKey);
-        if (!publication) {
-          publication = new AfterPaintPublication((stagedText) => {
+        let staged = stagedDraftText.get(draftKey);
+        if (!staged) {
+          const publication = new AfterPaintPublication<string>((stagedText) => {
+            const changed = stagedDraftText.get(draftKey)?.changed;
             stagedDraftText.delete(draftKey);
-            get().editDraftText({ draftKey, text: stagedText });
+            get().editDraftText({ draftKey, text: stagedText, changed });
           });
-          stagedDraftText.set(draftKey, publication);
+          staged = { publication, changed: false };
+          stagedDraftText.set(draftKey, staged);
         }
-        publication.stage(text);
+        const record = get().drafts[draftKey];
+        staged.changed ||= text !== (record?.lifecycle === "active" ? record.input.text : "");
+        staged.publication.stage(text);
       },
 
-      flushDraftText: (draftKey) => stagedDraftText.get(draftKey)?.flush(),
+      flushDraftText: (draftKey) => stagedDraftText.get(draftKey)?.publication.flush(),
 
-      editDraftText: ({ draftKey, text }) => {
+      editDraftText: ({ draftKey, text, changed }) => {
         cancelStagedDraftText(draftKey);
         set((state) => {
           const previous = state.drafts[draftKey];
           const next = editDraftRecordText(previous, text, Date.now());
+          if (next === previous && changed) {
+            // The editor changed away and back within one publication. An older
+            // Send still belongs to the draft before those edits.
+            return {
+              drafts: {
+                ...state.drafts,
+                [draftKey]: { ...next, updatedAt: Date.now(), version: next.version + 1 },
+              },
+            };
+          }
           return next === previous ? state : { drafts: { ...state.drafts, [draftKey]: next } };
         });
       },
@@ -597,6 +615,30 @@ function parsePersistedDraftEnvelope(rawValue: string | null): DraftStoreState |
   }
   const parsedState = DraftStoreStateSchema.safeParse(parsedEnvelope.state);
   return parsedState.success ? parsedState.data : null;
+}
+
+/** Writes the current snapshot immediately and checks that the submitted draft reached storage. */
+export async function checkpointDraft(draftKey: string, record: DraftRecord | undefined) {
+  const raw = await AsyncStorage.getItem(DRAFT_STORE_STORAGE_KEY);
+  const previous = parsePersistedDraftEnvelope(raw);
+  const current = useDraftStore.getState();
+  if (!useDraftStore.persist.hasHydrated() || current.drafts[draftKey] !== record) return false;
+  const draftState = { drafts: current.drafts, createModalDraft: current.createModalDraft };
+  const snapshot = previous ? mergeDraftStoreStates(draftState, previous) : draftState;
+  if (snapshot.drafts[draftKey] !== record) return false;
+  await draftPersistStorage.checkpoint(DRAFT_STORE_STORAGE_KEY, {
+    state: snapshot,
+    version: DRAFT_STORE_VERSION,
+  });
+  return persistedDraftMatches(draftKey, record);
+}
+
+export async function persistedDraftMatches(draftKey: string, record: DraftRecord | undefined) {
+  const persisted = parsePersistedDraftEnvelope(
+    await AsyncStorage.getItem(DRAFT_STORE_STORAGE_KEY),
+  );
+  const serializedRecord = record && JSON.parse(JSON.stringify(record));
+  return Boolean(persisted && equal(persisted.drafts[draftKey], serializedRecord));
 }
 
 /**

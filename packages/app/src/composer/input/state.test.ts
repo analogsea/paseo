@@ -175,26 +175,29 @@ describe("dictation keyboard behavior", () => {
 });
 
 describe("dictation transcript behavior", () => {
-  it("publishes an auto-sent transcript to the composer before submitting it", () => {
-    const actions: string[] = [];
+  it.each(["interrupt", "queue"] as const)(
+    "leaves the published transcript for the submit handler to clear (%s)",
+    (behavior) => {
+      const actions: string[] = [];
 
-    applyDictationTranscript("spoken prompt", {
-      value: "typed context",
-      defaultSendBehavior: "interrupt",
-      isAgentRunning: false,
-      onQueue: undefined,
-      replaceText: (text) => actions.push(`replace:${text}`),
-      onSubmit: (payload) => actions.push(`submit:${payload.text}`),
-      attachments: [],
-      cwd: "/repo",
-      autoSend: true,
-    });
+      applyDictationTranscript("spoken prompt", {
+        value: "typed context",
+        defaultSendBehavior: behavior,
+        isAgentRunning: behavior === "queue",
+        onQueue: (payload) => actions.push(`queue:${payload.text}`),
+        replaceText: (text) => actions.push(`replace:${text}`),
+        onSubmit: (payload) => actions.push(`submit:${payload.text}`),
+        attachments: [],
+        cwd: "/repo",
+        autoSend: true,
+      });
 
-    expect(actions).toEqual([
-      "replace:typed context spoken prompt",
-      "submit:typed context spoken prompt",
-    ]);
-  });
+      expect(actions).toEqual([
+        "replace:typed context spoken prompt",
+        `${behavior === "queue" ? "queue" : "submit"}:typed context spoken prompt`,
+      ]);
+    },
+  );
 });
 
 describe("composer send behavior", () => {

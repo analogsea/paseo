@@ -242,6 +242,13 @@ export const ar: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "أزل المرفقات لتشغيل الأمر /{{command}}.",
       failedToSend: "فشل في إرسال الرسالة",
+      draftSendUnconfirmed:
+        "لم يتمكن Paseo من تأكيد الإرسال السابق. قد يؤدي الإرسال كرسالة جديدة إلى تكرارها. يمكنك أيضًا تعديل هذه المسودة أو تجاهلها.",
+      sendAsNew: "إرسال كرسالة جديدة",
+      discardDraftSend: "تجاهل المسودة",
+      draftSendStorage:
+        "لم يتمكن Paseo من حفظ محاولة الإرسال. ما زالت مسودتك موجودة. تحقق من توفر مساحة التخزين ثم حاول مجددًا.",
+      draftChangedWhileSending: "تغيّرت المسودة أو وجهتها قبل الإرسال.",
       failedToCreateAgent: "فشل في إنشاء الوكيل",
       noHostSelected: "لم يتم تحديد مضيف",
       initialPromptRequired: "مطلوب موجه الأولي",

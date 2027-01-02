@@ -243,6 +243,14 @@ export const ptBR: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "Remova os anexos para executar /{{command}}.",
       failedToSend: "Falha ao enviar mensagem",
+      draftSendUnconfirmed:
+        "O Paseo não conseguiu confirmar o envio anterior. Enviar como nova mensagem pode duplicá-la. Você também pode editar ou descartar este rascunho.",
+      sendAsNew: "Enviar como nova mensagem",
+      discardDraftSend: "Descartar rascunho",
+      draftSendStorage:
+        "O Paseo não conseguiu salvar a tentativa de envio. Seu rascunho continua aqui. Verifique se o armazenamento está disponível e tente novamente.",
+      draftChangedWhileSending:
+        "O rascunho ou seu destino mudou antes que fosse possível enviá-lo.",
       failedToCreateAgent: "Falha ao criar agente",
       noHostSelected: "Nenhum host selecionado",
       initialPromptRequired: "O prompt inicial é obrigatório",

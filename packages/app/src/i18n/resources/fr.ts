@@ -244,6 +244,13 @@ export const fr: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
       failedToSend: "Impossible d’envoyer le message",
+      draftSendUnconfirmed:
+        "Paseo n’a pas pu confirmer l’envoi précédent. Un nouvel envoi peut créer un doublon. Vous pouvez aussi modifier ou supprimer ce brouillon.",
+      sendAsNew: "Envoyer comme nouveau message",
+      discardDraftSend: "Supprimer le brouillon",
+      draftSendStorage:
+        "Paseo n’a pas pu enregistrer la tentative d’envoi. Votre brouillon est toujours là. Vérifiez que le stockage est disponible, puis réessayez.",
+      draftChangedWhileSending: "Le brouillon ou sa destination a changé avant l’envoi.",
       failedToCreateAgent: "Impossible de créer l’agent",
       noHostSelected: "Aucun hôte sélectionné",
       initialPromptRequired: "Un prompt initial est requis",

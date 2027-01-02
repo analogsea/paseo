@@ -242,6 +242,13 @@ export const ko: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "/{{command}} 명령을 실행하려면 첨부 파일을 제거하세요.",
       failedToSend: "메시지를 보내지 못했습니다",
+      draftSendUnconfirmed:
+        "Paseo에서 이전 전송을 확인하지 못했습니다. 새 메시지로 보내면 중복될 수 있습니다. 이 초안을 수정하거나 삭제할 수도 있습니다.",
+      sendAsNew: "새 메시지로 보내기",
+      discardDraftSend: "초안 삭제",
+      draftSendStorage:
+        "Paseo에서 전송 시도를 저장하지 못했습니다. 초안은 그대로 있습니다. 저장소를 사용할 수 있는지 확인한 후 다시 시도하세요.",
+      draftChangedWhileSending: "전송하기 전에 초안이나 대상이 변경되었습니다.",
       failedToCreateAgent: "에이전트를 생성하지 못했습니다",
       noHostSelected: "선택된 호스트가 없습니다",
       initialPromptRequired: "초기 프롬프트가 필요합니다",

@@ -2,6 +2,7 @@ import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention
 import { i18n } from "@/i18n/i18next";
 import { generateMessageId } from "@/types/stream";
 import type { ComposerSendAttempt } from "./actions";
+import type { DraftSendAttempt } from "./draft/send-attempt";
 import { resolveImmediateTurnBehavior, type SendBehavior } from "./input/state";
 
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
@@ -18,6 +19,7 @@ export interface ComposerSendRetry {
     restoredRevision: number | null;
     attempt: ComposerSendAttempt;
     route: ComposerSendRoute;
+    client?: object;
   } | null;
 }
 
@@ -75,6 +77,18 @@ export interface AgentInputSubmitActionInput<TAttachment> {
     scope: string | null;
     preference: SendBehavior;
     defaultQueues: boolean;
+    client?: object;
+    expectedWorkspaceId?: string;
+    supportsReceipts?: boolean;
+  };
+  durable?: {
+    previous: DraftSendAttempt | null;
+    replaceMessageId?: string;
+    checkpoint: (attempt: ComposerSendAttempt) => NonNullable<ComposerSendAttempt["checkpoint"]>;
+    isCurrent: () => boolean;
+    isDraftCurrent: () => boolean;
+    canClear: () => Promise<boolean>;
+    onUnconfirmed: (attempt: DraftSendAttempt) => void;
   };
   /** Resolves once the host has the message in its queue. */
   queueMessage: (input: DeliveryInput<TAttachment>) => Promise<void>;
@@ -104,18 +118,43 @@ function retriesOriginalRoute(
   );
 }
 
+function matchesOriginalSend<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  previous: NonNullable<ComposerSendRetry["current"]>,
+  key: string,
+  route: ComposerSendRoute,
+): boolean {
+  return (
+    input.retry?.supportsReceipts !== false &&
+    !input.durable?.replaceMessageId &&
+    previous.key === key &&
+    previous.attempt.retryable !== false &&
+    previous.client === input.retry?.client &&
+    previous.attempt.expectedWorkspaceId === input.retry?.expectedWorkspaceId &&
+    previous.restoredRevision === input.getDraftRevision() &&
+    retriesOriginalRoute(previous.route, route, input.isAgentRunning)
+  );
+}
+
 function beginSendAttempt<TAttachment>(
   input: AgentInputSubmitActionInput<TAttachment>,
   message: string,
   shouldClearOnSubmit: boolean,
-): { queued: boolean; attempt?: ComposerSendAttempt; finish?: (restored: boolean) => void } {
+): {
+  queued: boolean;
+  attempt?: ComposerSendAttempt;
+  blocked?: boolean;
+  finish?: (restored: boolean) => void;
+} {
   const queued = input.isAgentRunning && !input.forceSend;
   if (!input.retry) return { queued };
 
-  const { slot, scope, preference, defaultQueues } = input.retry;
+  const { slot, scope, preference, defaultQueues, client, expectedWorkspaceId } = input.retry;
   const previous = slot.current;
-  slot.current = null;
-  if (!shouldClearOnSubmit || scope === null) return { queued };
+  if (!shouldClearOnSubmit || scope === null) {
+    slot.current = null;
+    return { queued };
+  }
 
   const key = JSON.stringify([scope, message, input.attachments]);
   const route: ComposerSendRoute = {
@@ -123,15 +162,29 @@ function beginSendAttempt<TAttachment>(
     preference,
     isDefault: queued === (input.isAgentRunning && defaultQueues),
   };
-  const sameIntent =
-    previous?.key === key &&
-    previous.restoredRevision === input.getDraftRevision() &&
-    retriesOriginalRoute(previous.route, route, input.isAgentRunning);
+  const sameIntent = previous && matchesOriginalSend(input, previous, key, route);
+  const unresolved = input.durable?.previous;
+  if (
+    unresolved &&
+    !input.durable?.replaceMessageId &&
+    (!sameIntent || previous.attempt.messageId !== unresolved.messageId)
+  ) {
+    input.durable?.onUnconfirmed(unresolved);
+    return { queued, blocked: true };
+  }
+  const actualRoute = sameIntent ? previous.route.behavior : route.behavior;
+  const attempt: ComposerSendAttempt = {
+    ...(sameIntent ? previous.attempt : { messageId: generateMessageId() }),
+    activeTurnBehavior: actualRoute,
+    expectedWorkspaceId,
+  };
+  if (input.durable) attempt.checkpoint = input.durable.checkpoint(attempt);
   const record: NonNullable<ComposerSendRetry["current"]> = {
     key,
     restoredRevision: null,
-    attempt: sameIntent ? previous.attempt : { messageId: generateMessageId() },
-    route: sameIntent ? { ...route, behavior: previous.route.behavior } : route,
+    attempt,
+    route: { ...route, behavior: actualRoute },
+    client,
   };
   slot.current = record;
   return {
@@ -146,6 +199,30 @@ function beginSendAttempt<TAttachment>(
       }
     },
   };
+}
+
+function reportFailedDelivery<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  error: unknown,
+  message: string,
+  submittedRevision: number | null,
+): boolean {
+  input.onSubmitError?.(error);
+  const stillOwnsDraft = input.durable
+    ? input.durable.isCurrent()
+    : submittedRevision !== null && input.getDraftRevision() === submittedRevision;
+  if (!input.durable && stillOwnsDraft) {
+    input.setUserInput(message);
+    input.setAttachments(input.attachments);
+  }
+  if (!input.durable || stillOwnsDraft) {
+    input.setSendError(
+      error instanceof Error
+        ? error.message
+        : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
+    );
+  }
+  return stillOwnsDraft;
 }
 
 export async function submitAgentInput<TAttachment>(
@@ -169,6 +246,7 @@ export async function submitAgentInput<TAttachment>(
   }
 
   const delivery = beginSendAttempt(input, trimmedMessage, shouldClearOnSubmit);
+  if (delivery.blocked) return "noop";
   let restored = false;
 
   // Retain local attachment files before clearing the draft so scheduled GC cannot
@@ -180,7 +258,7 @@ export async function submitAgentInput<TAttachment>(
 
   try {
     // Clear immediately so the submitted timeline row and composer state stay in sync.
-    if (shouldClearOnSubmit) {
+    if (shouldClearOnSubmit && !input.durable) {
       input.setUserInput("");
       input.setAttachments([]);
     }
@@ -195,23 +273,16 @@ export async function submitAgentInput<TAttachment>(
         attachments,
         ...(delivery.attempt && { attempt: delivery.attempt }),
       });
-      if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
+      const clear = input.durable
+        ? (await input.durable.canClear()) && input.durable.isDraftCurrent()
+        : !shouldClearOnSubmit || input.getDraftRevision() === submittedRevision;
+      if (clear) {
         input.clearDraft("sent");
       }
       input.setIsProcessing(false);
       return delivery.queued ? "queued" : "submitted";
     } catch (error) {
-      input.onSubmitError?.(error);
-      if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
-        input.setUserInput(trimmedMessage);
-        input.setAttachments(attachments);
-        restored = true;
-      }
-      input.setSendError(
-        error instanceof Error
-          ? error.message
-          : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
-      );
+      restored = reportFailedDelivery(input, error, trimmedMessage, submittedRevision);
       input.setIsProcessing(false);
       return "failed";
     }

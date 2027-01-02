@@ -243,6 +243,13 @@ export const es: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
       failedToSend: "No se pudo enviar el mensaje",
+      draftSendUnconfirmed:
+        "Paseo no pudo confirmar el envío anterior. Enviar como nuevo puede duplicarlo. También puedes editar o descartar este borrador.",
+      sendAsNew: "Enviar como nuevo",
+      discardDraftSend: "Descartar borrador",
+      draftSendStorage:
+        "Paseo no pudo guardar el intento de envío. Tu borrador sigue aquí. Comprueba que el almacenamiento esté disponible y vuelve a intentarlo.",
+      draftChangedWhileSending: "El borrador o su destino cambió antes de que pudiera enviarse.",
       failedToCreateAgent: "No se pudo crear el agente",
       noHostSelected: "Ningún anfitrión seleccionado",
       initialPromptRequired: "Se requiere aviso inicial",
