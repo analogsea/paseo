@@ -1,3 +1,9 @@
+import type {
+  CommittedGeneration,
+  ProtectedReplacementOptions,
+  ProtectedReplacementResult,
+} from "./protected-replacement.js";
+import type { WSHelloMessage } from "@getpaseo/protocol/messages";
 import { MAX_PROVIDER_IMAGE_DOWNLOAD_BYTES } from "@getpaseo/protocol/provider-images";
 import {
   DiffStreamRouter,
@@ -684,7 +690,15 @@ export interface PluginClientBundleStore {
 /** Endpoint security negotiated on a relay connection. See docs/upstream/relay-endpoint-security.md. */
 export type RelaySecurityMode = "legacy" | "protected";
 
+export type {
+  CommittedGeneration,
+  ProtectedReplacementOptions,
+  ProtectedReplacementResult,
+} from "./protected-replacement.js";
+
 export interface DaemonClientConfig {
+  /** Opt into explicit write authority transfer on password-authenticated protected relay. */
+  protectedReplacement?: boolean;
   /** Deliver compact bodies/hash references to a caller-owned snapshot cache.
    * The default keeps public SDK snapshot entries expanded. */
   providerSnapshots?: "wire";
@@ -771,6 +785,8 @@ export interface AgentMessageReceipt {
   disposition?: "out_of_band" | "steered" | "turn_started" | "queued";
 }
 
+export type GuardedActionAttemptObserver = (attempt: { readonly requestId: string }) => void;
+
 export interface SendMessageOptions {
   /** Require an exact agent ID in this workspace through delivery. */
   expectedWorkspaceId?: string;
@@ -778,6 +794,8 @@ export interface SendMessageOptions {
   sourceAgentServerId?: string;
   sessionMode?: string;
   messageId?: string;
+  /** Called before dispatch with this invocation's fresh wire request ID. */
+  onAttempt?: GuardedActionAttemptObserver;
   /**
    * Agent sources default to queue: wait for the running turn to end. Non-agent sources default to
    * interrupt and may also pass steer or queue.
@@ -1563,6 +1581,22 @@ function toTimeoutError(error: unknown, label: string, timeoutMs: number): Error
   return error instanceof Error ? error : new Error(String(error));
 }
 
+interface ProtectedReplacementAttempt {
+  origin: DaemonTransport;
+  controller: AbortController;
+  result: Promise<ProtectedReplacementResult>;
+  frozen: boolean;
+  finished: boolean;
+  physicalOpen: boolean;
+  predecessorLost: boolean;
+}
+
+class ProtectedReplacementWriteBlockedError extends Error {
+  constructor() {
+    super("Write authority is being confirmed");
+  }
+}
+
 interface ConnectionAttempt {
   startedAt: number;
   timeout: ReturnType<typeof setTimeout> | null;
@@ -1942,6 +1976,8 @@ export class DaemonClientCore {
     release: async (subscriptionId) => {
       if (!this.isConnected) return;
       const transport = this.transport;
+      if (this.replacement?.frozen) await this.replacement.result;
+      if (this.transport !== transport || !this.isConnected) return;
       try {
         await this.sendCorrelatedSessionRequest({
           message: { type: "subscription.release.request", subscriptionId },
@@ -1950,6 +1986,7 @@ export class DaemonClientCore {
       } catch (error) {
         // Disconnect rejects pending releases before a retry replaces the transport.
         // Reset only if the source that sent the release is still connected.
+        if (this.replacement?.frozen) await this.replacement.result;
         if (this.transport !== transport || !this.isConnected) return;
         this.disposeTransport(1001, "Subscription release failed");
         this.scheduleReconnect({ reason: "Subscription release failed" });
@@ -1968,6 +2005,19 @@ export class DaemonClientCore {
   readonly readSync: SyncedStoreRegistry["read"];
   private transport: DaemonTransport | null = null;
   private frameTransport: FrameTransport | null = null;
+  private protectedTransport: DaemonTransport | null = null;
+  private protectedGrant: { value: string; expiresAt: number } | null = null;
+  private armAttempt: {
+    requestId: string;
+    confirmedRequestIds: string[];
+    previousGrant?: string;
+    startedAt: number;
+  } | null = null;
+  private armResult: Promise<boolean> | null = null;
+  private readonly confirmedWriteReceipts = new Set<string>();
+  private replacement: ProtectedReplacementAttempt | null = null;
+  private committedGeneration = 0;
+  private readonly committedGenerationListeners = new Set<(event: CommittedGeneration) => void>();
   private helloAuth: HelloAuth;
   private transportCleanup: Array<() => void> = [];
   private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
@@ -2152,6 +2202,7 @@ export class DaemonClientCore {
     if (this.connectionState.status === "connecting") {
       return;
     }
+    if (this.replacement && !this.replacement.finished) return;
     void this.openConnectionAttempt("CONNECT_REQUEST");
   }
 
@@ -2191,6 +2242,7 @@ export class DaemonClientCore {
         this.config.transportFactory ??
         createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory);
       const isRelayTransport = isRelayClientWebSocketUrl(this.config.url);
+      let protectedMode = false;
       this.assertEncryptedRelayAuth(selected.helloAuth, isRelayTransport);
 
       // Relay upgrades are routing only: credentials never reach the relay socket.
@@ -2213,7 +2265,8 @@ export class DaemonClientCore {
           logger: this.logger,
           ...(this.relaySecurityFloorValue ? { minimumMode: this.relaySecurityFloorValue } : {}),
           onSecurityMode: (mode) => {
-            if (mode === "protected") this.relaySecurityFloorValue = "protected";
+            protectedMode = mode === "protected";
+            if (protectedMode) this.relaySecurityFloorValue = "protected";
             this.config.e2ee?.onSecurityMode?.(mode);
           },
         });
@@ -2224,121 +2277,7 @@ export class DaemonClientCore {
         headers: selected.headers,
         ...(selected.protocols ? { protocols: selected.protocols } : {}),
       });
-      this.traceConnectionAttempt += 1;
-      this.transport = transport;
-      this.frameTransport = new FrameTransport({
-        get supportsDrain() {
-          return transport.supportsDrain;
-        },
-        get frameBytes() {
-          return transport.maxFrameBytes ?? 32 * 1024 * 1024;
-        },
-        send: (frame) => transport.send(frame),
-        onFailure: () => transport.close(4003, "Transport send failed"),
-        onProtocolError: () => transport.close(4003, "Invalid frame transport"),
-        deliver: (frame) => this.handleTransportMessage(frame),
-        onActivity: () => this.recordTransportActivity(),
-      });
-      this.armHandshakeTimeout(attempt);
-      this.transportCleanup = [
-        transport.onOpen(() => {
-          this.traceInstant("paseo.connection.open");
-          if (this.pendingGenericTransportErrorTimeout) {
-            clearTimeout(this.pendingGenericTransportErrorTimeout);
-            this.pendingGenericTransportErrorTimeout = null;
-          }
-          this.lastErrorValue = null;
-          void this.sendHelloMessage();
-        }),
-        transport.onClose((event) => {
-          this.traceInstant("paseo.connection.close", {
-            code: String(
-              event && typeof event === "object" && "code" in event ? event.code : "unknown",
-            ),
-          });
-          if (this.pendingGenericTransportErrorTimeout) {
-            clearTimeout(this.pendingGenericTransportErrorTimeout);
-            this.pendingGenericTransportErrorTimeout = null;
-          }
-          const rejection = this.helloRejectionValue ?? helloRejectionFromLegacyClose(event);
-          this.helloRejectionValue ??= rejection;
-          if (this.tryFallbackFromRejectedLocalCredential(rejection)) {
-            return;
-          }
-          // An endpoint security policy close cannot be fixed by retrying.
-          const securityFailure = describeEndpointSecurityClose(event);
-          if (securityFailure) this.setReconnectEnabled(false);
-          // A transport error may already have scheduled this socket's retry before its close.
-          if (this.reconnectTimeout && !securityFailure && !this.helloRejectionValue) return;
-          const reason = this.helloRejectionValue
-            ? describeHelloRejection(this.helloRejectionValue)
-            : (securityFailure ?? describeTransportClose(event));
-          if (reason) {
-            this.lastErrorValue = reason;
-          }
-          this.scheduleReconnect({
-            reason,
-            failure: event instanceof Error ? event : undefined,
-            event: "TRANSPORT_CLOSE",
-            reasonCode: "transport_closed",
-          });
-        }),
-        transport.onError((event) => {
-          this.traceInstant("paseo.connection.error");
-          this.clearConnectionAttempt();
-          const reason = describeTransportError(event);
-          const isGeneric = reason === "Transport error";
-          // Browser WebSocket.onerror often provides no useful details and is followed
-          // by a close event (often with code 1006). Prefer surfacing the close details
-          // instead of immediately disconnecting with a generic "Transport error".
-          if (isGeneric) {
-            this.lastErrorValue ??= reason;
-            if (!this.pendingGenericTransportErrorTimeout) {
-              this.pendingGenericTransportErrorTimeout = setTimeout(() => {
-                this.pendingGenericTransportErrorTimeout = null;
-                if (
-                  this.connectionState.status === "connected" ||
-                  this.connectionState.status === "connecting"
-                ) {
-                  this.lastErrorValue = reason;
-                  this.scheduleReconnect({
-                    reason,
-                    failure: event instanceof Error ? event : undefined,
-                    event: "TRANSPORT_ERROR",
-                    reasonCode: "transport_error",
-                  });
-                }
-              }, 250);
-            }
-            return;
-          }
-
-          if (this.pendingGenericTransportErrorTimeout) {
-            clearTimeout(this.pendingGenericTransportErrorTimeout);
-            this.pendingGenericTransportErrorTimeout = null;
-          }
-          this.lastErrorValue = reason;
-          this.scheduleReconnect({
-            reason,
-            failure: event instanceof Error ? event : undefined,
-            event: "TRANSPORT_ERROR",
-            reasonCode: "transport_error",
-          });
-        }),
-        transport.onMessage((data) => {
-          if (this.transport !== transport) return;
-          const bytes = asUint8Array(data);
-          try {
-            if (typeof data === "string" || bytes) {
-              return this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
-            }
-            this.handleTransportMessage(data);
-          } catch (error) {
-            if (!(error instanceof FrameTransportProtocolError)) throw error;
-            transport.close(4003, "Invalid frame transport");
-          }
-        }),
-      ];
+      this.attachActiveTransport(transport, attempt, () => protectedMode);
     } catch (error) {
       if (this.connectionAttempt !== attempt) return;
       const message = error instanceof Error ? error.message : "Failed to connect";
@@ -2350,6 +2289,516 @@ export class DaemonClientCore {
       });
       this.rejectConnect(error instanceof Error ? error : new Error(message));
     }
+  }
+
+  private attachActiveTransport(
+    transport: DaemonTransport,
+    attempt?: ConnectionAttempt,
+    protectedMode?: () => boolean,
+  ): void {
+    this.traceConnectionAttempt += 1;
+    this.transport = transport;
+    this.frameTransport = new FrameTransport({
+      get supportsDrain() {
+        return transport.supportsDrain;
+      },
+      get frameBytes() {
+        return transport.maxFrameBytes ?? 32 * 1024 * 1024;
+      },
+      send: (frame) => transport.send(frame),
+      onFailure: () => transport.close(4003, "Transport send failed"),
+      onProtocolError: () => transport.close(4003, "Invalid frame transport"),
+      deliver: (frame) => {
+        if (this.transport === transport) this.handleTransportMessage(frame);
+      },
+      onActivity: () => {
+        if (this.transport === transport) this.recordTransportActivity();
+      },
+    });
+    if (attempt) this.armHandshakeTimeout(attempt);
+    this.transportCleanup = [
+      transport.onOpen(() => {
+        if (this.transport !== transport) return;
+        this.traceInstant("paseo.connection.open");
+        if (this.pendingGenericTransportErrorTimeout) {
+          clearTimeout(this.pendingGenericTransportErrorTimeout);
+          this.pendingGenericTransportErrorTimeout = null;
+        }
+        this.lastErrorValue = null;
+        if (protectedMode?.()) this.protectedTransport = transport;
+        if (attempt) void this.sendHelloMessage();
+      }),
+      transport.onClose((event) => {
+        if (this.transport !== transport) return;
+        if (this.deferPredecessorLoss("TRANSPORT_CLOSE")) return;
+        this.traceInstant("paseo.connection.close", {
+          code: String(
+            event && typeof event === "object" && "code" in event ? event.code : "unknown",
+          ),
+        });
+        if (this.pendingGenericTransportErrorTimeout) {
+          clearTimeout(this.pendingGenericTransportErrorTimeout);
+          this.pendingGenericTransportErrorTimeout = null;
+        }
+        const rejection = this.helloRejectionValue ?? helloRejectionFromLegacyClose(event);
+        this.helloRejectionValue ??= rejection;
+        if (this.tryFallbackFromRejectedLocalCredential(rejection)) {
+          return;
+        }
+        // An endpoint security policy close cannot be fixed by retrying.
+        const securityFailure = describeEndpointSecurityClose(event);
+        if (securityFailure) this.setReconnectEnabled(false);
+        // A transport error may already have scheduled this socket's retry before its close.
+        if (this.reconnectTimeout && !securityFailure && !this.helloRejectionValue) return;
+        const reason = this.helloRejectionValue
+          ? describeHelloRejection(this.helloRejectionValue)
+          : (securityFailure ?? describeTransportClose(event));
+        if (reason) {
+          this.lastErrorValue = reason;
+        }
+        this.scheduleReconnect({
+          reason,
+          failure: event instanceof Error ? event : undefined,
+          event: "TRANSPORT_CLOSE",
+          reasonCode: "transport_closed",
+        });
+      }),
+      transport.onError((event) => {
+        if (this.transport !== transport) return;
+        if (this.deferPredecessorLoss("TRANSPORT_ERROR")) return;
+        this.traceInstant("paseo.connection.error");
+        this.clearConnectionAttempt();
+        const reason = describeTransportError(event);
+        const isGeneric = reason === "Transport error";
+        // Browser WebSocket.onerror often provides no useful details and is followed
+        // by a close event (often with code 1006). Prefer surfacing the close details
+        // instead of immediately disconnecting with a generic "Transport error".
+        if (isGeneric) {
+          this.lastErrorValue ??= reason;
+          if (!this.pendingGenericTransportErrorTimeout) {
+            this.pendingGenericTransportErrorTimeout = setTimeout(() => {
+              this.pendingGenericTransportErrorTimeout = null;
+              if (
+                this.transport === transport &&
+                (this.connectionState.status === "connected" ||
+                  this.connectionState.status === "connecting")
+              ) {
+                this.lastErrorValue = reason;
+                this.scheduleReconnect({
+                  reason,
+                  failure: event instanceof Error ? event : undefined,
+                  event: "TRANSPORT_ERROR",
+                  reasonCode: "transport_error",
+                });
+              }
+            }, 250);
+          }
+          return;
+        }
+
+        if (this.pendingGenericTransportErrorTimeout) {
+          clearTimeout(this.pendingGenericTransportErrorTimeout);
+          this.pendingGenericTransportErrorTimeout = null;
+        }
+        this.lastErrorValue = reason;
+        this.scheduleReconnect({
+          reason,
+          failure: event instanceof Error ? event : undefined,
+          event: "TRANSPORT_ERROR",
+          reasonCode: "transport_error",
+        });
+      }),
+      transport.onMessage((data) => {
+        if (this.transport !== transport) return;
+        const bytes = asUint8Array(data);
+        try {
+          if (typeof data === "string" || bytes) {
+            return this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
+          }
+          this.handleTransportMessage(data);
+        } catch (error) {
+          if (!(error instanceof FrameTransportProtocolError)) throw error;
+          transport.close(4003, "Invalid frame transport");
+        }
+      }),
+    ];
+  }
+
+  private canRequestWriteAuthority(transport: DaemonTransport): boolean {
+    const permissions = this.config.sessionPermissions;
+    return (
+      this.config.protectedReplacement === true &&
+      this.protectedTransport === transport &&
+      isRelayClientWebSocketUrl(this.config.url) &&
+      this.helloAuth?.kind === "password" &&
+      !this.config.hostLink &&
+      this.config.clientType !== "hub" &&
+      this.config.capabilities?.[CLIENT_CAPS.ownedSubscriptions] !== false &&
+      (!permissions ||
+        (permissions.includes("workspace.read") && permissions.includes("workspace.write")))
+    );
+  }
+
+  private writeAuthorityOwner(): ServerInfoStatusPayload | null {
+    const info = this.lastServerInfoMessage;
+    return this.transport &&
+      this.isConnected &&
+      this.canRequestWriteAuthority(this.transport) &&
+      info?.writeAuthority === "owner" &&
+      info.features?.writeAuthority === true &&
+      info.passwordConfigured === true &&
+      info.permissions?.includes("workspace.read") === true &&
+      info.permissions.includes("workspace.write")
+      ? info
+      : null;
+  }
+
+  /** Explicit healthy use. No timer refreshes the grant. */
+  armProtectedReplacement(): Promise<boolean> {
+    if (!this.writeAuthorityOwner() || this.replacement) return Promise.resolve(false);
+    if (this.armResult) return this.armResult;
+    const transport = this.transport;
+    const requestedAt = Date.now();
+    if (this.armAttempt && requestedAt - this.armAttempt.startedAt >= 120_000) {
+      this.armAttempt = null;
+      this.protectedGrant = null;
+    }
+    const attempt = this.armAttempt ?? {
+      requestId: this.createRequestId(),
+      confirmedRequestIds: [...this.confirmedWriteReceipts],
+      previousGrant: this.protectedGrant?.value,
+      startedAt: requestedAt,
+    };
+    this.armAttempt = attempt;
+    const result = this.sendCorrelatedSessionRequest({
+      requestId: attempt.requestId,
+      responseType: "session.write_authority.arm.response",
+      timeout: 1_000,
+      message: {
+        type: "session.write_authority.arm.request",
+        confirmedRequestIds: attempt.confirmedRequestIds,
+        previousGrant: attempt.previousGrant,
+      },
+    })
+      .then(
+        ({ result: receipt }) => {
+          if (this.transport !== transport || this.armAttempt !== attempt) return false;
+          if (receipt.kind === "declined") {
+            if (receipt.reason === "busy" || receipt.reason === "unresolved") return false;
+            this.armAttempt = null;
+            this.protectedGrant = null;
+            return false;
+          }
+          this.armAttempt = null;
+          for (const id of attempt.confirmedRequestIds) this.confirmedWriteReceipts.delete(id);
+          this.protectedGrant = {
+            value: receipt.grant,
+            expiresAt: requestedAt + receipt.expiresInMs,
+          };
+          return true;
+        },
+        () => false,
+      )
+      .finally(() => {
+        if (this.armResult === result) this.armResult = null;
+      });
+    this.armResult = result;
+    return result;
+  }
+
+  /** A successful online-to-online adoption emits once, without replacing this client. */
+  subscribeCommittedGeneration(listener: (event: CommittedGeneration) => void): () => void {
+    this.committedGenerationListeners.add(listener);
+    return () => this.committedGenerationListeners.delete(listener);
+  }
+
+  /**
+   * Start a single candidate transport after caller suspicion. Once commit is
+   * submitted, resolve the exact attempt or recover on an ordinary new socket.
+   */
+  replaceProtectedConnection(
+    options: ProtectedReplacementOptions = {},
+  ): Promise<ProtectedReplacementResult> {
+    if (this.replacement) return this.replacement.result;
+    const origin = this.transport;
+    const predecessor = this.writeAuthorityOwner();
+    const grant = this.protectedGrant;
+    if (!origin || !predecessor || !grant || this.armAttempt || grant.expiresAt <= Date.now()) {
+      return Promise.resolve({ kind: "canceled", reason: "unavailable" });
+    }
+    const deadlineAt = Math.min(
+      options.deadlineAt ?? Infinity,
+      grant.expiresAt,
+      Date.now() + (this.config.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS),
+    );
+    const controller = new AbortController();
+    const attempt: ProtectedReplacementAttempt = {
+      origin,
+      controller,
+      frozen: false,
+      finished: false,
+      physicalOpen: false,
+      predecessorLost: false,
+      result: Promise.resolve().then(() =>
+        this.negotiateProtectedReplacement(attempt, origin, predecessor, grant.value, deadlineAt),
+      ),
+    };
+    this.replacement = attempt;
+    const cancel = () => controller.abort();
+    if (options.signal?.aborted) cancel();
+    else options.signal?.addEventListener("abort", cancel, { once: true });
+    void attempt.result.finally(() => {
+      options.signal?.removeEventListener("abort", cancel);
+      attempt.finished = true;
+      this.releaseReplacementSlot(attempt);
+    });
+    return attempt.result;
+  }
+
+  private releaseReplacementSlot(attempt: ProtectedReplacementAttempt): void {
+    if (this.replacement !== attempt || !attempt.finished) return;
+    if (!attempt.physicalOpen) this.replacement = null;
+    if (this.isConnected) this.startLivenessHeartbeat();
+    else if (
+      !this.reconnectTimeout &&
+      this.shouldReconnect &&
+      (this.connectPromise || this.config.reconnect?.enabled !== false)
+    )
+      this.attemptConnect();
+  }
+
+  private async negotiateProtectedReplacement(
+    attempt: ProtectedReplacementAttempt,
+    origin: DaemonTransport,
+    predecessor: ServerInfoStatusPayload,
+    grant: string,
+    deadlineAt: number,
+  ): Promise<ProtectedReplacementResult> {
+    const { controller } = attempt;
+    const stillOwner = () =>
+      this.transport === origin &&
+      this.shouldReconnect &&
+      this.writeAuthorityOwner() === predecessor;
+    const daemonPublicKeyB64 = this.config.e2ee?.daemonPublicKeyB64;
+    if (!daemonPublicKeyB64) return { kind: "canceled", reason: "unavailable" };
+    let transport: DaemonTransport | undefined;
+    let stopWatchingClose: (() => void) | undefined;
+    try {
+      const [{ createRelayE2eeTransportFactory }, { stageProtectedReplacement }] =
+        await Promise.all([
+          import("./daemon-client-relay-e2ee-transport.js"),
+          import("./protected-replacement.js"),
+        ]);
+      if (controller.signal.aborted) {
+        return {
+          kind: "canceled",
+          reason:
+            controller.signal.reason === "predecessor_changed" ? "predecessor_changed" : "caller",
+        };
+      }
+      if (!Number.isFinite(deadlineAt) || Date.now() >= deadlineAt)
+        return { kind: "canceled", reason: "deadline" };
+      if (!stillOwner()) return { kind: "canceled", reason: "predecessor_changed" };
+
+      const base =
+        this.config.transportFactory ??
+        createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory);
+      const baseFactory = createRelayUpgradeTransportFactory((params) => {
+        const raw = base(params);
+        attempt.physicalOpen = true;
+        stopWatchingClose = raw.onClose(() => {
+          attempt.physicalOpen = false;
+          stopWatchingClose?.();
+          this.releaseReplacementSlot(attempt);
+        });
+        return raw;
+      });
+      let protectedMode = false;
+      const factory = createRelayE2eeTransportFactory({
+        baseFactory,
+        daemonPublicKeyB64,
+        logger: this.logger,
+        minimumMode: "protected",
+        onSecurityMode: (mode) => {
+          protectedMode = mode === "protected";
+        },
+      });
+      transport = factory({ url: this.config.url, headers: {} });
+      const result = await stageProtectedReplacement({
+        transport,
+        predecessor,
+        hello: this.createHelloMessage(
+          transport,
+          `candidate-${this.createRequestId()}`,
+          "candidate",
+        ),
+        isProtected: () => protectedMode,
+        signal: controller.signal,
+        deadlineAt,
+        requestId: this.createRequestId(),
+        grant,
+        codecs: this.advertisedFrameCodecs(transport),
+        chunking: this.config.capabilities?.[CLIENT_CAPS.binaryChunkingV1] !== false,
+        startCommit: () => {
+          if (!stillOwner()) return false;
+          attempt.frozen = true;
+          return true;
+        },
+      });
+      return this.finishProtectedNegotiation(attempt, result, stopWatchingClose);
+    } catch {
+      try {
+        transport?.close(1000, "Candidate failed");
+      } catch {
+        // A stalled physical close does not keep ordinary recovery waiting.
+      }
+      if (attempt.frozen) {
+        this.recoverUnknownReplacement(origin);
+        return { kind: "unknown" };
+      }
+      return { kind: "canceled", reason: "unavailable" };
+    }
+  }
+
+  private finishProtectedNegotiation(
+    attempt: ProtectedReplacementAttempt,
+    result: Awaited<
+      ReturnType<typeof import("./protected-replacement.js").stageProtectedReplacement>
+    >,
+    stopWatchingClose: (() => void) | undefined,
+  ): ProtectedReplacementResult {
+    const { origin } = attempt;
+    if (result.kind === "verified") {
+      if (
+        this.replacement === attempt &&
+        this.transport === origin &&
+        this.shouldReconnect &&
+        attempt.physicalOpen
+      ) {
+        stopWatchingClose?.();
+        attempt.physicalOpen = false;
+        try {
+          return this.adoptProtectedReplacement(
+            attempt,
+            result.transport,
+            result.info,
+            result.outcomes,
+          );
+        } catch {
+          if (this.transport === result.transport) this.recoverUnknownReplacement(result.transport);
+          else {
+            result.transport.close(1000, "Candidate adoption failed");
+            this.recoverUnknownReplacement(origin);
+          }
+          return { kind: "unknown" };
+        }
+      }
+      result.transport.close(1000, "Candidate no longer current");
+      this.recoverUnknownReplacement(origin);
+      return { kind: "unknown" };
+    }
+    if (
+      attempt.predecessorLost ||
+      result.kind === "unknown" ||
+      (attempt.frozen &&
+        result.kind === "refused" &&
+        (result.reason === "stale" || result.reason === "ineligible"))
+    ) {
+      this.recoverUnknownReplacement(origin);
+    }
+    attempt.frozen = false;
+    return result;
+  }
+
+  private recoverUnknownReplacement(origin: DaemonTransport): void {
+    if (this.transport !== origin || !this.shouldReconnect) return;
+    this.interruptAmbiguousReplacement();
+    this.disposeTransport(1001, "Takeover outcome unknown");
+    this.scheduleReconnect({ reason: "Takeover outcome unknown", immediate: true });
+  }
+
+  private interruptAmbiguousReplacement(): void {
+    this.creations.close(
+      new DaemonConnectionError(
+        "Connection changed before the result could be confirmed",
+        "DAEMON_CONNECTION_LOST",
+        {
+          serverId: this.destinationServerId,
+          outcome: "unknown",
+        },
+      ),
+    );
+  }
+
+  private adoptProtectedReplacement(
+    attempt: ProtectedReplacementAttempt,
+    transport: DaemonTransport,
+    candidate: ServerInfoStatusPayload,
+    outcomes: CommittedGeneration["outcomes"],
+  ): ProtectedReplacementResult {
+    const error = new DaemonConnectionError("Connection replaced", "DAEMON_CONNECTION_LOST", {
+      serverId: candidate.serverId,
+    });
+    this.disposeTransport(1000, "Write authority transferred");
+    this.interruptAmbiguousReplacement();
+    this.clearWaiters(error, true);
+    this.rejectPendingSendQueue(error);
+    this.rejectPingProbe(error);
+    this.rejectPongWaiters(error);
+    this.terminalStreams.clearSlots();
+    this.attachActiveTransport(transport);
+    this.protectedTransport = transport;
+    attempt.frozen = false;
+    const serverInfo = { ...candidate, writeAuthority: "owner" as const };
+    const event = { generation: ++this.committedGeneration, outcomes };
+    this.applyServerFrameNegotiation(serverInfo);
+    this.lastServerInfoMessage = serverInfo;
+    this.connectionFailure = undefined;
+    this.lastErrorValue = null;
+    this.helloRejectionValue = null;
+    this.diffStreams.connected(serverInfo.features?.diffSubscription === true);
+    this.owned.restore(serverInfo, { ...DEFAULT_CLIENT_CAPABILITIES, ...this.config.capabilities });
+    this.syncStores.connected();
+    for (const listener of this.committedGenerationListeners) {
+      try {
+        listener(event);
+      } catch {
+        // A consumer cannot invalidate a committed generation.
+      }
+    }
+    return { kind: "committed", ...event };
+  }
+
+  private noteConfirmedWriteReceipt(
+    message: SessionOutboundMessage,
+    waiter: Waiter<unknown>,
+  ): void {
+    if (
+      !waiter.submitted ||
+      !waiter.requestId ||
+      !this.writeAuthorityOwner() ||
+      this.confirmedWriteReceipts.size >= 32
+    )
+      return;
+    switch (message.type) {
+      case "send_agent_message_response":
+        if (
+          !message.payload.accepted ||
+          message.payload.deliveryStatus ||
+          (!message.payload.disposition && !message.payload.replayed)
+        )
+          return;
+        break;
+      case "cancel_agent_response":
+        if (message.payload.error || typeof message.payload.cancelled !== "boolean") return;
+        break;
+      case "agent.permission.respond.response":
+        break;
+      default:
+        return;
+    }
+    if (message.payload.requestId === waiter.requestId)
+      this.confirmedWriteReceipts.add(waiter.requestId);
   }
 
   private assertEncryptedRelayAuth(helloAuth: HelloAuth, isRelayTransport: boolean): void {
@@ -2404,6 +2853,7 @@ export class DaemonClientCore {
       return;
     }
     this.shouldReconnect = false;
+    this.replacement?.controller.abort();
     this.rejectConnect(new Error("Daemon client closed"));
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
@@ -2830,6 +3280,9 @@ export class DaemonClientCore {
   ): Promise<void> {
     if (!this.transport) {
       throw this.unavailableError();
+    }
+    if (this.replacement?.frozen || this.lastServerInfoMessage?.writeAuthority === "retired") {
+      throw new ProtectedReplacementWriteBlockedError();
     }
     // The daemon closes the connection on an oversized message, and creations resubmit on reconnect.
     assertTransportFrameFits(frame);
@@ -3499,6 +3952,7 @@ export class DaemonClientCore {
   }
 
   private tickLivenessHeartbeat(check: "heartbeat" | "foreground" = "heartbeat"): void {
+    if (this.replacement?.frozen) return;
     this.stopLivenessHeartbeat();
     const transport = this.transport;
     if (this.connectionState.status !== "connected" || !transport) return;
@@ -3533,6 +3987,15 @@ export class DaemonClientCore {
   // Agent RPCs (requestId-correlated)
   // ============================================================================
 
+  private async resetFailedObservation(source: DaemonTransport): Promise<void> {
+    if (this.replacement?.frozen && this.replacement.origin === source) {
+      await this.replacement.result;
+    }
+    if (this.transport !== source || !this.isConnected) return;
+    this.disposeTransport(1001, "Subscription request failed");
+    this.scheduleReconnect({ reason: "Subscription request failed" });
+  }
+
   private observe<T extends CorrelatedResponseType>(
     responseType: T,
     message: { type: SessionInboundMessage["type"] } & Record<string, unknown>,
@@ -3543,11 +4006,12 @@ export class DaemonClientCore {
       validateSnapshot?: (payload: CorrelatedResponsePayload<T>) => void;
     },
   ): OwnedSubscription<CorrelatedResponsePayload<T>> {
-    let resetSource = false;
+    let resetSource: DaemonTransport | null = null;
     return this.owned.observeRequest<CorrelatedResponsePayload<T>>(
       message,
       async (query, accept) => {
-        resetSource = false;
+        const source = this.transport;
+        resetSource = null;
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
@@ -3577,7 +4041,11 @@ export class DaemonClientCore {
           resetSource =
             !(error instanceof DaemonRpcError) &&
             !(error instanceof DiffSubscriptionError) &&
-            this.isConnected;
+            !(error instanceof ProtectedReplacementWriteBlockedError) &&
+            this.isConnected &&
+            this.transport === source
+              ? source
+              : null;
           throw error;
         }
       },
@@ -3585,10 +4053,7 @@ export class DaemonClientCore {
       () => {
         // Reject and release this handle before closing a source with an unknown bootstrap outcome.
         // Closing first would classify the failure as a reconnect and replay the failed request.
-        if (resetSource) {
-          this.disposeTransport(1001, "Subscription request failed");
-          this.scheduleReconnect({ reason: "Subscription request failed" });
-        }
+        if (resetSource) void this.resetFailedObservation(resetSource);
       },
     );
   }
@@ -5248,26 +5713,28 @@ export class DaemonClientCore {
   private observeSync<T extends { subscriptionId: string }>(
     request: (accept: (value: T) => void) => Promise<T>,
   ): OwnedSubscription<T> {
-    let resetSource = false;
+    let resetSource: DaemonTransport | null = null;
     return this.owned.observe(
       async (accept) => {
-        resetSource = false;
+        const source = this.transport;
+        resetSource = null;
         try {
           return await request(accept);
         } catch (error) {
           resetSource =
             !(error instanceof DaemonRpcError) &&
             !(error instanceof SyncRpcError) &&
-            this.isConnected;
+            !(error instanceof ProtectedReplacementWriteBlockedError) &&
+            this.isConnected &&
+            this.transport === source
+              ? source
+              : null;
           throw error;
         }
       },
       undefined,
       () => {
-        if (resetSource) {
-          this.disposeTransport(1001, "Subscription request failed");
-          this.scheduleReconnect({ reason: "Subscription request failed" });
-        }
+        if (resetSource) void this.resetFailedObservation(resetSource);
       },
     );
   }
@@ -5457,6 +5924,7 @@ export class DaemonClientCore {
       ...(messageId ? { messageId } : {}),
       ...sendAgentMessageOptions({ ...options, activeTurnBehavior }),
     });
+    this.announceGuardedAttempt(requestId, options.onAttempt);
     const payload = await this.sendRequest({
       requestId,
       message,
@@ -5656,7 +6124,7 @@ export class DaemonClientCore {
 
   async cancelAgent(
     agentId: string,
-    target?: { turnId: string; queuedFollowUp?: true },
+    target?: { turnId: string; queuedFollowUp?: true; onAttempt?: GuardedActionAttemptObserver },
   ): Promise<boolean | undefined> {
     if (target && this.lastServerInfoMessage?.features?.turnScopedStop !== true) {
       throw new Error("The host does not support turn-scoped Stop");
@@ -5669,6 +6137,7 @@ export class DaemonClientCore {
       queuedFollowUp: target?.queuedFollowUp,
       requestId,
     });
+    this.announceGuardedAttempt(requestId, target?.onAttempt);
     const payload = await this.sendRequest({
       requestId,
       message,
@@ -8801,6 +9270,7 @@ export class DaemonClientCore {
     permissionId: string,
     response: AgentPermissionResponse,
     timeout = 15000,
+    onAttempt?: GuardedActionAttemptObserver,
   ) {
     if (!this.isConnected) throw this.unavailableError();
     if (this.lastServerInfoMessage?.features?.permissionResponseAttempts !== true) {
@@ -8814,6 +9284,7 @@ export class DaemonClientCore {
       permissionId,
       response,
     });
+    this.announceGuardedAttempt(requestId, onAttempt);
     return this.sendCorrelatedRequest({
       requestId,
       message,
@@ -9527,6 +9998,23 @@ export class DaemonClientCore {
   // Internals
   // ============================================================================
 
+  private announceGuardedAttempt(requestId: string, observer?: GuardedActionAttemptObserver): void {
+    if (!observer) return;
+    const source = this.transport;
+    this.assertGuardedAttemptSource(source);
+    observer({ requestId });
+    this.assertGuardedAttemptSource(source);
+  }
+
+  private assertGuardedAttemptSource(source: DaemonTransport | null): void {
+    if (!source || this.transport !== source || !this.isConnected || !this.shouldReconnect) {
+      throw this.unavailableError();
+    }
+    if (this.replacement?.frozen || this.lastServerInfoMessage?.writeAuthority === "retired") {
+      throw new ProtectedReplacementWriteBlockedError();
+    }
+  }
+
   private createRequestId(requestId?: string): string {
     return requestId ?? crypto.randomUUID();
   }
@@ -9587,38 +10075,14 @@ export class DaemonClientCore {
 
     try {
       if (this.transport !== transport) return;
-      const auth = this.helloAuth;
-      const capabilities: Record<string, unknown> = {
-        ...DEFAULT_CLIENT_CAPABILITIES,
-        ...this.config.capabilities,
-      };
-      const advertised = this.advertisedFrameCodecs();
-      if (this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false) {
-        delete capabilities[CLIENT_CAPS.frameCodecs];
-      } else if (Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs])) {
-        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
-          new Set(advertised.map((codec) => codec.id)),
-        );
-      } else if (advertised.length > 0) {
-        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
-          new Set(advertised.map((codec) => codec.id)),
-        );
-      }
-      this.sendJsonMessage("hello", "hello", {
-        type: "hello",
-        ...(this.config.sessionPermissions
-          ? { sessionPermissions: this.config.sessionPermissions }
-          : {}),
-        clientId: this.config.clientId,
-        clientType: this.config.clientType ?? "cli",
-        protocolVersion: 1,
-        ...(auth ? { auth } : {}),
-        capabilities,
-        ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
-        ...(this.config.clientInfo ? { clientInfo: this.config.clientInfo } : {}),
-        ...(this.config.hostLink ? { hostLink: true } : {}),
-      });
+      const role = this.canRequestWriteAuthority(transport) ? "owner" : undefined;
+      await this.sendJsonMessage(
+        "hello",
+        "hello",
+        this.createHelloMessage(transport, this.config.clientId, role),
+      );
     } catch (error) {
+      if (this.transport !== transport) return;
       const message = error instanceof Error ? error.message : "Failed to send hello message";
       this.lastErrorValue = message;
       this.scheduleReconnect({
@@ -9629,7 +10093,51 @@ export class DaemonClientCore {
     }
   }
 
+  private createHelloMessage(
+    transport: DaemonTransport,
+    clientId: string,
+    role?: WSHelloMessage["writeAuthority"],
+  ): WSHelloMessage {
+    const auth = this.helloAuth;
+    const capabilities: Record<string, unknown> = {
+      ...DEFAULT_CLIENT_CAPABILITIES,
+      ...this.config.capabilities,
+    };
+    const advertised = this.advertisedFrameCodecs(transport);
+    if (this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false) {
+      delete capabilities[CLIENT_CAPS.frameCodecs];
+    } else if (Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs])) {
+      capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+        new Set(advertised.map((codec) => codec.id)),
+      );
+    } else if (advertised.length > 0) {
+      capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+        new Set(advertised.map((codec) => codec.id)),
+      );
+    }
+    return {
+      type: "hello",
+      ...(this.config.sessionPermissions
+        ? { sessionPermissions: this.config.sessionPermissions }
+        : {}),
+      clientId,
+      clientType: this.config.clientType ?? "cli",
+      protocolVersion: 1,
+      ...(auth ? { auth } : {}),
+      capabilities,
+      ...(role ? { writeAuthority: role } : {}),
+      ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
+      ...(this.config.clientInfo ? { clientInfo: this.config.clientInfo } : {}),
+      ...(this.config.hostLink ? { hostLink: true } : {}),
+    };
+  }
+
   private disposeTransport(code = 1001, reason = "Reconnecting"): void {
+    this.protectedTransport = null;
+    this.protectedGrant = null;
+    this.armAttempt = null;
+    this.armResult = null;
+    this.confirmedWriteReceipts.clear();
     this.frameTransport?.close();
     this.frameTransport = null;
     this.owned.disconnected();
@@ -9781,7 +10289,9 @@ export class DaemonClientCore {
           ? parsedJson.type
           : "unknown";
       const msgType = responseIdentity?.responseType ?? envelopeType;
-      this.logger.warn({ msgType, error: parsed.error.message }, "Message validation failed");
+      if (msgType !== "session.write_authority.arm.response") {
+        this.logger.warn({ msgType, error: parsed.error.message }, "Message validation failed");
+      }
       if (responseIdentity) {
         this.rejectWaitersForRequestId(
           responseIdentity.requestId,
@@ -9795,6 +10305,7 @@ export class DaemonClientCore {
     this.logSkippedElements(parsed.data, parsed.skipped);
 
     if (parsed.data.type === "pong") {
+      this.cancelStageAfterOwnerPong();
       this.traceInstant("paseo.ws.message.inbound", {
         envelopeType: "pong",
         messageType: "pong",
@@ -9848,8 +10359,13 @@ export class DaemonClientCore {
   private tryHandleBinaryFrame(rawBytes: Uint8Array): boolean {
     const hostFrame = decodeHostRouteFrame(rawBytes);
     if (rawBytes[0] === HOST_ROUTE_OPCODE && !hostFrame) {
-      this.disposeTransport(1008, "Invalid host routing frame");
-      this.scheduleReconnect({ reason: "Invalid host routing frame", event: "INVALID_HOST_FRAME" });
+      if (!this.deferPredecessorLoss("INVALID_HOST_FRAME")) {
+        this.disposeTransport(1008, "Invalid host routing frame");
+        this.scheduleReconnect({
+          reason: "Invalid host routing frame",
+          event: "INVALID_HOST_FRAME",
+        });
+      }
       return true;
     }
     if (hostFrame) {
@@ -10070,11 +10586,8 @@ export class DaemonClientCore {
     // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
     immediate?: boolean;
   }): void {
-    this.clearConnectionAttempt();
-    if (this.reconnectTimeout) {
-      clearTimeout(this.reconnectTimeout);
-      this.reconnectTimeout = null;
-    }
+    if (this.deferPredecessorLoss(input?.event)) return;
+    this.prepareReconnect();
     const wasDisposed = this.connectionState.status === "disposed";
     const reason = input?.reason;
 
@@ -10082,28 +10595,7 @@ export class DaemonClientCore {
       this.lastErrorValue = reason.trim();
     }
 
-    this.owned.disconnected();
-    this.syncStores.disconnected();
-    this.diffStreams.disconnected();
-    this.providerSnapshotUpdates.clear();
-
-    // Clear all pending waiters and queued sends since the connection was lost
-    // and responses from the previous connection will never arrive.
-    const connectionError = new DaemonConnectionError(
-      reason ?? "Connection lost",
-      "DAEMON_CONNECTION_LOST",
-      {
-        serverId: this.destinationServerId,
-        cause: input?.failure,
-      },
-    );
-    this.connectionFailure = input?.failure;
-    this.clearWaiters(connectionError, true);
-    this.rejectPendingSendQueue(connectionError);
-    this.rejectPingProbe(connectionError);
-    this.rejectPongWaiters(connectionError);
-    this.terminalStreams.clearSlots();
-    this.lastServerInfoMessage = null;
+    this.resetDisconnectedSession(reason, input?.failure);
 
     if (this.helloRejectionValue) this.setReconnectEnabled(false);
 
@@ -10126,6 +10618,53 @@ export class DaemonClientCore {
       return;
     }
     this.armReconnectTimer();
+  }
+
+  private resetDisconnectedSession(reason?: string, failure?: Error): void {
+    this.owned.disconnected();
+    this.syncStores.disconnected();
+    this.diffStreams.disconnected();
+    this.providerSnapshotUpdates.clear();
+
+    // Clear all pending waiters and queued sends since the connection was lost
+    // and responses from the previous connection will never arrive.
+    const connectionError = new DaemonConnectionError(
+      reason ?? "Connection lost",
+      "DAEMON_CONNECTION_LOST",
+      {
+        serverId: this.destinationServerId,
+        cause: failure,
+      },
+    );
+    this.connectionFailure = failure;
+    this.clearWaiters(connectionError, true);
+    this.rejectPendingSendQueue(connectionError);
+    this.rejectPingProbe(connectionError);
+    this.rejectPongWaiters(connectionError);
+    this.terminalStreams.clearSlots();
+    this.lastServerInfoMessage = null;
+  }
+
+  private deferPredecessorLoss(event?: string): boolean {
+    const attempt = this.replacement;
+    if (!attempt?.frozen || this.transport !== attempt.origin) return false;
+    if (
+      event === "TRANSPORT_CLOSE" ||
+      event === "TRANSPORT_ERROR" ||
+      event === "INVALID_HOST_FRAME"
+    ) {
+      attempt.predecessorLost = true;
+    }
+    return true;
+  }
+
+  private prepareReconnect(): void {
+    this.replacement?.controller.abort("predecessor_changed");
+    this.clearConnectionAttempt();
+    if (this.reconnectTimeout) {
+      clearTimeout(this.reconnectTimeout);
+      this.reconnectTimeout = null;
+    }
   }
 
   private emitDisconnectedStateForReconnect(
@@ -10199,6 +10738,12 @@ export class DaemonClientCore {
     probe.reject(error);
   }
 
+  private cancelStageAfterOwnerPong(): void {
+    if (this.pingProbe && this.replacement && !this.replacement.frozen) {
+      this.replacement.controller.abort("predecessor_changed");
+    }
+  }
+
   private resolvePongWaiters(): void {
     const now = perfNow();
     for (const waiter of this.pongWaiters) waiter.resolve(now - waiter.startedAt);
@@ -10211,6 +10756,7 @@ export class DaemonClientCore {
   }
 
   private recordLivenessFailure(error: Error, role: PingProbeRole): void {
+    if (error instanceof ProtectedReplacementWriteBlockedError) return;
     this.consecutiveLivenessFailures += 1;
     const threshold =
       role === "foreground"
@@ -10222,6 +10768,11 @@ export class DaemonClientCore {
     this.consecutiveLivenessFailures = 0;
     this.foregroundPlan = DEFAULT_FOREGROUND_PLAN;
     this.lastErrorValue = error.message;
+    if (this.replacement?.frozen) {
+      this.replacement.predecessorLost = true;
+      return;
+    }
+    this.replacement?.controller.abort("predecessor_changed");
     this.disposeTransport(1001, "Liveness check timed out");
     this.scheduleReconnect({
       reason: error.message,
@@ -10233,6 +10784,10 @@ export class DaemonClientCore {
   }
 
   private handleSessionMessage(msg: SessionOutboundMessage): void {
+    if (msg.type === "session.write_authority.arm.response") {
+      this.resolveWaiters(msg);
+      return;
+    }
     if (msg.type === "status" && msg.payload.status === "daemon_config_changed") {
       const config = msg.payload.config;
       if (config && typeof config === "object" && !Array.isArray(config)) {
@@ -10270,9 +10825,9 @@ export class DaemonClientCore {
   }
 
   /** Compression costs CPU and saves no bandwidth when bytes never leave this machine. */
-  private advertisedFrameCodecs(): readonly FrameCodec[] {
+  private advertisedFrameCodecs(transport = this.transport): readonly FrameCodec[] {
     const explicit = Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs]);
-    if (this.transport?.local === true && !explicit) return [];
+    if (transport?.local === true && !explicit) return [];
     return this.getFrameCodecs();
   }
 
@@ -10365,6 +10920,7 @@ export class DaemonClientCore {
         if (result === null) continue;
         this.waiters.delete(waiter);
         if (waiter.timeoutHandle) clearTimeout(waiter.timeoutHandle);
+        this.noteConfirmedWriteReceipt(msg, waiter);
         waiter.resolve(result);
       } catch (error) {
         this.waiters.delete(waiter);
