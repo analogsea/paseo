@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
-import type { AgentTimelineFetchOptions } from "../agent-timeline-store-types.js";
+import {
+  TimelineSuffixRefusal,
+  type AgentTimelineFetchOptions,
+} from "../agent-timeline-store-types.js";
+import { fetchTimelinePage } from "./internal/fetch-page.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../../database/index.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
@@ -16,6 +20,36 @@ import {
 
 const scope: TimelineScope = { agentId: "agent" };
 const TIMESTAMP = "2026-11-25T10:00:00.000Z";
+
+it.each([
+  { epoch: "replacement", nextSeq: 5, retirementCount: 0 },
+  { epoch: "expected", nextSeq: 34, retirementCount: 0 },
+  { epoch: "expected", nextSeq: 5, retirementCount: 1 },
+])("does not select projected text after a bounded snapshot changed (%j)", (history) => {
+  let selected = false;
+  const read = () =>
+    fetchTimelinePage({
+      history: { ...history, minSeq: 1, activeSegmentStartSeq: 0 },
+      options: {
+        direction: "after",
+        cursor: { epoch: "expected", seq: 2 },
+        boundedSuffix: { headSeq: 4, retirementCount: 0, maxBytes: 8192 },
+      },
+      selectPage() {
+        selected = true;
+        return {
+          entries: [],
+          startSeq: null,
+          endSeq: null,
+          hasOlder: false,
+          hasNewer: false,
+          retirements: [],
+        };
+      },
+    });
+  expect(read).toThrow(TimelineSuffixRefusal);
+  expect(selected).toBe(false);
+});
 
 function entry(item: AgentTimelineItem, fields: Omit<TimelineEntry, "item"> = {}): TimelineEntry {
   return { item, timestamp: TIMESTAMP, ...fields };
@@ -72,6 +106,7 @@ function dumpTables(database: DaemonDatabase): Record<string, unknown[]> {
 /** Counts the rows the backend's queries return, to prove a read touches a bounded slice. */
 class CountingDatabase implements DaemonDatabase {
   rowsRead = 0;
+  timelineRowsMaterialized = 0;
 
   constructor(private readonly inner: DaemonDatabase) {}
 
@@ -91,7 +126,12 @@ class CountingDatabase implements DaemonDatabase {
     return {
       get: (query, ...params) => {
         const row = sql.get(query, ...params);
-        if (row !== undefined) this.rowsRead += 1;
+        if (row !== undefined) {
+          this.rowsRead += 1;
+          if (query.startsWith("SELECT seq_start, item_type, row FROM timeline_rows")) {
+            this.timelineRowsMaterialized += 1;
+          }
+        }
         return row as never;
       },
       all: (query, ...params) => {
@@ -393,6 +433,46 @@ describe("SQLite timeline write failures", () => {
 });
 
 describe("SQLite timeline reads", () => {
+  it("refuses an oversized multi-byte suffix before materializing its rows", () => {
+    const database = new CountingDatabase(openTestTimelineDatabase());
+    const backend = new SqliteTimelineBackend(database);
+    try {
+      backend.create(scope, { epoch: "e" });
+      backend.append(scope, [
+        entry({ type: "user_message", text: "base" }),
+        entry({ type: "assistant_message", text: "界".repeat(3_000) }),
+      ]);
+      database.timelineRowsMaterialized = 0;
+      const read = () =>
+        backend.fetch(scope, {
+          direction: "after",
+          cursor: { epoch: "e", seq: 1 },
+          boundedSuffix: { headSeq: 2, retirementCount: 0, maxBytes: 8192 },
+        });
+      expect(read).toThrow(expect.objectContaining({ reason: "budget" }));
+      expect(database.timelineRowsMaterialized).toBe(0);
+      expect(
+        backend.fetch(scope, { direction: "after", cursor: { epoch: "e", seq: 1 } }).rows,
+      ).toHaveLength(1);
+      expect(database.timelineRowsMaterialized).toBe(1);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("refuses bounded materialization on the memory backend", () => {
+    const backend = new MemoryTimelineBackend();
+    backend.create(scope, { epoch: "e" });
+    backend.append(scope, [entry({ type: "assistant_message", text: "memory-only" })]);
+    expect(() =>
+      backend.fetch(scope, {
+        direction: "after",
+        cursor: { epoch: "e", seq: 0 },
+        boundedSuffix: { headSeq: 1, retirementCount: 0, maxBytes: 8192 },
+      }),
+    ).toThrow(TimelineSuffixRefusal);
+  });
+
   function longHistory(): { database: CountingDatabase; backend: SqliteTimelineBackend } {
     const database = new CountingDatabase(openTestTimelineDatabase());
     const backend = new SqliteTimelineBackend(database);

@@ -2551,6 +2551,8 @@ export const AgentTimelineCursorSchema = z.object({
 export const FetchAgentTimelineRequestMessageSchema = z.object({
   // Keep available turns whole for tail/before pages; after catch-up stays incremental.
   wholeTurns: z.boolean().optional(),
+  // Opt in to a cursor proof or a bounded suffix without an agent snapshot.
+  visibleRecovery: z.boolean().optional(),
   type: z.literal("fetch_agent_timeline_request"),
   agentId: z.string(),
   requestId: z.string(),
@@ -5238,6 +5240,7 @@ export const ServerInfoStatusPayloadSchema = z
         selectiveAgentTimeline: z.boolean().optional(),
         // COMPAT(timelineFreshnessCheck): added after v0.15.3, remove after 2027-05-09.
         timelineFreshnessCheck: z.boolean().optional(),
+        visibleTimelineRecovery: z.boolean().optional(),
         explicitEventSubscriptions: z.boolean().optional(),
         ownedSubscriptions: z.boolean().optional(),
         providerOptionControls: z.boolean().optional(),
@@ -6309,6 +6312,16 @@ export const FetchAgentTimelineResponseMessageSchema = z.object({
     hasNewer: z.boolean(),
     mergeWindow: z.boolean().optional(),
     entries: z.array(AgentTimelineEntryPayloadSchema),
+    visibleRecovery: z
+      .discriminatedUnion("kind", [
+        z.object({ kind: z.literal("current"), status: z.literal("idle") }),
+        z.object({ kind: z.literal("delta"), status: z.literal("idle") }),
+        z.object({
+          kind: z.literal("fallback"),
+          reason: z.enum(["cursor", "state", "range", "budget", "changed"]),
+        }),
+      ])
+      .optional(),
     // COMPAT(timelineRewindOperations): added in v0.18.0. Retirements whose seq lies in the page's
     // span; apply them before the entries. Sent only to clients with the capability.
     retirements: z.array(AgentTimelineRetirementSchema).optional(),

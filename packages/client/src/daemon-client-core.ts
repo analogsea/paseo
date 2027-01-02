@@ -5023,9 +5023,35 @@ export class DaemonClientCore {
     });
   }
 
+  /**
+   * Read a bounded proof after a known cursor on an already connected read source.
+   * An unsupported daemon returns undefined. A declined proof leaves ordinary sync in charge.
+   */
+  async fetchVisibleAgentRecovery(
+    agentId: string,
+    cursor: FetchAgentTimelineCursor,
+    timeout?: number,
+  ): Promise<FetchAgentTimelinePayload | undefined> {
+    if (this.lastServerInfoMessage?.features?.visibleTimelineRecovery !== true) return undefined;
+    const response = await this.requestAgentTimeline(
+      agentId,
+      { direction: "after", cursor, timeout },
+      true,
+    );
+    return response.agentId === agentId && response.visibleRecovery ? response : undefined;
+  }
+
   async fetchAgentTimeline(
     agentId: string,
     options: FetchAgentTimelineOptions = {},
+  ): Promise<FetchAgentTimelinePayload> {
+    return this.requestAgentTimeline(agentId, options);
+  }
+
+  private async requestAgentTimeline(
+    agentId: string,
+    options: FetchAgentTimelineOptions,
+    visibleRecovery = false,
   ): Promise<FetchAgentTimelinePayload> {
     // COMPAT(wholeTurnTimeline): added after v0.13.2 (#8010); remove after 2027-04-27 once the daemon floor supports whole-turn pages.
     // Reading history predates this capability and must keep working on older hosts.
@@ -5033,6 +5059,7 @@ export class DaemonClientCore {
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "fetch_agent_timeline_request",
+      ...(visibleRecovery ? { visibleRecovery: true } : {}),
       ...(supportsWholeTurns && options.wholeTurns !== undefined
         ? { wholeTurns: options.wholeTurns }
         : {}),

@@ -5,10 +5,13 @@ import path from "node:path";
 import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import type { AgentTimeline } from "./agent/timeline/index.js";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
 import { WebSocket } from "ws";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { Session } from "./session.js";
 import {
   MockLoadTestAgentClient,
   MockLoadTestAgentSession,
@@ -84,6 +87,28 @@ class ConnectedClient {
         message.type === "fetch_agents_response" && message.payload.requestId === requestId,
       "legacy directory acknowledgement",
     );
+  }
+
+  async fetchTimelineWire(input: {
+    agentId: string;
+    cursor: { epoch: string; seq: number };
+    visibleRecovery?: boolean;
+  }) {
+    const requestId = crypto.randomUUID();
+    this.socket.send(
+      JSON.stringify({
+        type: "session",
+        message: { type: "fetch_agent_timeline_request", direction: "after", requestId, ...input },
+      }),
+    );
+    const message = await this.next(
+      (reply) =>
+        reply.type === "fetch_agent_timeline_response" && reply.payload.requestId === requestId,
+      "explicit timeline read response",
+    );
+    if (message.type !== "fetch_agent_timeline_response")
+      throw new Error("Expected timeline reply");
+    return message.payload;
   }
 
   clear(): void {
@@ -190,11 +215,13 @@ async function connect(input: {
   pluginTimelineItems?: boolean;
   workspaceSetupBlocked?: boolean;
   ownedSubscriptions?: boolean;
+  sessionPermissions?: DaemonPermission[];
 }): Promise<ConnectedClient> {
   let socket!: WebSocket;
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     clientId: input.clientId,
+    sessionPermissions: input.sessionPermissions,
     webSocketFactory: (url) => {
       socket = new WebSocket(url);
       return socket as unknown as WebSocketLike;
@@ -218,14 +245,29 @@ async function connect(input: {
   return connected;
 }
 
-async function startDaemonWithMockAgents(
-  home: { paseoHomeRoot: string; cleanup: boolean } | Record<string, never> = {},
-): Promise<void> {
+async function startDaemonWithMockAgents(home?: {
+  paseoHomeRoot: string;
+  cleanup: boolean;
+}): Promise<void> {
   await daemon.close();
+  const paseoHomeRoot = home?.paseoHomeRoot ?? (await mkdtemp(path.join(os.tmpdir(), "timeline-")));
+  const configDir = path.join(paseoHomeRoot, ".paseo");
+  await mkdir(configDir, { recursive: true });
+  await writeFile(
+    path.join(configDir, "config.json"),
+    JSON.stringify({
+      version: 1,
+      daemon: { listen: "127.0.0.1:0", relay: { enabled: false } },
+      features: { voiceMode: { enabled: false }, dictation: { enabled: false } },
+    }),
+  );
   daemon = await createTestPaseoDaemon({
     isDev: true,
+    hostnames: [],
+    relayEnabled: false,
     agentClients: { mock: new MockLoadTestAgentClient() },
-    ...home,
+    paseoHomeRoot,
+    cleanup: home?.cleanup ?? true,
   });
 }
 
@@ -248,6 +290,290 @@ async function createChatAtHead(connected: ConnectedClient, title: string) {
   if (!page.endCursor) throw new Error("Expected a timeline cursor");
   return { agentId: agent.id, head: { epoch: page.endCursor.epoch, seq: page.endCursor.seq } };
 }
+
+test("the bounded timeline wire read is opt-in and preserves the unmarked response", async () => {
+  await startDaemonWithMockAgents();
+  const ordinary = await connect({ clientId: "unmarked-read", selective: true });
+  const reader = await connectForFreshness("explicit-bounded-read");
+  const { agentId, head } = await createChatAtHead(ordinary, "Explicit bounded read");
+  const unmarked = await ordinary.fetchTimelineWire({ agentId, cursor: head });
+  expect(unmarked).toMatchObject({ agent: { id: agentId }, entries: [] });
+  expect(unmarked).not.toHaveProperty("visibleRecovery");
+
+  const proof = await reader.fetchTimelineWire({ agentId, cursor: head, visibleRecovery: true });
+  expect(proof).toMatchObject({
+    agent: null,
+    endCursor: head,
+    entries: [],
+    visibleRecovery: { kind: "current", status: "idle" },
+  });
+});
+
+test("bounded visible recovery serves a compact current proof, then a contiguous suffix", async () => {
+  await startDaemonWithMockAgents();
+  const ordinary = await connectForFreshness("bounded-owner");
+  const shadow = await connectForFreshness("bounded-reader");
+  const { agentId, head } = await createChatAtHead(ordinary, "Bounded read");
+  const manager = daemon.daemon.agentManager;
+  expect(await shadow.client.fetchVisibleAgentRecovery(agentId, head)).toMatchObject({
+    visibleRecovery: { kind: "current", status: "idle" },
+    agent: null,
+    endCursor: head,
+    entries: [],
+  });
+
+  await manager.appendTimelineItem(agentId, { type: "user_message", text: "One prompt" });
+  await manager.appendTimelineItem(agentId, {
+    type: "assistant_message",
+    text: "One bounded answer",
+  });
+  const response = await shadow.client.fetchVisibleAgentRecovery(agentId, head);
+  expect(response).toMatchObject({
+    visibleRecovery: { kind: "delta", status: "idle" },
+    agent: null,
+    endCursor: { epoch: head.epoch, seq: head.seq + 2 },
+    entries: [
+      { seqStart: head.seq + 1, item: { type: "user_message", text: "One prompt" } },
+      { seqStart: head.seq + 2, item: { type: "assistant_message", text: "One bounded answer" } },
+    ],
+  });
+  const after = response?.endCursor;
+  if (!after) throw new Error("Expected compact cursor");
+  await manager.appendTimelineItem(agentId, {
+    type: "assistant_message",
+    text: "Merged with prior answer",
+  });
+  expect(await shadow.client.fetchVisibleAgentRecovery(agentId, after)).toMatchObject({
+    visibleRecovery: { kind: "fallback", reason: "range" },
+    entries: [],
+  });
+  await manager.appendTimelineItem(agentId, { type: "user_message", text: "A large reply" });
+  await manager.appendTimelineItem(agentId, { type: "assistant_message", text: "x".repeat(16000) });
+  const anchor = await ordinary.client.fetchAgentTimeline(agentId, {
+    direction: "after",
+    cursor: after,
+  });
+  expect(anchor.window.maxSeq).toBe(after.seq + 3);
+  const refuse = await shadow.client.fetchVisibleAgentRecovery(agentId, {
+    epoch: after.epoch,
+    seq: after.seq + 1,
+  });
+  expect(refuse).toMatchObject({
+    visibleRecovery: { kind: "fallback", reason: "budget" },
+    entries: [],
+  });
+});
+
+test("bounded reads require workspace.read and create no subscription or write capability", async () => {
+  await startDaemonWithMockAgents();
+  const ordinary = await connectForFreshness("permissions-owner");
+  const reader = await connect({
+    clientId: "read-ceiling",
+    selective: true,
+    ownedSubscriptions: true,
+    sessionPermissions: ["workspace.read"],
+  });
+  const unprivileged = await connect({
+    clientId: "without-workspace-read",
+    selective: true,
+    ownedSubscriptions: true,
+    sessionPermissions: ["daemon.read", "hub.execute"],
+  });
+  const { agentId, head } = await createChatAtHead(ordinary, "Read permission");
+  const manager = daemon.daemon.agentManager;
+  await expect(reader.client.fetchVisibleAgentRecovery(agentId, head)).resolves.toMatchObject({
+    visibleRecovery: { kind: "current", status: "idle" },
+    agent: null,
+  });
+  await expect(unprivileged.client.fetchVisibleAgentRecovery(agentId, head)).rejects.toMatchObject({
+    code: "access_denied",
+  });
+  // The established ordinary timeline permission for Hub executions is preserved.
+  await expect(
+    unprivileged.client.fetchAgentTimeline(agentId, { direction: "tail" }),
+  ).resolves.toMatchObject({ agentId, endCursor: head });
+  await expect(
+    reader.client.sendAgentMessage(agentId, "No writes from the read source"),
+  ).rejects.toMatchObject({ code: "access_denied" });
+  expect(manager.peekLoadedTimelineHead(agentId)).toMatchObject({
+    seq: head.seq,
+    epoch: head.epoch,
+  });
+
+  await manager.appendTimelineItem(agentId, { type: "user_message", text: "Ordinary owner only" });
+  // A permitted round trip fences any frames queued by the append on this source.
+  await reader.client.fetchAgentTimeline(agentId, { direction: "tail" });
+  expect(reader.hasTimeline(agentId)).toBe(false);
+});
+
+test("bounded reads refuse stale epochs, unsupported rows, and more than 16 source sequences", async () => {
+  await startDaemonWithMockAgents();
+  const source = await connectForFreshness("bounded-limits");
+  const { agentId, head } = await createChatAtHead(source, "Read limits");
+  const manager = daemon.daemon.agentManager;
+  await expect(
+    source.client.fetchVisibleAgentRecovery(agentId, { ...head, epoch: "previous-epoch" }),
+  ).resolves.toMatchObject({
+    visibleRecovery: { kind: "fallback", reason: "cursor" },
+    entries: [],
+  });
+  for (let index = 0; index < 16; index += 1) {
+    await manager.appendTimelineItem(agentId, { type: "user_message", text: `row-${index}` });
+  }
+  const maximum = await source.client.fetchVisibleAgentRecovery(agentId, head);
+  expect(maximum).toMatchObject({
+    visibleRecovery: { kind: "delta", status: "idle" },
+    endCursor: { epoch: head.epoch, seq: head.seq + 16 },
+  });
+  expect(maximum?.entries.map((row) => row.seqStart)).toEqual(
+    Array.from({ length: 16 }, (_, index) => head.seq + index + 1),
+  );
+  await manager.appendTimelineItem(agentId, { type: "user_message", text: "row-16" });
+  await expect(source.client.fetchVisibleAgentRecovery(agentId, head)).resolves.toMatchObject({
+    visibleRecovery: { kind: "fallback", reason: "range" },
+    entries: [],
+  });
+
+  await manager.appendTimelineItem(agentId, {
+    type: "plugin",
+    id: "unsupported-bounded-row",
+    pluginId: "timeline-items",
+    kind: "notice",
+    version: 1,
+    data: {},
+  });
+  await expect(
+    source.client.fetchVisibleAgentRecovery(agentId, {
+      epoch: head.epoch,
+      seq: head.seq + 17,
+    }),
+  ).resolves.toMatchObject({
+    visibleRecovery: { kind: "fallback", reason: "range" },
+    entries: [],
+  });
+});
+
+test("a bounded reply checks encoded bytes after the SQLite precheck", async () => {
+  await startDaemonWithMockAgents();
+  const source = await connectForFreshness("bounded-encoding");
+  const { agentId, head } = await createChatAtHead(source, "Encoding limit");
+  const manager = daemon.daemon.agentManager;
+  await manager.appendTimelineItem(agentId, { type: "user_message", text: "A small stored item" });
+  const read = manager.fetchTimeline.bind(manager);
+  const spy = vi.spyOn(manager, "fetchTimeline").mockImplementation(async (id, options) => {
+    const page = await read(id, options);
+    if (options?.boundedSuffix) {
+      // Isolate the wire budget independently of the stored-byte gate.
+      return {
+        ...page,
+        rows: page.rows.map((row) => ({
+          ...row,
+          item: { type: "user_message", text: '"'.repeat(5_000) },
+        })),
+      };
+    }
+    return page;
+  });
+  try {
+    await expect(source.client.fetchVisibleAgentRecovery(agentId, head)).resolves.toMatchObject({
+      visibleRecovery: { kind: "fallback", reason: "budget" },
+      entries: [],
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test.each(["commit", "replacement", "permission revocation"] as const)(
+  "a bounded visible recovery refuses a %s racing its reply",
+  async (race) => {
+    await startDaemonWithMockAgents();
+    const ordinary = await connectForFreshness("bounded-race-owner");
+    const shadow = await connect({
+      clientId: "bounded-race-reader",
+      selective: true,
+      ownedSubscriptions: true,
+      sessionPermissions: ["daemon.read", "workspace.read"],
+    });
+    const { agentId, head } = await createChatAtHead(ordinary, "Bounded read race");
+    const manager = daemon.daemon.agentManager;
+    await manager.appendTimelineItem(agentId, { type: "user_message", text: "Before read" });
+    const prepared = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const handle = Session.prototype.handleMessage;
+    const captureReadSession = vi.fn<(session: Session) => void>();
+    const handler = vi.spyOn(Session.prototype, "handleMessage").mockImplementation(function (
+      this: Session,
+      msg,
+      source,
+    ) {
+      if (msg.type === "fetch_agent_timeline_request" && msg.visibleRecovery === true) {
+        captureReadSession(this);
+      }
+      return handle.call(this, msg, source);
+    });
+    const original = manager.fetchTimeline.bind(manager);
+    const spy = vi.spyOn(manager, "fetchTimeline").mockImplementation(async (id, options) => {
+      const result = await original(id, options);
+      if (id === agentId && options?.boundedSuffix) {
+        prepared.resolve();
+        await release.promise;
+      }
+      return result;
+    });
+    const read = shadow.client.fetchVisibleAgentRecovery(agentId, head);
+    try {
+      await Promise.race([
+        prepared.promise,
+        read.then(() => {
+          throw new Error("Reply arrived before the held suffix read");
+        }),
+      ]);
+      if (race === "permission revocation") {
+        const readSession = captureReadSession.mock.calls[0]?.[0];
+        if (!readSession) throw new Error("Expected a connected read session");
+        readSession.setPermissions(["daemon.read"]);
+        release.resolve();
+        await expect(read).rejects.toMatchObject({ code: "access_denied" });
+        await shadow.barrier("revoked-source-remains-connected");
+        expect(shadow.messages.some((msg) => msg.type === "fetch_agent_timeline_response")).toBe(
+          false,
+        );
+        return;
+      }
+      if (race === "commit") {
+        await manager.appendTimelineItem(agentId, {
+          type: "assistant_message",
+          text: "Committed before reply",
+        });
+      } else {
+        const { timeline } = manager as unknown as { timeline: AgentTimeline };
+        await timeline.create(
+          { agentId },
+          {
+            entries: [
+              {
+                timestamp: new Date().toISOString(),
+                item: { type: "user_message", text: "Replacement history before reply" },
+              },
+            ],
+          },
+        );
+      }
+      release.resolve();
+      await expect(read).resolves.toMatchObject({
+        visibleRecovery: { kind: "fallback", reason: "changed" },
+        entries: [],
+        endCursor: null,
+      });
+    } finally {
+      release.resolve();
+      await read.catch(() => undefined);
+      handler.mockRestore();
+      spy.mockRestore();
+    }
+  },
+);
 
 test("subscribing with a cursor answers whether each chat is at its head", async () => {
   await startDaemonWithMockAgents();
@@ -287,9 +613,13 @@ test("subscribing with a cursor answers whether each chat is at its head", async
   await observation.release();
 });
 
-test.each([false, true])(
-  "fences commits during a delayed subscription acknowledgement (previous owner: %s)",
-  async (hasPreviousOwner) => {
+test.each([
+  { hasPreviousOwner: false, applyBoundedRead: false },
+  { hasPreviousOwner: true, applyBoundedRead: false },
+  { hasPreviousOwner: true, applyBoundedRead: true },
+])(
+  "fences commits during a delayed subscription acknowledgement ($hasPreviousOwner, bounded read: $applyBoundedRead)",
+  async ({ hasPreviousOwner, applyBoundedRead }) => {
     await startDaemonWithMockAgents();
     const connected = await connectForFreshness("handoff");
     const [visible, hidden] = [
@@ -297,6 +627,31 @@ test.each([false, true])(
       await createChatAtHead(connected, "Second chat"),
     ].sort((a, b) => a.agentId.localeCompare(b.agentId));
     const manager = daemon.daemon.agentManager;
+    let visibleBase = visible.head;
+    const readSequences: number[] = [];
+    if (applyBoundedRead) {
+      const reader = await connect({
+        clientId: "pre-ack-read-only",
+        selective: true,
+        ownedSubscriptions: true,
+        sessionPermissions: ["workspace.read"],
+      });
+      const committed = await manager.appendTimelineItem(visible.agentId, {
+        type: "user_message",
+        text: "Before ordinary attach",
+      });
+      const proof = await reader.client.fetchVisibleAgentRecovery(visible.agentId, visibleBase);
+      expect(proof).toMatchObject({
+        visibleRecovery: { kind: "delta", status: "idle" },
+        agent: null,
+        endCursor: { epoch: committed.epoch, seq: committed.seq },
+        entries: [{ seqStart: committed.seq, seqEnd: committed.seq }],
+      });
+      expect(reader.hasTimeline(visible.agentId)).toBe(false);
+      if (!proof?.endCursor) throw new Error("Expected bounded cursor");
+      visibleBase = proof.endCursor;
+      readSequences.push(...proof.entries.map((row) => row.seqEnd));
+    }
     const previous = hasPreviousOwner ? connected.client.observeTimeline([visible.agentId]) : null;
     const previousId = (await previous?.ready)?.subscriptionId;
     const entered = Promise.withResolvers<void>();
@@ -312,7 +667,7 @@ test.each([false, true])(
     const append = (text: string) =>
       manager.appendTimelineItem(visible.agentId, { type: "user_message", text });
     const observe = connected.client.observeTimeline([visible.agentId, hidden.agentId], {
-      cursors: { [visible.agentId]: visible.head, [hidden.agentId]: hidden.head },
+      cursors: { [visible.agentId]: visibleBase, [hidden.agentId]: hidden.head },
     });
     const received: number[] = [];
     const stop = observe.subscribe({
@@ -357,7 +712,7 @@ test.each([false, true])(
       expect(answer.agents?.[visible.agentId]).toBeUndefined();
       const page = await connected.client.fetchAgentTimeline(visible.agentId, {
         direction: "after",
-        cursor: visible.head,
+        cursor: visibleBase,
       });
       expect(page.entries.map((row) => [row.seqEnd, row.item])).toEqual([
         [first.seq, expect.objectContaining({ type: "user_message", text: "First committed row" })],
@@ -371,6 +726,12 @@ test.each([false, true])(
       const third = await append("Live continuation");
       await connected.barrier("live-continuation");
       expect(received).toEqual([third.seq]);
+      expect([...readSequences, ...page.entries.map((row) => row.seqEnd), ...received]).toEqual(
+        Array.from(
+          { length: third.seq - visible.head.seq },
+          (_, index) => visible.head.seq + index + 1,
+        ),
+      );
       expect(wireRows().filter(([id]) => id === answer.subscriptionId)).toEqual([
         [answer.subscriptionId, third.seq],
       ]);

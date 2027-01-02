@@ -1,3 +1,4 @@
+import { TimelineSuffixRefusal } from "../../agent-timeline-store-types.js";
 import type { ProviderImageReference } from "@getpaseo/protocol/provider-images";
 import { randomUUID } from "node:crypto";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
@@ -251,6 +252,8 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   }
 
   fetch(scope: TimelineScope, options: AgentTimelineFetchOptions): AgentTimelineFetchResult {
+    // Only SQLite can enforce the pre-materialization byte contract.
+    if (options.boundedSuffix) throw new TimelineSuffixRefusal("range");
     const state = this.requireState(scope);
     return fetchTimelinePage({
       history: {

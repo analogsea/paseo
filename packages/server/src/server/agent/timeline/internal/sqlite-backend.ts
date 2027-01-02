@@ -1,3 +1,4 @@
+import { TimelineSuffixRefusal } from "../../agent-timeline-store-types.js";
 import type { ProviderImageReference } from "@getpaseo/protocol/provider-images";
 import { randomUUID } from "node:crypto";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
@@ -477,7 +478,8 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
           activeSegmentStartSeq: record.active_segment_start_seq,
         },
         options,
-        selectPage: (page) => new StoredPageSelection(sql, record).select(page),
+        selectPage: (page) =>
+          new StoredPageSelection(sql, record, options.boundedSuffix?.maxBytes).select(page),
       });
     });
   }
@@ -1098,6 +1100,7 @@ class StoredPageSelection {
   constructor(
     private readonly sql: ReadSql,
     private readonly record: ScopeRecord,
+    private readonly suffixByteBudget?: number,
   ) {
     this.scopeId = record.id;
   }
@@ -1203,6 +1206,9 @@ class StoredPageSelection {
       // Each retirement counts toward the limit, so a page stays bounded however many it crosses.
       if (limit > 0 && anchors.size + retirements.length >= limit) break;
     }
+    if (this.suffixByteBudget !== undefined) {
+      this.checkSuffixBudget(anchors, startSeq, retirements.length > 0, this.suffixByteBudget);
+    }
     const entries = [...anchors]
       .sort((left, right) => left - right)
       .map((anchor) => readRow(this.sql, this.scopeId, anchor));
@@ -1225,6 +1231,34 @@ class StoredPageSelection {
           ? []
           : this.coalesce(retirements.filter((retirement) => retirement.seq <= endSeq)),
     };
+  }
+
+  private checkSuffixBudget(
+    anchors: ReadonlySet<number>,
+    startSeq: number,
+    hasRetirements: boolean,
+    budget: number,
+  ): void {
+    if (hasRetirements || [...anchors].some((anchor) => anchor < startSeq)) {
+      throw new TimelineSuffixRefusal("range");
+    }
+    let bytes = 0;
+    for (const anchor of anchors) {
+      const row = this.sql.get<{ bytes: number }>(
+        "SELECT length(CAST(row AS BLOB)) AS bytes FROM timeline_rows " +
+          "WHERE scope_id = ? AND seq_start = ?",
+        this.scopeId,
+        anchor,
+      );
+      const text = this.sql.get<{ bytes: number }>(
+        "SELECT COALESCE(SUM(length(CAST(text_json AS BLOB))), 0) AS bytes FROM timeline_text " +
+          "WHERE scope_id = ? AND seq_start = ?",
+        this.scopeId,
+        anchor,
+      );
+      bytes += (row?.bytes ?? 0) + (text?.bytes ?? 0);
+      if (bytes > budget) throw new TimelineSuffixRefusal("budget");
+    }
   }
 
   private selectBefore(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
