@@ -1,5 +1,45 @@
 import { describe, expect, it, vi } from "vitest";
-import { runDesktopStartup } from "./desktop-startup";
+import { runDesktopStartup, usesBundledDesktopRenderer } from "./desktop-startup";
+
+describe("desktop renderer selection", () => {
+  const nixAppRoot = "/nix/store/example-paseo-desktop/share/paseo-desktop/electron-app";
+
+  it("uses the bundled renderer for the app directory launched by the Linux Nix wrapper", () => {
+    expect(
+      usesBundledDesktopRenderer({
+        platform: "linux",
+        isPackaged: false,
+        appPath: nixAppRoot,
+        nixAppRoot,
+      }),
+    ).toBe(true);
+  });
+
+  it.each([undefined, nixAppRoot])(
+    "uses the development renderer for a checkout with Nix app root %s",
+    (root) => {
+      expect(
+        usesBundledDesktopRenderer({
+          platform: "linux",
+          isPackaged: false,
+          appPath: "/work/paseo/packages/desktop",
+          nixAppRoot: root,
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it("uses the bundled renderer for packaged Electron apps", () => {
+    expect(
+      usesBundledDesktopRenderer({
+        platform: "darwin",
+        isPackaged: true,
+        appPath: "/Applications/Paseo.app/Contents/Resources/app.asar",
+        nixAppRoot: undefined,
+      }),
+    ).toBe(true);
+  });
+});
 
 describe("desktop startup", () => {
   it("runs CLI passthrough before GUI login-shell env inheritance", async () => {
