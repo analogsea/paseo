@@ -4,6 +4,7 @@ import type { CompletionSubject } from "./agent/completion-subject.js";
 import { ReplyRuleMatcher, type ReplyRule } from "./agent/reply-rule-matcher.js";
 import {
   decideNotificationDelivery,
+  notificationIsMuted,
   type AttentionTarget,
   type NotificationPolicySources,
 } from "./notification-policy.js";
@@ -64,14 +65,15 @@ function createSources(options: { rules?: ReplyRule[]; notifications?: "on" | "o
   return { state, sources, matchesReplyRules, info };
 }
 
-function decide(
+async function decide(
   sources: NotificationPolicySources,
   target: AttentionTarget,
   options: { workspaceId?: string; present?: boolean } = {},
 ) {
-  return decideNotificationDelivery(sources, {
+  const workspaceId = "workspaceId" in options ? options.workspaceId : "ws-1";
+  return decideNotificationDelivery({
     target,
-    workspaceId: "workspaceId" in options ? options.workspaceId : "ws-1",
+    muted: await notificationIsMuted(sources, target, workspaceId),
     recipients: options.present === false ? [] : [{ recipient: "client", state: elsewhere }],
     nowMs: NOW,
   });
@@ -92,9 +94,10 @@ describe("decideNotificationDelivery", () => {
 
   it("notifies in app the recipient the presence plan picks, not the first one", async () => {
     const { sources } = createSources();
-    const delivery = await decideNotificationDelivery(sources, {
-      target: finished(),
-      workspaceId: "ws-1",
+    const target = finished();
+    const delivery = decideNotificationDelivery({
+      target,
+      muted: await notificationIsMuted(sources, target, "ws-1"),
       recipients: [
         { recipient: "earlier", state: { ...elsewhere, lastActivityAtMs: NOW - 5_000 } },
         { recipient: "latest", state: elsewhere },

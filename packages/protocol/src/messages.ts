@@ -4447,7 +4447,63 @@ export const SubscriptionReleaseResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), subscriptionId: z.string() }),
 });
 
+const WriteAuthorityRequestIdSchema = z.string().min(1).max(128);
+const WriteAuthorityGrantSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const WriteAuthorityRefusalSchema = z.enum(["ineligible", "stale", "busy", "unresolved"]);
+export const WriteAuthorityArmRequestSchema = z.object({
+  type: z.literal("session.write_authority.arm.request"),
+  requestId: WriteAuthorityRequestIdSchema,
+  confirmedRequestIds: z.array(WriteAuthorityRequestIdSchema).max(32).optional(),
+  previousGrant: WriteAuthorityGrantSchema.optional(),
+});
+export const WriteAuthorityTakeoverRequestSchema = z.object({
+  type: z.literal("session.write_authority.takeover.request"),
+  requestId: WriteAuthorityRequestIdSchema,
+  grant: WriteAuthorityGrantSchema,
+});
+export const WriteAuthorityArmResponseSchema = z.object({
+  type: z.literal("session.write_authority.arm.response"),
+  payload: z.object({
+    requestId: WriteAuthorityRequestIdSchema,
+    result: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("armed"),
+        grant: WriteAuthorityGrantSchema,
+        expiresInMs: z.number().int().positive(),
+      }),
+      z.object({ kind: z.literal("declined"), reason: WriteAuthorityRefusalSchema }),
+    ]),
+  }),
+});
+export const WriteAuthorityTakeoverResponseSchema = z.object({
+  type: z.literal("session.write_authority.takeover.response"),
+  payload: z.object({
+    requestId: WriteAuthorityRequestIdSchema,
+    result: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("transferred"),
+        outcomes: z
+          .array(
+            z.object({
+              requestId: WriteAuthorityRequestIdSchema,
+              kind: z.enum([
+                "send_accepted",
+                "stop_settled",
+                "stop_declined",
+                "permission_resolved",
+              ]),
+            }),
+          )
+          .max(32),
+      }),
+      z.object({ kind: z.literal("declined"), reason: WriteAuthorityRefusalSchema }),
+    ]),
+  }),
+});
+
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+  WriteAuthorityArmRequestSchema,
+  WriteAuthorityTakeoverRequestSchema,
   DaemonClientsListRequestSchema,
   HostsListRequestSchema,
   HostsAddRequestSchema,
@@ -4894,6 +4950,7 @@ const ServerCapabilitiesFromUnknownSchema = z
 export const ServerInfoStatusPayloadSchema = z
   .object({
     status: z.literal("server_info"),
+    writeAuthority: z.enum(["owner", "candidate", "retired"]).optional(),
     protocolVersion: z.number().int().optional(),
     serverId: z.string().trim().min(1),
     hostname: ServerInfoHostnameSchema.optional(),
@@ -4914,6 +4971,7 @@ export const ServerInfoStatusPayloadSchema = z
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
       .object({
+        writeAuthority: z.boolean().optional(),
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
@@ -9241,6 +9299,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
 
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,
+  WriteAuthorityArmResponseSchema,
+  WriteAuthorityTakeoverResponseSchema,
   SessionEventsSetSubscriptionResponseSchema,
   HubExecutionAgentCreateResponseSchema,
   HubExecutionAgentValidateResponseSchema,
@@ -10089,6 +10149,7 @@ export const WSPongMessageSchema = z.object({
 
 export const WSHelloMessageSchema = z.object({
   type: z.literal("hello"),
+  writeAuthority: z.enum(["owner", "candidate"]).optional(),
   sessionPermissions: z.array(DaemonPermissionSchema).optional(),
   routed: z.boolean().optional(),
   hostLink: z.boolean().optional(),

@@ -75,26 +75,29 @@ export interface NotificationPolicySources {
   logger: Pick<Logger, "info">;
 }
 
-/**
- * Decides one attention event's delivery: a push, an in-app notification for one
- * recipient, or nothing. Reads the workspace mute, then the reply rules, at call time.
- */
-export async function decideNotificationDelivery<R>(
+/** Reads the workspace and reply rules before the caller selects live recipients. */
+export async function notificationIsMuted(
   sources: NotificationPolicySources,
-  event: {
-    target: AttentionTarget;
-    workspaceId: string | undefined;
-    recipients: ReadonlyArray<{ recipient: R; state: ClientPresenceState }>;
-    nowMs: number;
-  },
-): Promise<{ push: boolean; inAppRecipient: R | null }> {
-  const { target } = event;
-  const workspace = event.workspaceId ? await sources.workspaces.get(event.workspaceId) : null;
-  const workspaceEnabled = workspace?.notifications !== "off";
-  const muted =
-    !workspaceEnabled || (target.kind === "agent" && suppressedByReplyRules(sources, target));
+  target: AttentionTarget,
+  workspaceId: string | undefined,
+): Promise<boolean> {
+  const workspace = workspaceId ? await sources.workspaces.get(workspaceId) : null;
+  return (
+    workspace?.notifications === "off" ||
+    (target.kind === "agent" && suppressedByReplyRules(sources, target))
+  );
+}
+
+export function decideNotificationDelivery<R>(event: {
+  target: AttentionTarget;
+  recipients: ReadonlyArray<{ recipient: R; state: ClientPresenceState }>;
+  nowMs: number;
+  muted: boolean;
+}): { push: boolean; inAppRecipient: R | null } {
+  if (event.muted) return { push: false, inAppRecipient: null };
+  const { target, recipients } = event;
   const plan = computeNotificationPlan({
-    allStates: event.recipients.map((entry) => entry.state),
+    allStates: recipients.map((entry) => entry.state),
     focusTarget:
       target.kind === "agent"
         ? { kind: "agent", id: target.agentId }
@@ -102,13 +105,12 @@ export async function decideNotificationDelivery<R>(
     pushEligible: target.kind === "agent" ? isPushEligibleAttentionReason(target.reason) : true,
     nowMs: event.nowMs,
   });
-  if (muted) return { push: false, inAppRecipient: null };
   return {
     push: plan.shouldPush,
     inAppRecipient:
       plan.inAppRecipientIndex === null
         ? null
-        : (event.recipients[plan.inAppRecipientIndex]?.recipient ?? null),
+        : (recipients[plan.inAppRecipientIndex]?.recipient ?? null),
   };
 }
 
