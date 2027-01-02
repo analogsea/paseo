@@ -60,6 +60,9 @@ export class ComposerEditingSession {
   retainEditor(retained: ComposerRetainedEditor) {
     this.retained = retained;
   }
+  hasRetainedEditor(): boolean {
+    return this.retained !== null;
+  }
   takeEditor(): ComposerRetainedEditor | null {
     const retained = this.retained;
     this.retained = null;

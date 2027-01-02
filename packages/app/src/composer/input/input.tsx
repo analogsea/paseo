@@ -1471,12 +1471,30 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       setHasLiveText(nextHasLiveText);
     }, []);
 
+    const didAttachWebEditorRef = useRef(false);
+    const editorLayoutRef = useRef({ isCompact, editingSession });
+    editorLayoutRef.current = { isCompact, editingSession };
     // One editor stays mounted through every layout mode, so this ref only follows
     // the editor's own mount and unmount.
     const assignTextInput = useCallback((input: ComposerTextInputHandle | null) => {
       textInputRef.current = input;
       if (!isWeb) return;
       const element = getWebTextAreaImpl(input) as HTMLElement | null;
+      if (input && element && !didAttachWebEditorRef.current) {
+        didAttachWebEditorRef.current = true;
+        const layout = editorLayoutRef.current;
+        if (
+          !layout.isCompact &&
+          hasFinePointer() &&
+          !layout.editingSession.hasRetainedEditor() &&
+          !input.isFocused()
+        ) {
+          // Initialize the actual caret before autofocus can hand it to the user.
+          const selection = resolveRetainedSelection(selectionRef.current, input.getText().length);
+          selectionRef.current = selection;
+          if (selection.end > 0) input.setSelection(selection);
+        }
+      }
       webTextareaRef.current = element;
       setWebTextArea(element);
     }, []);
