@@ -119,7 +119,7 @@ import {
   registerExternalQuitSignals,
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
-import { runDesktopStartup } from "./desktop-startup.js";
+import { runDesktopStartup, usesBundledDesktopRenderer } from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import {
@@ -142,6 +142,12 @@ const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const APP_SCHEME = "paseo";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DESKTOP_INSTALLATION = resolveDesktopInstallation(process.resourcesPath);
+const USES_BUNDLED_RENDERER = usesBundledDesktopRenderer({
+  platform: process.platform,
+  isPackaged: app.isPackaged,
+  appPath: app.getAppPath(),
+  nixAppRoot: process.env.PASEO_NIX_APP_ROOT,
+});
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
 const APP_NAME = process.env.PASEO_TEST_APP_NAME?.trim() || "Paseo";
 const DESKTOP_WINDOW_CHROME_MODE = resolveDesktopWindowChromeMode({
@@ -417,7 +423,7 @@ if (process.platform === "linux") {
 }
 
 const APP_TRUSTED_ORIGIN = resolveAppTrustedOrigin({
-  isPackaged: app.isPackaged,
+  usesBundledRenderer: USES_BUNDLED_RENDERER,
   appScheme: APP_SCHEME,
   devServerUrl: DEV_SERVER_URL,
 });
@@ -1058,7 +1064,7 @@ async function createWindow(
     showOnLoad: process.platform === "linux",
   });
 
-  if (!app.isPackaged) {
+  if (!USES_BUNDLED_RENDERER) {
     const { loadReactDevTools } = await import("./features/react-devtools.js");
     await loadReactDevTools();
     const initialUrl = options.initialRoute

@@ -84,11 +84,11 @@ function isAudioOnlyMediaRequest(mediaTypes: unknown): boolean {
  * if the dev server URL cannot be parsed so callers fail closed.
  */
 export function resolveAppTrustedOrigin(input: {
-  isPackaged: boolean;
+  usesBundledRenderer: boolean;
   appScheme: string;
   devServerUrl: string;
 }): string | null {
-  if (input.isPackaged) {
+  if (input.usesBundledRenderer) {
     return extractOrigin(`${input.appScheme}://app/`);
   }
   return extractOrigin(input.devServerUrl);

@@ -264,7 +264,7 @@ describe("main app session permissions", () => {
   it("resolves trusted app origin for packaged and dev URLs and fails closed on invalid input", () => {
     expect(
       resolveAppTrustedOrigin({
-        isPackaged: true,
+        usesBundledRenderer: true,
         appScheme: "paseo",
         devServerUrl: "http://localhost:8081",
       }),
@@ -272,7 +272,7 @@ describe("main app session permissions", () => {
 
     expect(
       resolveAppTrustedOrigin({
-        isPackaged: false,
+        usesBundledRenderer: false,
         appScheme: "paseo",
         devServerUrl: "http://localhost:8081/chat",
       }),
@@ -280,7 +280,7 @@ describe("main app session permissions", () => {
 
     expect(
       resolveAppTrustedOrigin({
-        isPackaged: false,
+        usesBundledRenderer: false,
         appScheme: "paseo",
         devServerUrl: "not-a-valid-url",
       }),

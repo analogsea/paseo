@@ -244,7 +244,6 @@ buildNpmPackage {
         --add-flags "--no-sandbox" \
         --add-flags "--class=paseo-desktop" \
         --set PASEO_NIX_APP_ROOT "$out/share/paseo-desktop/electron-app" \
-        --set EXPO_DEV_URL "paseo://app/" \
         --set CHROME_DESKTOP "paseo-desktop.desktop"
 
       copyDesktopItems
