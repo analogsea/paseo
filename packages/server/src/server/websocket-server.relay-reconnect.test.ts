@@ -89,6 +89,10 @@ const sessionMock = vi.hoisted(() => {
       const onMessage = this.args.onMessage as ((message: unknown) => void) | undefined;
       onMessage?.(message);
     });
+    publishToSource = vi.fn((source: object, message: unknown) => {
+      const onMessage = this.args.onMessageToSource as (source: object, message: unknown) => void;
+      onMessage(source, message);
+    });
     resetPeakInflight = vi.fn(() => {});
     getRuntimeMetrics = vi.fn(() => ({
       checkoutDiffTargetCount: 0,
@@ -1301,16 +1305,21 @@ describe("relay external socket reconnect behavior", () => {
     const server = createServer();
 
     const socket = new MockSocket();
+    const peerSocket = new MockSocket();
+    const clientId = "cid-server-info-broadcast";
     await attachRelayAndHello({
       server,
       socket,
-      clientId: "cid-server-info-broadcast",
+      clientId,
     });
+    await attachDirectAndHello({ server, socket: peerSocket, clientId });
     expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
+    expect(sentServerInfoEnvelopes(peerSocket)).toHaveLength(1);
 
     const speechReadiness = createReadySpeechReadinessSnapshot();
     server.publishSpeechReadiness(speechReadiness);
     expect(sentServerInfoEnvelopes(socket)).toHaveLength(2);
+    expect(sentServerInfoEnvelopes(peerSocket)).toHaveLength(2);
 
     const secondEnvelope = sentServerInfoEnvelopes(socket)[1];
     const secondPayload = parseServerInfoStatusPayload(secondEnvelope.message?.payload);
@@ -1320,6 +1329,7 @@ describe("relay external socket reconnect behavior", () => {
     // Same readiness should not produce another server_info broadcast.
     server.publishSpeechReadiness(speechReadiness);
     expect(sentServerInfoEnvelopes(socket)).toHaveLength(2);
+    expect(sentServerInfoEnvelopes(peerSocket)).toHaveLength(2);
 
     await server.close();
   });
