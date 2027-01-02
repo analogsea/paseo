@@ -42,6 +42,7 @@ import {
   KNOWN_HELLO_REJECTED_REASONS,
   type CreationSnapshot,
   type KnownHelloRejectedReason,
+  type SessionInboundMessage,
   type WSHelloRejectedMessage,
 } from "@getpaseo/protocol/messages";
 import { CreationService } from "./creation/index.js";
@@ -157,6 +158,7 @@ import {
   WORKSPACE_NOTIFICATIONS_ENABLED,
   daemonConfigForClient,
   decideNotificationDelivery,
+  notificationIsMuted,
   type NotificationPolicySources,
 } from "./notification-policy.js";
 import {
@@ -179,6 +181,11 @@ import {
   normalizeClientRestartRpcReason,
 } from "./lifecycle-reasons.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import {
+  isWriteAuthorityPresence,
+  isWriteAuthorityRead,
+  SocketWriteAuthority,
+} from "./websocket/write-authority.js";
 
 import type { SecurityMode } from "@getpaseo/relay/e2ee";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
@@ -235,6 +242,7 @@ interface PendingConnection {
   helloTimeout: ReturnType<typeof setTimeout> | null;
   identity: WebSocketConnectionIdentity;
   admission: SessionAdmission | null;
+  authenticatedPasswordVersion?: number;
   authenticating: boolean;
 }
 
@@ -569,6 +577,7 @@ export interface WebSocketLike {
 }
 
 interface SessionConnectionBase {
+  writeAuthority?: SocketWriteAuthority;
   hubExecutionAgents?: HubExecutionAgents;
   permissionCeiling?: readonly DaemonPermission[];
   session: Session;
@@ -599,6 +608,12 @@ interface PluginSessionConnection extends SessionConnectionBase {
 }
 
 type SessionConnection = ReconnectableSessionConnection | PluginSessionConnection;
+type WriteAuthorityRequest = Extract<
+  SessionInboundMessage,
+  {
+    type: "session.write_authority.arm.request" | "session.write_authority.takeover.request";
+  }
+>;
 
 interface SocketSessionOptions {
   principalId: string;
@@ -762,6 +777,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly pendingConnections: Map<WebSocketLike, PendingConnection> = new Map();
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
   private readonly socketLocalEndpoints = new WeakMap<object, string>();
+  private readonly writeGrants = new Map<string, WebSocketLike>();
   private readonly socketViaSessionIds = new WeakMap<WebSocketLike, string>();
   private readonly socketIdentities: Map<WebSocketLike, WebSocketConnectionIdentity> = new Map();
   private readonly externalSessionsByKey: Map<string, ReconnectableSessionConnection> = new Map();
@@ -1529,6 +1545,7 @@ export class VoiceAssistantWebSocketServer {
     }
     for (const connection of new Set(this.externalSessionsByKey.values())) {
       if (connection.principalId === principalId) {
+        this.revokeWriteGrant(connection);
         connection.session.setPermissions(
           connection.permissionCeiling
             ? permissions.filter((permission) => connection.permissionCeiling!.includes(permission))
@@ -1670,6 +1687,7 @@ export class VoiceAssistantWebSocketServer {
     reportRejection: boolean,
   ): { sockets: WebSocketLike[]; payload: string; bytes: number } | null {
     const writableSockets = [...sockets].filter((ws) => {
+      if (this.sessions.get(ws)?.writeAuthority?.mode === "retired") return false;
       if (
         message.type === "session" &&
         this.sessions.get(ws)?.session.delivery.permits(ws, message.message) !== true
@@ -1712,7 +1730,13 @@ export class VoiceAssistantWebSocketServer {
     // server_info goes out before chunking or a codec applies, as a plain text frame. The client
     // learns our support from it, so it cannot decode an encoded server_info, and the relay E2EE
     // downgrade check reads it as text. frame-compression.e2e.test.ts guards this.
-    this.sendToClient(ws, this.createServerInfoMessage(connection));
+    this.sendToClient(ws, {
+      type: "session",
+      message: {
+        type: "status",
+        payload: this.buildServerInfoStatusPayload(connection, ws),
+      },
+    });
     const transport = this.frameSocket(ws);
     transport.enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
     // COMPAT(frameCodecs): added in v0.20.0; older clients omit frame_codecs and stay uncompressed.
@@ -1741,6 +1765,9 @@ export class VoiceAssistantWebSocketServer {
           ws.close(1002, "Invalid frame transport");
         },
         send: (frame, waitForDrain) => {
+          if (this.sessions.get(ws)?.writeAuthority?.mode === "retired") {
+            throw new Error("Source is retired");
+          }
           const params = {
             socket: ws,
             frame,
@@ -2025,12 +2052,14 @@ export class VoiceAssistantWebSocketServer {
         if (!connection) {
           return;
         }
+        connection.writeAuthority?.record(msg);
         this.sendToConnection(connection, wrapSessionMessage(msg));
       },
       onMessageToSource: async (source, msg) => {
         if (!connection || !connection.sockets.has(source as WebSocketLike)) {
           return;
         }
+        connection.writeAuthority?.record(msg);
         await this.sendMessageToClientAndWait(source as WebSocketLike, wrapSessionMessage(msg));
       },
       onBinaryMessage: (frame) => {
@@ -2249,6 +2278,7 @@ export class VoiceAssistantWebSocketServer {
 
     const records: ConnectedClientRecord[] = [];
     for (const connection of allConnections) {
+      if (connection.writeAuthority && connection.writeAuthority.mode !== "owner") continue;
       let servesHostLink = connection.servesHostLink;
       let identity = connection.lastIdentity;
       let liveViaSessionId: string | null = null;
@@ -2337,11 +2367,7 @@ export class VoiceAssistantWebSocketServer {
     }
 
     const pluginId = this.pluginSocketIds.get(ws);
-    const expectedPluginClientId = pluginId ? createPluginClientId(pluginId) : null;
-    if (
-      (expectedPluginClientId !== null && clientId !== expectedPluginClientId) ||
-      (expectedPluginClientId === null && isPluginClientId(clientId))
-    ) {
+    if (!this.isAllowedClientId(clientId, pluginId)) {
       this.clearPendingConnection(ws);
       pending.connectionLogger.warn({ clientId }, "Rejected reserved plugin clientId");
       ws.close(WS_CLOSE_INVALID_HELLO, "Invalid plugin clientId");
@@ -2360,7 +2386,13 @@ export class VoiceAssistantWebSocketServer {
       clientId,
       admitted.authMethod ?? "unprotected",
     );
-    const existing = pluginId ? undefined : this.externalSessionsByKey.get(sessionKey);
+    const writeAuthority = this.resolveWriteAuthorityHello(message, pending, admitted);
+    if (writeAuthority === null) {
+      ws.close(1008, "Write takeover is unavailable");
+      return;
+    }
+    const existing =
+      pluginId || writeAuthority ? undefined : this.externalSessionsByKey.get(sessionKey);
     if (existing) {
       this.resumeSession({ ws, message, pending, existing });
       return;
@@ -2382,11 +2414,19 @@ export class VoiceAssistantWebSocketServer {
       identity: pending.identity,
     });
     connection.permissionCeiling = message.sessionPermissions;
+    if (writeAuthority) {
+      // Managed generations are never joined by hello, including a legacy hello with the same ID.
+      connection.sessionKey = JSON.stringify([
+        "write-authority",
+        connection.session.getSessionId(),
+      ]);
+      connection.writeAuthority = writeAuthority;
+    }
     connection.session.setRouted(message.routed === true);
     this.assignHostSource(connection, message, admitted.principalId, pluginId);
     this.sessions.set(ws, connection);
     if (connection.lifecycle === "reconnectable") {
-      this.externalSessionsByKey.set(sessionKey, connection);
+      this.externalSessionsByKey.set(connection.sessionKey, connection);
     }
     pending.identity.sessionId = connection.session.getSessionId();
     this.sendHelloResponse(ws, connection, message);
@@ -2399,6 +2439,10 @@ export class VoiceAssistantWebSocketServer {
       },
       "Client connected via hello",
     );
+  }
+
+  private isAllowedClientId(clientId: string, pluginId: string | undefined): boolean {
+    return pluginId ? clientId === createPluginClientId(pluginId) : !isPluginClientId(clientId);
   }
 
   private handleHelloSafely(params: {
@@ -2426,6 +2470,36 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
+  private resolveWriteAuthorityHello(
+    message: WSHelloMessage,
+    pending: PendingConnection,
+    admitted: SessionAdmission,
+  ): SocketWriteAuthority | null | undefined {
+    if (!message.writeAuthority) return undefined;
+    const version = pending.authenticatedPasswordVersion;
+    if (
+      pending.identity.transport !== "relay" ||
+      pending.identity.securityMode !== "protected" ||
+      admitted.authMethod !== "password" ||
+      !this.passwordStore.getPasswordHash() ||
+      version === undefined ||
+      version !== this.passwordStore.getVersion() ||
+      !admitted.permissions.includes("workspace.write") ||
+      !admitted.permissions.includes("workspace.read") ||
+      message.capabilities?.[CLIENT_CAPS.ownedSubscriptions] !== true ||
+      message.hostLink ||
+      message.routed ||
+      message.producer
+    ) {
+      return null;
+    }
+    return new SocketWriteAuthority(
+      message.writeAuthority,
+      version,
+      [...admitted.permissions].sort(),
+    );
+  }
+
   private async admitPendingHello(
     ws: WebSocketLike,
     message: WSHelloMessage,
@@ -2434,9 +2508,10 @@ export class VoiceAssistantWebSocketServer {
     if (pending.admission) return true;
     try {
       const versionBefore = this.passwordStore.getVersion();
+      const passwordHash = this.passwordStore.getPasswordHash();
       const resolved = await resolveSessionAdmission({
         credential: message.auth,
-        passwordHash: this.passwordStore.getPasswordHash(),
+        passwordHash,
         localCredential: this.credentialSource?.localCredential?.() ?? null,
         verifyPassword: (candidate) => this.passwordStore.verify(candidate),
       });
@@ -2465,6 +2540,13 @@ export class VoiceAssistantWebSocketServer {
           accepts: ["password"],
         });
         return false;
+      }
+      if (
+        resolved.admission.authMethod === "password" &&
+        passwordHash &&
+        this.passwordStore.getVersion() === versionBefore
+      ) {
+        pending.authenticatedPasswordVersion = versionBefore;
       }
       pending.admission = resolved.admission;
       return true;
@@ -2595,7 +2677,20 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setHostSource(sourceId);
   }
 
-  private buildServerInfoStatusPayload(connection: SessionConnection): ServerInfoStatusPayload {
+  private supportsWriteAuthority(ws: WebSocketLike, connection: SessionConnection): boolean {
+    const identity = this.socketIdentities.get(ws);
+    return (
+      identity?.transport === "relay" &&
+      identity.securityMode === "protected" &&
+      connection.authMethod === "password" &&
+      this.passwordStore.getStatus().configured
+    );
+  }
+
+  private buildServerInfoStatusPayload(
+    connection: SessionConnection,
+    ws: WebSocketLike,
+  ): ServerInfoStatusPayload {
     const machineKind = getCachedHostMachineKind();
     const session = connection.session;
     const passwordStatus = this.passwordStore.getStatus();
@@ -2607,6 +2702,7 @@ export class VoiceAssistantWebSocketServer {
       version: this.daemonVersion,
       ...(machineKind ? { machineKind } : {}),
       sourceId: session.getHostSourceId(),
+      ...(connection.writeAuthority ? { writeAuthority: connection.writeAuthority.mode } : {}),
       permissions: session.getPermissions(),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
       desktopManaged: this.daemonRuntimeConfig?.desktopManaged === true,
@@ -2615,6 +2711,7 @@ export class VoiceAssistantWebSocketServer {
       localCredentialAuth: connection.authMethod === "local_credential",
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
+        ...(this.supportsWriteAuthority(ws, connection) ? { writeAuthority: true } : {}),
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.
@@ -2960,16 +3057,6 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
-  private createServerInfoMessage(connection: SessionConnection): WSOutboundMessage {
-    return {
-      type: "session",
-      message: {
-        type: "status",
-        payload: this.buildServerInfoStatusPayload(connection),
-      },
-    };
-  }
-
   private createDaemonConfigChangedMessage(
     config: MutableDaemonConfig,
     includeReplyRules: boolean,
@@ -2985,16 +3072,11 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private broadcastServerInfoUpdate(): void {
-    for (const connection of new Set(this.sessions.values())) {
-      if (
-        ![...connection.sockets].some((socket) =>
-          connection.session.wantsSourceEvent(socket, "status.server_info"),
-        )
-      )
-        continue;
-      connection.session.publish({
+    for (const [ws, connection] of this.sessions) {
+      if (!connection.session.wantsSourceEvent(ws, "status.server_info")) continue;
+      connection.session.publishToSource(ws, {
         type: "status",
-        payload: this.buildServerInfoStatusPayload(connection),
+        payload: this.buildServerInfoStatusPayload(connection, ws),
       });
     }
   }
@@ -3169,6 +3251,7 @@ export class VoiceAssistantWebSocketServer {
   private bindSocketHandlers(ws: WebSocketLike): void {
     ws.on("message", (...args: unknown[]) => {
       if (this.handedOffTunnelSockets.has(ws)) return;
+      if (this.sessions.get(ws)?.writeAuthority?.mode === "retired") return;
       const data = args[0] as Buffer | ArrayBuffer | Buffer[] | string;
       try {
         this.frameSocket(ws).receive(typeof data === "string" ? data : bufferFromWsData(data));
@@ -3206,6 +3289,8 @@ export class VoiceAssistantWebSocketServer {
    * Responses to them stop at the closed socket.
    */
   private async releaseSocket(ws: WebSocketLike, details: SocketDetachDetails): Promise<void> {
+    const connection = this.sessions.get(ws);
+    if (connection) this.revokeWriteGrant(connection);
     const transport = this.frameSockets.get(ws);
     await transport?.flushInbound();
     transport?.close();
@@ -3331,6 +3416,7 @@ export class VoiceAssistantWebSocketServer {
     connection: SessionConnection,
     logMessage: string,
   ): Promise<void> {
+    this.revokeWriteGrant(connection);
     this.incrementRuntimeCounter("sessionCleanup");
     if (connection.lifecycle === "reconnectable" && connection.externalDisconnectCleanupTimeout) {
       clearTimeout(connection.externalDisconnectCleanupTimeout);
@@ -3429,6 +3515,8 @@ export class VoiceAssistantWebSocketServer {
     if (!decodedFrame) {
       return false;
     }
+    const authority = activeConnection?.writeAuthority;
+    if (authority && authority.mode !== "owner") return true;
     if (!activeConnection) {
       this.incrementRuntimeCounter("binaryBeforeHelloRejected");
       log.warn("Rejected binary frame before hello");
@@ -3455,7 +3543,10 @@ export class VoiceAssistantWebSocketServer {
         },
       });
     } else {
-      handling = activeConnection.session.handleBinaryFrame(decodedFrame, ws);
+      const finish = authority?.begin();
+      handling = activeConnection.session
+        .handleBinaryFrame(decodedFrame, ws)
+        .finally(() => finish?.());
     }
     void Promise.resolve(handling).catch((error: unknown) => {
       this.handleRawMessageError({
@@ -3591,9 +3682,9 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    this.applicationSocketLease.renew(ws);
-
     const activeConnection = this.sessions.get(ws);
+    if (activeConnection?.writeAuthority?.mode === "retired") return;
+    this.applicationSocketLease.renew(ws);
     const pendingConnection = this.pendingConnections.get(ws);
     const log =
       activeConnection?.connectionLogger ?? pendingConnection?.connectionLogger ?? this.logger;
@@ -3628,15 +3719,7 @@ export class VoiceAssistantWebSocketServer {
       this.recordInboundMessageType(message.type);
       logSkippedInboundElements(log, message, parsedMessage.skipped);
 
-      if (message.type === "ping" && activeConnection) {
-        // A plugin socket is IPC to a child this daemon already supervises, not
-        // an abandonable application socket.
-        if (!this.pluginSocketIds.has(ws)) {
-          this.applicationSocketLease.claim(ws);
-        }
-        this.sendToClient(ws, { type: "pong" });
-        return;
-      }
+      if (this.replyToPhysicalPing(ws, message, activeConnection)) return;
 
       if (pendingConnection) {
         this.handlePendingConnectionMessage({
@@ -3651,25 +3734,7 @@ export class VoiceAssistantWebSocketServer {
         return;
       }
 
-      if (!activeConnection) {
-        this.incrementRuntimeCounter("missingConnectionForMessage");
-        this.logger.error("No connection found for websocket");
-        return;
-      }
-
-      if (isHandshakeMessage(message)) {
-        this.incrementRuntimeCounter("unexpectedHelloOnActiveConnection");
-        activeConnection.connectionLogger.warn(
-          { messageType: message.type },
-          "Received unexpected handshake on active connection",
-        );
-        try {
-          ws.close(WS_CLOSE_INVALID_HELLO, "Unexpected hello");
-        } catch {
-          // ignore close errors
-        }
-        return;
-      }
+      if (!this.validateActiveMessage(ws, activeConnection, message)) return;
 
       if (message.type === "session") {
         void this.dispatchSessionMessage(ws, activeConnection, message).catch((error: unknown) => {
@@ -3679,6 +3744,42 @@ export class VoiceAssistantWebSocketServer {
     } catch (error) {
       this.handleRawMessageError({ ws, data, error, log });
     }
+  }
+
+  private replyToPhysicalPing(
+    ws: WebSocketLike,
+    message: WSInboundMessage,
+    connection: SessionConnection | undefined,
+  ): boolean {
+    if (message.type !== "ping" || !connection) return false;
+    // A supervised plugin socket is IPC, not an abandonable application socket.
+    if (!this.pluginSocketIds.has(ws)) this.applicationSocketLease.claim(ws);
+    this.sendToClient(ws, { type: "pong" });
+    return true;
+  }
+
+  private validateActiveMessage(
+    ws: WebSocketLike,
+    connection: SessionConnection | undefined,
+    message: WSInboundMessage,
+  ): connection is SessionConnection {
+    if (!connection) {
+      this.incrementRuntimeCounter("missingConnectionForMessage");
+      this.logger.error("No connection found for websocket");
+      return false;
+    }
+    if (!isHandshakeMessage(message)) return true;
+    this.incrementRuntimeCounter("unexpectedHelloOnActiveConnection");
+    connection.connectionLogger.warn(
+      { messageType: message.type },
+      "Received unexpected handshake on active connection",
+    );
+    try {
+      ws.close(WS_CLOSE_INVALID_HELLO, "Unexpected hello");
+    } catch {
+      // ignore close errors
+    }
+    return false;
   }
 
   private hostLink(ws: WebSocketLike, connection: SessionConnection): DaemonLinkEndpoint {
@@ -3708,6 +3809,230 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private async dispatchSessionMessage(
+    ws: WebSocketLike,
+    activeConnection: SessionConnection,
+    message: Extract<WSInboundMessage, { type: "session" }>,
+  ): Promise<void> {
+    const request = message.message;
+    const authority = activeConnection.writeAuthority;
+    if (authority?.mode === "retired") return;
+    if (
+      request.type === "session.write_authority.arm.request" ||
+      request.type === "session.write_authority.takeover.request"
+    ) {
+      await activeConnection.session.delivery.request(ws, request, async () => {
+        const reply = this.writeAuthorityReply(ws, activeConnection, request);
+        this.sendToClient(
+          ws,
+          wrapSessionMessage(activeConnection.session.delivery.authorizeReply(reply, ws)),
+        );
+      });
+      return;
+    }
+    const isRead = isWriteAuthorityRead(request);
+    if (authority?.mode === "candidate" && request.type !== "ping") {
+      await this.rejectWriteAuthority(
+        ws,
+        activeConnection,
+        request,
+        "Staged connection has no write authority",
+      );
+      return;
+    }
+    const finish =
+      authority?.mode === "owner" && !isRead && !isWriteAuthorityPresence(request)
+        ? authority.begin(request)
+        : undefined;
+    if (finish === null) {
+      await this.rejectWriteAuthority(
+        ws,
+        activeConnection,
+        request,
+        "Action request ID was already used",
+      );
+      return;
+    }
+    try {
+      await this.dispatchAuthorizedSessionMessage(ws, activeConnection, message);
+    } finally {
+      finish?.();
+    }
+  }
+
+  private rejectWriteAuthority(
+    ws: WebSocketLike,
+    connection: SessionConnection,
+    request: SessionInboundMessage,
+    error: string,
+  ): Promise<void> {
+    return connection.session.delivery.request(ws, request, async () => {
+      if (!("requestId" in request) || typeof request.requestId !== "string") return;
+      const reply = connection.session.delivery.authorizeReply(
+        {
+          type: "rpc_error",
+          payload: {
+            requestId: request.requestId,
+            requestType: request.type,
+            code: "access_denied",
+            error,
+          },
+        },
+        ws,
+      );
+      this.sendToClient(ws, wrapSessionMessage(reply));
+    });
+  }
+
+  private revokeWriteGrant(connection: SessionConnection): void {
+    const authority = connection.writeAuthority;
+    if (!authority) return;
+    if (authority.grant) this.writeGrants.delete(authority.grant.value);
+    authority.grant = undefined;
+    authority.revoke();
+  }
+
+  private currentWriteAuthority(
+    ws: WebSocketLike,
+    connection: SessionConnection,
+  ): SocketWriteAuthority | undefined {
+    const authority = connection.writeAuthority;
+    if (
+      this.sessions.get(ws) !== connection ||
+      ws.readyState !== WebSocket.OPEN ||
+      !authority ||
+      authority.revoked ||
+      !this.passwordStore.getPasswordHash() ||
+      authority.passwordVersion !== this.passwordStore.getVersion()
+    )
+      return;
+    const current = connection.session.getPermissions().sort();
+    if (
+      current.length !== authority.initialPermissions.length ||
+      !current.every((permission, index) => permission === authority.initialPermissions[index])
+    )
+      return;
+    return authority;
+  }
+
+  private writeAuthorityReply(
+    ws: WebSocketLike,
+    connection: SessionConnection,
+    request: WriteAuthorityRequest,
+  ): SessionOutboundMessage {
+    const authority = this.currentWriteAuthority(ws, connection);
+    if (request.type === "session.write_authority.arm.request") {
+      const reason = authority?.mode === "owner" ? authority.refuse() : "ineligible";
+      if (reason || !authority) {
+        return {
+          type: "session.write_authority.arm.response",
+          payload: {
+            requestId: request.requestId,
+            result: { kind: "declined", reason: reason ?? "ineligible" },
+          },
+        };
+      }
+      const now = this.monotonicNow();
+      const existing = authority.grant;
+      const confirmed = request.confirmedRequestIds ?? [];
+      const retry = existing?.requestId === request.requestId;
+      if (!authority.acceptsArm(request.requestId, now, confirmed, request.previousGrant)) {
+        return {
+          type: "session.write_authority.arm.response",
+          payload: {
+            requestId: request.requestId,
+            result: { kind: "declined", reason: "stale" },
+          },
+        };
+      }
+      if (!retry && existing) this.writeGrants.delete(existing.value);
+      const grant = retry
+        ? existing
+        : authority.arm(request.requestId, now, confirmed, request.previousGrant);
+      this.writeGrants.set(grant.value, ws);
+      return {
+        type: "session.write_authority.arm.response",
+        payload: {
+          requestId: request.requestId,
+          result: {
+            kind: "armed",
+            grant: grant.value,
+            expiresInMs: Math.ceil(grant.expires - now),
+          },
+        },
+      };
+    }
+    return {
+      type: "session.write_authority.takeover.response",
+      payload: {
+        requestId: request.requestId,
+        result: this.transferWriteAuthority(connection, authority, request),
+      },
+    };
+  }
+
+  private transferWriteAuthority(
+    connection: SessionConnection,
+    authority: SocketWriteAuthority | undefined,
+    request: Extract<WriteAuthorityRequest, { type: "session.write_authority.takeover.request" }>,
+  ): Extract<
+    SessionOutboundMessage,
+    { type: "session.write_authority.takeover.response" }
+  >["payload"]["result"] {
+    if (
+      authority?.mode === "owner" &&
+      authority.committed?.requestId === request.requestId &&
+      authority.committed.grant === request.grant
+    )
+      return authority.committed.result;
+    if (authority?.mode !== "candidate") return { kind: "declined", reason: "ineligible" };
+    const predecessor = this.writeGrants.get(request.grant);
+    const previous = predecessor && this.sessions.get(predecessor);
+    const owner = predecessor && previous && this.currentWriteAuthority(predecessor, previous);
+    if (
+      !predecessor ||
+      !previous ||
+      owner?.mode !== "owner" ||
+      owner.grant?.value !== request.grant ||
+      owner.grant.expires <= this.monotonicNow() ||
+      !this.sameWriteAuthorityAdmission(previous, owner, connection, authority)
+    ) {
+      return { kind: "declined", reason: "stale" };
+    }
+    const reason = owner.refuse();
+    if (reason) return { kind: "declined", reason };
+    const result = { kind: "transferred" as const, outcomes: owner.outcomes() };
+    // No await between observing the old fence and switching both roles. Draining
+    // input and delivering queued output consult those roles, even on late close.
+    this.writeGrants.delete(request.grant);
+    owner.grant = undefined;
+    owner.mode = "retired";
+    authority.mode = "owner";
+    authority.committed = { requestId: request.requestId, grant: request.grant, result };
+    // Retired sockets can remain physically open behind a blackhole. The ordinary
+    // socket watchdog reaps them, and the ingress fence stops them renewing.
+    this.applicationSocketLease.claim(predecessor);
+    previous.session.clearAgentTimelineSubscription(predecessor);
+    this.connectedClientsNotifier.notify();
+    return result;
+  }
+
+  private sameWriteAuthorityAdmission(
+    previous: SessionConnection,
+    owner: SocketWriteAuthority,
+    connection: SessionConnection,
+    candidate: SocketWriteAuthority,
+  ): boolean {
+    return (
+      previous.principalId === connection.principalId &&
+      previous.authMethod === connection.authMethod &&
+      owner.initialPermissions.length === candidate.initialPermissions.length &&
+      owner.initialPermissions.every(
+        (permission, index) => permission === candidate.initialPermissions[index],
+      )
+    );
+  }
+
+  private async dispatchAuthorizedSessionMessage(
     ws: WebSocketLike,
     activeConnection: SessionConnection,
     message: Extract<WSInboundMessage, { type: "session" }>,
@@ -3965,11 +4290,19 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  private isAttentionRecipient(ws: WebSocketLike): boolean {
+    const connection = this.sessions.get(ws);
+    return (
+      !!connection && (!connection.writeAuthority || connection.writeAuthority.mode === "owner")
+    );
+  }
+
   private async collectAgentAttentionClients(
     subscriptionAgent: ManagedAgent,
   ): Promise<Array<{ ws: WebSocketLike; state: ClientPresenceState }>> {
     const clientEntries: Array<{ ws: WebSocketLike; state: ClientPresenceState }> = [];
     for (const [ws, connection] of this.sessions) {
+      if (connection.writeAuthority && connection.writeAuthority.mode !== "owner") continue;
       const subscribed = connection.session.delivery.isModern(ws)
         ? connection.session.wantsSourceEvent(ws, "agent_attention_required")
         : await connection.session.subscribesToAgent(subscriptionAgent, ws);
@@ -4028,22 +4361,25 @@ export class VoiceAssistantWebSocketServer {
         : {}),
     });
 
+    const target = {
+      kind: "agent" as const,
+      agentId: params.agentId,
+      reason: params.reason,
+      completionSubject: params.completionSubject,
+    };
+    const muted = await notificationIsMuted(this.notificationPolicySources(), target, workspaceId);
+    if (this.notificationDelivery.stopped) return;
     const delivery = this.planOncePerUnreadFinish(
       params,
-      await decideNotificationDelivery(this.notificationPolicySources(), {
-        target: {
-          kind: "agent",
-          agentId: params.agentId,
-          reason: params.reason,
-          completionSubject: params.completionSubject,
-        },
-        workspaceId,
-        recipients: notificationEntries.map(({ ws, state }) => ({ recipient: ws, state })),
+      decideNotificationDelivery({
+        target,
+        muted,
+        recipients: notificationEntries
+          .filter(({ ws }) => this.isAttentionRecipient(ws))
+          .map(({ ws, state }) => ({ recipient: ws, state })),
         nowMs,
       }),
     );
-
-    if (this.notificationDelivery.stopped) return;
     if (delivery.push) {
       this.notificationDelivery.sendAttention({
         notification: { ...notification, ...(lifecycle ? { lifecycle } : {}) },
@@ -4131,6 +4467,7 @@ export class VoiceAssistantWebSocketServer {
     }> = [];
 
     for (const [ws, connection] of this.sessions) {
+      if (connection.writeAuthority && connection.writeAuthority.mode !== "owner") continue;
       if (
         connection.session.delivery.isModern(ws)
           ? !connection.session.wantsSourceEvent(ws, "terminal_attention_required")
@@ -4154,10 +4491,14 @@ export class VoiceAssistantWebSocketServer {
       this.sessions.get(ws)?.session.wantsSourceNotification(ws, "terminal_attention_required"),
     );
     const nowMs = Date.now();
-    const delivery = await decideNotificationDelivery(this.notificationPolicySources(), {
-      target: { kind: "terminal", terminalId: params.terminalId },
-      workspaceId,
-      recipients: notificationEntries.map(({ ws, state }) => ({ recipient: ws, state })),
+    const target = { kind: "terminal" as const, terminalId: params.terminalId };
+    const muted = await notificationIsMuted(this.notificationPolicySources(), target, workspaceId);
+    const delivery = decideNotificationDelivery({
+      target,
+      muted,
+      recipients: notificationEntries
+        .filter(({ ws }) => this.isAttentionRecipient(ws))
+        .map(({ ws, state }) => ({ recipient: ws, state })),
       nowMs,
     });
 
@@ -4223,7 +4564,7 @@ export class VoiceAssistantWebSocketServer {
     }> = [];
 
     for (const [ws, connection] of this.sessions) {
-      if (this.pluginSocketIds.has(ws)) {
+      if (this.pluginSocketIds.has(ws) || !this.isAttentionRecipient(ws)) {
         continue;
       }
       if (!connection.session.wantsSourceEvent(ws, "plugin.notification")) {

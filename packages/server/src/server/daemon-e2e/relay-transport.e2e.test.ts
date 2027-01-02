@@ -23,11 +23,20 @@ import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 
 import { generateLocalPairingOffer } from "../pairing-offer.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import {
+  MockLoadTestAgentClient,
+  MockLoadTestAgentSession,
+} from "../agent/providers/mock-load-test-agent.js";
+import { DAEMON_PASSWORD_BCRYPT_COST } from "../auth.js";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
+import { VoiceAssistantWebSocketServer, type WebSocketLike } from "../websocket-server.js";
+import { Session } from "../session.js";
+import { ApplicationSocketLease } from "../websocket/physical-socket.js";
 import { FILE_EXPLORER_STREAM_CHUNK_BYTES } from "../file-explorer/service.js";
 import {
   createClientChannel,
@@ -45,6 +54,8 @@ import {
 } from "@getpaseo/relay";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { ConnectionOfferSchema } from "@getpaseo/protocol/connection-offer";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 
 const nodeMajor = Number((process.versions.node ?? "0").split(".")[0] ?? "0");
@@ -110,6 +121,10 @@ async function openUpdatedRelayClient(args: {
   daemonPublicKeyB64: string;
   clientId: string;
   minimumMode?: "protected";
+  password?: string;
+  writeAuthority?: "owner" | "candidate";
+  sessionPermissions?: DaemonPermission[];
+  suppress?: (message: unknown) => boolean;
 }): Promise<{
   channel: SecureChannel;
   serverInfo: { features?: Record<string, unknown> };
@@ -119,7 +134,10 @@ async function openUpdatedRelayClient(args: {
   retryHello: () => void;
   waitFor: (predicate: (message: unknown) => boolean) => Promise<unknown>;
   close: () => void;
+  setBlackholed: (blackholed: boolean) => void;
+  timing: { relayMs: number; handshakeMs: number; authenticationMs: number };
 }> {
+  const started = performance.now();
   const ws = new WebSocket(
     buildRelayWebSocketUrl({
       endpoint: `127.0.0.1:${args.relayPort}`,
@@ -131,8 +149,15 @@ async function openUpdatedRelayClient(args: {
   const wireOutbound: Array<{ isBinary: boolean; byteLength: number }> = [];
   const wireInbound: Array<{ isBinary: boolean; text: string | null }> = [];
   let helloText: string | undefined;
+  let blackholed = false;
+  const blockedOutbound: Array<string | ArrayBuffer> = [];
+  const blockedInbound: Array<{ data: string | ArrayBuffer; isBinary: boolean }> = [];
   const transport: Transport = {
     send: (data) => {
+      if (blackholed) {
+        blockedOutbound.push(data);
+        return;
+      }
       if (typeof data === "string") helloText ??= data;
       wireOutbound.push({
         isBinary: typeof data !== "string",
@@ -149,16 +174,21 @@ async function openUpdatedRelayClient(args: {
     const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
     const text = isBinary ? null : buffer.toString("utf8");
     wireInbound.push({ isBinary, text });
-    transport.onmessage?.({
+    const frame = {
       data: text ?? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       isBinary,
-    });
+    };
+    if (blackholed) blockedInbound.push(frame);
+    else transport.onmessage?.(frame);
   });
   ws.on("close", (code, reason) => transport.onclose?.(code, reason.toString()));
   ws.on("error", (error) => transport.onerror?.(error));
   await once(ws, "open");
+  const opened = performance.now();
 
   const messages: unknown[] = [];
+  const closed = Promise.withResolvers<number>();
+  ws.once("close", (code) => closed.resolve(code));
   const waiters: Array<{
     predicate: (message: unknown) => boolean;
     resolve: (m: unknown) => void;
@@ -173,11 +203,16 @@ async function openUpdatedRelayClient(args: {
   };
   const waitFor = (predicate: (message: unknown) => boolean) =>
     withTimeout(
-      new Promise<unknown>((resolve) => {
-        const existing = messages.find(predicate);
-        if (existing !== undefined) resolve(existing);
-        else waiters.push({ predicate, resolve });
-      }),
+      Promise.race([
+        new Promise<unknown>((resolve) => {
+          const existing = messages.find(predicate);
+          if (existing !== undefined) resolve(existing);
+          else waiters.push({ predicate, resolve });
+        }),
+        closed.promise.then((code) => {
+          throw new Error(`Relay client closed with code ${code}`);
+        }),
+      ]),
       20_000,
       "relay client message",
     );
@@ -196,16 +231,27 @@ async function openUpdatedRelayClient(args: {
     ...(args.minimumMode ? { minimumMode: args.minimumMode } : {}),
     events: {
       onmessage: (data) => {
-        if (typeof data === "string") deliver(JSON.parse(data));
+        if (typeof data !== "string") return;
+        const message = JSON.parse(data);
+        if (!args.suppress?.(message)) deliver(message);
       },
     },
   });
+  const secured = performance.now();
   await channel.send(
     JSON.stringify({
       type: "hello",
       clientId: args.clientId,
       clientType: "cli",
       protocolVersion: 1,
+      ...(args.password ? { auth: { kind: "password", password: args.password } } : {}),
+      ...(args.sessionPermissions ? { sessionPermissions: args.sessionPermissions } : {}),
+      ...(args.writeAuthority
+        ? {
+            writeAuthority: args.writeAuthority,
+            capabilities: { [CLIENT_CAPS.ownedSubscriptions]: true },
+          }
+        : {}),
     }),
   );
   const serverInfoMessage = (await waitFor(isServerInfo)) as {
@@ -221,9 +267,25 @@ async function openUpdatedRelayClient(args: {
       if (helloText === undefined) throw new Error("Missing relay handshake hello");
       transport.send(helloText);
     },
+    setBlackholed: (blocked) => {
+      blackholed = blocked;
+      if (blocked) return;
+      for (const frame of blockedOutbound.splice(0)) ws.send(frame);
+      for (const frame of blockedInbound.splice(0)) transport.onmessage?.(frame);
+    },
     waitFor,
     close: () => ws.close(),
+    timing: {
+      relayMs: opened - started,
+      handshakeMs: secured - opened,
+      authenticationMs: performance.now() - secured,
+    },
   };
+}
+
+function relayRequestId(message: unknown): string | undefined {
+  return (message as { message?: { payload?: { requestId?: string } } })?.message?.payload
+    ?.requestId;
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -557,6 +619,711 @@ async function waitForCapturedLog(
     },
     120000,
   );
+
+  test("a staged protected peer takes write authority once and carries a lost Send outcome", async () => {
+    await startRelay();
+    const root = await mkdtemp(path.join(os.tmpdir(), "write-authority-"));
+    const clients: Array<{ close: () => void | Promise<void> }> = [];
+    let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+    try {
+      const home = path.join(root, ".paseo");
+      await mkdir(home);
+      await writeFile(
+        path.join(home, "config.json"),
+        JSON.stringify({
+          version: 1,
+          daemon: {
+            listen: "127.0.0.1:0",
+            relay: {
+              enabled: true,
+              endpoint: `127.0.0.1:${relayPort}`,
+              requireProtectedSecurity: true,
+            },
+          },
+          features: { voiceMode: { enabled: false }, dictation: { enabled: false } },
+        }),
+      );
+      let password = "synthetic-relay-auth";
+      const push = vi.fn(async () => {});
+      const startAuthorityDaemon = () =>
+        createTestPaseoDaemon({
+          listen: "127.0.0.1",
+          paseoHomeRoot: root,
+          workDir: root,
+          isDev: true,
+          relayEnabled: true,
+          relayEndpoint: `127.0.0.1:${relayPort}`,
+          relayUseTls: false,
+          relayPublicUseTls: false,
+          auth: { password: hashSync(password, DAEMON_PASSWORD_BCRYPT_COST) },
+          agentClients: { mock: new MockLoadTestAgentClient() },
+          pushNotificationSender: { send: push },
+          cleanup: false,
+        });
+      daemon = await startAuthorityDaemon();
+      const setup = new HostClient({
+        url: `ws://127.0.0.1:${daemon.port}/ws`,
+        password,
+        clientId: "write-authority-setup",
+        webSocketFactory: (url) => new WebSocket(url),
+      });
+      clients.push(setup);
+      await setup.connect();
+      const { workspace } = await setup.createWorkspace({
+        source: { kind: "directory", path: root },
+      });
+      if (!workspace) throw new Error("Missing synthetic workspace");
+      const agent = await setup.createAgent({
+        provider: "mock",
+        cwd: root,
+        workspaceId: workspace.id,
+        title: "Write authority fixture",
+        model: "e2e-fast-stream",
+      });
+      const offer = decodeOfferFromFragmentUrl(
+        await getPairingOfferUrl({
+          paseoHome: daemon.paseoHome,
+          relayEnabled: true,
+          relayEndpoint: daemon.config.relayEndpoint,
+        }),
+      );
+      const lostSend = Promise.withResolvers<void>();
+      const lostArm = Promise.withResolvers<void>();
+      let droppedArm = false;
+      const providerTurns = vi.spyOn(MockLoadTestAgentSession.prototype, "startTurn");
+      onTestFinished(() => providerTurns.mockRestore());
+      const lostCommit = Promise.withResolvers<{
+        peer: Awaited<ReturnType<typeof openUpdatedRelayClient>>;
+        frame: unknown;
+      }>();
+      const connect = async (
+        writeAuthority?: "owner" | "candidate",
+        permissions?: DaemonPermission[],
+      ) => {
+        let droppedCommit = false;
+        const peer = await openUpdatedRelayClient({
+          ...offer,
+          relayPort,
+          password,
+          minimumMode: "protected",
+          clientId: "same-window-id",
+          writeAuthority,
+          ...(permissions ? { sessionPermissions: permissions } : {}),
+          suppress: (message) => {
+            if (writeAuthority === "owner" && relayRequestId(message) === "prior" && !droppedArm) {
+              droppedArm = true;
+              lostArm.resolve();
+              return true;
+            }
+            if (
+              writeAuthority === "candidate" &&
+              relayRequestId(message) === "commit" &&
+              !droppedCommit
+            ) {
+              const frame = WSOutboundMessageSchema.parse(message);
+              if (
+                frame.type === "session" &&
+                frame.message.type === "session.write_authority.takeover.response" &&
+                frame.message.payload.result.kind === "transferred"
+              ) {
+                droppedCommit = true;
+                lostCommit.resolve({ peer, frame });
+                return true;
+              }
+            }
+            if (writeAuthority !== "owner" || relayRequestId(message) !== "old-accepted")
+              return false;
+            expect(message).toMatchObject({
+              message: { type: "send_agent_message_response", payload: { accepted: true } },
+            });
+            lostSend.resolve();
+            return true;
+          },
+        });
+        clients.push(peer);
+        expect(peer.channel.securityMode()).toBe("protected");
+        return peer;
+      };
+      const owner = await connect("owner");
+      const candidate = await connect("candidate");
+      const ordinary = await connect();
+      expect(candidate.serverInfo).toHaveProperty("writeAuthority", "candidate");
+      expect(ordinary.serverInfo).not.toHaveProperty("writeAuthority");
+      await expect(connect("candidate", ["daemon.read", "workspace.read"])).rejects.toThrow(
+        "Relay client closed with code 1012",
+      );
+      const direct = new WebSocket(`ws://127.0.0.1:${daemon.port}/ws`);
+      const directClosed = once(direct, "close");
+      await once(direct, "open");
+      try {
+        direct.send(
+          JSON.stringify({
+            type: "hello",
+            clientId: "ineligible-direct",
+            clientType: "cli",
+            protocolVersion: 1,
+            auth: { kind: "password", password },
+            capabilities: { [CLIENT_CAPS.ownedSubscriptions]: true },
+            writeAuthority: "candidate",
+          }),
+        );
+        expect(
+          await withTimeout(directClosed, 5_000, "protected-only takeover hello"),
+        ).toMatchObject([1008, Buffer.from("Write takeover is unavailable")]);
+      } finally {
+        direct.close();
+      }
+      await owner.channel.send(JSON.stringify({ type: "ping" }));
+      await owner.waitFor((message) => (message as { type?: string }).type === "pong");
+      const prematureRequestId = "premature-send";
+      await candidate.channel.send(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "send_agent_message_request",
+            agentId: agent.id,
+            requestId: prematureRequestId,
+            messageId: "premature-message",
+            text: "Premature synthetic send",
+          },
+        }),
+      );
+      const prematureReply = await candidate.waitFor((message) => {
+        const wire = message as { message?: { payload?: { requestId?: string } } };
+        return wire.message?.payload?.requestId === prematureRequestId;
+      });
+      expect(prematureReply).toMatchObject({
+        message: {
+          type: "rpc_error",
+          payload: { requestId: prematureRequestId, code: "access_denied" },
+        },
+      });
+      const page = await setup.fetchAgentTimeline(agent.id, { direction: "tail" });
+      expect(page.entries).toEqual([]);
+
+      const send = (peer: typeof owner, message: object) =>
+        peer.channel.send(JSON.stringify({ type: "session", message }));
+      const rpc = async (
+        peer: typeof owner,
+        message: { requestId: string } & Record<string, unknown>,
+      ) => {
+        const previous = new Set(peer.messages);
+        await send(peer, message);
+        return peer.waitFor(
+          (value) => !previous.has(value) && relayRequestId(value) === message.requestId,
+        );
+      };
+      const stagedSnapshot = await rpc(candidate, {
+        type: "get_providers_snapshot_request",
+        requestId: "staged-snapshot",
+        cwd: root,
+      });
+      expect(stagedSnapshot).toMatchObject({
+        message: { type: "rpc_error", payload: { code: "access_denied" } },
+      });
+      const stagedNotifications = await rpc(candidate, {
+        type: "session.events.set_subscription.request",
+        requestId: "staged-notifications",
+        events: ["agent_attention_required"],
+        notifications: true,
+      });
+      expect(stagedNotifications).toMatchObject({
+        message: { type: "rpc_error", payload: { code: "access_denied" } },
+      });
+      const arm = async (requestId: string, previousGrant?: string, peer = owner) => {
+        const armReply = await rpc(peer, {
+          type: "session.write_authority.arm.request",
+          requestId,
+          previousGrant,
+        });
+        const wire = WSOutboundMessageSchema.parse(armReply);
+        if (
+          wire.type !== "session" ||
+          wire.message.type !== "session.write_authority.arm.response" ||
+          wire.message.payload.result.kind !== "armed"
+        ) {
+          throw new Error("Expected a healthy predecessor grant");
+        }
+        return wire.message.payload.result.grant;
+      };
+      for (const appVisible of [true, false, true]) {
+        await send(owner, {
+          type: "client_heartbeat",
+          deviceType: "web",
+          focusedAgentId: agent.id,
+          appVisible,
+          lastActivityAt: new Date().toISOString(),
+        });
+        const normalRequests = [
+          { type: "fetch_agents_request", subscribe: {} },
+          { type: "fetch_workspaces_request", subscribe: {} },
+          { type: "get_daemon_config_request" },
+          { type: "hosts.list.request" },
+          { type: "usage.list_reports.request", agentId: agent.id },
+          { type: "agent.timeline.list_prompts.request", agentId: agent.id },
+          { type: "workspace.archive.sync.request", args: {}, subscribe: {} },
+          {
+            type: "agent.archive.sync.request",
+            args: { workspaceId: workspace.id },
+            subscribe: {},
+          },
+          { type: "agent.timeline.set_subscription.request", agentIds: [agent.id] },
+          { type: "session.events.set_subscription.request", events: ["status.server_info"] },
+        ];
+        for (const [index, request] of normalRequests.entries()) {
+          const response = await rpc(owner, { ...request, requestId: crypto.randomUUID() });
+          const parsed = WSOutboundMessageSchema.parse(response);
+          if (parsed.type !== "session" || parsed.message.type === "rpc_error")
+            throw new Error(`Normal app request ${index} did not complete`);
+        }
+      }
+      await send(owner, { type: "session.write_authority.arm.request", requestId: "prior" });
+      await withTimeout(lostArm.promise, 5_000, "dropped arm reply");
+      expect(owner.messages.some((value) => relayRequestId(value) === "prior")).toBe(false);
+      const prior = await arm("prior");
+      expect((await arm("prior")) === prior).toBe(true);
+      expect(
+        await rpc(owner, {
+          type: "session.write_authority.arm.request",
+          requestId: "prior",
+          confirmedRequestIds: ["changed-intent"],
+        }),
+      ).toMatchObject({ message: { payload: { result: { kind: "declined", reason: "stale" } } } });
+      const now = performance.now.bind(performance);
+      const expiredClock = vi.spyOn(performance, "now").mockImplementation(() => now() + 121_000);
+      let rearmed: string;
+      try {
+        expect(
+          await rpc(candidate, {
+            type: "session.write_authority.takeover.request",
+            requestId: "expired",
+            grant: prior,
+          }),
+        ).toMatchObject({
+          message: { payload: { result: { kind: "declined", reason: "stale" } } },
+        });
+        rearmed = await arm("after-expiry");
+      } finally {
+        expiredClock.mockRestore();
+      }
+      const grant = await arm("arm", rearmed);
+      const closingCandidate = await connect("candidate");
+      const closedBeforeCommit = Promise.withResolvers<SessionOutboundMessage>();
+      const authorityServer = VoiceAssistantWebSocketServer.prototype as unknown as {
+        writeAuthorityReply: (
+          socket: WebSocketLike,
+          connection: object,
+          request: { requestId: string },
+        ) => SessionOutboundMessage;
+      };
+      const reply = authorityServer.writeAuthorityReply;
+      const closeAtCommit = vi
+        .spyOn(authorityServer, "writeAuthorityReply")
+        .mockImplementation(function (this: typeof authorityServer, socket, connection, request) {
+          if (request.requestId !== "closed-before-commit") {
+            return reply.call(this, socket, connection, request);
+          }
+          socket.close(1000, "Synthetic candidate close before commit");
+          const result = reply.call(this, socket, connection, request);
+          closedBeforeCommit.resolve(result);
+          return result;
+        });
+      try {
+        await send(closingCandidate, {
+          type: "session.write_authority.takeover.request",
+          requestId: "closed-before-commit",
+          grant,
+        });
+        expect(
+          await withTimeout(closedBeforeCommit.promise, 5_000, "closed candidate commit"),
+        ).toMatchObject({ payload: { result: { kind: "declined", reason: "ineligible" } } });
+      } finally {
+        closeAtCommit.mockRestore();
+      }
+      expect(
+        await rpc(candidate, {
+          type: "session.write_authority.takeover.request",
+          requestId: "rotated",
+          grant: prior,
+        }),
+      ).toMatchObject({ message: { payload: { result: { kind: "declined", reason: "stale" } } } });
+      const narrowed = await connect("candidate", [
+        "daemon.read",
+        "workspace.read",
+        "workspace.write",
+      ]);
+      expect(
+        await rpc(narrowed, {
+          type: "session.write_authority.takeover.request",
+          requestId: "narrowed",
+          grant,
+        }),
+      ).toMatchObject({ message: { payload: { result: { kind: "declined", reason: "stale" } } } });
+      const oldSend = {
+        type: "send_agent_message_request",
+        agentId: agent.id,
+        expectedWorkspaceId: workspace.id,
+        messageId: "old-message",
+        requestId: "old-accepted",
+        text: "Accepted before takeover",
+      };
+      // Hold pre-admission work at the scoped workspace lookup, then let it run to
+      // an authoritative receipt while the old caller's application receipt is dropped.
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const manager = daemon.daemon.agentManager;
+      const original = manager.withMessageWorkspace.bind(manager);
+      const hold = vi
+        .spyOn(manager, "withMessageWorkspace")
+        .mockImplementationOnce(async (...args) => {
+          entered.resolve();
+          await release.promise;
+          return original(...args);
+        });
+      try {
+        await send(owner, oldSend);
+        await withTimeout(entered.promise, 5_000, "held Send");
+        const blocked = await rpc(candidate, {
+          type: "session.write_authority.takeover.request",
+          requestId: "busy",
+          grant,
+        });
+        expect(blocked).toMatchObject({
+          message: { payload: { result: { kind: "declined", reason: "busy" } } },
+        });
+      } finally {
+        release.resolve();
+        hold.mockRestore();
+      }
+      await withTimeout(lostSend.promise, 10_000, "dropped caller receipt");
+      expect(owner.messages.some((value) => relayRequestId(value) === "old-accepted")).toBe(false);
+      const competitor = await connect("candidate");
+      const [stoppable, approvable] = await Promise.all(
+        ["ten-second-stream", "e2e-fast-stream"].map((model) =>
+          setup.createAgent({ provider: "mock", cwd: root, workspaceId: workspace.id, model }),
+        ),
+      );
+      await setup.sendAgentMessage(stoppable.id, "Hold the synthetic turn");
+      await setup.sendAgentMessage(approvable.id, "Emit synthetic plan approval.");
+      const status = async (id: string) =>
+        (await setup.fetchAgentTimeline(id, { direction: "tail" })).agent;
+      const turnId = (await status(stoppable.id))?.activeTurn?.turnId;
+      const permission = (await setup.waitForFinish(approvable.id, 5_000)).final
+        ?.pendingPermissions?.[0];
+      if (!turnId || !permission) throw new Error("Missing Stop or approval witness");
+      const late = {
+        ...oldSend,
+        requestId: "old-delayed",
+        messageId: "old-delayed",
+        text: "Delayed stale send",
+      };
+      const stop = {
+        type: "cancel_agent_request",
+        requestId: "late-stop",
+        agentId: stoppable.id,
+        expectedTurnId: turnId,
+      };
+      const approve = {
+        type: "agent.permission.respond.request",
+        requestId: "late-approval",
+        agentId: approvable.id,
+        permissionId: permission.id,
+        response: { behavior: "deny" },
+      };
+      const clear = {
+        type: "clear_agent_attention",
+        requestId: "late-clear",
+        agentId: stoppable.id,
+      };
+      const oldSocket = Promise.withResolvers<{
+        socket: WebSocketLike;
+        server: VoiceAssistantWebSocketServer;
+      }>();
+      const prototype = VoiceAssistantWebSocketServer.prototype as unknown as {
+        handleRawMessage: (socket: WebSocketLike, data: string | Buffer) => void;
+      };
+      const receive = prototype.handleRawMessage;
+      const inspect = vi.spyOn(prototype, "handleRawMessage").mockImplementation(function (
+        this: typeof prototype,
+        socket,
+        data,
+      ) {
+        if (String(data).includes('"requestId":"identify-old-socket"')) {
+          oldSocket.resolve({ socket, server: this as unknown as VoiceAssistantWebSocketServer });
+        }
+        receive.call(this, socket, data);
+      });
+      let predecessor: Awaited<typeof oldSocket.promise>;
+      try {
+        await rpc(owner, { type: "ping", requestId: "identify-old-socket" });
+        predecessor = await withTimeout(oldSocket.promise, 5_000, "old daemon socket");
+      } finally {
+        inspect.mockRestore();
+      }
+      const expectedIngress = new Set([
+        late.requestId,
+        stop.requestId,
+        approve.requestId,
+        clear.requestId,
+        "binary",
+      ]);
+      const ingress = Promise.withResolvers<void>();
+      predecessor.socket.on("message", (data) => {
+        const bytes = Buffer.from(data as Uint8Array);
+        const binary = decodeTerminalStreamFrame(bytes);
+        const key =
+          binary?.opcode === TerminalStreamOpcode.Input
+            ? "binary"
+            : JSON.parse(String(data))?.message?.requestId;
+        if (expectedIngress.delete(key) && expectedIngress.size === 0) ingress.resolve();
+      });
+      await rpc(owner, {
+        type: "session.events.set_subscription.request",
+        requestId: "owner-notifications",
+        events: ["plugin.notification"],
+        notifications: true,
+      });
+      const pluginNotification = {
+        pluginId: "synthetic-local-plugin",
+        title: "Fixture",
+        body: "Fixture",
+        open: { type: "agent" as const, agentId: agent.id },
+      };
+      expect(
+        predecessor.server.sendPluginNotification({
+          ...pluginNotification,
+          notificationId: "owner-focused",
+        }),
+      ).toEqual({ status: "suppressed", reason: "focused" });
+      expect(push).not.toHaveBeenCalled();
+      owner.setBlackholed(true);
+      for (const action of [late, stop, approve, clear]) await send(owner, action);
+      const terminalInput = encodeTerminalStreamFrame({
+        opcode: TerminalStreamOpcode.Input,
+        slot: 0,
+        payload: "x",
+      });
+      await owner.channel.send(Uint8Array.from(terminalInput).buffer);
+      const commitStart = performance.now();
+      const attempt = {
+        type: "session.write_authority.takeover.request",
+        requestId: "commit",
+        grant,
+      };
+      const lease = vi.spyOn(ApplicationSocketLease.prototype, "claim");
+      let winner: Awaited<typeof lostCommit.promise>;
+      try {
+        await Promise.all([send(candidate, attempt), send(competitor, attempt)]);
+        winner = await withTimeout(lostCommit.promise, 10_000, "dropped takeover receipt");
+        expect(lease).toHaveBeenCalledWith(predecessor.socket);
+      } finally {
+        lease.mockRestore();
+      }
+      const commitMs = performance.now() - commitStart;
+      const loser = winner.peer === candidate ? competitor : candidate;
+      expect(await loser.waitFor((value) => relayRequestId(value) === "commit")).toMatchObject({
+        message: { payload: { result: { kind: "declined", reason: "stale" } } },
+      });
+      expect(winner.peer.messages.some((value) => relayRequestId(value) === "commit")).toBe(false);
+      expect(winner.frame).toMatchObject({
+        message: {
+          payload: {
+            result: {
+              kind: "transferred",
+              outcomes: [{ requestId: "old-accepted", kind: "send_accepted" }],
+            },
+          },
+        },
+      });
+      expect(await rpc(winner.peer, attempt)).toEqual(winner.frame);
+      expect(
+        await rpc(ordinary, { type: "ping", requestId: "ordinary-still-online" }),
+      ).toMatchObject({ message: { type: "pong" } });
+      expect(expectedIngress.size).toBe(5);
+      expect(
+        predecessor.server.sendPluginNotification({
+          ...pluginNotification,
+          notificationId: "retired-focus",
+        }),
+      ).toEqual({ status: "delivered" });
+      expect(push).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ notificationId: "retired-focus" }),
+        }),
+        undefined,
+        expect.anything(),
+      );
+      const binaryInput = vi.spyOn(Session.prototype, "handleBinaryFrame");
+      const clearAttention = vi.spyOn(manager, "clearAgentAttention");
+      try {
+        owner.setBlackholed(false);
+        await withTimeout(ingress.promise, 5_000, "all delayed old frames reached daemon ingress");
+        expect(binaryInput).not.toHaveBeenCalled();
+        expect(clearAttention).not.toHaveBeenCalled();
+      } finally {
+        binaryInput.mockRestore();
+        clearAttention.mockRestore();
+      }
+      expect((await status(stoppable.id))?.activeTurn?.turnId).toBe(turnId);
+      expect((await status(approvable.id))?.pendingPermissions.map(({ id }) => id)).toContain(
+        permission.id,
+      );
+      owner.close();
+      expect(await rpc(winner.peer, { ...stop, requestId: "winner-stop" })).toMatchObject({
+        message: { type: "cancel_agent_response", payload: { cancelled: true } },
+      });
+      expect(await rpc(winner.peer, { ...approve, requestId: "winner-approval" })).toMatchObject({
+        message: {
+          type: "agent.permission.respond.response",
+          payload: { permissionId: permission.id },
+        },
+      });
+      expect(
+        (await setup.waitForFinish(agent.id, 5_000, { messageId: oldSend.messageId })).status,
+      ).toBe("idle");
+      const next = {
+        ...oldSend,
+        requestId: "winner-send",
+        messageId: "winner-message",
+        text: "Successor send",
+      };
+      expect(await rpc(winner.peer, next)).toMatchObject({
+        message: { type: "send_agent_message_response", payload: { accepted: true } },
+      });
+      expect(await rpc(winner.peer, { ...next, requestId: "winner-send-replayed" })).toMatchObject({
+        message: {
+          type: "send_agent_message_response",
+          payload: { accepted: true, replayed: true },
+        },
+      });
+      expect(
+        (await setup.waitForFinish(agent.id, 5_000, { messageId: next.messageId })).status,
+      ).toBe("idle");
+      const history = await setup.fetchAgentTimeline(agent.id, { direction: "tail" });
+      expect(
+        history.entries.flatMap(({ item }) => (item.type === "user_message" ? [item.text] : [])),
+      ).toEqual([oldSend.text, next.text]);
+      const prompts = providerTurns.mock.calls.map(([prompt]) => JSON.stringify(prompt));
+      expect(prompts.filter((prompt) => prompt.includes(oldSend.text))).toHaveLength(1);
+      expect(prompts.filter((prompt) => prompt.includes(next.text))).toHaveLength(1);
+      expect(prompts.filter((prompt) => prompt.includes(late.text))).toHaveLength(0);
+      const clearOwner = await connect("owner");
+      const clearCandidate = await connect("candidate");
+      const clearGrant = await arm("before-clear", undefined, clearOwner);
+      const clearEntered = Promise.withResolvers<void>();
+      const releaseClear = Promise.withResolvers<void>();
+      const clearOriginal = manager.clearAgentAttention.bind(manager);
+      const holdClear = vi
+        .spyOn(manager, "clearAgentAttention")
+        .mockImplementationOnce(async (...args) => {
+          clearEntered.resolve();
+          await releaseClear.promise;
+          return clearOriginal(...args);
+        });
+      const clearReply = rpc(clearOwner, { ...clear, requestId: "admitted-clear" });
+      try {
+        await withTimeout(clearEntered.promise, 5_000, "pending clear");
+        expect(
+          await rpc(clearCandidate, { ...attempt, requestId: "pending-clear", grant: clearGrant }),
+        ).toMatchObject({ message: { payload: { result: { kind: "declined", reason: "busy" } } } });
+      } finally {
+        releaseClear.resolve();
+        holdClear.mockRestore();
+      }
+      expect(await clearReply).toMatchObject({
+        message: { type: "clear_agent_attention_response" },
+      });
+      expect(
+        await rpc(clearCandidate, { ...attempt, requestId: "finished-clear", grant: clearGrant }),
+      ).toMatchObject({
+        message: { payload: { result: { kind: "declined", reason: "unresolved" } } },
+      });
+      const revokedGrant = await arm("before-password-revocation", undefined, winner.peer);
+      const nextPassword = "synthetic-rotated-relay-auth";
+      expect(
+        await setup.setDaemonPassword({ password: nextPassword, currentPassword: password }),
+      ).toMatchObject({ passwordConfigured: true });
+      password = nextPassword;
+      const newCandidate = await connect("candidate");
+      expect(
+        await rpc(newCandidate, { ...attempt, requestId: "after-revocation", grant: revokedGrant }),
+      ).toMatchObject({ message: { payload: { result: { kind: "declined", reason: "stale" } } } });
+      const newOwner = await connect("owner");
+      const beforeRestart = await arm("before-restart", undefined, newOwner);
+      await daemon.close();
+      daemon = await startAuthorityDaemon();
+      const afterRestart = await connect("candidate");
+      expect(
+        await rpc(afterRestart, { ...attempt, requestId: "after-restart", grant: beforeRestart }),
+      ).toMatchObject({ message: { payload: { result: { kind: "declined", reason: "stale" } } } });
+      const passwordAdmin = new HostClient({
+        url: `ws://127.0.0.1:${daemon.port}/ws`,
+        password,
+        clientId: "password-rotation-control",
+        webSocketFactory: (url) => new WebSocket(url),
+      });
+      clients.push(passwordAdmin);
+      await passwordAdmin.connect();
+      const verified = Promise.withResolvers<void>();
+      const releaseAdmission = Promise.withResolvers<void>();
+      const verifyPassword = DaemonPasswordStore.prototype.verify;
+      let verifications = 0;
+      async function holdVerification(this: DaemonPasswordStore, value: string) {
+        const result = await verifyPassword.call(this, value);
+        if (!result.ok) throw new Error("Synthetic credential did not verify");
+        if (++verifications === 2) verified.resolve();
+        await releaseAdmission.promise;
+        return result;
+      }
+      const verification = vi
+        .spyOn(DaemonPasswordStore.prototype, "verify")
+        .mockImplementationOnce(holdVerification)
+        .mockImplementationOnce(holdVerification);
+      const racedHellos = Promise.allSettled([connect("owner"), connect("candidate")]);
+      try {
+        await withTimeout(verified.promise, 5_000, "old password verified for both staged hellos");
+        expect(
+          await passwordAdmin.setDaemonPassword({ password: null, currentPassword: password }),
+        ).toMatchObject({ passwordConfigured: false });
+      } finally {
+        releaseAdmission.resolve();
+        verification.mockRestore();
+      }
+      for (const result of await racedHellos) {
+        // The daemon rejects the protected data socket. The relay translates this
+        // into a server-disconnected close on the corresponding client socket.
+        expect(result).toMatchObject({
+          status: "rejected",
+          reason: expect.objectContaining({ message: "Relay client closed with code 1012" }),
+        });
+      }
+      const passwordless = await openUpdatedRelayClient({
+        ...offer,
+        relayPort,
+        clientId: "ordinary-after-removal",
+        minimumMode: "protected",
+      });
+      clients.push(passwordless);
+      expect(passwordless.serverInfo.features).not.toHaveProperty("writeAuthority");
+      if (process.env.PASEO_WRITE_AUTHORITY_TIMING === "1") {
+        // Only timings, never auth or grant data.
+        console.log(
+          JSON.stringify({
+            bcryptCost: DAEMON_PASSWORD_BCRYPT_COST,
+            owner: owner.timing,
+            candidate: candidate.timing,
+            competitor: competitor.timing,
+            commitMs,
+          }),
+        );
+      }
+    } finally {
+      await Promise.allSettled(clients.map((client) => client.close()));
+      await daemon?.close();
+      await stopRelay();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 90_000);
 
   test("password-protected daemon refuses a relay client without the password", async () => {
     let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
