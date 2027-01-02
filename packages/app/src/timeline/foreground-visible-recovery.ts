@@ -209,6 +209,7 @@ export interface VisibleRecoveryTarget {
   flushOrdinaryStream(): void;
   open(
     timeoutMs: number,
+    expiresAt: number,
   ):
     | Pick<
         DaemonClient,
@@ -320,7 +321,7 @@ export class ForegroundVisibleRecovery {
         stop();
         return;
       }
-      const attempt = target.open(Math.ceil(remaining));
+      const attempt = target.open(Math.ceil(remaining), expires);
       if (!attempt) {
         stop();
         return;

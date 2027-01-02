@@ -58,7 +58,8 @@ import { resolveAppClientIdentity } from "@/devices/client-info";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
-import { getIsElectron, isWeb } from "@/constants/platform";
+import { getIsElectron, isAndroid, isWeb } from "@/constants/platform";
+import { AndroidVisibleRecoverySocketSlot } from "./android-visible-recovery-socket";
 import { isLoopbackEndpoint } from "@/hosts/connection-display";
 import { getActiveMessageSubmissions } from "@/composer/submission/model";
 import {
@@ -2134,9 +2135,14 @@ interface AgentDirectoryRefreshInput {
 
 export class HostRuntimeStore {
   private controllers = new Map<string, HostRuntimeController>();
-  readonly foregroundVisibleRecovery = VISIBLE_RECOVERY_ENABLED
-    ? new ForegroundVisibleRecovery()
-    : null;
+  private readonly androidVisibleRecoverySocket =
+    isAndroid && process.env.EXPO_PUBLIC_ANDROID_VISIBLE_TIMELINE_RECOVERY === "1"
+      ? new AndroidVisibleRecoverySocketSlot()
+      : null;
+  readonly foregroundVisibleRecovery =
+    this.androidVisibleRecoverySocket || (isWeb && VISIBLE_RECOVERY_ENABLED)
+      ? new ForegroundVisibleRecovery()
+      : null;
   private visibleRecoverySocket: WebSocketLike | undefined;
   private visibleRecoveryClientId: string | undefined;
   private visibleRecoveryPanes = new Set<{ serverId: string; agentId: string }>();
@@ -3325,7 +3331,7 @@ export class HostRuntimeStore {
     const recovery = this.foregroundVisibleRecovery;
     const foregroundAt = recovery ? performance.now() : undefined;
     this.ensureConnectedAll({ verify: true });
-    if (recovery && isWeb && !getIsElectron()) {
+    if (recovery && (this.androidVisibleRecoverySocket || (isWeb && !getIsElectron()))) {
       recovery.setVisible(true, () => this.selectVisibleRecoveryTarget(), foregroundAt);
     }
   }
@@ -3359,7 +3365,7 @@ export class HostRuntimeStore {
     )
       return undefined;
     const url = buildDaemonWebSocketUrl(route.endpoint, { useTls: route.useTls ?? false });
-    if (!isVisibleRecoveryPageFor(url)) return undefined;
+    if (isWeb && !isVisibleRecoveryPageFor(url)) return undefined;
     return { snapshot, primary, connection: route, url, sourceId: info.sourceId };
   }
 
@@ -3380,7 +3386,8 @@ export class HostRuntimeStore {
     const route = this.resolveVisibleRecoveryRoute(serverId);
     if (!route) return undefined;
     const { snapshot, primary, connection, url, sourceId } = route;
-    const foregroundUrl = window.location.href;
+    const readForegroundUrl = () => (isWeb ? window.location.href : undefined);
+    const foregroundUrl = readForegroundUrl();
 
     owner.flushStreamAgent(agentId);
     const readSession = () => useSessionStore.getState().sessions[serverId];
@@ -3426,7 +3433,7 @@ export class HostRuntimeStore {
           current.focusedAgentId !== agentId ||
           current.viewedTimelineSync !== owner ||
           !owner.isVisible(agentId) ||
-          window.location.href !== foregroundUrl ||
+          readForegroundUrl() !== foregroundUrl ||
           readFocused().length !== 1 ||
           hostState?.client !== primary ||
           hostState.activeConnectionId !== snapshot.activeConnectionId ||
@@ -3471,33 +3478,37 @@ export class HostRuntimeStore {
         ];
         return () => stops.forEach((stop) => stop());
       },
-      open: (timeoutMs) => {
+      open: (timeoutMs, expiresAt) => {
+        const androidSocket = this.androidVisibleRecoverySocket;
+        if (androidSocket?.occupied) return undefined;
         // A WebSocket close handshake can outlive SDK cancellation. Hold the dial slot until it closes.
         if (this.visibleRecoverySocket) return undefined;
         const factory = createAppWebSocketFactory();
         return new DaemonClient({
           url,
           clientId: (this.visibleRecoveryClientId ??= crypto.randomUUID()),
-          clientType: "browser",
+          ...(androidSocket ? resolveAppClientIdentity() : { clientType: "browser" }),
           sessionPermissions: ["workspace.read"],
           reconnect: { enabled: false },
           connectTimeoutMs: timeoutMs,
           livenessHeartbeat: false,
           frameCodecs: createAppFrameCodecs(),
-          webSocketFactory: (socketUrl, options) => {
-            const socket = factory(socketUrl, options);
-            const release = () => {
-              socket.removeEventListener?.("close", release);
-              if (this.visibleRecoverySocket === socket) this.visibleRecoverySocket = undefined;
-            };
-            if (!socket.addEventListener) {
-              socket.close();
-              throw new Error("Visible recovery requires browser WebSocket close events");
-            }
-            this.visibleRecoverySocket = socket;
-            socket.addEventListener("close", release);
-            return socket;
-          },
+          webSocketFactory: androidSocket
+            ? androidSocket.wrap(factory, expiresAt)
+            : (socketUrl, options) => {
+                const socket = factory(socketUrl, options);
+                const release = () => {
+                  socket.removeEventListener?.("close", release);
+                  if (this.visibleRecoverySocket === socket) this.visibleRecoverySocket = undefined;
+                };
+                if (!socket.addEventListener) {
+                  socket.close();
+                  throw new Error("Visible recovery requires browser WebSocket close events");
+                }
+                this.visibleRecoverySocket = socket;
+                socket.addEventListener("close", release);
+                return socket;
+              },
         });
       },
     };
