@@ -12,7 +12,7 @@ import React, {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { Text, View, type LayoutChangeEvent } from "react-native";
+import { Keyboard, Text, View, type LayoutChangeEvent } from "react-native";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import CopyX from "lucide-react-native/icons/copy-x";
@@ -869,6 +869,7 @@ function TabChip({
   }, []);
 
   const handleNavigateTab = useCallback(() => {
+    if (isNative) Keyboard.dismiss();
     onNavigateTab(tab.tabId);
   }, [onNavigateTab, tab.tabId]);
 
@@ -1557,6 +1558,7 @@ function ResolvedWorkspaceDesktopTabsRow({
             <Animated.ScrollView
               ref={tabsScrollRef}
               horizontal
+              keyboardShouldPersistTaps="handled"
               scrollEnabled={layout.requiresHorizontalScrollFallback}
               testID="workspace-tabs-scroll"
               style={tabsScrollStyle}
