@@ -243,6 +243,13 @@ export const ru: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
       failedToSend: "Не удалось отправить сообщение",
+      draftSendUnconfirmed:
+        "Paseo не удалось подтвердить предыдущую отправку. При отправке как нового сообщения возможен дубль. Можно также изменить или удалить этот черновик.",
+      sendAsNew: "Отправить как новое сообщение",
+      discardDraftSend: "Удалить черновик",
+      draftSendStorage:
+        "Paseo не удалось сохранить попытку отправки. Черновик остался на месте. Убедитесь, что хранилище доступно, и повторите попытку.",
+      draftChangedWhileSending: "Черновик или получатель изменился до отправки.",
       failedToCreateAgent: "Не удалось создать агента.",
       noHostSelected: "Хост не выбран",
       initialPromptRequired: "Необходим инициализирующий промпт",

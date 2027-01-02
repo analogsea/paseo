@@ -35,8 +35,17 @@ import {
   appendSettledTimelineTurns,
   createSettledMockAgent,
 } from "../support/helpers/assistant-images";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+
+test.use({
+  e2eDaemonConfig: {
+    version: 1,
+    daemon: { relay: { enabled: false } },
+    features: { dictation: { enabled: false }, voiceMode: { enabled: false } },
+  },
+});
 
 const isAgentRunning = (snapshot: { status: string }) => snapshot.status === "running";
 
@@ -140,9 +149,27 @@ test.describe("Composer queue", () => {
       title: "Queue closed",
     });
     try {
+      const gate = await installDaemonWebSocketGate(page);
+      await configureComposerQueueSend(page);
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
-      await queueMessage(page, prompt);
+      // A pending approval makes Enter steer even with Queue selected in settings.
+      await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeVisible();
+      const response = "send_agent_message_response";
+      gate.holdNextServerMessage(response);
+      await fillComposerDraft(page, prompt);
+      await composerLocator(page).press("Control+Enter");
+      await gate.waitForHeldServerMessage(response);
+      expect(gate.getClientRequests("send_agent_message_request")).toMatchObject([
+        { agentId: agent.agentId, activeTurnBehavior: "queue" },
+      ]);
+      expect(gate.getHeldServerMessage(response)?.payload).toMatchObject({
+        accepted: true,
+        deliveryStatus: "queued",
+      });
+      gate.releaseHeldServerMessage(response);
+      await expect(queuedRow(page, prompt)).toBeVisible();
+      await expectComposerDraft(page, "");
 
       await page.close();
       await agent.finishTurn();

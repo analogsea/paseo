@@ -285,6 +285,13 @@ export const en = {
     errors: {
       removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
+      draftSendUnconfirmed:
+        "Paseo could not confirm the earlier send. Sending as new may duplicate it. You can also edit or discard this draft.",
+      sendAsNew: "Send as new",
+      discardDraftSend: "Discard draft",
+      draftSendStorage:
+        "Paseo could not save the send attempt. Your draft is still here. Check that storage is available, then try again.",
+      draftChangedWhileSending: "The draft or its destination changed before it could be sent.",
       failedToCreateAgent: "Failed to create agent",
       noHostSelected: "No host selected",
       initialPromptRequired: "Initial prompt is required",

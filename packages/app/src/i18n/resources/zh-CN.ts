@@ -242,6 +242,12 @@ export const zhCN: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "请先移除附件，再运行 /{{command}}。",
       failedToSend: "发送消息失败",
+      draftSendUnconfirmed:
+        "Paseo 无法确认上一次发送。作为新消息发送可能会导致重复。你也可以编辑或丢弃此草稿。",
+      sendAsNew: "作为新消息发送",
+      discardDraftSend: "丢弃草稿",
+      draftSendStorage: "Paseo 无法保存本次发送尝试。草稿仍在。请确认存储可用后重试。",
+      draftChangedWhileSending: "发送前草稿或发送目标已更改。",
       failedToCreateAgent: "创建 Agent 失败",
       noHostSelected: "未选择 Host",
       initialPromptRequired: "初始 prompt 必填",

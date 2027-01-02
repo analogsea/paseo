@@ -68,6 +68,7 @@ export interface ComposerSendClient {
     options: {
       messageId: string;
       activeTurnBehavior?: AgentActiveTurnBehavior;
+      expectedWorkspaceId?: string;
       images?: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
     },
@@ -228,6 +229,18 @@ export interface ComposerSendAttempt {
   messageId: string;
   // Reuploading an image can return a different host reference and change the receipt key's payload.
   preparedImages?: PreparedImagePayload;
+  activeTurnBehavior?: AgentActiveTurnBehavior;
+  expectedWorkspaceId?: string;
+  connectionEpoch?: number;
+  daemonBoot?: string;
+  retryable?: boolean;
+  checkpoint?: {
+    write: (behavior: AgentActiveTurnBehavior, uploadIds: string[]) => Promise<void>;
+    validate: () => void;
+    beforeSend: () => void;
+    confirm: (result: unknown) => void;
+    fail: (error: unknown) => void;
+  };
 }
 
 export interface DispatchComposerAgentMessageInput {
@@ -332,9 +345,48 @@ function beginOptimisticSend(
   return input.submission;
 }
 
+function validateStagedSend(
+  input: Pick<DispatchComposerAgentMessageInput, "attempt" | "stagedProviderSwitch">,
+) {
+  if (input.stagedProviderSwitch && input.attempt?.checkpoint) {
+    throw new Error(i18n.t("composer.errors.draftChangedWhileSending"));
+  }
+}
+
+async function sendComposerMessage(
+  input: Pick<DispatchComposerAgentMessageInput, "attempt" | "client" | "agentId">,
+  text: string,
+  options: Parameters<ComposerSendClient["sendAgentMessage"]>[2],
+): Promise<unknown> {
+  const checkpoint = input.attempt?.checkpoint;
+  try {
+    if (checkpoint && options.activeTurnBehavior) {
+      await checkpoint.write(
+        options.activeTurnBehavior,
+        options.attachments.flatMap((attachment) =>
+          attachment.type === "uploaded_file" ? [attachment.id] : [],
+        ),
+      );
+      checkpoint.validate();
+      checkpoint.beforeSend();
+    }
+    const expectedWorkspaceId = input.attempt?.expectedWorkspaceId;
+    const result = await input.client.sendAgentMessage(input.agentId, text, {
+      ...options,
+      ...(expectedWorkspaceId !== undefined && { expectedWorkspaceId }),
+    });
+    checkpoint?.confirm(result);
+    return result;
+  } catch (error) {
+    checkpoint?.fail(error);
+    throw error;
+  }
+}
+
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
+  validateStagedSend(input);
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
@@ -366,7 +418,7 @@ export async function dispatchComposerAgentMessage(
       await input.onProviderSwitchCommitted?.(result.agent);
       return;
     }
-    const result = await input.client.sendAgentMessage(input.agentId, input.text, {
+    const result = await sendComposerMessage(input, input.text, {
       messageId: clientMessageId,
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       ...payload,
@@ -479,6 +531,7 @@ export async function enqueueComposerAgentMessage(
 ): Promise<void> {
   const text = input.text.trim();
   if (!text && input.attachments.length === 0) return;
+  validateStagedSend(input);
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
@@ -515,7 +568,7 @@ export async function enqueueComposerAgentMessage(
       input.onProviderSwitchQueued?.();
       return;
     }
-    await input.client.sendAgentMessage(input.agentId, text, queued);
+    await sendComposerMessage(input, text, queued);
     optimistic?.commit();
   } catch (error) {
     optimistic?.rollback();

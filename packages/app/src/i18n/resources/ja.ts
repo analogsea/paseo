@@ -243,6 +243,13 @@ export const ja: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "/{{command}} を実行するには添付ファイルを削除してください。",
       failedToSend: "メッセージの送信に失敗しました",
+      draftSendUnconfirmed:
+        "Paseo は前回の送信を確認できませんでした。新規メッセージとして送信すると重複する可能性があります。この下書きを編集または破棄することもできます。",
+      sendAsNew: "新規メッセージとして送信",
+      discardDraftSend: "下書きを破棄",
+      draftSendStorage:
+        "Paseo は送信の試行を保存できませんでした。下書きは残っています。ストレージが利用できることを確認して、もう一度お試しください。",
+      draftChangedWhileSending: "送信前に下書きまたは送信先が変更されました。",
       failedToCreateAgent: "エージェントの作成に失敗しました",
       noHostSelected: "ホストが選択されていません",
       initialPromptRequired: "初期プロンプトが必要です",

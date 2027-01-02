@@ -254,6 +254,8 @@ export interface MessageInputRef {
   getText: () => string;
   getInputSnapshot: () => ComposerInputSnapshot;
   replaceText: (text: string, selection?: { start: number; end: number }) => void;
+  /** Updates the active editor without replacing the persisted draft. */
+  replaceVisibleText: (text: string) => void;
   /** Clamped to the text the input holds. */
   setSelection: (selection: { start: number; end: number }) => void;
   runKeyboardAction: (action: MessageInputKeyboardActionKind) => boolean;
@@ -1141,7 +1143,6 @@ interface QueueMessageContext {
   attachments: ComposerAttachment[];
   cwd: string;
   onQueue: ((payload: MessagePayload) => void) | undefined;
-  replaceText: (text: string) => void;
   onMinimizeHeight: () => void;
   exitFullscreen: () => void;
 }
@@ -1152,7 +1153,6 @@ function queueMessageImpl(ctx: QueueMessageContext): void {
   if (!trimmed && ctx.attachments.length === 0) return;
   ctx.exitFullscreen();
   ctx.onQueue({ text: trimmed, attachments: ctx.attachments, cwd: ctx.cwd });
-  ctx.replaceText("");
   ctx.onMinimizeHeight();
 }
 
@@ -1568,7 +1568,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isFullscreen, onHeightChange],
     );
 
-    const replaceText = useCallback(
+    const replaceVisibleText = useCallback(
       (nextText: string, selection?: { start: number; end: number }) => {
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;
@@ -1579,16 +1579,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         } else {
           textInputRef.current?.replaceText(nextText, selectionRef.current);
         }
-        onChangeText(nextText);
         // iOS does not emit a selection event for a programmatic text replacement.
         onSelectionChangeCallback?.(selectionRef.current);
       },
-      [
-        onChangeText,
-        onSelectionChangeCallback,
-        updateComposerHeightForText,
-        updateLiveTextPresence,
-      ],
+      [onSelectionChangeCallback, updateComposerHeightForText, updateLiveTextPresence],
+    );
+
+    const replaceText = useCallback(
+      (text: string, selection?: { start: number; end: number }) => {
+        replaceVisibleText(text, selection);
+        onChangeText(text);
+      },
+      [onChangeText, replaceVisibleText],
     );
 
     useLayoutEffect(
@@ -1613,6 +1615,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       getInputSnapshot: () =>
         getComposerInputSnapshot(textInputRef.current, valueRef.current, selectionRef.current),
       replaceText,
+      replaceVisibleText,
       setSelection: (selection) => {
         const text = textInputRef.current?.getText() ?? valueRef.current;
         const clamped = resolveRetainedSelection(selection, text.length);
@@ -1885,9 +1888,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const handleSendMessage = useCallback(() => {
       const liveValue = textInputRef.current?.getText() ?? valueRef.current;
-      if (!preserveHeightOnSubmit) {
-        updateLiveTextPresence("");
-      }
       sendMessageImpl({
         value: liveValue,
         attachments,
@@ -1909,7 +1909,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       hasExternalContent,
       minimizeInputHeight,
       preserveHeightOnSubmit,
-      updateLiveTextPresence,
       exitFullscreen,
     ]);
 
@@ -1920,11 +1919,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           attachments,
           cwd,
           onQueue,
-          replaceText,
           onMinimizeHeight: minimizeInputHeight,
           exitFullscreen,
         }),
-      [attachments, cwd, onQueue, replaceText, minimizeInputHeight, exitFullscreen],
+      [attachments, cwd, onQueue, minimizeInputHeight, exitFullscreen],
     );
 
     const handleDefaultSendAction = useCallback(() => {

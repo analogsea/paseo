@@ -149,7 +149,31 @@ import { useIsInputLive } from "./input/use-input-live";
 import type { MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior, resolveImmediateTurnBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
-import { submitAgentInput, type ComposerSendRetry } from "@/composer/submit";
+import equal from "fast-deep-equal";
+import {
+  submitAgentInput,
+  type AgentInputSubmitResult,
+  type ComposerSendRetry,
+} from "@/composer/submit";
+import {
+  captureDraftForSend,
+  createDraftSendCheckpoint,
+  discardDraftSendAttempt,
+  draftSendAttemptMatches,
+  getDaemonBoot,
+  readDaemonBoot,
+  readDraftSendAttempt,
+  withDraftSendLock,
+  type DraftSendAttempt,
+} from "@/composer/draft/send-attempt";
+import { useRestoredSend } from "@/composer/draft/use-restored-send";
+import { useOptimisticDraftSend } from "@/composer/draft/use-optimistic-send";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import {
+  flushDraftPersistStorage,
+  persistedDraftMatches,
+  useDraftStore,
+} from "@/stores/draft-store";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import {
@@ -1255,7 +1279,7 @@ function ComposerContentImpl({
   textSource,
   onChangeText,
   textReplacement,
-  attachments,
+  attachments: draftAttachments,
   attachmentScopeKeys = EMPTY_ATTACHMENT_SCOPE_KEYS,
   onOpenWorkspaceAttachment,
   onChangeAttachments,
@@ -1365,7 +1389,14 @@ function ComposerContentImpl({
   const { finePointer: hasFinePointer } = usePointerCapabilities();
   const isDesktopLayout = resolveIsDesktopWebBreakpoint(isCompactLayout);
   const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
-  const setUserInput = onChangeText;
+  const sendDraftKey = onSubmitMessage ? null : buildDraftStoreKey({ serverId, agentId });
+  const {
+    attachments,
+    editText: setUserInput,
+    editAttachments: setSelectedAttachments,
+    begin: beginOptimisticDraft,
+    finish: finishOptimisticDraft,
+  } = useOptimisticDraftSend(sendDraftKey, draftAttachments, onChangeText, onChangeAttachments);
   const workspaceAttachments = useWorkspaceAttachmentsForScopes(attachmentScopeKeys);
   const {
     selectedAttachments,
@@ -1380,7 +1411,6 @@ function ComposerContentImpl({
     workspaceAttachments,
     onOpenWorkspaceAttachment,
   });
-  const setSelectedAttachments = onChangeAttachments;
   const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
@@ -1465,9 +1495,9 @@ function ComposerContentImpl({
         messageInputRef.current.replaceText(text, selection);
         return;
       }
-      onChangeText(text);
+      setUserInput(text);
     },
-    [onChangeText],
+    [setUserInput],
   );
 
   const insertUserInput = useCallback(
@@ -1644,19 +1674,23 @@ function ComposerContentImpl({
 
   const { pickImages } = useImageAttachmentPicker();
   const { pickFiles } = useFilePicker();
-  const agentIdRef = useRef(agentId);
-  const sendAgentMessageRef = useRef<
-    | ((
-        agentId: string,
-        text: string,
-        attachments: ComposerAttachment[],
-        activeTurnBehavior: "interrupt" | "steer",
-        attempt?: ComposerSendAttempt,
-      ) => Promise<void>)
-    | null
-  >(null);
-  const onSubmitMessageRef = useRef(onSubmitMessage);
   const sendRetry = useRef<ComposerSendRetry["current"]>(null);
+  const { unconfirmed, setNotice } = useRestoredSend(sendDraftKey);
+  const sendScope = useMemo(
+    () => ({ serverId, agentId, workspaceId, client, supportsForgeSearch }),
+    [agentId, client, serverId, supportsForgeSearch, workspaceId],
+  );
+  const committedSendScope = useRef<typeof sendScope | null>(null);
+  const currentWorkspaceAttachments = useRef(workspaceAttachments);
+  useLayoutEffect(() => {
+    committedSendScope.current = sendScope;
+    return () => {
+      committedSendScope.current = null;
+    };
+  }, [sendScope]);
+  useLayoutEffect(() => {
+    currentWorkspaceAttachments.current = workspaceAttachments;
+  }, [workspaceAttachments]);
 
   const addImages = useCallback(
     (images: ImageAttachment[]) => {
@@ -1714,37 +1748,8 @@ function ComposerContentImpl({
     onFocusInput?.(focusInput);
   }, [focusInput, onFocusInput]);
 
-  const submitMessage = useCallback(
+  const sendAgentMessage = useCallback(
     async (
-      text: string,
-      submitAttachments: ComposerAttachment[],
-      attempt?: ComposerSendAttempt,
-    ) => {
-      onMessageSent?.();
-      if (onSubmitMessageRef.current) {
-        await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
-        return;
-      }
-      if (!sendAgentMessageRef.current) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      await sendAgentMessageRef.current(
-        agentIdRef.current,
-        text,
-        submitAttachments,
-        resolveImmediateTurnBehavior(appSettings.sendBehavior),
-        attempt,
-      );
-    },
-    [appSettings.sendBehavior, cwd, onMessageSent, t],
-  );
-
-  useEffect(() => {
-    agentIdRef.current = agentId;
-  }, [agentId]);
-
-  useEffect(() => {
-    sendAgentMessageRef.current = async (
       targetAgentId: string,
       text: string,
       sendAttachments: ComposerAttachment[],
@@ -1765,7 +1770,7 @@ function ComposerContentImpl({
       }
       try {
         await dispatchComposerAgentMessage({
-          attempt: stagedProviderSwitch ? undefined : attempt,
+          attempt,
           client,
           agentId: targetAgentId,
           text,
@@ -1815,12 +1820,9 @@ function ComposerContentImpl({
         }
       }
       onAttentionPromptSend?.();
-    };
-  }, [appSettings.sendBehavior, client, onAttentionPromptSend, serverId, supportsForgeSearch, t]);
-
-  useEffect(() => {
-    onSubmitMessageRef.current = onSubmitMessage;
-  }, [onSubmitMessage]);
+    },
+    [client, onAttentionPromptSend, serverId, supportsForgeSearch, t],
+  );
 
   const {
     isActive: isAgentRunning,
@@ -1847,6 +1849,13 @@ function ComposerContentImpl({
   const supportsQueue = useHostFeature(serverId, "agentMessageQueue");
   // COMPAT(agentRequestReceipts): keep ordinary sends working on hosts predating v0.8.0.
   const supportsSendRetry = useHostFeature(serverId, "agentRequestReceipts");
+  const supportsDaemonStatus = useHostFeature(serverId, "daemonStatusRpc");
+  useEffect(() => {
+    if (!sendDraftKey || !supportsSendRetry || !supportsDaemonStatus || !isConnected || !client)
+      return;
+    const runtime = getHostRuntimeStore().getSnapshot(serverId);
+    if (runtime?.client === client) void readDaemonBoot(client, serverId, runtime.connectionEpoch);
+  }, [client, isConnected, sendDraftKey, serverId, supportsDaemonStatus, supportsSendRetry]);
   const activeSendBehavior = resolveActiveSendBehavior(
     appSettings.sendBehavior,
     hasPendingPermission,
@@ -1886,9 +1895,9 @@ function ComposerContentImpl({
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      const targetAgentId = agentIdRef.current;
+      const targetAgentId = agentId;
       await enqueueComposerAgentMessage({
-        attempt: stagedSwitch ? undefined : attempt,
+        attempt,
         client,
         agentId: targetAgentId,
         text,
@@ -1903,7 +1912,7 @@ function ComposerContentImpl({
         },
       });
     },
-    [canSubmitSelectedSkills, client, serverId, stagedSwitch, supportsForgeSearch, t],
+    [agentId, canSubmitSelectedSkills, client, serverId, stagedSwitch, supportsForgeSearch, t],
   );
 
   const sendMessageWithContent = useCallback(
@@ -1911,91 +1920,324 @@ function ComposerContentImpl({
       outgoingMessage: string,
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
+      replaceMessageId?: string,
     ) => {
       if (!canSubmitSelectedSkills(outgoingAttachments)) return;
+      const ordinary = !onSubmitMessage && !stagedSwitch;
+      const draftKey = ordinary && submitBehavior === "clear" ? sendDraftKey : null;
+      const features = client?.getLastServerInfoMessage()?.features;
+      const expectedWorkspaceId =
+        ordinary && features?.workspaceBoundAgentMessages === true
+          ? (workspaceId ?? undefined)
+          : undefined;
       const retryScope =
-        supportsSendRetry && !onSubmitMessageRef.current && !stagedSwitch
-          ? JSON.stringify([
-              serverId,
-              workspaceId,
-              agentIdRef.current,
-              resolveComposerAttachmentSubmitFormat({
-                supportsForgeAttachments: supportsForgeSearch,
-              }),
-            ])
+        ordinary && (draftKey || supportsSendRetry)
+          ? JSON.stringify([serverId, workspaceId, agentId, supportsForgeSearch])
           : null;
-      const result = await submitAgentInput({
-        message: outgoingMessage,
-        attachments: outgoingAttachments,
-        hasExternalContent,
-        allowEmptySubmit,
-        forceSend: stagedSwitch && isAgentRunning ? false : forceSend,
-        submitBehavior,
-        isAgentRunning: isAgentRunning && supportsQueue,
-        // Parent-managed submits are still valid submit paths even when the
-        // transport is disconnected, because the parent decides the failure mode.
-        canSubmit: Boolean(sendAgentMessageRef.current || onSubmitMessageRef.current),
-        retry: {
-          slot: sendRetry,
-          scope: retryScope,
-          preference: appSettings.sendBehavior,
-          defaultQueues: activeSendBehavior === "queue",
-        },
-        queueMessage: async ({ message: queuedText, attachments: queuedAttachments, attempt }) => {
-          if (submitBehavior !== "preserve-and-lock") {
-            beginSubmit(queuedAttachments);
+      const currentEpoch = () => {
+        const runtime = getHostRuntimeStore().getSnapshot(serverId);
+        if (client?.isConnected && runtime?.client === client) return runtime.connectionEpoch;
+      };
+      const initialEpoch = currentEpoch();
+      const record = captureDraftForSend(draftKey, outgoingMessage, outgoingAttachments.length);
+      const revision = getDraftRevision();
+      const isDraftCurrent = () =>
+        getDraftRevision() === revision &&
+        (!draftKey || useDraftStore.getState().drafts[draftKey] === record);
+      const sameWorkspaceAttachments = () =>
+        currentWorkspaceAttachments.current.length === workspaceAttachments.length &&
+        workspaceAttachments.every(
+          (attachment, index) => currentWorkspaceAttachments.current[index] === attachment,
+        );
+      const isCurrent = () =>
+        committedSendScope.current === sendScope && isDraftCurrent() && sameWorkspaceAttachments();
+      const storageError = () => new Error(t("composer.errors.draftSendStorage"));
+      const changedError = () => new Error(t("composer.errors.draftChangedWhileSending"));
+      const onUnconfirmed = (attempt: DraftSendAttempt) => {
+        if (sendDraftKey && committedSendScope.current === sendScope) {
+          setNotice({ draftKey: sendDraftKey, attempt });
+        }
+      };
+      const prepareDraft = async () => {
+        if (!sendDraftKey) return { previous: null };
+        if (!useDraftStore.persist.hasHydrated()) throw storageError();
+        const previous = await readDraftSendAttempt(
+          sendDraftKey,
+          useDraftStore.getState().drafts[sendDraftKey],
+        ).catch(() => {
+          throw storageError();
+        });
+        if (!isCurrent()) return null;
+        if (replaceMessageId && previous?.messageId !== replaceMessageId) {
+          if (previous) onUnconfirmed(previous);
+          return null;
+        }
+        if (previous && !draftKey) {
+          onUnconfirmed(previous);
+          return null;
+        }
+        if (draftKey) {
+          const savedInput = record?.lifecycle === "active" ? record.input : null;
+          const outgoingDraftAttachments =
+            composerWorkspaceAttachment.userAttachmentsOnly(outgoingAttachments);
+          if (
+            (savedInput?.text.trim() ?? "") !== outgoingMessage.trim() ||
+            !equal(savedInput?.attachments ?? [], outgoingDraftAttachments)
+          )
+            throw changedError();
+        }
+        return { previous };
+      };
+
+      let cleared = false;
+      const optimistic = draftKey ? { draftKey, record } : null;
+      let editorCleared = false;
+      const finish = async (result: AgentInputSubmitResult) => {
+        if (optimistic && editorCleared) {
+          if (result === "failed" && committedSendScope.current === sendScope && isDraftCurrent()) {
+            messageInputRef.current?.replaceVisibleText(record?.input.text ?? outgoingMessage);
           }
-          await enqueueMessage(queuedText, queuedAttachments, attempt);
-        },
-        submitMessage: async ({ message: submitText, attachments: submitAttachments, attempt }) => {
-          if (submitBehavior !== "preserve-and-lock") {
-            beginSubmit(submitAttachments);
-          }
-          await submitMessage(submitText, submitAttachments, attempt);
-        },
-        clearDraft,
-        getDraftRevision,
-        setUserInput: replaceUserInput,
-        setAttachments: (nextAttachments) => {
-          setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
-        },
-        setSendError,
-        setIsProcessing,
-        onSubmitError: (error) => {
-          console.error("[AgentInput] Failed to send message:", error);
-        },
-        failedToSendMessage: t("composer.errors.failedToSend"),
-      });
-      completeSubmit({
-        result,
-        outgoingAttachments,
-      });
+          finishOptimisticDraft(optimistic);
+          if (committedSendScope.current === sendScope) resetSuppression();
+        }
+        if (
+          !draftKey ||
+          ((result === "submitted" || result === "queued") &&
+            committedSendScope.current === sendScope &&
+            sameWorkspaceAttachments())
+        )
+          completeSubmit({ result, outgoingAttachments });
+        if (draftKey && cleared) await flushDraftPersistStorage();
+      };
+
+      const submit = async () => {
+        const prepared = sendDraftKey ? await prepareDraft() : { previous: null };
+        if (!prepared) return;
+        const { previous } = prepared;
+        const result = await submitAgentInput({
+          message: outgoingMessage,
+          attachments: outgoingAttachments,
+          hasExternalContent,
+          allowEmptySubmit,
+          forceSend: stagedSwitch && isAgentRunning ? false : forceSend,
+          submitBehavior,
+          isAgentRunning: isAgentRunning && supportsQueue,
+          // Parent-managed submits are valid when disconnected because the parent owns failure.
+          canSubmit: true,
+          retry: {
+            slot: sendRetry,
+            scope: retryScope,
+            preference: appSettings.sendBehavior,
+            defaultQueues: activeSendBehavior === "queue",
+            client: client ?? undefined,
+            expectedWorkspaceId,
+            supportsReceipts: supportsSendRetry,
+          },
+          ...(draftKey && {
+            durable: {
+              previous,
+              replaceMessageId,
+              isCurrent,
+              isDraftCurrent,
+              canClear: () => persistedDraftMatches(draftKey, record).catch(() => false),
+              onUnconfirmed,
+              checkpoint: (attempt) =>
+                createDraftSendCheckpoint({
+                  draftKey,
+                  record,
+                  agentId,
+                  workspaceId,
+                  attempt,
+                  previous,
+                  supportsReceipts: supportsSendRetry,
+                  initialEpoch,
+                  currentEpoch,
+                  currentDaemonBoot: () =>
+                    client ? getDaemonBoot(client, initialEpoch) : undefined,
+                  readDaemonBoot: () =>
+                    client && features?.daemonStatusRpc && initialEpoch !== undefined
+                      ? readDaemonBoot(client, serverId, initialEpoch)
+                      : Promise.resolve(undefined),
+                  beforeSend: () => {
+                    if (!optimistic) return;
+                    beginOptimisticDraft(optimistic);
+                    editorCleared = true;
+                    messageInputRef.current?.replaceVisibleText("");
+                    beginSubmit(outgoingAttachments);
+                  },
+                  isCurrent: () =>
+                    isCurrent() &&
+                    (!expectedWorkspaceId ||
+                      client?.getLastServerInfoMessage()?.features?.workspaceBoundAgentMessages ===
+                        true),
+                  storageError,
+                  changedError,
+                  unconfirmedError: (marker) => {
+                    onUnconfirmed(marker);
+                    return new Error(t("composer.errors.draftSendUnconfirmed"));
+                  },
+                }),
+            },
+          }),
+          queueMessage: async ({
+            message: queuedText,
+            attachments: queuedAttachments,
+            attempt,
+          }) => {
+            if (!draftKey && submitBehavior !== "preserve-and-lock") beginSubmit(queuedAttachments);
+            await enqueueMessage(queuedText, queuedAttachments, attempt);
+          },
+          submitMessage: async ({
+            message: submitText,
+            attachments: submitAttachments,
+            attempt,
+          }) => {
+            if (!draftKey && submitBehavior !== "preserve-and-lock") beginSubmit(submitAttachments);
+            onMessageSent?.();
+            if (onSubmitMessage) {
+              await onSubmitMessage({ text: submitText, attachments: submitAttachments, cwd });
+              return;
+            }
+            const behavior = attempt?.activeTurnBehavior;
+            await sendAgentMessage(
+              agentId,
+              submitText,
+              submitAttachments,
+              behavior === "interrupt" || behavior === "steer"
+                ? behavior
+                : resolveImmediateTurnBehavior(appSettings.sendBehavior),
+              attempt,
+            );
+          },
+          clearDraft: (lifecycle) => {
+            if (draftKey) {
+              useDraftStore.getState().replaceDraftText({ draftKey, text: "" });
+            }
+            clearDraft(lifecycle);
+            cleared = true;
+          },
+          getDraftRevision,
+          setUserInput: replaceUserInput,
+          setAttachments: (nextAttachments) => {
+            setSelectedAttachments(
+              composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments),
+            );
+          },
+          setSendError,
+          setIsProcessing,
+          onSubmitError: (error) => {
+            console.error("[AgentInput] Failed to send message:", error);
+          },
+          failedToSendMessage: t("composer.errors.failedToSend"),
+        });
+        await finish(result);
+      };
+
+      try {
+        if (sendDraftKey) await withDraftSendLock(sendDraftKey, submit);
+        else await submit();
+      } catch (error) {
+        if (isCurrent())
+          setSendError(error instanceof Error ? error.message : storageError().message);
+      }
     },
     [
       activeSendBehavior,
+      agentId,
       allowEmptySubmit,
       appSettings.sendBehavior,
+      beginOptimisticDraft,
       beginSubmit,
       canSubmitSelectedSkills,
       clearDraft,
+      client,
       completeSubmit,
+      cwd,
       enqueueMessage,
+      finishOptimisticDraft,
       getDraftRevision,
       hasExternalContent,
       isAgentRunning,
+      onMessageSent,
+      onSubmitMessage,
+      replaceUserInput,
+      resetSuppression,
+      sendAgentMessage,
+      sendDraftKey,
+      sendScope,
       serverId,
+      setNotice,
+      setSelectedAttachments,
+      stagedSwitch,
+      submitBehavior,
       supportsForgeSearch,
       supportsQueue,
       supportsSendRetry,
-      setSelectedAttachments,
-      replaceUserInput,
-      stagedSwitch,
-      submitBehavior,
-      submitMessage,
       t,
+      workspaceAttachments,
       workspaceId,
     ],
   );
+
+  const handleSendAsNew = useCallback(() => {
+    if (!unconfirmed) return;
+    void sendMessageWithContent(
+      messageInputRef.current?.getText() ?? textSource.getSnapshot(),
+      buildOutgoingAttachments(attachments),
+      activeSendBehavior !== "queue",
+      unconfirmed.messageId,
+    );
+  }, [
+    activeSendBehavior,
+    attachments,
+    buildOutgoingAttachments,
+    sendMessageWithContent,
+    textSource,
+    unconfirmed,
+  ]);
+
+  const handleDiscardUnconfirmed = useCallback(() => {
+    if (!sendDraftKey || !unconfirmed) return;
+    getDraftRevision();
+    const record = useDraftStore.getState().drafts[sendDraftKey];
+    void withDraftSendLock(sendDraftKey, async () => {
+      const marker = await readDraftSendAttempt(sendDraftKey, record);
+      if (!(await persistedDraftMatches(sendDraftKey, record))) return;
+      getDraftRevision();
+      if (
+        committedSendScope.current !== sendScope ||
+        useDraftStore.getState().drafts[sendDraftKey] !== record ||
+        marker?.messageId !== unconfirmed.messageId ||
+        !draftSendAttemptMatches(unconfirmed, record)
+      )
+        return;
+      replaceUserInput("");
+      useDraftStore.getState().editDraftText({ draftKey: sendDraftKey, text: "" });
+      setSelectedAttachments([]);
+      beginSubmit(workspaceAttachments);
+      clearDraft("abandoned");
+      await flushDraftPersistStorage();
+      if (
+        await persistedDraftMatches(sendDraftKey, useDraftStore.getState().drafts[sendDraftKey])
+      ) {
+        await discardDraftSendAttempt(sendDraftKey);
+      }
+      setNotice(null);
+      setSendError(null);
+    }).catch(() => setSendError(t("composer.errors.draftSendStorage")));
+  }, [
+    beginSubmit,
+    clearDraft,
+    getDraftRevision,
+    replaceUserInput,
+    sendDraftKey,
+    sendScope,
+    setNotice,
+    setSelectedAttachments,
+    t,
+    unconfirmed,
+    workspaceAttachments,
+  ]);
 
   const handleSubmit = useCallback(
     (payload: MessagePayload) => {
@@ -2638,12 +2880,39 @@ function ComposerContentImpl({
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler =
     isAgentRunning && canStopDisplayedTurn ? handleCancelAgent : undefined;
-  const displayError = externalError || sendError || failedStartupSettings?.errorMessage;
+  const displayError =
+    externalError ||
+    (unconfirmed
+      ? [t("composer.errors.draftSendUnconfirmed"), sendError]
+          .filter((message, index, messages) => message && messages.indexOf(message) === index)
+          .join(" ")
+      : sendError || failedStartupSettings?.errorMessage);
   const sendErrorNode = useMemo(
     () =>
       displayError ? (
         <Alert variant="error" size="sm" description={displayError} testID="composer-error">
-          {failedStartupSettings ? (
+          {unconfirmed && (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isSubmitDisabled || Boolean(stagedSwitch)}
+                onPress={handleSendAsNew}
+                testID="composer-send-as-new"
+              >
+                {t("composer.errors.sendAsNew")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onPress={handleDiscardUnconfirmed}
+                testID="composer-discard-unconfirmed"
+              >
+                {t("composer.errors.discardDraftSend")}
+              </Button>
+            </>
+          )}
+          {!unconfirmed && failedStartupSettings && (
             <>
               <Button
                 variant="secondary"
@@ -2662,15 +2931,20 @@ function ComposerContentImpl({
                 {t("common.actions.dismiss")}
               </Button>
             </>
-          ) : null}
+          )}
         </Alert>
       ) : null,
     [
       displayError,
       failedStartupSettings,
+      handleDiscardUnconfirmed,
       handleDismissFailedStartupSettings,
       handleRetryFailedStartupSettings,
+      handleSendAsNew,
+      isSubmitDisabled,
+      stagedSwitch,
       t,
+      unconfirmed,
     ],
   );
   const githubEmptyText = githubSearchResultsQuery.isFetching

@@ -106,4 +106,43 @@ describe("draft persistence", () => {
 
     expect(drafts.text()).toBe("pending checkpoint");
   });
+
+  it("orders a Send checkpoint after an older in-flight save and before a newer draft", async () => {
+    const older = Promise.withResolvers<void>();
+    const saved: string[] = [];
+    const storage = createDraftPersistStorage<DraftState>({
+      getItem: () => null,
+      setItem: async (_name, value) => {
+        if (value.state.text === "older") await older.promise;
+        saved.push(value.state.text);
+      },
+      removeItem: () => {},
+    });
+    storage.setItem("drafts", { state: { text: "older" } });
+    const checkpoint = storage.checkpoint("drafts", { state: { text: "submitted" } });
+    storage.setItem("drafts", { state: { text: "newer" } });
+    const flush = storage.flush();
+
+    expect(saved).toEqual([]);
+    older.resolve();
+    await checkpoint;
+    await flush;
+    expect(saved).toEqual(["older", "submitted", "newer"]);
+  });
+
+  it("reports a failed Send checkpoint and permits another checkpoint", async () => {
+    const storage = createDraftPersistStorage<DraftState>({
+      getItem: () => null,
+      setItem: async (_name, value) => {
+        if (value.state.text === "blocked") throw new Error("storage unavailable");
+      },
+      removeItem: () => {},
+    });
+    await expect(storage.checkpoint("drafts", { state: { text: "blocked" } })).rejects.toThrow(
+      "storage unavailable",
+    );
+    await expect(
+      storage.checkpoint("drafts", { state: { text: "retry" } }),
+    ).resolves.toBeUndefined();
+  });
 });
