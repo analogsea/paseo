@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { test, expect, type Page } from "../support/fixtures";
-import { createIdleAgent, expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
+import {
+  createIdleAgent,
+  createMockIdleAgent,
+  expectWorkspaceTabVisible,
+  fetchAgentArchivedAt,
+  openWorkspaceWithAgents,
+} from "../support/helpers/archive-tab";
+import { expectComposerDraft, fillComposerDraft } from "../support/helpers/composer";
 import { clickNewTerminal, gotoWorkspace } from "../support/helpers/launcher";
 import { renameModalInput, renameModalSubmit } from "../support/helpers/rename";
 import {
@@ -163,5 +170,86 @@ test("agent and terminal tabs support right-click rename, ID copy, and close-con
     });
   } finally {
     await cleanupTerminal(workspace, terminalId);
+  }
+});
+
+test("inactive agent tabs refresh presentation and close the current right-hand roster", async ({
+  page,
+}) => {
+  const workspace = await seedWorkspace({ repoPrefix: "workspace-tab-live-menu-" });
+  try {
+    const create = (title: string) =>
+      createMockIdleAgent(workspace.client, {
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title,
+      });
+    const alpha = await create("Alpha");
+    const pivot = await create("Pivot");
+    const moved = await create("Moved");
+    const spare = await create("Spare");
+    await openWorkspaceWithAgents(page, [alpha, pivot]);
+    await openWorkspaceWithAgents(page, [moved, spare]);
+
+    const rail = page.getByTestId("workspace-tabs-scroll").filter({ visible: true }).first();
+    const tab = (agentId: string) => rail.getByTestId(`workspace-tab-agent_${agentId}`);
+    const tabOrder = () =>
+      rail
+        .locator('[data-testid^="workspace-tab-agent_"]')
+        .evaluateAll((chips) =>
+          chips.map((chip) =>
+            chip.getAttribute("data-testid")?.replace("workspace-tab-agent_", ""),
+          ),
+        );
+    await expect.poll(tabOrder).toEqual([alpha.id, pivot.id, moved.id, spare.id]);
+
+    await tab(moved.id).click();
+    await fillComposerDraft(page, "Draft in the moved tab");
+    await tab(pivot.id).click();
+    await fillComposerDraft(page, "Draft in the menu's tab");
+
+    await workspace.client.updateAgent(moved.id, { name: "Updated" });
+    await expect(tab(moved.id)).toContainText("Updated");
+    await expect(tab(moved.id)).toHaveAttribute("aria-selected", "false");
+    await workspace.client.sendAgentMessage(
+      moved.id,
+      "Withhold synthetic user message until interrupted.",
+    );
+    const running = tab(moved.id).locator('[aria-label="Agent running"]');
+    await expect(running).toBeVisible();
+    await workspace.client.cancelAgent(moved.id);
+    await expect(running).toHaveCount(0);
+
+    const from = await tab(moved.id).boundingBox();
+    const to = await tab(pivot.id).boundingBox();
+    if (!from || !to) throw new Error("Expected both reorderable tab chips");
+    const y = from.y + from.height / 2;
+    await page.mouse.move(from.x + from.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2 - 18, y, { steps: 4 });
+    await page.mouse.move(to.x + to.width * 0.2, y, { steps: 16 });
+    await page.mouse.up();
+    await expect.poll(tabOrder).toEqual([alpha.id, moved.id, pivot.id, spare.id]);
+
+    await tab(pivot.id).click({ button: "right" });
+    const closeRight = page.getByTestId(`workspace-tab-context-agent_${pivot.id}-close-right`);
+    await expect(closeRight).toBeEnabled();
+    const confirmation = page.waitForEvent("dialog").then(async (dialog) => {
+      const message = dialog.message();
+      await dialog.accept();
+      return message;
+    });
+    await closeRight.click();
+    await expect(confirmation).resolves.toContain("Close tabs to the right?");
+    await expect.poll(tabOrder).toEqual([alpha.id, moved.id, pivot.id]);
+    await expect.poll(() => fetchAgentArchivedAt(workspace.client, spare.id)).not.toBeNull();
+    await expect.poll(() => fetchAgentArchivedAt(workspace.client, moved.id)).toBeNull();
+
+    await tab(moved.id).click();
+    await expectComposerDraft(page, "Draft in the moved tab");
+    await tab(pivot.id).click();
+    await expectComposerDraft(page, "Draft in the menu's tab");
+  } finally {
+    await workspace.cleanup();
   }
 });
