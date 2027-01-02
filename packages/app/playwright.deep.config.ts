@@ -5,6 +5,7 @@ import base from "./playwright.config";
 export default defineConfig({
   ...base,
   testMatch: [
+    "composer-send-retry.spec.ts",
     "new-workspace-launch-terminal.spec.ts",
     "ui-cli-parity.spec.ts",
     "ui-cli-workspace-parity.spec.ts",

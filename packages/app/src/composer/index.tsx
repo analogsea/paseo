@@ -114,6 +114,7 @@ import {
   toggleForgeAttachmentFromPicker,
   uploadFileAttachments,
   type AttachmentPersister,
+  type ComposerSendAttempt,
 } from "@/composer/actions";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
@@ -148,7 +149,7 @@ import { useIsInputLive } from "./input/use-input-live";
 import type { MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior, resolveImmediateTurnBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
-import { submitAgentInput } from "@/composer/submit";
+import { submitAgentInput, type ComposerSendRetry } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import {
@@ -1650,10 +1651,12 @@ function ComposerContentImpl({
         text: string,
         attachments: ComposerAttachment[],
         activeTurnBehavior: "interrupt" | "steer",
+        attempt?: ComposerSendAttempt,
       ) => Promise<void>)
     | null
   >(null);
   const onSubmitMessageRef = useRef(onSubmitMessage);
+  const sendRetry = useRef<ComposerSendRetry["current"]>(null);
 
   const addImages = useCallback(
     (images: ImageAttachment[]) => {
@@ -1712,7 +1715,11 @@ function ComposerContentImpl({
   }, [focusInput, onFocusInput]);
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[]) => {
+    async (
+      text: string,
+      submitAttachments: ComposerAttachment[],
+      attempt?: ComposerSendAttempt,
+    ) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
         await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
@@ -1726,6 +1733,7 @@ function ComposerContentImpl({
         text,
         submitAttachments,
         resolveImmediateTurnBehavior(appSettings.sendBehavior),
+        attempt,
       );
     },
     [appSettings.sendBehavior, cwd, onMessageSent, t],
@@ -1741,6 +1749,7 @@ function ComposerContentImpl({
       text: string,
       sendAttachments: ComposerAttachment[],
       activeTurnBehavior: "interrupt" | "steer",
+      attempt?: ComposerSendAttempt,
     ) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1756,6 +1765,7 @@ function ComposerContentImpl({
       }
       try {
         await dispatchComposerAgentMessage({
+          attempt: stagedProviderSwitch ? undefined : attempt,
           client,
           agentId: targetAgentId,
           text,
@@ -1831,6 +1841,8 @@ function ComposerContentImpl({
   });
   // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
   const supportsQueue = useHostFeature(serverId, "agentMessageQueue");
+  // COMPAT(agentRequestReceipts): keep ordinary sends working on hosts predating v0.8.0.
+  const supportsSendRetry = useHostFeature(serverId, "agentRequestReceipts");
   const activeSendBehavior = resolveActiveSendBehavior(
     appSettings.sendBehavior,
     hasPendingPermission,
@@ -1860,7 +1872,11 @@ function ComposerContentImpl({
   );
 
   const enqueueMessage = useCallback(
-    async (text: string, queuedAttachments: ComposerAttachment[]) => {
+    async (
+      text: string,
+      queuedAttachments: ComposerAttachment[],
+      attempt?: ComposerSendAttempt,
+    ) => {
       if (!canSubmitSelectedSkills(queuedAttachments))
         throw new Error("Update the Paseo host to send selected Cursor skills.");
       if (!client) {
@@ -1868,6 +1884,7 @@ function ComposerContentImpl({
       }
       const targetAgentId = agentIdRef.current;
       await enqueueComposerAgentMessage({
+        attempt: stagedSwitch ? undefined : attempt,
         client,
         agentId: targetAgentId,
         text,
@@ -1892,6 +1909,17 @@ function ComposerContentImpl({
       forceSend?: boolean,
     ) => {
       if (!canSubmitSelectedSkills(outgoingAttachments)) return;
+      const retryScope =
+        supportsSendRetry && !onSubmitMessageRef.current && !stagedSwitch
+          ? JSON.stringify([
+              serverId,
+              workspaceId,
+              agentIdRef.current,
+              resolveComposerAttachmentSubmitFormat({
+                supportsForgeAttachments: supportsForgeSearch,
+              }),
+            ])
+          : null;
       const result = await submitAgentInput({
         message: outgoingMessage,
         attachments: outgoingAttachments,
@@ -1903,17 +1931,23 @@ function ComposerContentImpl({
         // Parent-managed submits are still valid submit paths even when the
         // transport is disconnected, because the parent decides the failure mode.
         canSubmit: Boolean(sendAgentMessageRef.current || onSubmitMessageRef.current),
-        queueMessage: async ({ message: queuedText, attachments: queuedAttachments }) => {
+        retry: {
+          slot: sendRetry,
+          scope: retryScope,
+          preference: appSettings.sendBehavior,
+          defaultQueues: activeSendBehavior === "queue",
+        },
+        queueMessage: async ({ message: queuedText, attachments: queuedAttachments, attempt }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(queuedAttachments);
           }
-          await enqueueMessage(queuedText, queuedAttachments);
+          await enqueueMessage(queuedText, queuedAttachments, attempt);
         },
-        submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
+        submitMessage: async ({ message: submitText, attachments: submitAttachments, attempt }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments);
+          await submitMessage(submitText, submitAttachments, attempt);
         },
         clearDraft,
         getDraftRevision,
@@ -1934,7 +1968,9 @@ function ComposerContentImpl({
       });
     },
     [
+      activeSendBehavior,
       allowEmptySubmit,
+      appSettings.sendBehavior,
       beginSubmit,
       canSubmitSelectedSkills,
       clearDraft,
@@ -1943,13 +1979,17 @@ function ComposerContentImpl({
       getDraftRevision,
       hasExternalContent,
       isAgentRunning,
+      serverId,
+      supportsForgeSearch,
       supportsQueue,
+      supportsSendRetry,
       setSelectedAttachments,
       replaceUserInput,
       stagedSwitch,
       submitBehavior,
       submitMessage,
       t,
+      workspaceId,
     ],
   );
 
