@@ -216,6 +216,17 @@ export class AgentTimeline {
     return this.run(scope, () => this.backendFor(scope).head(scope));
   }
 
+  /** Read the committed head without yielding before a timeline subscription is published. */
+  peekCommittedHead(scope: TimelineScope): TimelineHead | null {
+    const head = this.backendFor(scope).head(scope);
+    if (head instanceof Promise) {
+      // An asynchronous backend cannot certify an in-turn handoff.
+      void head.catch(() => {});
+      return null;
+    }
+    return head;
+  }
+
   /** Creates the scope's history with a new identity, replacing any existing history. */
   create(
     scope: TimelineScope,

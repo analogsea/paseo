@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
@@ -43,7 +43,10 @@ class ConnectedClient {
   }
 
   // These cases exercise the pre-owned-subscriptions selective timeline contract.
-  async setLegacyTimelineMembership(agentIds: string[]): Promise<void> {
+  async setLegacyTimelineMembership(
+    agentIds: string[],
+    cursors?: Record<string, { epoch: string; seq: number }>,
+  ): Promise<void> {
     const requestId = crypto.randomUUID();
     this.socket.send(
       JSON.stringify({
@@ -52,6 +55,7 @@ class ConnectedClient {
           type: "agent.timeline.set_subscription.request",
           requestId,
           agentIds,
+          cursors,
         },
       }),
     );
@@ -281,6 +285,139 @@ test("subscribing with a cursor answers whether each chat is at its head", async
   });
   await connected.next(isAgentStream(atHead.agentId), "live row after a current answer");
   await observation.release();
+});
+
+test.each([false, true])(
+  "fences commits during a delayed subscription acknowledgement (previous owner: %s)",
+  async (hasPreviousOwner) => {
+    await startDaemonWithMockAgents();
+    const connected = await connectForFreshness("handoff");
+    const [visible, hidden] = [
+      await createChatAtHead(connected, "First chat"),
+      await createChatAtHead(connected, "Second chat"),
+    ].sort((a, b) => a.agentId.localeCompare(b.agentId));
+    const manager = daemon.daemon.agentManager;
+    const previous = hasPreviousOwner ? connected.client.observeTimeline([visible.agentId]) : null;
+    const previousId = (await previous?.ready)?.subscriptionId;
+    const entered = Promise.withResolvers<void>();
+    const unblock = Promise.withResolvers<void>();
+    const getHead = manager.getLoadedTimelineHead.bind(manager);
+    const head = vi.spyOn(manager, "getLoadedTimelineHead").mockImplementation(async (id) => {
+      if (id === hidden.agentId) {
+        entered.resolve();
+        await unblock.promise;
+      }
+      return getHead(id);
+    });
+    const append = (text: string) =>
+      manager.appendTimelineItem(visible.agentId, { type: "user_message", text });
+    const observe = connected.client.observeTimeline([visible.agentId, hidden.agentId], {
+      cursors: { [visible.agentId]: visible.head, [hidden.agentId]: hidden.head },
+    });
+    const received: number[] = [];
+    const stop = observe.subscribe({
+      snapshot() {},
+      update(message) {
+        if (
+          message.type === "agent_stream" &&
+          message.payload.agentId === visible.agentId &&
+          message.payload.seq !== undefined
+        ) {
+          received.push(message.payload.seq);
+        }
+      },
+    });
+    const wireRows = () =>
+      connected.messages.flatMap((message) =>
+        message.type === "agent_stream" &&
+        message.payload.agentId === visible.agentId &&
+        message.payload.seq !== undefined
+          ? [[message.payload.subscriptionId, message.payload.seq]]
+          : [],
+      );
+    try {
+      await entered.promise;
+      const first = await append("First committed row");
+      const second = await append("Second committed row");
+      await connected.barrier("hidden-head-held");
+      expect(wireRows()).toEqual(
+        previousId
+          ? [
+              [previousId, first.seq],
+              [previousId, second.seq],
+            ]
+          : [],
+      );
+      unblock.resolve();
+      const answer = await observe.ready;
+      expect(answer.timelines).toEqual({
+        [visible.agentId]: "behind",
+        [hidden.agentId]: "current",
+      });
+      expect(answer.agents?.[visible.agentId]).toBeUndefined();
+      const page = await connected.client.fetchAgentTimeline(visible.agentId, {
+        direction: "after",
+        cursor: visible.head,
+      });
+      expect(page.entries.map((row) => [row.seqEnd, row.item])).toEqual([
+        [first.seq, expect.objectContaining({ type: "user_message", text: "First committed row" })],
+        [
+          second.seq,
+          expect.objectContaining({ type: "user_message", text: "Second committed row" }),
+        ],
+      ]);
+      expect(page.endCursor).toEqual({ epoch: second.epoch, seq: second.seq });
+      await previous?.release();
+      const third = await append("Live continuation");
+      await connected.barrier("live-continuation");
+      expect(received).toEqual([third.seq]);
+      expect(wireRows().filter(([id]) => id === answer.subscriptionId)).toEqual([
+        [answer.subscriptionId, third.seq],
+      ]);
+    } finally {
+      unblock.resolve();
+      head.mockRestore();
+      stop();
+      await observe.release();
+      await previous?.release();
+    }
+  },
+);
+
+test("a delayed legacy freshness reply cannot replace newer membership", async () => {
+  await startDaemonWithMockAgents();
+  const connected = await connect({ clientId: "legacy-handoff", selective: true });
+  const older = await createChatAtHead(connected, "Older request");
+  const newer = await createChatAtHead(connected, "Newer request");
+  const manager = daemon.daemon.agentManager;
+  const entered = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const getHead = manager.getLoadedTimelineHead.bind(manager);
+  const head = vi.spyOn(manager, "getLoadedTimelineHead").mockImplementation(async (id) => {
+    if (id === older.agentId) {
+      entered.resolve();
+      await unblock.promise;
+    }
+    return getHead(id);
+  });
+  const earlier = connected.setLegacyTimelineMembership([older.agentId], {
+    [older.agentId]: older.head,
+  });
+  try {
+    await entered.promise;
+    await connected.setLegacyTimelineMembership([newer.agentId]);
+    unblock.resolve();
+    await earlier;
+    await manager.appendTimelineItem(older.agentId, { type: "user_message", text: "Closed chat" });
+    await manager.appendTimelineItem(newer.agentId, { type: "user_message", text: "Open chat" });
+    await connected.barrier("out-of-order-legacy-reply");
+    expect(connected.hasTimeline(older.agentId)).toBe(false);
+    expect(connected.hasTimeline(newer.agentId)).toBe(true);
+  } finally {
+    unblock.resolve();
+    await earlier;
+    head.mockRestore();
+  }
 });
 
 test("subscribing with a cursor answers behind for a stored agent and leaves it unloaded", async () => {
