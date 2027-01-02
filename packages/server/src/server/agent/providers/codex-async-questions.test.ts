@@ -457,6 +457,7 @@ test("an idle question answer starts before queued messages without canceling ei
       agentId: agent.id,
       requestId: "permission-async-question-1",
       response: answer,
+      requirePending: true,
       logger,
     });
     expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);

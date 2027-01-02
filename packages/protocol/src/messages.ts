@@ -3145,6 +3145,14 @@ export const AgentPermissionResponseMessageSchema = z.object({
   response: AgentPermissionResponseSchema,
 });
 
+const RespondToPermissionAttemptRequestSchema = z.object({
+  type: z.literal("agent.permission.respond.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  permissionId: z.string(),
+  response: AgentPermissionResponseSchema,
+});
+
 const CheckoutErrorCodeSchema = z.enum([
   "NOT_GIT_REPO",
   "NOT_ALLOWED",
@@ -4602,6 +4610,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ShowQuestionRequest,
   AnswerQuestionRequest,
   AgentPermissionResponseMessageSchema,
+  RespondToPermissionAttemptRequestSchema,
   DiffSubscribeRequestSchema,
   DiffUnsubscribeRequestSchema,
   CheckoutStatusRequestSchema,
@@ -5238,6 +5247,7 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceSortTimes: z.boolean().optional(),
         // COMPAT(canonicalSubmittedPrompts): added in v0.2.6, remove gate after 2027-01-30.
         canonicalSubmittedPrompts: z.boolean().optional(),
+        permissionResponseAttempts: z.boolean().optional(),
         agentMessageProvenance: z.boolean().optional(),
         agentMessageBatching: z.boolean().optional(),
         // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove gate after 2027-05-22.
@@ -7043,6 +7053,16 @@ export const AgentPermissionResolvedMessageSchema = z.object({
     subscriptionId: z.string().optional(),
     agentId: z.string(),
     requestId: z.string(),
+    resolution: AgentPermissionResponseSchema,
+  }),
+});
+
+const RespondToPermissionAttemptResponseSchema = z.object({
+  type: z.literal("agent.permission.respond.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    permissionId: z.string(),
     resolution: AgentPermissionResponseSchema,
   }),
 });
@@ -9381,6 +9401,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ShowQuestionResponse,
   AnswerQuestionResponse,
   AgentPermissionResolvedMessageSchema,
+  RespondToPermissionAttemptResponseSchema,
   AgentDeletedMessageSchema,
   AgentArchivedMessageSchema,
   CloseItemsResponseSchema,

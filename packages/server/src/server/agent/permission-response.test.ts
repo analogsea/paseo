@@ -70,6 +70,22 @@ async function* emptyAgentStream(): AsyncGenerator<AgentStreamEvent> {}
 describe("respondToAgentPermission", () => {
   const logger = createTestLogger();
 
+  test("rejects an unavailable provider permission instead of confirming it", async () => {
+    const agentManager = new FakePermissionAgentManager();
+    agentManager.permissionResult = { unavailable: true };
+    await expect(
+      respondToAgentPermission({
+        agentManager,
+        agentId: "agent-1",
+        requestId: "permission-1",
+        response: { behavior: "allow" },
+        requirePending: true,
+        logger,
+      }),
+    ).rejects.toThrow("Permission request is no longer pending");
+    expect(agentManager.streamRuns).toEqual([]);
+  });
+
   test("starts a follow-up run returned by the provider permission response", async () => {
     const agentManager = new FakePermissionAgentManager();
     agentManager.permissionResult = { followUpPrompt: "implement the approved plan" };

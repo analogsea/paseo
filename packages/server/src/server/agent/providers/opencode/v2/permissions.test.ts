@@ -462,6 +462,22 @@ describe("OpenCode v2 requests that OpenCode dropped", () => {
     return { session, resolved };
   }
 
+  test("reports a missing native approval instead of accepting the requested action", async () => {
+    const { harness, state } = droppingHarness();
+    const { session, resolved } = await startSession(harness);
+    try {
+      expect(session.getPendingPermissions()).toHaveLength(1);
+      state.dropped = true;
+      await expect(session.respondToPermission("approval", { behavior: "allow" })).resolves.toEqual(
+        { unavailable: true },
+      );
+      expect(session.getPendingPermissions()).toEqual([]);
+      expect(resolved).toEqual(["approval"]);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("a steer accepts and clears an approval that OpenCode dropped", async () => {
     const { harness, state } = droppingHarness();
     const { session, resolved } = await startSession(harness);

@@ -3324,7 +3324,7 @@ export class Session {
       this.dispatchAgentObservationMessage(msg, source) ??
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchCreationMessage(msg, source) ??
-      this.dispatchAgentReadMessage(msg) ??
+      this.dispatchAgentMessage(msg) ??
       this.dispatchConfigMessage(msg, source) ??
       this.dispatchCheckoutMessage(msg) ??
       this.dispatchWorkspaceLifecycleMessage(msg) ??
@@ -4360,7 +4360,15 @@ export class Session {
     }
   }
 
-  private dispatchAgentReadMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    if (msg.type === "agent.permission.respond.request") {
+      return this.handleAgentPermissionResponse(
+        msg.agentId,
+        msg.permissionId,
+        msg.response,
+        msg.requestId,
+      );
+    }
     return this.dispatchAgentQueryMessage(msg) ?? this.dispatchAgentLifecycleMessage(msg);
   }
 
@@ -7626,6 +7634,7 @@ export class Session {
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
+    attemptId?: string,
   ): Promise<void> {
     try {
       await respondToAgentPermission({
@@ -7633,12 +7642,18 @@ export class Session {
         agentId,
         requestId,
         response,
+        requirePending: true,
         logger: this.sessionLogger,
       });
       // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09.
       // Legacy clients consume the single domain resolution; modern request outcomes
       // are independent of whether this socket (or its logical Session) observes it.
-      if (this.delivery.isModern(this.delivery.currentSource)) {
+      if (attemptId !== undefined) {
+        this.emit({
+          type: "agent.permission.respond.response",
+          payload: { requestId: attemptId, agentId, permissionId: requestId, resolution: response },
+        });
+      } else if (this.delivery.isModern(this.delivery.currentSource)) {
         this.delivery.reply({
           type: "agent_permission_resolved",
           payload: { agentId, requestId, resolution: response },

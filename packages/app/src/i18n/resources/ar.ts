@@ -426,7 +426,8 @@ export const ar: TranslationResources = {
       failedRetry: "فشل الإملاء. اضغط على إعادة المحاولة.",
     },
     question: {
-      responseFailed: "تعذر إرسال ردك. حاول مرة أخرى.",
+      checkPermissionStatus: "تحقّق من حالة الإذن",
+      responseFailed: "تعذّر تأكيد ردك.",
       submit: "يُقدِّم",
       next: "التالي",
       answerPlaceholder: "اكتب إجابتك...",

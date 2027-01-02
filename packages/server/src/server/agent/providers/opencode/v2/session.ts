@@ -17,6 +17,7 @@ import type { Logger } from "pino";
 import type {
   AgentMode,
   AgentPermissionResponse,
+  AgentPermissionResult,
   AgentPersistenceHandle,
   AgentPromptInput,
   AgentRunOptions,
@@ -619,12 +620,16 @@ export class OpenCodeV2Session implements AgentSession {
   getPendingPermissions() {
     return [...this.permissions.list()];
   }
-  async respondToPermission(requestId: string, response: AgentPermissionResponse) {
+  async respondToPermission(
+    requestId: string,
+    response: AgentPermissionResponse,
+  ): Promise<AgentPermissionResult | void> {
     await this.reconnectIfExited();
     const deniesOwnRequest =
       response.behavior === "deny" && this.permissions.isOwnedBy(requestId, this.id);
-    await this.permissions.respondToPermission(requestId, response);
+    const accepted = await this.permissions.respondToPermission(requestId, response);
     if (deniesOwnRequest) this.turns.requestDenied();
+    if (!accepted) return { unavailable: true };
   }
   private async reconcileSnapshot() {
     const [info, synced] = await Promise.all([

@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   MockLoadTestAgentClient,
   MockLoadTestAgentSession,
@@ -48,7 +51,19 @@ async function main(): Promise<void> {
     throw new Error("E2E_WEB_ORIGIN is not set");
   }
 
+  const root = await mkdtemp(join(tmpdir(), "paseo-question-response-"));
+  const home = join(root, ".paseo");
+  await mkdir(home);
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({
+      version: 1,
+      daemon: { relay: { enabled: false } },
+      features: { dictation: { enabled: false }, voiceMode: { enabled: false } },
+    }),
+  );
   const daemon = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
     agentClients: { mock: new RetryQuestionClient() },
     isDev: true,
     agentToolsEnabled: false,

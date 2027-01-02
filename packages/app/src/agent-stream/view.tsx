@@ -1,5 +1,11 @@
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { permissionRequestTitle } from "@/agent-stream/permission-title";
+import {
+  reconcileLegacyPermissionCard,
+  submitPermissionResponse,
+  hasLegacyPermissionAttempt,
+  useLegacyPermissionPhase,
+} from "@/agent-stream/permission-response";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
   forwardRef,
@@ -26,6 +32,8 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useMutation } from "@tanstack/react-query";
+import { DaemonRpcError } from "@getpaseo/client";
+import equal from "fast-deep-equal";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
@@ -1747,6 +1755,71 @@ function PermissionActionButton({
   );
 }
 
+function useLegacyPermissionStatus(
+  client: DaemonClient | null,
+  hostOnline: boolean,
+  serverId: string,
+  agentId: string,
+  request: PendingPermission["request"],
+) {
+  const phase = useLegacyPermissionPhase(serverId, agentId, request.id);
+  useEffect(() => {
+    if (hostOnline && client && hasLegacyPermissionAttempt(serverId, agentId, request.id)) {
+      void reconcileLegacyPermissionCard(client, serverId, agentId, request.id);
+    }
+  }, [agentId, client, hostOnline, request, serverId]);
+  return phase;
+}
+
+function LegacyPermissionStatusButton({
+  client,
+  serverId,
+  agentId,
+  permissionId,
+  online,
+  visible,
+}: {
+  client: DaemonClient | null;
+  serverId: string;
+  agentId: string;
+  permissionId: string;
+  online: boolean;
+  visible: boolean;
+}) {
+  const { t } = useTranslation();
+  const { mutate, isPending } = useMutation({
+    retry: false,
+    networkMode: "always",
+    mutationFn: async () => {
+      if (client?.isConnected) {
+        await reconcileLegacyPermissionCard(client, serverId, agentId, permissionId, "check");
+      }
+    },
+  });
+
+  const checkStatus = useCallback(() => mutate(), [mutate]);
+  const accessibilityState = useMemo(() => ({ busy: isPending }), [isPending]);
+  if (!visible) return null;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={accessibilityState}
+      disabled={!online || isPending}
+      onPress={checkStatus}
+      style={pressableStyle}
+      testID="permission-check-status"
+    >
+      <Text style={permissionStyles.optionText}>{t("message.question.checkPermissionStatus")}</Text>
+    </Pressable>
+  );
+}
+
+function permissionResponseError(error: Error | null, unconfirmed: boolean, fallback: string) {
+  if (error instanceof DaemonRpcError) return error.userMessage;
+  return error || unconfirmed ? fallback : null;
+}
+
 function PermissionRequestCard({
   permission,
   client,
@@ -1762,7 +1835,7 @@ function PermissionRequestCard({
   const hostOnline = useHostRuntimeConnectionStatus(serverId) === "online";
   const isMobile = useIsCompactFormFactor();
 
-  const { request } = permission;
+  const { agentId, request } = permission;
   const isPlanRequest = request.kind === "plan";
   const title = isPlanRequest
     ? t("agentStream.permission.plan")
@@ -1820,19 +1893,22 @@ function PermissionRequestCard({
   }, [request]);
 
   const permissionMutation = useMutation({
+    retry: false,
+    networkMode: "always",
     mutationFn: async (input: {
       agentId: string;
-      requestId: string;
+      request: PendingPermission["request"];
       response: AgentPermissionResponse;
     }) => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      return client.respondToPermissionAndWait(
+      return submitPermissionResponse(
+        client,
+        serverId,
         input.agentId,
-        input.requestId,
+        input.request,
         input.response,
-        15000,
       );
     },
   });
@@ -1841,8 +1917,9 @@ function PermissionRequestCard({
     mutateAsync: respondToPermission,
     isPending: isRespondingMutation,
   } = permissionMutation;
-  const isResponding = isRespondingMutation || !hostOnline;
-  const responseHeld = !hostOnline;
+  const legacyPhase = useLegacyPermissionStatus(client, hostOnline, serverId, agentId, request);
+  const responseHeld = !hostOnline || legacyPhase === "submitting" || legacyPhase === "unknown";
+  const isResponding = isRespondingMutation || responseHeld;
 
   const [respondingActionId, setRespondingActionId] = useState<string | null>(null);
 
@@ -1854,13 +1931,13 @@ function PermissionRequestCard({
     (response: AgentPermissionResponse) => {
       respondToPermission({
         agentId: permission.agentId,
-        requestId: permission.request.id,
+        request: permission.request,
         response,
       }).catch((error) => {
         console.error("[PermissionRequestCard] Failed to respond to permission:", error);
       });
     },
-    [permission.agentId, permission.request.id, respondToPermission],
+    [permission.agentId, permission.request, respondToPermission],
   );
   const handleActionPress = useCallback(
     (action: AgentPermissionAction) => {
@@ -1899,12 +1976,26 @@ function PermissionRequestCard({
     [permission.agentId, permission.request.id],
   );
 
+  const responseFailed =
+    permissionMutation.isError &&
+    permissionMutation.variables?.agentId === permission.agentId &&
+    equal(permissionMutation.variables?.request, permission.request);
+  const responseError = permissionResponseError(
+    responseFailed ? permissionMutation.error : null,
+    legacyPhase === "unknown" || legacyPhase === "checked",
+    t("message.question.responseFailed"),
+  );
+  const statusButton = (
+    <LegacyPermissionStatusButton
+      client={client}
+      serverId={serverId}
+      agentId={agentId}
+      permissionId={request.id}
+      online={hostOnline}
+      visible={legacyPhase === "unknown"}
+    />
+  );
   if (request.kind === "question") {
-    const responseFailed =
-      permissionMutation.isError &&
-      permissionMutation.variables?.agentId === permission.agentId &&
-      permissionMutation.variables?.requestId === permission.request.id;
-    const responseError = responseFailed ? t("message.question.responseFailed") : null;
     return (
       <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
         <QuestionFormCard
@@ -1914,6 +2005,7 @@ function PermissionRequestCard({
           responseHeld={responseHeld}
           responseError={responseError}
         />
+        {statusButton}
       </MarkdownOccurrenceContext.Provider>
     );
   }
@@ -1927,7 +2019,7 @@ function PermissionRequestCard({
       <View style={optionsContainerStyle}>
         {resolvedActions.map((action) => {
           const isPrimary = action.variant === "primary";
-          const isRespondingAction = respondingActionId === action.id;
+          const isRespondingAction = isRespondingMutation && respondingActionId === action.id;
           const Icon = action.behavior === "allow" ? ThemedCheckIcon : ThemedXIcon;
           let testID: string;
           if (action.behavior === "deny") testID = "permission-request-deny";
@@ -1949,6 +2041,16 @@ function PermissionRequestCard({
           );
         })}
       </View>
+      {responseError ? (
+        <Text
+          accessibilityRole="alert"
+          testID="permission-response-error"
+          style={permissionStyles.description}
+        >
+          {responseError}
+        </Text>
+      ) : null}
+      {statusButton}
     </>
   );
 

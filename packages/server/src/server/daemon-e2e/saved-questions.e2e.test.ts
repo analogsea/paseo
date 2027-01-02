@@ -1,6 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,16 @@ test.each([false, true])(
   "saved async questions survive cold daemon restart and answer/dismiss (dismiss=%s)",
   async (dismiss) => {
     const root = await mkdtemp(join(tmpdir(), "paseo-saved-question-process-"));
+    const home = join(root, ".paseo");
+    await mkdir(home);
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { relay: { enabled: false } },
+        features: { dictation: { enabled: false }, voiceMode: { enabled: false } },
+      }),
+    );
     const children: ChildProcess[] = [];
     let client: DaemonClient | undefined;
     async function start() {
@@ -76,13 +86,24 @@ test.each([false, true])(
       expect((await readFile(join(root, "prompts.jsonl"), "utf8")).trim().split("\n")).toHaveLength(
         1,
       );
-      await client!.respondToPermissionAndWait(
+      await expect(
+        client!.respondToPermissionAttempt(agent.id, "stale-saved-question", { behavior: "deny" }),
+      ).rejects.toMatchObject({
+        code: "handler_error",
+        userMessage: "Request failed: Permission request is no longer pending",
+      });
+      const receipt = await client!.respondToPermissionAttempt(
         agent.id,
         "permission-saved-question",
         dismiss
           ? { behavior: "deny" }
           : { behavior: "allow", updatedInput: { answers: { "Question 1": "Green" } } },
       );
+      expect(receipt).toMatchObject({
+        agentId: agent.id,
+        permissionId: "permission-saved-question",
+        resolution: { behavior: dismiss ? "deny" : "allow" },
+      });
       await expect
         .poll(async () => (await client!.fetchAgent(agent.id))?.agent.pendingPermissions)
         .toEqual([]);

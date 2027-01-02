@@ -9,7 +9,8 @@ import { AgentStorage } from "./agent/agent-storage.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
 import type { z } from "zod";
@@ -1932,6 +1933,114 @@ test("SDK import failure settles without waiting for the request timeout", async
     ).rejects.toThrow("Import requires cwd from the selected provider session");
   } finally {
     await client.close();
+    await daemon.close();
+  }
+});
+
+test("correlated permission attempts reject stale and concurrent answers across sockets", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const providerResponses: string[] = [];
+  class HeldPermissionClient extends MockLoadTestAgentClient {
+    override async createSession(config: Parameters<MockLoadTestAgentClient["createSession"]>[0]) {
+      const session = await super.createSession(config);
+      const respond = session.respondToPermission.bind(session);
+      session.respondToPermission = async (id, response) => {
+        providerResponses.push(response.behavior);
+        if (session.getPendingPermissions().some((request) => request.id === id)) {
+          entered.resolve();
+          await release.promise;
+        }
+        return respond(id, response);
+      };
+      return session;
+    }
+  }
+
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-permission-attempts-"));
+  const home = path.join(root, ".paseo");
+  await mkdir(home);
+  await writeFile(
+    path.join(home, "config.json"),
+    JSON.stringify({
+      version: 1,
+      daemon: { relay: { enabled: false } },
+      features: { dictation: { enabled: false }, voiceMode: { enabled: false } },
+    }),
+  );
+  const daemon = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
+    listen: "127.0.0.1",
+    agentToolsEnabled: false,
+    isDev: true,
+    agentClients: { mock: new HeldPermissionClient() },
+  });
+  const config = { url: `ws://127.0.0.1:${daemon.port}/ws`, clientId: "permission-attempt-shared" };
+  const actor = new DaemonClient(config);
+  const sibling = new DaemonClient(config);
+  const siblingMessages: SessionOutboundMessage[] = [];
+  try {
+    await actor.connect();
+    await sibling.connect();
+    sibling.subscribeRawMessages((message) => siblingMessages.push(message));
+
+    const agent = await actor.createAgent({
+      provider: "mock",
+      cwd: daemon.workDir,
+      model: "e2e-fast-stream",
+    });
+    await actor.sendAgentMessage(agent.id, "Emit a synthetic plan approval");
+    const pending = (await actor.waitForFinish(agent.id, 5000)).final?.pendingPermissions[0];
+    if (!pending) throw new Error("Expected a pending synthetic approval");
+
+    await expect(
+      sibling.respondToPermissionAttempt(agent.id, "stale-permission", { behavior: "deny" }),
+    ).rejects.toMatchObject({
+      code: "handler_error",
+      userMessage: "Request failed: Permission request is no longer pending",
+    });
+    expect(providerResponses).toEqual([]);
+
+    const allow = actor.respondToPermissionAttempt(agent.id, pending.id, { behavior: "allow" });
+    void allow.catch(() => undefined);
+    await entered.promise;
+    await expect(
+      sibling.respondToPermissionAttempt(agent.id, pending.id, { behavior: "deny" }),
+    ).rejects.toMatchObject({
+      code: "handler_error",
+      userMessage: expect.stringContaining("already being submitted"),
+    });
+    // A read can still see this request while the provider is processing the first choice.
+    expect((await sibling.fetchAgent({ agentId: agent.id }))?.agent.pendingPermissions).toEqual([
+      expect.objectContaining({ id: pending.id }),
+    ]);
+    await expect(
+      sibling.respondToLegacyPermission(agent.id, pending.id, { behavior: "deny" }),
+    ).rejects.toMatchObject({
+      code: "handler_error",
+      userMessage: expect.stringContaining("already being submitted"),
+    });
+    expect(providerResponses).toEqual(["allow"]);
+    release.resolve();
+
+    await expect(allow).resolves.toMatchObject({
+      agentId: agent.id,
+      permissionId: pending.id,
+      resolution: { behavior: "allow" },
+    });
+    await expect(
+      sibling.respondToPermissionAttempt(agent.id, pending.id, { behavior: "deny" }),
+    ).rejects.toMatchObject({
+      code: "handler_error",
+      userMessage: "Request failed: Permission request is no longer pending",
+    });
+    expect(providerResponses).toEqual(["allow"]);
+    expect(
+      siblingMessages.filter(({ type }) => type === "agent.permission.respond.response"),
+    ).toEqual([]);
+  } finally {
+    release.resolve();
+    await Promise.all([actor.close(), sibling.close()]);
     await daemon.close();
   }
 });

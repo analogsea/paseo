@@ -470,7 +470,8 @@ export const en = {
       failedRetry: "Dictation failed. Tap retry.",
     },
     question: {
-      responseFailed: "Could not send your response. Try again.",
+      checkPermissionStatus: "Check permission status",
+      responseFailed: "Could not confirm your response.",
       submit: "Submit",
       next: "Next",
       answerPlaceholder: "Type your answer...",

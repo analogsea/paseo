@@ -431,7 +431,8 @@ export const fr: TranslationResources = {
       failedRetry: "La dictée a échoué. Appuyez sur Réessayer.",
     },
     question: {
-      responseFailed: "Impossible d’envoyer votre réponse. Réessayez.",
+      checkPermissionStatus: "Vérifier l’état de l’autorisation",
+      responseFailed: "Impossible de confirmer votre réponse.",
       submit: "Envoyer",
       next: "Suivant",
       answerPlaceholder: "Saisissez votre réponse…",

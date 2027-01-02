@@ -884,10 +884,11 @@ export interface AgentResumeSessionOptions {
 }
 
 /**
- * Returned by respondToPermission when the permission resolution requires
- * a follow-up turn (e.g. Codex plan approval → implementation).
+ * Returned by respondToPermission when a resolution needs a follow-up turn
+ * or the provider reports that the permission disappeared.
  */
 export interface AgentPermissionResult {
+  unavailable?: true;
   followUpPrompt?: AgentPromptInput;
   /** Commit a durable answer only after its follow-up turn was accepted. */
   complete?: () => void;
