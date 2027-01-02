@@ -5,6 +5,8 @@ import { DaemonClient, type DaemonTransport } from "./daemon-client";
 function connection(
   options: {
     acknowledgeSubscriptions?: boolean;
+    acknowledgeReleases?: boolean;
+    reconnect?: boolean;
     ownedSubscriptions?: boolean;
     ownedCapability?: boolean;
     workspaceMultiplicity?: boolean;
@@ -87,7 +89,10 @@ function connection(
           }),
         );
       }
-      if (frame.message?.type === "subscription.release.request") {
+      if (
+        frame.message?.type === "subscription.release.request" &&
+        options.acknowledgeReleases !== false
+      ) {
         receive(
           JSON.stringify({
             type: "session",
@@ -119,6 +124,7 @@ function connection(
       return () => {};
     },
   };
+  const dial = vi.fn(() => ({ ...transport }));
   const client = new DaemonClient({
     url: "ws://test",
     clientId: "test",
@@ -128,17 +134,174 @@ function connection(
         ? {}
         : { [CLIENT_CAPS.ownedSubscriptions]: options.ownedCapability }),
     },
-    transportFactory: () => transport,
-    reconnect: { enabled: false },
+    transportFactory: dial,
+    reconnect: { enabled: options.reconnect ?? false },
   });
   return {
     client,
     sent,
+    dial,
     open: () => open(),
-    disconnect: () => closed(),
+    disconnect: (event?: unknown) => closed(event),
     receive: (message: unknown) => receive(JSON.stringify({ type: "session", message })),
+    captureReceiver: () => receive,
   };
 }
+
+test.each([1006, 1013])(
+  "a close (%i) with a pending subscription release uses one backoff step per failed connection",
+  async (code) => {
+    vi.useFakeTimers();
+    const h = connection({ acknowledgeReleases: false, reconnect: true });
+    try {
+      const connecting = h.client.connect();
+      h.open();
+      await connecting;
+      const observation = h.client.observeTimeline(["chat"]);
+      await observation.ready;
+      const released = observation.release().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const request = h.sent.at(-1)?.message;
+      expect(request).toMatchObject({ type: "subscription.release.request" });
+      const receiveOld = h.captureReceiver();
+      const disconnected = vi.fn();
+      const unsubscribe = h.client.subscribeConnectionStatus((state) => {
+        if (state.status === "disconnected") disconnected(state);
+      });
+
+      const firstRetry = new Date(Date.now() + 1_500).toISOString();
+      h.disconnect({ code });
+      const outcome = await released;
+      expect(disconnected).toHaveBeenCalledExactlyOnceWith({
+        status: "disconnected",
+        nextRetryAt: firstRetry,
+        reason: `Transport closed (code ${code})`,
+      });
+      expect(outcome).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(h.dial).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.dial).toHaveBeenCalledTimes(2);
+
+      const secondRetry = new Date(Date.now() + 3_000).toISOString();
+      h.disconnect({ code: 1006 });
+      expect(disconnected).toHaveBeenCalledTimes(2);
+      expect(disconnected).toHaveBeenLastCalledWith({
+        status: "disconnected",
+        nextRetryAt: secondRetry,
+        reason: "Transport closed (code 1006)",
+      });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(h.dial).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.dial).toHaveBeenCalledTimes(3);
+      h.open();
+      const receipt = {
+        type: "subscription.release.response",
+        payload: { requestId: request?.requestId, subscriptionId: request?.subscriptionId },
+      };
+      const received = vi.fn();
+      const stopReceiving = h.client.on("subscription.release.response", received);
+      receiveOld(
+        JSON.stringify({
+          type: "session",
+          message: receipt,
+        }),
+      );
+      expect(received).not.toHaveBeenCalled();
+      h.receive(receipt);
+      expect(received).toHaveBeenCalledExactlyOnceWith(receipt);
+      stopReceiving();
+      expect(h.client.isConnected).toBe(true);
+      expect(
+        h.sent.filter(({ message }) => message?.type === "subscription.release.request"),
+      ).toHaveLength(1);
+      expect(
+        h.sent.filter(({ message }) => message?.type === "agent.timeline.set_subscription.request"),
+      ).toHaveLength(1);
+      unsubscribe();
+    } finally {
+      await h.client.close().catch(() => {});
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["cancel retry", "close client"] as const)(
+  "%s while a disconnected subscription release is settling",
+  async (action) => {
+    vi.useFakeTimers();
+    const h = connection({ acknowledgeReleases: false, reconnect: true });
+    try {
+      const connecting = h.client.connect();
+      h.open();
+      await connecting;
+      const observation = h.client.observeTimeline(["chat"]);
+      await observation.ready;
+      const released = observation.release().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.at(-1)?.message?.type).toBe("subscription.release.request");
+
+      h.disconnect({ code: 1006 });
+      if (action === "cancel retry") h.client.setReconnectEnabled(false);
+      else await h.client.close();
+      expect(await released).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(h.dial).toHaveBeenCalledTimes(1);
+      expect(h.client.getConnectionState().status).toBe(
+        action === "cancel retry" ? "disconnected" : "disposed",
+      );
+    } finally {
+      await h.client.close().catch(() => {});
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("a failed subscription release still replaces a connected source", async () => {
+  vi.useFakeTimers();
+  const h = connection({ acknowledgeReleases: false, reconnect: true });
+  try {
+    const connecting = h.client.connect();
+    h.open();
+    await connecting;
+    const observation = h.client.observeTimeline(["chat"]);
+    await observation.ready;
+    const released = observation.release().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const request = h.sent.at(-1)?.message;
+    expect(request).toMatchObject({ type: "subscription.release.request" });
+    h.receive({
+      type: "rpc_error",
+      payload: {
+        requestId: request?.requestId,
+        requestType: "subscription.release.request",
+        error: "Could not release subscription",
+        code: "handler_error",
+      },
+    });
+    expect(await released).toMatchObject({ message: expect.stringContaining("Could not release") });
+    expect(h.client.getConnectionState()).toMatchObject({
+      status: "disconnected",
+      reason: "Subscription release failed",
+      nextRetryAt: new Date(Date.now() + 1_500).toISOString(),
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.dial).toHaveBeenCalledTimes(2);
+  } finally {
+    await h.client.close().catch(() => {});
+    vi.useRealTimers();
+  }
+});
 
 test("bounded visible recovery sends no request to an older daemon", async () => {
   const h = connection();

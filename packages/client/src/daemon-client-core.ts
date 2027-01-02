@@ -1948,9 +1948,9 @@ export class DaemonClientCore {
           responseType: "subscription.release.response",
         });
       } catch (error) {
-        // close() rejects in-flight requests after dropping the transport. That failure says
-        // nothing about a live connection, and rethrowing it would abort close() midway.
-        if (this.transport !== transport) return;
+        // Disconnect rejects pending releases before a retry replaces the transport.
+        // Reset only if the source that sent the release is still connected.
+        if (this.transport !== transport || !this.isConnected) return;
         this.disposeTransport(1001, "Subscription release failed");
         this.scheduleReconnect({ reason: "Subscription release failed" });
         throw error;
