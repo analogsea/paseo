@@ -1,3 +1,4 @@
+import { retireLegacyPermissionAttempts } from "@/agent-stream/permission-response";
 import equal from "fast-deep-equal";
 import type { FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore, type Agent } from "@/stores/session-store";
@@ -219,6 +220,7 @@ export class AgentStoreProjection {
   }
 
   remove(agentId: string): void {
+    retireLegacyPermissionAttempts(this.serverId, agentId);
     this.removeFromDirectory(agentId);
     useSessionStore.getState().setAgentDetails(this.serverId, withoutAgent(agentId));
     useDraftStore.getState().clearDraftInput({

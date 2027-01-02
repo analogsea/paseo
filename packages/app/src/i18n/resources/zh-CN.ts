@@ -426,7 +426,8 @@ export const zhCN: TranslationResources = {
       failedRetry: "听写失败。点按重试。",
     },
     question: {
-      responseFailed: "未能发送你的回复，请重试。",
+      checkPermissionStatus: "检查权限状态",
+      responseFailed: "无法确认你的回复。",
       submit: "提交",
       next: "下一步",
       answerPlaceholder: "输入你的回答...",

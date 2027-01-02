@@ -15,6 +15,9 @@ export interface DirectoryRequestStartCounts {
 
 interface ClientRequest {
   type?: unknown;
+  requestId?: unknown;
+  permissionId?: unknown;
+  response?: unknown;
   direction?: unknown;
   subscribe?: unknown;
   page?: { cursor?: unknown };
@@ -109,19 +112,19 @@ function stripAssistantMessageId(
   return JSON.stringify(envelope);
 }
 
-function stripCanonicalSubmittedPrompts(
+function stripServerFeatures(
   text: string | null,
-  enabled: boolean,
+  features: string[],
   messageType: unknown,
 ): string | null {
-  if (!enabled || messageType !== "status" || text === null) return null;
+  if (!features.length || messageType !== "status" || text === null) return null;
   const envelope = JSON.parse(text) as {
     message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
     payload?: { status?: unknown; features?: Record<string, unknown> };
   };
   const payload = envelope.message?.payload ?? envelope.payload;
   if (payload?.status !== "server_info" || !payload.features) return null;
-  delete payload.features.canonicalSubmittedPrompts;
+  for (const feature of features) delete payload.features[feature];
   return JSON.stringify(envelope);
 }
 
@@ -296,7 +299,10 @@ function recordClientRequest(
 }
 
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
-export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
+export async function installDaemonWebSocketGate(
+  page: Page,
+  options: { port?: number; stripPermissionResponseAttempts?: boolean } = {},
+) {
   let acceptingConnections = true;
   let reconnectWithFreshClient = false;
   let suppressAgentStream = false;
@@ -465,9 +471,12 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     apply(stripAssistantMessageId(current, stripAssistantMessageIds, serverMessage?.type));
     apply(rewriteShellToolCommand(current, shellToolCommandOverride));
     apply(
-      stripCanonicalSubmittedPrompts(
+      stripServerFeatures(
         current,
-        stripCanonicalSubmittedPromptsFeature,
+        [
+          ...(stripCanonicalSubmittedPromptsFeature ? ["canonicalSubmittedPrompts"] : []),
+          ...(options.stripPermissionResponseAttempts ? ["permissionResponseAttempts"] : []),
+        ],
         serverMessage?.type,
       ),
     );
@@ -692,6 +701,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       return new Promise<void>((resolve) => {
         resolveHeldClientRequest = resolve;
       });
+    },
+    discardHeldClientRequest(): void {
+      if (!heldClientRequest) throw new Error("No held client request to discard");
+      heldClientRequest = null;
+      heldClientRequestType = null;
     },
     releaseHeldClientRequest(): void {
       if (!heldClientRequest) throw new Error("No held client request to release");

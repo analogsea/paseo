@@ -204,6 +204,43 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+test("legacy permission attempts surface rejection after an untagged hint", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "legacy-permission",
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+
+  await expect(
+    client.respondToPermissionAttempt("agent", "permission", { behavior: "allow" }),
+  ).rejects.toThrow("The host does not support correlated permission attempts");
+  expect(mock.sent).toHaveLength(0);
+
+  const first = client.respondToLegacyPermission("agent", "permission", { behavior: "allow" });
+  const rejected = expect(first).rejects.toMatchObject({ userMessage: "Denied by host" });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent_permission_resolved",
+      payload: { agentId: "agent", requestId: "permission", resolution: { behavior: "allow" } },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(parseSentFrame(mock.sent.at(-1))).toMatchObject({ type: "fetch_agent_request" }),
+  );
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "rpc_error",
+      payload: { requestId: "permission", code: "handler_error", error: "Denied by host" },
+    }),
+  );
+  await rejected;
+});
+
 test("question actions never dispatch without an advertised daemon capability", async () => {
   const transportFactory = vi.fn(() => createMockTransport().transport);
   const client = new DaemonClient({ url: "ws://test", clientId: "question", transportFactory });

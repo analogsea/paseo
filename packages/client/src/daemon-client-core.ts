@@ -8706,6 +8706,94 @@ export class DaemonClientCore {
       throw new Error("Question answer not confirmed");
   }
 
+  /**
+   * Older peers only identify the permission. A resolution can prompt a read
+   * of its pending state, but does not confirm which action caused it.
+   */
+  async respondToLegacyPermission(
+    agentId: string,
+    permissionId: string,
+    response: AgentPermissionResponse,
+    timeout = 15000,
+  ): Promise<FetchAgentResult["agent"]> {
+    if (!this.isConnected) throw this.unavailableError();
+    const message = this.codec.parseInbound({
+      type: "agent_permission_response",
+      agentId,
+      requestId: permissionId,
+      response,
+    });
+    const controller = new AbortController();
+    let resolutionObserved!: () => void;
+    const resolution = new Promise<void>((resolve) => {
+      resolutionObserved = resolve;
+    });
+    const request = this.sendRequest<never>({
+      requestId: permissionId,
+      message,
+      timeout,
+      signal: controller.signal,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (
+          msg.type === "agent_permission_resolved" &&
+          msg.payload.requestId === permissionId &&
+          msg.payload.agentId === agentId
+        ) {
+          resolutionObserved();
+        }
+        return null;
+      },
+    });
+    const observed = resolution.then(async () => {
+      const snapshot = await this.fetchAgent({ agentId, timeout: 5000 }).catch(() => null);
+      const agent = snapshot?.agent;
+      return agent?.id === agentId &&
+        !agent.pendingPermissions.some(({ id }) => id === permissionId)
+        ? agent
+        : request;
+    });
+    try {
+      return await Promise.race([request, observed]);
+    } finally {
+      controller.abort();
+    }
+  }
+
+  /** A guarded approval needs a distinct attempt receipt, even for the same permission. */
+  async respondToPermissionAttempt(
+    agentId: string,
+    permissionId: string,
+    response: AgentPermissionResponse,
+    timeout = 15000,
+  ) {
+    if (!this.isConnected) throw this.unavailableError();
+    if (this.lastServerInfoMessage?.features?.permissionResponseAttempts !== true) {
+      throw new Error("The host does not support correlated permission attempts");
+    }
+    const requestId = this.createRequestId();
+    const message = this.codec.parseInbound({
+      type: "agent.permission.respond.request",
+      requestId,
+      agentId,
+      permissionId,
+      response,
+    });
+    return this.sendCorrelatedRequest({
+      requestId,
+      message,
+      responseType: "agent.permission.respond.response",
+      timeout,
+      options: { skipQueue: true },
+      selectPayload: (payload) =>
+        payload.agentId === agentId &&
+        payload.permissionId === permissionId &&
+        payload.resolution.behavior === response.behavior
+          ? payload
+          : null,
+    });
+  }
+
   async respondToPermissionAndWait(
     agentId: string,
     requestId: string,

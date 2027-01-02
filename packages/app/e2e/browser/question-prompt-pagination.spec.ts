@@ -6,6 +6,7 @@ import { z } from "zod";
 import { test } from "../support/fixtures";
 import { expectVisibleAgentSurfacesIdle } from "../support/helpers/agent-stream";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { killProcessTree } from "../support/helpers/spawn-node";
 import {
   buildAgentRoute,
@@ -387,8 +388,10 @@ interface QuestionRetryControl {
 
 const retryTest = test.extend<{
   questionClient: QuestionRetryControl;
+  legacyPermissionPeer: boolean;
 }>({
-  questionClient: async ({ page }, provide, testInfo) => {
+  legacyPermissionPeer: [false, { option: true }],
+  questionClient: async ({ page, legacyPermissionPeer }, provide, testInfo) => {
     const metroPort = process.env.E2E_METRO_PORT;
     if (!metroPort) {
       throw new Error("E2E_METRO_PORT is not set - globalSetup must run first");
@@ -434,6 +437,12 @@ const retryTest = test.extend<{
     try {
       const daemon = await ready.promise;
       clearTimeout(timeout);
+      if (legacyPermissionPeer) {
+        await installDaemonWebSocketGate(page, {
+          port: daemon.port,
+          stripPermissionResponseAttempts: true,
+        });
+      }
       const session = await seedMockAgentWorkspace({
         port: daemon.port,
         repoPrefix: "question-retry-",
@@ -473,6 +482,14 @@ const retryTest = test.extend<{
   },
 });
 
+retryTest.use({
+  e2eDaemonConfig: {
+    version: 1,
+    daemon: { relay: { enabled: false } },
+    features: { dictation: { enabled: false }, voiceMode: { enabled: false } },
+  },
+});
+
 retryTest(
   "failed question submission preserves answers and allows retry",
   async ({ page, questionClient }, testInfo) => {
@@ -495,7 +512,9 @@ retryTest(
     questionClient.releaseFirstResponse();
     await expectQuestionPrimaryActionEnabled(page, "Submit");
     await card.screenshot({ path: testInfo.outputPath("submission-failed.png") });
-    await expect(card.getByRole("alert")).toHaveText("Could not send your response. Try again.");
+    await expect(card.getByRole("alert")).toHaveText(
+      "Request failed: Synthetic question response failure",
+    );
     await expect(card.getByRole("progressbar")).toHaveCount(0);
     await expect(card.getByRole("button", { name: "Submit" })).toHaveText("Submit");
     await expectQuestionDismissEnabled(page);
@@ -528,44 +547,49 @@ retryTest(
   },
 );
 
-retryTest(
-  "failed question dismissal allows an immediate retry",
-  async ({ page, questionClient }, testInfo) => {
-    retryTest.setTimeout(180_000);
-    const card = page.getByTestId("question-form-card");
-    questionClient.releaseFirstResponse();
-    await chooseQuestionOption(page, "App");
-    await continueToNextQuestion(page);
-    await chooseQuestionOption(page, "Behind feature flag");
-    await continueToNextQuestion(page);
-    await fillQuestionAnswer(page, {
-      question: SUCCESS_QUESTION,
-      answer: "Start with the internal team.",
-    });
-    await card.getByRole("button", { name: "Dismiss" }).click();
-    await expect(card.getByRole("alert")).toHaveText("Could not send your response. Try again.");
-    await expect(card.getByRole("progressbar")).toHaveCount(0);
-    await expect(card.getByRole("button", { name: "Dismiss" })).toHaveText("Dismiss");
-    await expectQuestionDismissEnabled(page);
-    await expectQuestionPrimaryActionEnabled(page, "Submit");
-    await card.screenshot({ path: testInfo.outputPath("dismissal-failed.png") });
-    await openQuestion(page, { index: 1, total: TOTAL_QUESTIONS });
-    await expectQuestionOptionSelected(page, "App");
-    await openQuestion(page, { index: 3, total: TOTAL_QUESTIONS });
-    await expect(card.getByRole("textbox")).toHaveValue("Start with the internal team.");
-    await expect(card.getByRole("alert")).toBeVisible();
-    await card.getByRole("button", { name: "Dismiss" }).click();
-    await expect(card).toHaveCount(0);
-    await expectVisibleAgentSurfacesIdle(page);
-    await expect.poll(() => questionClient.attempts.length).toBe(2);
-    expect(questionClient.attempts[1]).toEqual(questionClient.attempts[0]);
-    await expect
-      .poll(() => questionClient.resolutions)
-      .toEqual([{ ...questionClient.attempts[1], type: "resolved", pendingRequestIds: [] }]);
-    expect(questionClient.attempts[1].response).toEqual({
-      behavior: "deny",
-      message: "Dismissed by user",
-    });
-    await page.screenshot({ path: testInfo.outputPath("dismissal-retried.png") });
-  },
-);
+retryTest.describe("Legacy question response", () => {
+  retryTest.use({ legacyPermissionPeer: true });
+  retryTest(
+    "failed question dismissal allows an immediate retry",
+    async ({ page, questionClient }, testInfo) => {
+      retryTest.setTimeout(180_000);
+      const card = page.getByTestId("question-form-card");
+      questionClient.releaseFirstResponse();
+      await chooseQuestionOption(page, "App");
+      await continueToNextQuestion(page);
+      await chooseQuestionOption(page, "Behind feature flag");
+      await continueToNextQuestion(page);
+      await fillQuestionAnswer(page, {
+        question: SUCCESS_QUESTION,
+        answer: "Start with the internal team.",
+      });
+      await card.getByRole("button", { name: "Dismiss" }).click();
+      await expect(card.getByRole("alert")).toHaveText(
+        "Request failed: Synthetic question response failure",
+      );
+      await expect(card.getByRole("progressbar")).toHaveCount(0);
+      await expect(card.getByRole("button", { name: "Dismiss" })).toHaveText("Dismiss");
+      await expectQuestionDismissEnabled(page);
+      await expectQuestionPrimaryActionEnabled(page, "Submit");
+      await card.screenshot({ path: testInfo.outputPath("dismissal-failed.png") });
+      await openQuestion(page, { index: 1, total: TOTAL_QUESTIONS });
+      await expectQuestionOptionSelected(page, "App");
+      await openQuestion(page, { index: 3, total: TOTAL_QUESTIONS });
+      await expect(card.getByRole("textbox")).toHaveValue("Start with the internal team.");
+      await expect(card.getByRole("alert")).toBeVisible();
+      await card.getByRole("button", { name: "Dismiss" }).click();
+      await expect(card).toHaveCount(0);
+      await expectVisibleAgentSurfacesIdle(page);
+      await expect.poll(() => questionClient.attempts.length).toBe(2);
+      expect(questionClient.attempts[1]).toEqual(questionClient.attempts[0]);
+      await expect
+        .poll(() => questionClient.resolutions)
+        .toEqual([{ ...questionClient.attempts[1], type: "resolved", pendingRequestIds: [] }]);
+      expect(questionClient.attempts[1].response).toEqual({
+        behavior: "deny",
+        message: "Dismissed by user",
+      });
+      await page.screenshot({ path: testInfo.outputPath("dismissal-retried.png") });
+    },
+  );
+});

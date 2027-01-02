@@ -7113,9 +7113,18 @@ export class AgentManager {
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
+    options?: { requirePending?: boolean },
   ): Promise<AgentPermissionResult | void> {
     this.assertAdmittingTurns();
-    if (!this.agents.has(agentId) || this.collectingRuntimes.has(agentId)) {
+    const needsRestore = () => !this.agents.has(agentId) || this.collectingRuntimes.has(agentId);
+    if (options?.requirePending && needsRestore()) {
+      const record = await this.requireRegistry().get(agentId);
+      const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record?.persistence);
+      if (!persistedAsyncQuestions(handle).some((request) => request.id === requestId)) {
+        throw new Error("Permission request is no longer pending");
+      }
+    }
+    if (needsRestore()) {
       await ensureUnarchivedAgentLoaded(agentId, {
         agentManager: this,
         agentStorage: this.requireRegistry(),
@@ -7124,8 +7133,18 @@ export class AgentManager {
     }
     this.assertAdmittingTurns();
     const agent = this.requireAgent(agentId);
-    return this.submitPermission(agent, requestId, () =>
-      agent.session.respondToPermission(requestId, response),
+    if (
+      options?.requirePending &&
+      (!agent.pendingPermissions.has(requestId) ||
+        !agent.session.getPendingPermissions().some((request) => request.id === requestId))
+    ) {
+      throw new Error("Permission request is no longer pending");
+    }
+    return this.submitPermission(
+      agent,
+      requestId,
+      () => agent.session.respondToPermission(requestId, response),
+      options?.requirePending ? { requireStartedTurn: true } : undefined,
     );
   }
 

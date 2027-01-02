@@ -1,3 +1,7 @@
+import {
+  hasLegacyPermissionAttempt,
+  reconcileLegacyPermissionCard,
+} from "@/agent-stream/permission-response";
 import { agentCommandsQueryRoot } from "@/agent-commands/cache";
 import { useRef, ReactNode, useCallback, useEffect } from "react";
 import { Buffer } from "buffer";
@@ -27,7 +31,6 @@ import {
 } from "./session-notifications";
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useVoiceAudioEngineOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
@@ -495,6 +498,14 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       if (message.type !== "agent_permission_resolved") return;
       const { requestId, agentId } = message.payload;
 
+      if (
+        client.getLastServerInfoMessage()?.features?.permissionResponseAttempts !== true ||
+        hasLegacyPermissionAttempt(serverId, agentId, requestId)
+      ) {
+        void reconcileLegacyPermissionCard(client, serverId, agentId, requestId);
+        return;
+      }
+
       setPendingPermissions(serverId, (prev) => {
         const next = new Map(prev);
         const derivedKey = `${agentId}:${requestId}`;
@@ -779,19 +790,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         });
     },
     [client, toast],
-  );
-
-  const _respondToPermission = useCallback(
-    (agentId: string, requestId: string, response: AgentPermissionResponse) => {
-      if (!client) {
-        console.warn("[Session] respondToPermission skipped: daemon unavailable");
-        return;
-      }
-      void client.respondToPermission(agentId, requestId, response).catch((error) => {
-        console.error("[Session] Failed to respond to permission:", error);
-      });
-    },
-    [client],
   );
 
   return children;

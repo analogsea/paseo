@@ -64,11 +64,12 @@ export class SessionPermissions {
     } catch (error) {
       if (!isOpenCodeNotFound(error)) throw error;
       this.resolvePending(requestId, DROPPED);
-      return;
+      return false;
     } finally {
       this.replying.delete(requestId);
     }
     this.resolvePending(requestId, response);
+    return true;
   }
   private async reply(requestId: string, response: AgentPermissionResponse) {
     const form = this.forms.get(requestId);

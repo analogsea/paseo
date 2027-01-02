@@ -430,7 +430,8 @@ export const ptBR: TranslationResources = {
       failedRetry: "Falha no ditado. Toque para tentar novamente.",
     },
     question: {
-      responseFailed: "Não foi possível enviar sua resposta. Tente novamente.",
+      checkPermissionStatus: "Verificar o status da permissão",
+      responseFailed: "Não foi possível confirmar sua resposta.",
       submit: "Enviar",
       next: "Próximo",
       answerPlaceholder: "Digite sua resposta...",
